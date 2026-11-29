@@ -17,7 +17,7 @@ from dace.symbolic_facts import Relation, RelationKind
 from dace.transformation.passes.analysis import loop_analysis
 
 from tactics.build.sdfg import compile_linked_program, generate_program
-from tactics.ir.extract import find_state_of_node
+from tactics.ir.extract import find_state_of_node, iterator_range
 from tactics.ir.loops import enclosing_loops, loop_symbol_values
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
@@ -183,12 +183,19 @@ def test_a_kernel_inside_a_loop_assumes_the_range_of_the_loops_iterator(tmp_path
     session = power_session(tmp_path)
     iterator = iterator_of(session)
     (kernel,) = session.list_kernels()
+    ext = session.kernel(kernel.name)
+    # the loop's own bounds: DaCe may shift range(1, K) to start at 0 (dace-extended 1.0.6 does)
+    (loop,) = enclosing_loops(find_state_of_node(session.sdfg, ext))
+    bounds = iterator_range(loop)
+    assert bounds is not None
 
-    relations = {str(r) for r in session.kernel(kernel.name).standalone_sdfg.facts().relations}
+    relations = {str(r) for r in ext.standalone_sdfg.facts().relations}
 
+    low, high = bounds
     it = dace.symbolic.symbol(iterator)
-    assert str(Relation(RelationKind.LE, sympy.Integer(1), it)) in relations, "range(1, K) starts at 1"
-    assert str(Relation(RelationKind.LE, it, K - 1)) in relations
+    assert str(Relation(RelationKind.LE, low, it)) in relations
+    assert str(Relation(RelationKind.LE, it, high)) in relations
+    assert {str(s) for s in sympy.sympify(high).free_symbols} == {"K"}, "the upper bound is the program's K"
 
 
 # Reproducer: a kernel cut from its loop lost the iterator range; R**(K-k-1) stayed a truncated pow (stockham, T48-49)
