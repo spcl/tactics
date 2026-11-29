@@ -11,7 +11,9 @@ from pathlib import Path
 import dace
 import numpy as np
 import pytest
+import sympy
 from dace.sdfg.state import LoopRegion
+from dace.symbolic_facts import Relation, RelationKind
 from dace.transformation.passes.analysis import loop_analysis
 
 from tactics.build.sdfg import compile_linked_program, generate_program
@@ -153,3 +155,48 @@ def test_a_loop_inside_a_loop_without_a_value_gets_none_while_one_outside_keeps_
     inside = depends.add_state("inside", is_start_block=True)
 
     assert loop_symbol_values(inside, SIZES) == {"i": 3}, "range(0, 8) has 8 iterations and the middle one is i=3"
+
+
+R = dace.symbol("R", dtype=dace.int64)
+K = dace.symbol("K", dtype=dace.int64)
+POWER_SIZES = {"R": 2, "K": 4}
+
+
+@dace.program
+def power_strided_stages(A: dace.float64[K, R**K], B: dace.float64[R**K]) -> None:
+    for k in range(1, K):
+        for j in dace.map[0 : R ** (K - k - 1)]:
+            A[k, j] = A[k - 1, j] + B[j]
+
+
+def power_session(tmp_path: Path) -> Session:
+    sdfg = power_strided_stages.to_sdfg(simplify=True)
+    sdfg.name = f"{sdfg.name}_{os.getpid()}"
+    session = Session(sdfg, Targets(gpu=False), work_dir=str(tmp_path), sizes=POWER_SIZES)
+    session.canonicalize()
+    session.default_scopes()
+    return session
+
+
+# Reproducer: a kernel cut from its loop lost the iterator range; R**(K-k-1) stayed a truncated pow (stockham, T48-49)
+def test_a_kernel_inside_a_loop_assumes_the_range_of_the_loops_iterator(tmp_path: Path) -> None:
+    session = power_session(tmp_path)
+    iterator = iterator_of(session)
+    (kernel,) = session.list_kernels()
+
+    relations = {str(r) for r in session.kernel(kernel.name).standalone_sdfg.facts().relations}
+
+    it = dace.symbolic.symbol(iterator)
+    assert str(Relation(RelationKind.LE, sympy.Integer(1), it)) in relations, "range(1, K) starts at 1"
+    assert str(Relation(RelationKind.LE, it, K - 1)) in relations
+
+
+# Reproducer: a kernel cut from its loop lost the iterator range; R**(K-k-1) stayed a truncated pow (stockham, T48-49)
+def test_a_power_of_a_loop_iterator_renders_as_an_exact_integer_power(tmp_path: Path) -> None:
+    session = power_session(tmp_path)
+    (kernel,) = session.list_kernels()
+
+    unit = session.default_kernel(kernel.name).unit.read_text()
+
+    assert "ipow(" in unit
+    assert "std::pow(" not in unit, "an integer power of the iterator must not go through a floating pow"

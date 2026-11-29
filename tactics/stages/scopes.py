@@ -42,6 +42,7 @@ from tactics.ir.extract import (
     extract_blocks,
     extract_map_nest,
     extract_state_nodes,
+    inherit_loop_ranges,
     inherit_symbol_predicates,
 )
 from tactics.ir.introspect import Row
@@ -133,7 +134,9 @@ def replace_nsdfg_with_external(boundary: Boundary, name: str) -> ExternalCall:
         numpy_source=oracle.numpy_source,
     )
     # DaCe's reference_sdfg cuts the parent, and with it the signs the program declares for the kernel's symbols
+    # and the ranges of the loops around it
     inherit_symbol_predicates(ext.standalone_sdfg, nsdfg, state)
+    inherit_loop_ranges(ext.standalone_sdfg, nsdfg, state)
     # The oracle's scratch is the oracle harness's to allocate; the kernel allocates its own.
     own = {*boundary.inputs, *boundary.outputs, *boundary.symbols}
     ext.abi_order = [arg for arg in oracle.args if arg in own]
