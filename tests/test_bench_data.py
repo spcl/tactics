@@ -11,7 +11,15 @@ from helpers import corpus_kernel
 from hpcagent_bench.harness.grading import ReferenceUnavailable
 
 import tactics.server as server_mod
-from tactics.server import KERNELBENCH_DIR_VAR, Setup, bench_data, numpy_outputs, session_preset, size_rung
+from tactics.server import (
+    KERNELBENCH_DIR_VAR,
+    Setup,
+    bench_data,
+    numpy_outputs,
+    reference_parameters,
+    session_preset,
+    size_rung,
+)
 from tactics.stages.performance import BENCH_REFERENCE, NUMPY_REFERENCE
 
 
@@ -79,6 +87,30 @@ def test_the_numpy_function_leaves_the_inputs_it_was_given_as_drawn() -> None:
 
     assert all(np.array_equal(data[name], value) for name, value in drawn.items())
     assert np.array_equal(first["out"], second["out"])
+
+
+# Reproducer: qe_cegterg's NumPy reference raised KeyError: 'gamma_only', so it went ungraded (T49-05)
+def test_a_numpy_reference_keeps_the_defaults_of_parameters_the_data_does_not_hold() -> None:
+    """``cegterg_numpy`` takes its configuration flags as keywords with defaults (``gamma_only=False``); the bench
+    data does not hold them, and the call takes their defaults instead of failing on the first one."""
+    from hpcagent_bench.categories import Preset
+    from hpcagent_bench.frameworks.benchmark import Benchmark
+
+    kernel = corpus_kernel("qe_cegterg")
+    data = dict(Benchmark(kernel.short_name).get_data(preset=Preset.parse("S")))
+    assert "gamma_only" not in data
+
+    outputs = numpy_outputs(kernel.spec, data)
+
+    assert set(outputs) == set(kernel.spec.output_args)
+    assert all(np.isfinite(value).all() for value in outputs.values())
+
+
+def test_a_required_parameter_the_data_lacks_still_fails_by_name() -> None:
+    def reference(a: np.ndarray, n: int, *, flag: bool = False) -> None: ...
+
+    assert reference_parameters(reference, {"a": np.zeros(2)}) == ["a", "n"]
+    assert reference_parameters(reference, {"a": np.zeros(2), "n": 2, "flag": True}) == ["a", "n", "flag"]
 
 
 def test_a_fuzzed_token_runs_a_session_on_its_rung() -> None:

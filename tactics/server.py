@@ -374,8 +374,8 @@ def numpy_outputs(spec: Any, data: dict[str, Any]) -> dict[str, np.ndarray]:
     module_path = f"hpcagent_bench.benchmarks.{spec.relative_path.replace('/', '.')}.{path.stem}"
     try:
         function = vars(importlib.import_module(module_path))[spec.func_name]
-        names = list(inspect.signature(function).parameters)
         widened = ieee_reference_data(dict(data))
+        names = reference_parameters(function, widened)
         # a function writes its outputs in place: give it copies, so the session's inputs stay as drawn
         args = {name: copy.deepcopy(widened[name]) for name in names}
         result = function(**args)
@@ -389,6 +389,18 @@ def numpy_outputs(spec: Any, data: dict[str, Any]) -> dict[str, np.ndarray]:
         raise
     except Exception as err:  # noqa: BLE001 -- any failure of the function is "no reference", named
         raise ReferenceUnavailable(f"NumPy function of {spec.short_name}: {type(err).__name__}: {err}") from err
+
+
+def reference_parameters(function: Callable[..., Any], data: Mapping[str, Any]) -> list[str]:
+    """The parameters of a NumPy reference to pass from ``data``: every one ``data`` holds, and every one without a
+    default, so a missing required input still fails, by name. A parameter with a default that ``data`` lacks keeps
+    its default, as the bench's own calls do (``numba_call_order``): ``cegterg_numpy``'s configuration flags
+    (``gamma_only=False``, ...) are not inputs."""
+    return [
+        name
+        for name, param in inspect.signature(function).parameters.items()
+        if name in data or param.default is inspect.Parameter.empty
+    ]
 
 
 def size_rung(preset: str) -> str:
