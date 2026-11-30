@@ -10,6 +10,7 @@ names the same row or is refused as unknown, never acting on a moved graph. Ever
 from __future__ import annotations
 
 import atexit
+import concurrent.futures
 import contextlib
 import copy
 import dataclasses
@@ -232,7 +233,7 @@ from tactics.stages.scopes import (
     lower_group_to_external_call,
     node_boundary,
 )
-from tactics.stages.variants import Variant, VariantCell, device_variants, select_variant
+from tactics.stages.variants import Variant, VariantCell, build_workers, device_variants, select_variant
 from tactics.stages.vectorize import VECTORIZE_DOALL
 
 #: Characters of a failed build's error text a caller gets back.
@@ -3108,21 +3109,69 @@ class Session:
     def first_build(self, name: str) -> None:
         """Stage 5's default build, or the one made before for the same kernel body and sizes: a move changes few
         kernels, and rendering is most of a kernel's cost, so the key needs no rendering."""
-        ext = self.kernel(name)
-        body = (kernel_device(ext), ext.standalone_sdfg.hash_sdfg(), *strings(ext.abi_order))
-        key: FirstBuildKey = (
-            name,
-            body,
-            tuple(sorted(self.kernel_sizes(name).items())),
-            self.mode_of(name),
-            self.pipeline,
-        )
+        key = self.first_build_key(name)
         known = self.first_builds.get(key)
         if known is None:
             self.optimize_kernel(name)
-            known = kept(self.builds[name], self.swept_dir / f"{name}_first_{len(self.first_builds)}")
-            self.first_builds[key] = known
+            known = self.remember_first_build(name, key)
         self.bind(name, known)
+
+    def first_build_key(self, name: str) -> FirstBuildKey:
+        ext = self.kernel(name)
+        body = (kernel_device(ext), ext.standalone_sdfg.hash_sdfg(), *strings(ext.abi_order))
+        return name, body, tuple(sorted(self.kernel_sizes(name).items())), self.mode_of(name), self.pipeline
+
+    def remember_first_build(self, name: str, key: FirstBuildKey) -> KernelBuild:
+        """The kernel's bound build, copied out of its work folder and kept as the first build of ``key``."""
+        known = kept(self.builds[name], self.swept_dir / f"{name}_first_{len(self.first_builds)}")
+        self.first_builds[key] = known
+        return known
+
+    def default_builds(self, names: Iterable[str]) -> None:
+        """:meth:`default_build` of every kernel in ``names`` without a build, the compilers running at once.
+
+        Under ``codegen="first"`` without a pass pipeline, each kernel is looked up in :attr:`first_builds` and
+        rendered one after another (Python), then every kernel not built before is compiled in a thread pool of
+        :func:`build_workers` (the compiler runs outside the interpreter), then each is linked in the order of
+        ``names``. The result is the serial one's: the same units, variants and archives, bound in the same order; a
+        failed build raises once the kernels before it are linked. Any other codegen builds one after another."""
+        todo = [name for name in dict.fromkeys(names) if name not in self.builds]
+        if self.codegen != "first" or self.pipeline is not None:
+            for name in todo:
+                self.default_build(name)
+            return
+        keys = {name: self.first_build_key(name) for name in todo}
+        known = {name: self.first_builds[key] for name, key in keys.items() if key in self.first_builds}
+        jobs = {
+            name: (src, self.first_variant(src.device, name), self.work_dir / name / "library")
+            for name in todo
+            if name not in known
+            for src in [self.default_kernel(name)]
+        }
+        archives = self.compile_at_once(jobs)
+        for name in todo:
+            if name not in known:
+                src, variant, _ = jobs[name]
+                self.bind(name, KernelBuild(src, variant, archives[name].result()))
+                known[name] = self.remember_first_build(name, keys[name])
+            self.bind(name, known[name])
+
+    def compile_at_once(
+        self, jobs: Mapping[str, tuple[KernelSource, Variant, Path]]
+    ) -> dict[str, concurrent.futures.Future[Path]]:
+        """Every job's :func:`build_kernel_library`, at most :func:`build_workers` at once, all finished on return. A
+        stop leaves the running compilers to finish in the background and starts no other, as a sweep does."""
+        pool = concurrent.futures.ThreadPoolExecutor(max(1, min(build_workers(), len(jobs))))
+        try:
+            with self.stopper.armed():
+                futures = {
+                    name: pool.submit(build_kernel_library, src, variant.compiler, list(variant.flags), folder)
+                    for name, (src, variant, folder) in jobs.items()
+                }
+                concurrent.futures.wait(futures.values())
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return futures
 
     # Stage 7: feedback
 
@@ -3152,9 +3201,8 @@ class Session:
     def kernel_evidence(self, reps: int = TIMED_REPS) -> list[Evidence]:
         """Every kernel's validation, time and compiler remarks, building the default library where none is bound."""
         evidence: list[Evidence] = []
+        self.default_builds(ext.name for ext in external_calls(self.sdfg))
         for ext in external_calls(self.sdfg):
-            if ext.name not in self.builds:
-                self.default_build(ext.name)
             build = self.builds[ext.name]
             if build.verdict is None:
                 with self.stopper.armed():
@@ -3191,9 +3239,7 @@ class Session:
                     trial.default_scopes()
                 if trial.targets.gpu:
                     trial.default_placement()  # a GPU program is assembled as placed, its copies inserted
-                for ext in external_calls(trial.sdfg):
-                    if ext.name not in trial.builds:
-                        trial.default_build(ext.name)
+                trial.default_builds(ext.name for ext in external_calls(trial.sdfg))
                 variants = {name: build.variant.label for name, build in trial.builds.items()}
                 final_dir = out_dir or self.work_dir / "final"
                 return assemble(trial.sdfg, self.bench, variants, final_dir, requests_of(self.layout))
