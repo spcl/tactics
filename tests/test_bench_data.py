@@ -11,7 +11,15 @@ from helpers import corpus_kernel
 from hpcagent_bench.harness.grading import ReferenceUnavailable
 
 import tactics.server as server_mod
-from tactics.server import KERNELBENCH_DIR_VAR, Setup, bench_data, numpy_outputs, size_rung
+from tactics.server import (
+    KERNELBENCH_DIR_VAR,
+    Setup,
+    bench_data,
+    numpy_outputs,
+    reference_parameters,
+    session_preset,
+    size_rung,
+)
 from tactics.stages.performance import BENCH_REFERENCE, NUMPY_REFERENCE
 
 
@@ -23,6 +31,16 @@ def test_a_renamed_argument_reaches_the_program_by_its_new_name() -> None:
     assert "__frac" in inputs and "frac" not in inputs
     assert inputs["__frac"].any(), "the bench's fractions, not zeros"
     assert reference is not None and set(reference.outputs) == {"G", "fl", "prec", "q"}
+
+
+def test_the_reference_carries_the_bench_rule_for_every_output() -> None:
+    """The program is graded as the judge grades it: every output has an accumulation length under its bench name."""
+    _, reference = bench_data(Setup("graupel_substep_sedimentation", "S", "float64", False))
+    assert reference is not None and reference.rule is not None
+    rule = reference.rule
+    assert set(rule.bench_names) == set(reference.outputs)
+    assert {rule.bench_names[name] for name in reference.outputs} <= set(rule.lengths)
+    assert all(length > 0 for length in rule.lengths.values()) and rule.eps_acc > 0.0
 
 
 def test_a_kernel_without_renames_keeps_its_names() -> None:
@@ -81,6 +99,50 @@ def test_the_numpy_function_leaves_the_inputs_it_was_given_as_drawn() -> None:
     assert np.array_equal(first["out"], second["out"])
 
 
+# Reproducer: qe_cegterg's NumPy reference raised KeyError: 'gamma_only', so it went ungraded (T49-05)
+def test_a_numpy_reference_keeps_the_defaults_of_parameters_the_data_does_not_hold() -> None:
+    """``cegterg_numpy`` takes its configuration flags as keywords with defaults (``gamma_only=False``); the bench
+    data does not hold them, and the call takes their defaults instead of failing on the first one."""
+    from hpcagent_bench.categories import Preset
+    from hpcagent_bench.frameworks.benchmark import Benchmark
+
+    kernel = corpus_kernel("qe_cegterg")
+    data = dict(Benchmark(kernel.short_name).get_data(preset=Preset.parse("S")))
+    assert "gamma_only" not in data
+
+    outputs = numpy_outputs(kernel.spec, data)
+
+    assert set(outputs) == set(kernel.spec.output_args)
+    assert all(np.isfinite(value).all() for value in outputs.values())
+
+
+def test_a_required_parameter_the_data_lacks_still_fails_by_name() -> None:
+    def reference(a: np.ndarray, n: int, *, flag: bool = False) -> None: ...
+
+    assert reference_parameters(reference, {"a": np.zeros(2)}) == ["a", "n"]
+    assert reference_parameters(reference, {"a": np.zeros(2), "n": 2, "flag": True}) == ["a", "n", "flag"]
+
+
 def test_a_fuzzed_token_runs_a_session_on_its_rung() -> None:
     """A judge on ``XL+fuzz`` hands the token to the reference flavor and ``fuzzed`` to the agent's route."""
     assert [size_rung(token) for token in ("S", "M+fuzz", "XL+fuzz", "fuzzed")] == ["S", "M", "XL", "XL"]
+
+
+# Reproducer: an L+fuzz judge started every Tactics session at XL and OOMed on a Mac (T48-34, jacobi_1d, f58cc92)
+def test_a_session_of_a_fuzzed_judge_keeps_the_anchor_rung() -> None:
+    """``resolve_preset("L+fuzz")`` leaves ``fuzzed`` and moves L into ``fuzz.anchor``; the session's token must
+    carry L, since the spawned session process does not see that override."""
+    from hpcagent_bench import config, fuzz
+    from hpcagent_bench.categories import Preset
+    from hpcagent_bench.spec import resolve_preset
+
+    try:
+        resolved = resolve_preset("L+fuzz")
+        assert resolved is Preset.FUZZED
+        assert session_preset(resolved.text) == "L+fuzz"
+        assert size_rung(session_preset(resolved.text)) == "L"
+        assert size_rung(session_preset(resolve_preset("XL+fuzz").text)) == "XL"
+        assert [session_preset(kept) for kept in ("S", "M+fuzz", "XL")] == ["S", "M+fuzz", "XL"]
+    finally:
+        config.clear_override("fuzz.anchor")
+        config.clear_override(fuzz.PRESET_SEED_KEY)

@@ -30,7 +30,8 @@ dependencies = [
     # DaCe's einsum of three or more operands imports it, but DaCe lists it only under its testing extras.
     "opt-einsum>=3.0",
     # DaCe extended (import dace), released from the ThrudPrimrose/dace fork; never also install spcl's PyPI `dace`.
-    "dace-extended>=1.0.5",
+    # Below 1.0.6, which shifts loops to start at 0 and fails 11 tests on this branch (spcl/tactics#123).
+    "dace-extended>=1.0.5,<1.0.6",
     "dace-relayout>=0.1.2",
     # tactics.mcp_server: the tools as an MCP server (the low-level Server of the 2.x SDK).
     "mcp>=2.3",

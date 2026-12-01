@@ -234,8 +234,10 @@ scopes and placement; kernels keep the libraries already linked, the rest get th
 builds them with `codegen="first"`, one configuration, so two measurements compare and a kernel a move left unchanged
 keeps its build and verdict; `finalize` keeps the sweep:
 
-- `structured`: the whole program's time, and whether its outputs match `reference` (the bench's own reference and
-  grading tolerance, when the plugin has one);
+- `structured`: the whole program's time, and whether its outputs match `reference` (the bench's own reference,
+  graded by the bench's own `grade_outputs` as the judge grades it: the kernel's `rtol`/`atol` with the accumulation
+  floor `eps_acc * sqrt(l) * ||expected||_inf`, strict-small checks and graded extent; `mismatch_detail` gives the
+  error of each output that fails);
 - `offloading`: each kernel's device and every transfer between memories, with bytes;
 - `kernels`: each kernel's correctness, time and share, and the hints above.
 

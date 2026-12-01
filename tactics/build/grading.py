@@ -5,6 +5,8 @@ bench's comparator (``frameworks.utilities.compare_arrays``) at the band of each
 reassociation floor ``eps_acc * sqrt(l)`` at the output's accumulation length (:mod:`tactics.ir.accumulation`) and
 the bench's grading knobs (``grading.fp_checks``: ``strict_small_l2``, ``strict_small_sign``, ``relative_atol``). The bench grades only program outputs,
 against its own reference; a kernel has neither, so Tactics supplies the oracle and ``l`` and the bench the rule.
+The whole program is graded by the bench's own ``grade_outputs`` (:func:`grade_program`), so Tactics' verdict on it is
+the judge's.
 
 The bench is imported inside the functions: importing tactics never loads it."""
 
@@ -13,10 +15,14 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from tactics.build.isolation import Result
+
+if TYPE_CHECKING:
+    from hpcagent_bench.spec import BenchSpec
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,3 +101,45 @@ def grade_kernel(expected: Expected, outputs: Mapping[str, np.ndarray]) -> Grade
     if not any(np.size(want) for want in expected.outputs.values()):
         return Grade(ok=False, error=math.inf, detail="no output element to compare")
     return Grade(ok=not failures, error=worst, detail="; ".join(failures))
+
+
+@dataclass(frozen=True, slots=True)
+class ProgramRule:
+    """How the bench grades a kernel's whole program (``grade_outputs``): its spec, the accumulation length ``l`` and
+    ``eps_acc`` of the floor ``eps_acc * sqrt(l) * ||expected||_inf``, and the bench's name of each program output."""
+
+    spec: BenchSpec
+    #: Bench output name -> ``l`` (``harness.grading.contracted_extents``).
+    lengths: Mapping[str, int]
+    eps_acc: float
+    #: Program output name -> the bench's, where the generator renamed it (``frac`` -> ``__frac``).
+    bench_names: Mapping[str, str] = field(default_factory=dict)
+
+
+def grade_program(
+    rule: ProgramRule,
+    expected: Mapping[str, np.ndarray],
+    actual: Mapping[str, np.ndarray],
+    rtol: float,
+    atol: float,
+) -> tuple[list[str], str]:
+    """The program outputs the bench's ``grade_outputs`` fails, and its detail for each (the error it measured).
+    The bench reports only its first failure, so each output is graded alone, on the spec restricted to it.
+
+    :param rule: The kernel's grading rule (:func:`tactics.server.bench_data` builds it).
+    :param expected: The reference outputs, by program name.
+    :param actual: The program's outputs in their logical shape, by program name.
+    :param rtol: The kernel's relative tolerance (``frameworks.test.kernel_tolerances``).
+    :param atol: Its absolute tolerance."""
+    from hpcagent_bench.harness.grading import grade_outputs
+
+    wrong, details = [], []
+    for name, want in expected.items():
+        bench = rule.bench_names.get(name, name)
+        alone = rule.spec.model_copy(update={"output_args": (bench,)})
+        got = {bench: actual[name]} if name in actual else {}
+        ok, _, detail = grade_outputs(alone, {bench: want}, got, rtol, atol, lengths=rule.lengths, eps_acc=rule.eps_acc)
+        if not ok:
+            wrong.append(name)
+            details.append(detail if detail.startswith(f"{bench}:") else f"{bench}: {detail}")
+    return wrong, "; ".join(details)

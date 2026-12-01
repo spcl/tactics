@@ -18,6 +18,7 @@ import numpy as np
 from relayout.layout import IndexMap
 
 from tactics.build.arena import US_PER_S, reps_within_budget, rewind
+from tactics.build.grading import ProgramRule, grade_program
 from tactics.build.isolation import Failure, Result, run_isolated, run_spawned
 from tactics.build.sdfg import BuiltSDFG, build_linked_program
 from tactics.build.toolchain import SymbolValue, parse_params, signature
@@ -31,7 +32,8 @@ class ProgramReport(Record):
     """The whole program at the session's sizes: its time, and whether its outputs match the reference (``None``
     without one; ``mismatched`` names the outputs that differ). ``error`` set when it did not build or run.
     ``unchecked`` says why ``correct`` is ``None``: a time with it set is of a program nothing was compared against.
-    ``reference`` is where the reference outputs came from (empty when there was none)."""
+    ``reference`` is where the reference outputs came from (empty when there was none). ``mismatch_detail`` is the
+    bench's account of each mismatched output (the error it measured), when the reference carries the bench's rule."""
 
     time_us: float | None = None
     correct: bool | None = None
@@ -39,6 +41,7 @@ class ProgramReport(Record):
     error: str = ""
     unchecked: str = ""
     reference: str = ""
+    mismatch_detail: str = ""
 
 
 #: ``Reference.source``: the bench's own reference (the torch model on a machine-learning kernel, else its oracles), or
@@ -91,11 +94,13 @@ class Performance(Record):
 class ProgramTime(Result):
     time_us: float
     mismatched: list[str] | None
+    mismatch_detail: str = ""
 
 
 @dataclass(frozen=True, slots=True)
 class Reference:
-    """The outputs the whole program must reproduce, and the tolerance it is graded at."""
+    """The outputs the whole program must reproduce, and the tolerance it is graded at. With ``rule`` (a bench
+    kernel), the bench's own ``grade_outputs`` grades them, as the judge does; without one, plain ``allclose``."""
 
     outputs: dict[str, np.ndarray]
     rtol: float
@@ -106,20 +111,30 @@ class Reference:
     #: their logical shape at ``sizes`` before the comparison, as the harness reads them.
     layouts: Mapping[str, tuple[IndexMap, np.dtype]] = field(default_factory=dict)
     sizes: Mapping[str, int] = field(default_factory=dict)
+    #: How the bench grades this kernel's program; ``None`` for a reference no bench kernel stands behind.
+    rule: ProgramRule | None = None
 
     def mismatched(self, buffers: dict[str, np.ndarray]) -> list[str]:
-        """The outputs ``buffers`` gets wrong: exactly compared when both sides are integer, else ``allclose``."""
+        """The outputs ``buffers`` gets wrong (:meth:`graded`)."""
+        return self.graded(buffers)[0]
+
+    def graded(self, buffers: dict[str, np.ndarray]) -> tuple[list[str], str]:
+        """The outputs ``buffers`` gets wrong, and the bench's detail of each (empty without a rule): by the bench's
+        rule when there is one, else exactly where both sides are integer and ``allclose`` otherwise."""
         buffers = logical_outputs(buffers, self.layouts, self.sizes)
+        actual = {name: buffers[name].reshape(np.shape(want)) for name, want in self.outputs.items()}
+        if self.rule is not None:
+            return grade_program(self.rule, self.outputs, actual, self.rtol, self.atol)
         wrong: list[str] = []
         for name, expected in self.outputs.items():
-            got = buffers[name].reshape(np.shape(expected))
+            got = actual[name]
             if got.dtype.kind in "iub" and np.asarray(expected).dtype.kind in "iub":
                 same = np.array_equal(got, expected)
             else:
                 same = np.allclose(got, expected, rtol=self.rtol, atol=self.atol, equal_nan=True)
             if not same:
                 wrong.append(name)
-        return wrong
+        return wrong, ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,7 +165,7 @@ def run_program(call: ProgramCall) -> ProgramTime:
         start = time.perf_counter()
         built.program(call.buffers, call.sizes)
         reps = reps_within_budget(call.reps, time.perf_counter() - start)
-        mismatched = call.reference.mismatched(call.buffers) if call.reference is not None else None
+        mismatched, detail = call.reference.graded(call.buffers) if call.reference is not None else (None, "")
         call_once = built.bind(call.buffers, call.sizes)  # rewind restores in place, so the bound pointers stay valid
         total = 0.0
         for _ in range(reps):
@@ -158,7 +173,7 @@ def run_program(call: ProgramCall) -> ProgramTime:
             start = time.perf_counter()
             call_once()
             total += time.perf_counter() - start
-        return ProgramTime(time_us=total / reps * US_PER_S, mismatched=mismatched)
+        return ProgramTime(time_us=total / reps * US_PER_S, mismatched=mismatched, mismatch_detail=detail)
     finally:
         built.close()
 
@@ -230,6 +245,7 @@ def timed_report(timed: ProgramTime, reference: Reference | None) -> ProgramRepo
         correct=not timed.mismatched,
         mismatched=timed.mismatched,
         reference=reference.source,
+        mismatch_detail=timed.mismatch_detail,
     )
 
 
