@@ -33,6 +33,16 @@ def test_a_renamed_argument_reaches_the_program_by_its_new_name() -> None:
     assert reference is not None and set(reference.outputs) == {"G", "fl", "prec", "q"}
 
 
+def test_the_reference_carries_the_bench_rule_for_every_output() -> None:
+    """The program is graded as the judge grades it: every output has an accumulation length under its bench name."""
+    _, reference = bench_data(Setup("graupel_substep_sedimentation", "S", "float64", False))
+    assert reference is not None and reference.rule is not None
+    rule = reference.rule
+    assert set(rule.bench_names) == set(reference.outputs)
+    assert {rule.bench_names[name] for name in reference.outputs} <= set(rule.lengths)
+    assert all(length > 0 for length in rule.lengths.values()) and rule.eps_acc > 0.0
+
+
 def test_a_kernel_without_renames_keeps_its_names() -> None:
     assert corpus_kernel("tsvc_2_s231").renames() == {}
 

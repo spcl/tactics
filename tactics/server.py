@@ -37,6 +37,7 @@ import numpy as np
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import external_calls
 
+from tactics.build.grading import ProgramRule
 from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, restrict_cpus
 from tactics.build.toolchain import SymbolValue
 from tactics.corpus.bench import corpus_kernel, preset_sizes
@@ -311,7 +312,8 @@ def bench_data(setup: Setup) -> tuple[dict[str, np.ndarray], Reference | None]:
     from hpcagent_bench.categories import Preset
     from hpcagent_bench.frameworks.benchmark import Benchmark
     from hpcagent_bench.frameworks.test import kernel_tolerances
-    from hpcagent_bench.harness.grading import ReferenceUnavailable
+    from hpcagent_bench.harness.grading import ReferenceUnavailable, contracted_extents
+    from hpcagent_bench.harness.scoring import grade_eps
     from hpcagent_bench.numerical_oracle import compiled_reference
     from hpcagent_bench.support.bindings.contract import graded_datatype
 
@@ -347,8 +349,18 @@ def bench_data(setup: Setup) -> tuple[dict[str, np.ndarray], Reference | None]:
             file=sys.stderr,
             flush=True,
         )
-    rtol, atol = kernel_tolerances(kernel.spec, graded_datatype(kernel.spec, setup.datatype))
-    return inputs, Reference({renames.get(k, k): v for k, v in expected.items()}, rtol, atol, source)
+    datatype = graded_datatype(kernel.spec, setup.datatype)
+    rtol, atol = kernel_tolerances(kernel.spec, datatype)
+    # the judge's l comes from a write probe of the oracle (contracted_extents(..., written=probe_mask)); without the
+    # probe, l is the declared chain length or the contracted extent, which the probe only changes for partly written
+    # outputs
+    rule = ProgramRule(
+        kernel.spec,
+        contracted_extents(kernel.spec, data),
+        grade_eps(datatype),
+        {renames.get(name, name): name for name in expected},
+    )
+    return inputs, Reference({renames.get(k, k): v for k, v in expected.items()}, rtol, atol, source, rule=rule)
 
 
 def reference_source(kernel_name: str) -> str:
