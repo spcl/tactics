@@ -1003,9 +1003,16 @@ class Session:
     @contextmanager
     def atomic(self) -> Iterator[None]:
         """A failure or a stop inside the block leaves the session as it was: a rewrite in place cannot be undone, so the
-        block runs on the program while a copy waits to replace it. Calls nest; the outermost restores."""
+        block runs on the program while a copy waits to replace it. Calls nest; the outermost restores. A nested
+        block still keeps its own program from before it as the checkpoint :meth:`remember` keeps for :meth:`undo`: the
+        outer one's is the program before the whole call, and a change made after an undo would rewrite it in place
+        (``tune_move`` and ``apply_moves`` run their moves nested under the server's block)."""
         if self.in_atomic:
-            yield
+            outer, self.checkpoint = self.checkpoint, self.saved()
+            try:
+                yield
+            finally:
+                self.checkpoint = outer
             return
         saved = self.saved()
         kept = len(self.history)
