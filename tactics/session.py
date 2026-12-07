@@ -17,6 +17,7 @@ import dataclasses
 import re
 import shutil
 import tempfile
+import time
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -35,7 +36,8 @@ from dace.sdfg.state import ControlFlowBlock, ControlFlowRegion, LoopRegion, SDF
 from dace.transformation.passes.megakernel.discovery import linear_chain
 from relayout.ops import Operation
 
-from tactics.build.arena import TIMED_REPS
+from tactics.build.arena import TIMED_BUDGET_S, TIMED_REPS
+from tactics.build.isolation import run_limit
 from tactics.build.pass_moves import (
     KINDS,
     PassProgram,
@@ -461,6 +463,18 @@ TUNABLE = frozenset({"tile-doall", "tile-for", VECTORIZE_DOALL, SET_SCHEDULE_GPU
 #: The most values one :meth:`Session.tune_move` call tries.
 MAX_TUNED_VALUES = 4
 
+#: A size of :meth:`Session.tune_move` whose run is this many times slower than the program as it stands is stopped:
+#: it cannot be kept, and a runaway one (2x2x1 tiles of poisson_cg_3d's tile loop at XL, aa3 smoke 5558633) otherwise
+#: runs to :data:`~tactics.build.isolation.RUN_TIMEOUT_S`.
+TUNE_SLOWER_STOP = 5.0
+
+#: Seconds over its run a measured child gets for its init, its checked call and process start.
+TUNE_START_MARGIN_S = 30.0
+
+#: Seconds the sizes of one :meth:`Session.tune_move` call may take together; a size that would start later is skipped
+#: and named, so the call answers with what it measured instead of running into the tool's own timeout.
+TUNE_BUDGET_S = 600.0
+
 
 class TunedValue(Record):
     """One value :meth:`Session.tune_move` tried: the program's time with the move at it, or why it did not apply.
@@ -471,6 +485,24 @@ class TunedValue(Record):
     time_us: float | None = None
     correct: bool | None = None
     reason: str = ""
+
+
+def size_limit(now: TunedValue) -> float | None:
+    """Seconds one measured child of a tuned size may run: its first call at :data:`TUNE_SLOWER_STOP` times the program
+    as it stands, then the timed calls (at most :data:`~tactics.build.arena.TIMED_BUDGET_S`) and a margin; ``None``
+    (no limit of its own) when the program as it stands has no time to compare with."""
+    if now.time_us is None or now.correct is not True:
+        return None
+    return TUNE_SLOWER_STOP * now.time_us / 1e6 + TIMED_BUDGET_S + TUNE_START_MARGIN_S
+
+
+def stopped_reason(limit: float, now: TunedValue, budget_bound: bool) -> str:
+    """Why a tuned size was stopped, in the words of its two limits."""
+    if budget_bound:
+        return f"stopped after {limit:.0f} s: tune_move's {TUNE_BUDGET_S:.0f} s for its sizes ran out"
+    assert now.time_us is not None, "a size limit comes from a timed program"
+    seconds = now.time_us / 1e6
+    return f"stopped after {limit:.0f} s: over {TUNE_SLOWER_STOP:g}x the {seconds:.3g} s of the program as it stands"
 
 
 def fastest_beating(tried: Sequence[TunedValue]) -> int | None:
@@ -2304,30 +2336,55 @@ class Session:
             return TuneResult(kind=kind, labels=names, values=[TunedValue(status="illegal", reason=reason)])
         now = self.performance(inputs, reference, codegen=codegen).structured
         tried = [TunedValue(status="now", time_us=now.time_us, correct=now.correct, reason=now.error)]
+        own_limit = size_limit(tried[0])
+        started = time.monotonic()
         for sizes in values:
+            left = TUNE_BUDGET_S - (time.monotonic() - started)
+            if left <= 0:
+                reason = (
+                    f"not measured: tune_move's {TUNE_BUDGET_S:.0f} s for its sizes ran out; call it with this size"
+                )
+                tried.append(TunedValue(sizes=tuple(sizes), status="skipped", reason=reason))
+                continue
             result = self.apply_move(kind, names, scope=scope, **size_arguments(kind, sizes))
             if result.status is not MoveStatus.APPLIED:
                 tried.append(TunedValue(sizes=tuple(sizes), status=result.status.name.lower(), reason=result.reason))
                 continue
+            limit = left if own_limit is None else min(own_limit, left)
             try:
-                report = self.performance(inputs, reference, codegen=codegen).structured
+                with run_limit(limit):
+                    report = self.performance(inputs, reference, codegen=codegen).structured
             finally:
                 self.undo()
-            tried.append(
-                TunedValue(
-                    sizes=tuple(sizes),
-                    status="measured" if not report.error else "failed",
-                    time_us=report.time_us,
-                    correct=report.correct,
-                    reason=report.error,
-                )
-            )
+                self.forget_stopped_verdicts(limit)
+            tried.append(self.tuned_value(sizes, report, limit, tried[0], budget_bound=limit == left))
         best = fastest_beating(tried)
         if best is not None:
             result = self.apply_move(kind, names, scope=scope, **size_arguments(kind, tried[best].sizes))
             assert result.status is MoveStatus.APPLIED, "a size that applied and was rolled back applies again"
             tried[best] = tried[best].model_copy(update={"status": "kept"})
         return TuneResult(kind=kind, labels=names, values=tried)
+
+    def tuned_value(
+        self, sizes: Sequence[int], report: ProgramReport, limit: float, now: TunedValue, *, budget_bound: bool
+    ) -> TunedValue:
+        """What one tuned size measured; a run its :func:`run_limit` cut is ``stopped``, not ``failed``."""
+        stopped = report.error.startswith(f"timeout after {limit:.0f}s")
+        return TunedValue(
+            sizes=tuple(sizes),
+            status="stopped" if stopped else "measured" if not report.error else "failed",
+            time_us=report.time_us,
+            correct=report.correct,
+            reason=stopped_reason(limit, now, budget_bound) if stopped else report.error,
+        )
+
+    def forget_stopped_verdicts(self, limit: float) -> None:
+        """Drop the kernel verdicts the :func:`run_limit` of ``limit`` seconds cut short: the builds are shared with every
+        trial, and a later measurement under the full limit must check those kernels again, not read the timeout."""
+        cut = f"timeout after {limit:.0f}s"
+        for build in [*self.builds.values(), *self.first_builds.values()]:
+            if build.verdict is not None and build.verdict.error.startswith(cut):
+                build.verdict = None
 
     def labels_in(self, scope: str | None, target: dace.SDFG) -> set[str]:
         """The row labels of the program, or of the kernel body ``target`` a scope move rewrites."""

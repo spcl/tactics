@@ -6,6 +6,7 @@ taking down the caller. A child's answer is a :class:`Result` model, validated w
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import ctypes
 import faulthandler
 import multiprocessing
@@ -14,7 +15,7 @@ import select
 import signal
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,9 @@ ERROR_CHARS = 4000
 
 #: Wall-clock seconds an isolated child may run before it counts as hung.
 RUN_TIMEOUT_S = 900.0
+
+#: The seconds a child gets when its caller names none: :data:`RUN_TIMEOUT_S`, or less inside :func:`run_limit`.
+RUN_LIMIT: contextvars.ContextVar[float] = contextvars.ContextVar("run_limit", default=RUN_TIMEOUT_S)
 
 #: The shared-memory file LLVM libomp registers per process and removes only at a normal exit; a child that
 #: leaves through ``os._exit``, a signal or a kill leaves it behind.
@@ -168,9 +172,21 @@ def parse_result[T: Result](buf: bytes, result: type[T]) -> T | Failure:
     return Failure(error="child produced malformed result (crashed mid-write)")
 
 
-def run_spawned[T: Result](target: Callable[[Any], T], payload: Any, timeout: float = RUN_TIMEOUT_S) -> T | Failure:
+@contextlib.contextmanager
+def run_limit(seconds: float) -> Iterator[None]:
+    """Every child started inside runs at most ``seconds``, never longer than an enclosing limit allows: a caller that
+    knows how long a run should take (``Session.tune_move``) stops a runaway one early."""
+    token = RUN_LIMIT.set(min(seconds, RUN_LIMIT.get()))
+    try:
+        yield
+    finally:
+        RUN_LIMIT.reset(token)
+
+
+def run_spawned[T: Result](target: Callable[[Any], T], payload: Any, timeout: float | None = None) -> T | Failure:
     """:func:`run_isolated` in a freshly spawned interpreter: a CUDA context does not survive a fork. ``target``
-    and ``payload`` must pickle."""
+    and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force."""
+    timeout = RUN_LIMIT.get() if timeout is None else timeout
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
     # a spawned interpreter starts from this process's mask, which an initialized libomp may have narrowed
@@ -218,8 +234,10 @@ def spawned_entry(target: Callable[[Any], Result], payload: Any, sender: Any, cp
     sender.close()
 
 
-def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: float = RUN_TIMEOUT_S) -> T | Failure:
-    """``work_fn()`` from a forked child, or a :class:`Failure` on an exception, crash, timeout or bad result."""
+def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: float | None = None) -> T | Failure:
+    """``work_fn()`` from a forked child, or a :class:`Failure` on an exception, crash, timeout or bad result.
+    ``timeout`` defaults to the :func:`run_limit` in force."""
+    timeout = RUN_LIMIT.get() if timeout is None else timeout
     pause_openmp_pools()
     cpus = CHILD_CPUS.cpus
     r, w = os.pipe()

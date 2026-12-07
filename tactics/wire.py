@@ -412,8 +412,9 @@ TOOLS: dict[str, ToolDef] = {
         TuneMove,
         "Try a tiling, vectorize-doall or set-schedule-gpu move at several sizes in one call, each measured as "
         "get_performance measures. The fastest "
-        "size that beats the program now is kept (status kept); if none does, the program stays as it was. Use it "
-        "instead of tiling, untiling and tiling again.",
+        "size that beats the program now is kept (status kept); if none does, the program stays as it was. A size "
+        "far slower than the program now is stopped (status stopped), and sizes past the call's time budget are not "
+        "measured (status skipped): call it again with those. Use it instead of tiling, untiling and tiling again.",
     ),
     "set_llvm_passes": ToolDef(
         phases(Phase.ANY),
