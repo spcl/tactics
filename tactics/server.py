@@ -56,7 +56,7 @@ from tactics.session import (
 )
 from tactics.stages.authored import AUTHORED_FAMILY
 from tactics.stages.canonicalize import Targets
-from tactics.stages.families import switched_off
+from tactics.stages.families import GPU_ONLY, switched_off
 from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.moves import (
     PERSISTENT_KERNEL,
@@ -134,6 +134,17 @@ def authored_kinds(session: Session) -> list[MoveKind]:
     ]
 
 
+def offered_kinds(session: Session) -> list[MoveKind]:
+    """The move kinds ``session`` can run: none of a switched-off family, and none that needs a GPU kernel when the
+    session has no GPU target."""
+    return [
+        kind
+        for kind in move_kinds()
+        if switched_off(kind.kind, session.disabled_families) is None
+        and (session.targets.gpu or kind.kind not in GPU_ONLY)
+    ]
+
+
 def focused(call: Callable[..., object]) -> Callable[..., object]:
     """``call`` on the kernel ``name``, refused unless :func:`Session.focus_kernel` scoped the kernel work to it."""
 
@@ -172,10 +183,7 @@ CALLS: dict[str, Callable[..., object]] = {
     "get_cpf": Session.cpf,
     "view_tree": Session.view,
     "get_work_depth": Session.work_depth,
-    "list_move_kinds": lambda session: (
-        [kind for kind in move_kinds() if switched_off(kind.kind, session.disabled_families) is None]
-        + authored_kinds(session)
-    ),
+    "list_move_kinds": lambda session: offered_kinds(session) + authored_kinds(session),
     "list_moves": Session.list_moves,
     "apply_move": with_tree(Session.apply_move),
     "apply_moves": with_tree(Session.apply_moves),

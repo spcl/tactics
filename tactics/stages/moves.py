@@ -429,7 +429,8 @@ def tree_label(obj: Any) -> str:
 
 def check_kind(kind: str) -> str:
     if kind not in MOVE_SHAPES:
-        raise ValueError(f"unknown move kind {kind!r}; expected one of {list(MOVE_SHAPES)}")
+        # not the whole table: it names kinds this run may not offer (GPU moves on a CPU run); list_move_kinds does
+        raise ValueError(f"unknown move kind {kind!r}; list_move_kinds names the kinds this run offers")
     return kind
 
 
