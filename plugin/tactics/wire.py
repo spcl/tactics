@@ -10,6 +10,7 @@ from typing import Any, Literal, NamedTuple
 import pydantic
 
 __all__ = [
+    "CALL_REPORT",
     "IDENTITY",
     "MCP_PATH",
     "MOVE_DEFAULTS",
@@ -30,6 +31,19 @@ MCP_PATH = "mcp"
 
 #: Body fields the transport adds to every request; never a tool argument.
 IDENTITY = frozenset({"kernel", "rank", "episode_id", "optimizer", "tokens", "disabled_families", "agent_phases"})
+#: What ``http_json.post_judge`` adds to every body beside the identity (``call_report``: the token split, the model
+#: calls, the episode's clock and start source); a route records it, never validates it as a tool's argument.
+CALL_REPORT = frozenset(
+    {
+        "fresh_input_tokens",
+        "cached_input_tokens",
+        "output_tokens",
+        "thinking_tokens",
+        "model_call_idx",
+        "elapsed_ms",
+        "start_source_hash",
+    }
+)
 #: The packet setting naming the phases its agent runs, comma-separated; unset, every phase. Like the families, a
 #: packet's ``env`` reaches only the agent's side, so every call carries it to the judge, which fixes it at the first.
 AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"

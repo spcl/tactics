@@ -34,7 +34,7 @@ from hpcagent_bench.plugin_api import (
     route,
 )
 from hpcagent_bench_plugins.tactics.mcp_endpoint import Outcome, mcp_answer
-from hpcagent_bench_plugins.tactics.wire import IDENTITY, MCP_PATH, ROUTE, TOOLS
+from hpcagent_bench_plugins.tactics.wire import CALL_REPORT, IDENTITY, MCP_PATH, ROUTE, TOOLS
 
 from tactics.plugin_record import PLUGIN, SCHEMA, episode_record, journal_entry, keep_capped
 from tactics.server import (
@@ -393,7 +393,7 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
     kernel = str(body.get("kernel") or "")
     tokens = body.get("tokens")
     try:
-        args = entry.args.model_validate({k: v for k, v in body.items() if k not in IDENTITY})
+        args = entry.args.model_validate({k: v for k, v in body.items() if k not in IDENTITY | CALL_REPORT})
     except pydantic.ValidationError as err:
         log_call(episode_id, kernel, call_entry(name, dict(body), Reply(error=str(err)), tokens))
         return HTTPStatus.BAD_REQUEST, JudgeError(error=f"{name}: {err}")
