@@ -46,7 +46,7 @@ skills = ["tactics"]
 tools = ["get_cpf", "view_tree", "get_work_depth", "list_move_kinds", "list_moves", "apply_move", "apply_moves", "tune_move", "run_defaults", "get_performance", "applied_moves", "finalize", "profile", "score", "submit"]
 overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "tactics:prompt/phase-structured.yaml"]
 # The judge takes only a library, and the agent has no shell or editor: what is graded is what the tools built.
-env = { JUDGE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_AGENT_PHASES = "structured" }
+env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_AGENT_PHASES = "structured" }
 
 # tactics, and the agent may ask for a transformation no move offers (E6, round 1); E1 runs without requests.
 [packets.tactics-requests]
@@ -62,7 +62,7 @@ name = "LLVM passes (baseline)"
 tools = ["get_cpf", "view_tree", "set_llvm_passes", "get_performance", "applied_moves", "finalize", "profile", "score", "submit"]
 overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "tactics:prompt/passes-llvm.yaml"]
 skills = []
-env = { JUDGE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_DISABLED_FAMILIES = "all" }
+env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_DISABLED_FAMILIES = "all" }
 
 [packets.tactics-mlir]
 extends = "tactics"
@@ -70,7 +70,7 @@ name = "MLIR passes (baseline)"
 tools = ["get_cpf", "view_tree", "set_mlir_passes", "get_performance", "applied_moves", "finalize", "profile", "score", "submit"]
 overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "tactics:prompt/passes-mlir.yaml"]
 skills = []
-env = { JUDGE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_DISABLED_FAMILIES = "all" }
+env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_DISABLED_FAMILIES = "all" }
 
 # The pass-move agent (docs/design/mlir-llvm-agent.md): named MLIR, then LLVM, passes one at a time, with the loops
 # after each move; a study column on scicomp40. CPU kernels only until the bench image has MLIR's CUDA runtime (B16).
@@ -80,7 +80,7 @@ name = "MLIR and LLVM pass moves (baseline)"
 tools = ["get_cpf", "view_tree", "view_ir", "list_pass_moves", "apply_pass_move", "advance_pass_phase", "get_performance", "applied_moves", "finalize", "profile", "score", "submit"]
 overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "tactics:prompt/passes-moves.yaml"]
 skills = []
-env = { JUDGE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_DISABLED_FAMILIES = "all" }
+env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_DISABLED_FAMILIES = "all" }
 
 # Every phase but placement is the agent's: it also sets scopes, writes kernels in C++ and tunes their builds.
 [packets.tactics-full]
@@ -89,7 +89,7 @@ name = "Tactics (all phases)"
 aliases = ["tactics-two-stage"]
 tools = ["get_cpf", "view_tree", "get_work_depth", "list_move_kinds", "list_moves", "apply_move", "apply_moves", "tune_move", "run_defaults", "advance_phase", "undo_phase", "return_to_phase", "set_scope", "unset_scope", "list_scope_moves", "apply_scope_move", "finalize_scope", "list_kernels", "focus_kernel", "read_kernel", "write_kernel", "tune_kernel", "get_performance", "applied_moves", "finalize", "profile", "score", "submit"]
 overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/phase-structured.yaml"]
-env = { JUDGE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_AGENT_PHASES = "" }
+env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_AGENT_PHASES = "" }
 
 # The study's ablation: tactics-full with every move family off. The agent sets scopes, writes kernel code and tunes
 # builds on the canonical form's kernels; no listing offers a move, and the moves phase runs no default fusion.
@@ -97,7 +97,7 @@ env = { JUDGE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACT
 extends = "tactics-full"
 name = "Tactics (all phases, no moves)"
 overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/phase-scopes.yaml"]
-env = { JUDGE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_DISABLED_FAMILIES = "all", TACTICS_AGENT_PHASES = "scopes,kernels" }
+env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_DISABLED_FAMILIES = "all", TACTICS_AGENT_PHASES = "scopes,kernels" }
 
 # The kernels phase goes to one kernel-optimizer subagent per kernel, each with a context of its own.
 [packets.tactics-subagents]

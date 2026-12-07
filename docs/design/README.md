@@ -46,7 +46,7 @@ not run and are the first to check:
    section 9). `LoopToMap` has no check for side effects.
 2. Whether a packet's `env` reaches the process that runs the agent-side tool wrapper
    ([move-families.md](../move-families.md), the switch). The wrapper's test sets the variable itself; a stub episode
-   under `tactics-full-no-moves` is the check that remains. The packet `tactics` already sets `JUDGE_INPUT_MODE`
+   under `tactics-full-no-moves` is the check that remains. The packet `tactics` already sets `HPCAGENT_BENCH_SERVICE_INPUT_MODE`
    this way.
 3. Whether DaCe's timer instrumentation writes one report per MPI rank (`comm-nodes.md`, section 12.4).
 4. Whether a DaCe program that takes a communicator argument puts it on the `_comm` connector of every node
