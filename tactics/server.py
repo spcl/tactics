@@ -38,7 +38,7 @@ from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import external_calls
 
 from tactics.build.grading import ProgramRule
-from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, restrict_cpus
+from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, bind_children_memory, restrict_cpus
 from tactics.build.toolchain import SymbolValue
 from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.records import CRASHES, KernelStatus, MoveStatus, Record
@@ -717,11 +717,13 @@ def answer(
 def pin(slot: DeviceSlot | None, gpu: bool, cores: set[int], environment: dict[str, str]) -> None:
     """What this call starts runs as a graded child of device slot ``slot`` does: on the slot's cores and memory, with
     a team of their size, and on its GPU if it is a GPU slot; on all of ``cores`` without a slot. Each call starts from
-    the session's first ``cores`` and ``environment``, as the bench narrows the current mask and device list."""
+    the session's first ``cores`` and ``environment``, as the bench narrows the current mask and device list. The slot's
+    memory binds only the children the call starts, never the session, which holds its data across calls."""
     from hpcagent_bench import flags
     from hpcagent_bench.harness import native_call
 
     restrict_cpus(cores)
+    bind_children_memory(set())
     os.environ.clear()
     os.environ.update(environment)
     if slot is None:
@@ -729,7 +731,7 @@ def pin(slot: DeviceSlot | None, gpu: bool, cores: set[int], environment: dict[s
     cpus = native_call.grading_cpus(slot.index)
     if cpus:
         restrict_cpus(cpus)
-        native_call.bind_memory(native_call.numa_nodes(cpus))
+        bind_children_memory(native_call.numa_nodes(cpus))
         os.environ.update(flags.cpu_env(flags.Mode.MULTI_CORE, threads=native_call.slot_threads(cpus)))
         os.environ.update(native_call.CHILD_BIND_ENV)
     if gpu and slot.kind == "gpu":  # a CPU slot's index is no GPU ordinal
