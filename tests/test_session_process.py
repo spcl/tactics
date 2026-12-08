@@ -307,6 +307,7 @@ def report_memory(connection: Connection, setup: Setup) -> None:
         connection.send(Reply(result=(memory_policy().policy, *(str(getattr(c, "policy", c)) for c in children))))
 
 
+@pytest.mark.skipif(not pathlib.Path("/proc/self/numa_maps").exists(), reason="this kernel has no NUMA policies")
 def test_a_slot_binds_the_memory_of_the_children_a_call_starts_and_never_the_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

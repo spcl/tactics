@@ -9,7 +9,7 @@ import ctypes
 import mmap
 import os
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -172,12 +172,15 @@ def call_native(
     reps: int,
     copy_inputs: bool = True,
     copy_outputs: bool = True,
+    on_outputs: Callable[[dict[str, np.ndarray]], object] | None = None,
 ) -> tuple[dict[str, np.ndarray] | None, float]:
     """Call the compiled entry once and snapshot its outputs, then time ``reps`` calls on the same buffers.
 
     ``order`` is the compiled signature's order, not the oracle's: same-typed buffers in the wrong slot go
     unnoticed. A read-write output is restored before every timed call (see :func:`accumulating_outputs`).
     ``copy_inputs=False`` works on the caller's buffers; ``copy_outputs=False`` skips the snapshot.
+    ``on_outputs`` sees the outputs of the correctness call in place, before any timed call overwrites them: a caller
+    that only compares them needs no snapshot, which for a large kernel is as big as its outputs.
     """
     fn = entry(so, symbol, argtypes)
     work = {k: v.copy() for k, v in inputs.items()} if copy_inputs else inputs
@@ -186,6 +189,8 @@ def call_native(
     args = [bind_argument(arg, ctype, work, sizes) for arg, ctype in zip(order, argtypes)]
     snapshot = rewind_snapshot(boundary, work)
     fn(*args)  # correctness run
+    if on_outputs is not None:
+        on_outputs({o: work[o] for o in boundary.outputs})
     outputs = {o: work[o].copy() for o in boundary.outputs} if copy_outputs else None
     total = 0.0
     rewind(snapshot)  # the warm call primes the caches from the same state a timed rep sees

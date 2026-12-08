@@ -15,6 +15,7 @@ import time
 import warnings
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Never, cast
 
 import dace
@@ -33,6 +34,8 @@ from tactics.build.isolation import (
     run_spawned,
 )
 from tactics.build.sdfg import build_linked_program
+from tactics.stages import kernel as kernel_stage
+from tactics.stages.kernel import KILLED_ERRORS, KILLED_REASON, KernelSource, Probe, Workload, measure_kernel
 
 #: Seconds the background thread of the warning test stays alive; it only needs to outlive one fork.
 ISOLATION_WAIT_S = 5.0
@@ -109,6 +112,51 @@ def test_a_segfault_is_reported_as_a_signal_and_the_parent_survives() -> None:
     result = run_isolated(crash, Done, timeout=60)
     assert result == Failure(error=f"crashed (signal {int(signal.SIGSEGV)})")
     assert run_isolated(lambda: Done(ok=True), Done, timeout=60) == Done(ok=True)  # the sweep moves on
+
+
+def killed_by_sigkill(payload: object = None) -> Done:
+    """A measuring child the kernel's OOM killer takes: it dies by SIGKILL, before it sends anything."""
+    os.kill(os.getpid(), signal.SIGKILL)
+    return Done(ok=False)
+
+
+def test_a_child_killed_by_sigkill_fails_as_the_kernel_stage_reads_a_kill() -> None:
+    """Issue #126: the kernel stage tells a killed check (unchecked: out of memory) from a broken kernel by these
+    errors, so a forked and a spawned child must keep failing exactly so."""
+    forked = run_isolated(killed_by_sigkill, Done, timeout=60)
+    spawned = run_spawned(killed_by_sigkill, None, timeout=60)
+    assert isinstance(forked, Failure) and isinstance(spawned, Failure)
+    assert (forked.error, spawned.error) == KILLED_ERRORS
+
+
+class KilledForm:
+    """A kernel form whose measurement fails with ``error``, as a killed or crashed child does."""
+
+    def __init__(self, error: str) -> None:
+        self.error = error
+
+    def measure(self, *args: object) -> Failure:
+        return Failure(error=self.error)
+
+
+@pytest.mark.parametrize("error", KILLED_ERRORS)
+def test_a_killed_kernel_check_is_unchecked_and_a_crash_is_still_a_failure(
+    monkeypatch: pytest.MonkeyPatch, error: str
+) -> None:
+    """Issue #126: poisson_cg_3d's extcall_for0, about 63 GB in its check child at XL, was killed on its slot's NUMA
+    node, and the agent was told to fix the kernel. A kill now says the whole program checks it; a segfault still
+    asks for a fix."""
+    workload = Workload({}, {})
+    probe = Probe(workload, workload, {})
+    src = cast(KernelSource, SimpleNamespace(device="cpu"))
+    monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: KilledForm(error))
+    killed = measure_kernel(Path("k.a"), src, probe, 1, "strict-ieee")
+    assert killed.unchecked == KILLED_REASON and not killed.error
+    monkeypatch.setattr(
+        kernel_stage, "kernel_form", lambda device: KilledForm(f"crashed (signal {int(signal.SIGSEGV)})")
+    )
+    crashed = measure_kernel(Path("k.a"), src, probe, 1, "strict-ieee")
+    assert crashed.error and not crashed.unchecked
 
 
 def test_a_child_that_exits_without_writing_is_an_error_not_an_empty_success() -> None:

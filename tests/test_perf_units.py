@@ -97,12 +97,12 @@ def fake_boundary(outputs: list[str], inputs: list[str] | tuple[()] = ()) -> Bou
 
 
 def call_native_on_stub(
-    monkeypatch: pytest.MonkeyPatch, reps: int, read_write: bool = False, **kw: bool
+    monkeypatch: pytest.MonkeyPatch, reps: int, read_write: bool = False, fn: FakeKernel | None = None, **kw: Any
 ) -> tuple[dict[str, np.ndarray] | None, float, CountingArray, FakeKernel]:
     """Drive arena.call_native on the caller's buffers against a stubbed .so: the ABI marshalling is real, only the
     compiled entry is faked. ``read_write`` marks ``a`` as an in-place buffer, whose per-rep restore decides what
     the timing measures."""
-    fn = FakeKernel()
+    fn = fn if fn is not None else FakeKernel()
     monkeypatch.setattr(ctypes, "CDLL", lambda path: {"k_fp64": fn})
     buf = np.zeros(4, dtype=np.float64).view(CountingArray)
     inputs: dict[str, np.ndarray] = {"a": buf}
@@ -129,6 +129,21 @@ def test_call_native_skips_the_output_snapshot_when_not_requested(monkeypatch: p
     assert out is None
     assert buf.copies == 0
     assert fn.calls == 5  # correctness + warm + reps
+
+
+def test_call_native_shows_the_correctness_outputs_in_place_before_any_timed_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #126: a kernel check compared a snapshot of its outputs, as big as the outputs, kept through the timed
+    calls; it now compares them in place before the first timed call, and holds no snapshot."""
+    fn = FakeKernel()
+    seen: list[tuple[int, list[str]]] = []
+    out, _, buf, _ = call_native_on_stub(
+        monkeypatch, reps=3, fn=fn, copy_outputs=False, on_outputs=lambda outs: seen.append((fn.calls, sorted(outs)))
+    )
+    assert out is None and buf.copies == 0, "no snapshot of the outputs"
+    assert seen == [(1, ["a"])], "seen once, after the correctness call and before the warm and timed calls"
+    assert fn.calls == 5
 
 
 def test_call_native_snapshots_outputs_by_default(monkeypatch: pytest.MonkeyPatch) -> None:

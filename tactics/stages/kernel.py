@@ -9,6 +9,7 @@ import copy
 import dataclasses
 import math
 import re
+import signal
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
@@ -128,6 +129,23 @@ def failed_verdict(fp_mode: str, error: str) -> KernelVerdict:
 
 def unchecked_verdict(fp_mode: str, reason: str) -> KernelVerdict:
     return KernelVerdict(fp_mode, float("inf"), float("inf"), False, float("inf"), unchecked=reason)
+
+
+#: How a measuring child killed by SIGKILL fails: a forked child (``run_isolated``) and a spawned one (``run_spawned``).
+#: A runaway child is killed too, but fails as a timeout.
+KILLED_ERRORS = (f"crashed (signal {int(signal.SIGKILL)})", f"crashed (exit code -{int(signal.SIGKILL)})")
+
+#: Why a kernel whose measuring child was killed goes unchecked (issue #126): the kernel's OOM killer takes a child
+#: whose memory, bound to its slot's NUMA node, no longer fits beside what else that node holds; the kernel itself
+#: did nothing wrong.
+KILLED_REASON = (
+    "its run alone was killed (signal 9), most likely out of memory on its NUMA node; the whole program checks it"
+)
+
+
+def killed_verdict(fp_mode: str, failure: Failure) -> KernelVerdict | None:
+    """The unchecked verdict of a measurement whose child was killed by SIGKILL; ``None`` for any other failure."""
+    return unchecked_verdict(fp_mode, KILLED_REASON) if failure.error in KILLED_ERRORS else None
 
 
 def computed_symbols_reason(symbols: list[str]) -> str:
@@ -253,9 +271,21 @@ def measure_on_cpu(
     argtypes = [p.ctype for p in parse_params(raw_signature(src.unit.read_text(), src.symbol))]
 
     def work() -> KernelNumbers:
-        outs, us = call_native(shared, src.symbol, src.abi_order, argtypes, src.boundary, inputs, sizes, reps)
-        assert outs is not None, "call_native snapshots outputs unless told not to"
-        return kernel_numbers(expected, outs, us)
+        # graded in place before the timed calls overwrite the outputs, so no snapshot of them is held (issue #126)
+        graded: list[KernelNumbers] = []
+        _, us = call_native(
+            shared,
+            src.symbol,
+            src.abi_order,
+            argtypes,
+            src.boundary,
+            inputs,
+            sizes,
+            reps,
+            copy_outputs=False,
+            on_outputs=lambda outs: graded.append(kernel_numbers(expected, outs, 0.0)),
+        )
+        return graded[0].model_copy(update={"time_us": us})
 
     return run_isolated(work, KernelNumbers)
 
@@ -538,7 +568,7 @@ def measure_kernel(archive: Path, src: KernelSource, probe: Probe, reps: int, fp
     measure, shared = kernel_form(src.device).measure, archive.with_suffix(".so")
     checked = measure(shared, src, probe.checked.inputs, probe.expected, probe.checked.sizes, reps)
     if isinstance(checked, Failure):
-        return failed_verdict(fp_mode, checked.error)
+        return killed_verdict(fp_mode, checked) or failed_verdict(fp_mode, checked.error)
     if checked.ungradeable:
         return unchecked_verdict(
             fp_mode, f"the bench cannot grade it ({checked.ungradeable}); the whole program checks it"
@@ -548,7 +578,7 @@ def measure_kernel(archive: Path, src: KernelSource, probe: Probe, reps: int, fp
         return verdict
     timed = measure(shared, src, probe.timed.inputs, None, probe.timed.sizes, reps)
     if isinstance(timed, Failure):
-        return failed_verdict(fp_mode, timed.error)
+        return killed_verdict(fp_mode, timed) or failed_verdict(fp_mode, timed.error)
     return dataclasses.replace(verdict, time_us=timed.time_us)
 
 
