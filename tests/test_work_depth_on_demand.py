@@ -3,9 +3,11 @@
 """Work and depth are not in the tree by default; ``get_work_depth`` gives them for the rows asked, at the session's
 sizes or as formulas."""
 
+import time
 from pathlib import Path
 
 import dace
+import sympy
 
 from tactics.ir import introspect
 from tactics.session import Session
@@ -69,3 +71,26 @@ def test_a_small_whole_cost_prints_as_an_integer_and_a_large_one_to_three_digits
     open_count = introspect.cost_text(n * t, facts, {"N": 1000})
 
     assert (small, large, open_count) == ("11", "1.00e+4", "1.0e+3*T")
+
+
+def test_a_sum_over_the_programs_data_keeps_its_formula_at_the_sizes() -> None:
+    # Reproducer (spcl/tactics#127): lavamd's work sums neighbor_counts[i] over every box; at L (31595 boxes) the
+    # evaluation wrote one term per box (118 s, 15 GiB) and at XL killed the session
+    work = dace.symbolic.pystr_to_symbolic(
+        "2*p + (p - 1)*Sum(25*p + (25*p + 26)*neighbor_counts[i] + 26, (i, 0, n_boxes - 1))"
+    )
+    facts = dace.SDFG("costs").facts()
+    started = time.perf_counter()
+
+    text = introspect.cost_text(work, facts, {"p": 100, "n_boxes": 10**7})
+
+    assert time.perf_counter() - started < 5
+    assert "neighbor_counts[i]" in text and "Sum(" in text and "n_boxes" not in text, text
+    assert len(text) < 200, "one formula, not a term per element"
+
+
+def test_a_sum_over_sizes_alone_is_still_evaluated() -> None:
+    i, n = dace.symbolic.symbol("i"), dace.symbolic.symbol("N")
+    facts = dace.SDFG("costs").facts()
+
+    assert introspect.cost_text(sympy.Sum(i + 1, (i, 0, n - 1)), facts, {"N": 10}) == "55"
