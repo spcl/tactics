@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A kernel built through the agent's own LLVM or MLIR pass pipeline: the baselines that choose compiler passes
 instead of Tactics' moves (the paper's LLVM and MLIR agents). They start from the same kernel unit, keep the
