@@ -18,7 +18,7 @@ from tactics.build.grading import output_precision
 from tactics.build.isolation import Failure, Result, run_spawned
 from tactics.build.pass_moves import argument_text, made_move
 from tactics.build.pipelines import PipelineError, run_step
-from tactics.build.sdfg import PROMOTE_IN_API, BuiltSDFG, promoted_names
+from tactics.build.sdfg import BuiltSDFG, promoted_names
 
 
 class SpawnAnswer(Result):
@@ -87,6 +87,17 @@ def test_run_step_routes_commands_through_the_sealing_timeout_path(monkeypatch: 
     assert seen == {"cmd": ["echo", "hi"], "timeout": 7.0}
 
 
+def test_a_pipeline_step_without_a_timeout_gets_the_compile_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[float | None] = []
+
+    def fake_toolchain_run(cmd: list[str], timeout: float | None = None) -> None:
+        seen.append(timeout)
+
+    monkeypatch.setattr(pipelines, "toolchain_run", fake_toolchain_run)
+    run_step("step", ("echo", "hi"))
+    assert seen == [toolchain.COMPILE_TIMEOUT_S]
+
+
 def test_llvm_front_end_pins_the_toolchain_cxx_std(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     commands: list[list[str]] = []
 
@@ -103,11 +114,6 @@ def test_llvm_front_end_pins_the_toolchain_cxx_std(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(pipelines, "sibling", fake_sibling)
     pipelines.build_llvm_pipeline([tmp_path / "unit.cpp"], "g++", "default<O3>", tmp_path / "lib.a", [])
     assert any(arg == f"-std={toolchain.CXX_STD}" for arg in commands[0])
-
-
-# Reproducer: sdfg.py used the private DaCe API _promote_in inline (sdfg.py)
-def test_promoted_names_keeps_the_private_api_pinned() -> None:
-    assert PROMOTE_IN_API == "MakeTransientsPersistent._promote_in"
 
 
 # Reproducer: sdfg.py used the private DaCe API _promote_in inline (sdfg.py)
@@ -166,12 +172,6 @@ def test_built_init_guards_a_second_init() -> None:
     built.handle = ctypes.c_void_p(1)
     with pytest.raises(RuntimeError, match="twice"):
         built.init({})
-
-
-# Reproducer: signature reused the non-greedy pattern raw_signature warns about (toolchain.py)
-def test_signature_stops_at_the_first_close_paren() -> None:
-    code = "void k(int a);\nvoid k(int a, int b) {"
-    assert toolchain.signature(code, "k") == "int a"
 
 
 # Reproducer: signature reused the non-greedy pattern raw_signature warns about (toolchain.py)

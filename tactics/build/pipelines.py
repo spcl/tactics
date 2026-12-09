@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 
-from tactics.build.toolchain import CXX_STD
+from tactics.build.toolchain import COMPILE_TIMEOUT_S, CXX_STD
 from tactics.build.toolchain import run as toolchain_run
 
 #: The front end's flags for IR that passes may still change: no optimization, and no ``optnone`` on functions.
@@ -55,7 +55,7 @@ class PipelineError(RuntimeError):
     """A step of the pipeline failed; the message names the step and ends with the tool's output."""
 
 
-def run_step(step: str, command: Sequence[str], timeout: float | None = None) -> None:
+def run_step(step: str, command: Sequence[str], timeout: float | None = COMPILE_TIMEOUT_S) -> None:
     """Run a compiler step under the seal and the timeout of :func:`tactics.build.toolchain.run`.
 
     :raises PipelineError: The step failed or timed out, with the tool's output."""
