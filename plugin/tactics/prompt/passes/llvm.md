@@ -7,5 +7,5 @@ optimization, your pipeline runs, and only the back end runs after it. Tactics a
 1. `get_cpf` and `view_tree` show the program; `get_performance` times it with Tactics' default build.
 2. `score` the program as it is.
 3. `set_llvm_passes`, then `get_performance`: a wrong result or a failed pass names itself. Calling it again replaces the
-   pipeline. A correct program more than 3% slower than the fastest one measured is rolled back to it.
+   pipeline. 3% guard, see `get_performance` help.
 4. `finalize`, `score` and `submit` the fastest correct program.

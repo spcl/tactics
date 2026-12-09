@@ -208,17 +208,8 @@ def call_native(
     if on_outputs is not None:
         on_outputs({o: work[o] for o in boundary.outputs})
     outputs = {o: work[o].copy() for o in boundary.outputs} if copy_outputs else None
-    total = 0.0
-    rewind(snapshot)  # the warm call primes the caches from the same state a timed rep sees
-    warm = time.perf_counter()
-    fn(*args)
-    reps = reps_within_budget(reps, time.perf_counter() - warm)
-    for rep_index in range(reps):
-        rewind(snapshot)
-        t0 = time.perf_counter()
-        fn(*args)
-        total += time.perf_counter() - t0
-    elapsed_us = total / reps * US_PER_S
+    # the warm call primes the caches from the same state a timed rep sees
+    elapsed_us = time_reps(reps, lambda: rewind(snapshot), lambda: fn(*args))
     return outputs, elapsed_us
 
 
@@ -230,6 +221,21 @@ TIMED_REPS = 10
 
 #: Seconds of timed calls one measurement aims for: a call too long for :data:`TIMED_REPS` of them gets fewer, never none.
 TIMED_BUDGET_S = 60.0
+
+
+def time_reps(reps: int, prepare: Callable[[], None], call: Callable[[], None]) -> float:
+    """One warm call (prepared, outside the timed region), then ``reps`` timed calls, each prepared outside its own
+    timed region; the mean call time in microseconds. ``reps`` is cut to :data:`TIMED_BUDGET_S` on the warm call."""
+    prepare()
+    warm = time.perf_counter()
+    call()
+    total, reps = 0.0, reps_within_budget(reps, time.perf_counter() - warm)
+    for _rep in range(reps):
+        prepare()
+        t0 = time.perf_counter()
+        call()
+        total += time.perf_counter() - t0
+    return total / reps * US_PER_S
 
 
 def reps_within_budget(reps: int, call_s: float) -> int:
@@ -290,22 +296,33 @@ class DeviceMemory:
         self.runtime.check(status, f"copy of {name} to the host")
 
     def free(self) -> None:
+        """Free every device buffer; a failed free raises, but only after the rest are still freed, so one bad
+        status leaks nothing else."""
         try:
-            for pointer in self.pointers.values():
-                self.runtime.call("Free", pointer)
+            failed: str | None = None
+            for name, pointer in self.pointers.items():
+                status = self.runtime.call("Free", pointer)
+                if status != 0 and failed is None:
+                    failed = f"free of {name} failed with {self.runtime.api} status {status}"
+            if failed is not None:
+                raise RuntimeError(failed)
         finally:
             self.pointers.clear()  # a second free frees nothing: double-freeing the device allocation faults
 
 
 def device_memory(runtime: DeviceRuntime, buffers: dict[str, np.ndarray], names: Sequence[str]) -> DeviceMemory:
-    """A device buffer per name, holding the host contents."""
+    """A device buffer per name, holding the host contents; a failed allocation frees what it already took."""
     memory = DeviceMemory(runtime, {})
-    for name in names:
-        pointer = ctypes.c_void_p()
-        size = ctypes.c_size_t(buffers[name].nbytes)
-        runtime.check(runtime.call("Malloc", ctypes.byref(pointer), size), f"allocation of {name}")
-        memory.pointers[name] = pointer
-        memory.upload(name, buffers[name])
+    try:
+        for name in names:
+            pointer = ctypes.c_void_p()
+            size = ctypes.c_size_t(buffers[name].nbytes)
+            runtime.check(runtime.call("Malloc", ctypes.byref(pointer), size), f"allocation of {name}")
+            memory.pointers[name] = pointer
+            memory.upload(name, buffers[name])
+    except BaseException:
+        memory.free()
+        raise
     return memory
 
 
@@ -325,22 +342,16 @@ def time_device_reps(
     missing = [name for name in output_names if name not in memory.pointers]
     if missing:
         raise KeyError(f"outputs {missing} have no device buffer (only pointer arguments live on the device)")
+
+    def restore_outputs() -> None:
+        for name in restore:
+            memory.upload(name, host[name])
+
     fn(*args)  # the CPF entry synchronizes before it returns
     outputs = {name: host[name].copy() for name in output_names if name in memory.pointers}
     for name, buffer in outputs.items():
         memory.download(name, buffer)
-    for name in restore:
-        memory.upload(name, host[name])
-    warm = time.perf_counter()
-    fn(*args)
-    reps, total = reps_within_budget(reps, time.perf_counter() - warm), 0.0
-    for rep_index in range(reps):
-        for name in restore:
-            memory.upload(name, host[name])
-        t0 = time.perf_counter()
-        fn(*args)
-        total += time.perf_counter() - t0
-    return outputs, total / reps * US_PER_S
+    return outputs, time_reps(reps, restore_outputs, lambda: fn(*args))
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,10 +401,17 @@ def call_device(call: DeviceCall) -> DeviceResult:
 def diff_stats(a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> tuple[float, float]:
     """``(worst_abs, worst_scaled)`` over every array: the largest elementwise difference, and the same scaled by
     the larger magnitude compared, floored at 1.0 so a reduction's ULP noise passes while small values stay
-    absolute. Both are ``inf`` on a non-finite difference and on a comparison of zero elements."""
+    absolute. Both are ``inf`` on a non-finite difference, on a comparison of zero elements, on a shape mismatch,
+    and on an output one side lacks (a dropped or renamed output fails like :func:`~tactics.build.grading.grade_kernel`
+    fails it, instead of raising ``KeyError`` or passing over the rest)."""
     worst_abs, worst_rel = 0.0, 0.0
     compared = False
-    for k in a:
+    keys = (*a, *(name for name in b if name not in a))
+    for k in keys:
+        if k not in a or k not in b:
+            return float("inf"), float("inf")
+        if a[k].shape != b[k].shape:
+            return float("inf"), float("inf")
         if not a[k].size:
             continue
         compared = True

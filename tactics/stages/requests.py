@@ -107,7 +107,9 @@ def drawn(annotation: Any, sizes: dict[str, int], rng: np.random.Generator) -> A
         return rng.standard_normal(shape).astype(dtype)
     if isinstance(annotation, dace.dtypes.typeclass):
         dtype = annotation.type
-        return dtype(rng.integers(1, EXAMPLE_SIZE)) if np.issubdtype(dtype, np.integer) else dtype(rng.random() + 0.5)
+        if np.issubdtype(dtype, np.integer):
+            return dtype(rng.integers(0, EXAMPLE_SIZE))
+        return dtype(rng.standard_normal())
     raise ExampleError(
         f"a parameter annotated {annotation!r}: annotate arrays as dace.float64[N] and scalars as dace.float64"
     )
@@ -122,6 +124,33 @@ def runnable(program: DaceProgram, namespace: dict[str, Any]) -> Callable[..., A
     return function
 
 
+@dataclass(frozen=True, slots=True)
+class Compared:
+    """Two runs of the same inputs, each on its own copy: the first argument they left different (``None`` when
+    none), and whether what they returned differs (``None`` matches only ``None``)."""
+
+    mismatched: str | None
+    returns_differ: bool
+
+
+def same_result(first: Any, second: Any) -> bool:
+    """Whether two argument values or two returns match: ``None`` matches only ``None``, else plain ``allclose``."""
+    if first is None or second is None:
+        return first is None and second is None
+    return bool(np.allclose(first, second, rtol=RTOL, atol=ATOL, equal_nan=True))
+
+
+def compare_runnables(first: Callable[..., Any], second: Callable[..., Any], args: dict[str, Any]) -> Compared:
+    """Run ``first`` and ``second`` each on its own copy of ``args``: the first argument they leave different, and
+    whether what they return differs. Either runnable may raise, as before."""
+    left, right = copy.deepcopy(args), copy.deepcopy(args)
+    first_returned, second_returned = first(**left), second(**right)
+    for name in args:
+        if not same_result(left[name], right[name]):
+            return Compared(name, False)
+    return Compared(None, not same_result(first_returned, second_returned))
+
+
 def outputs_match(
     before: tuple[DaceProgram, dict[str, Any]], after: tuple[DaceProgram, dict[str, Any]], where: str
 ) -> str:
@@ -133,28 +162,35 @@ def outputs_match(
     symbols = {str(v): EXAMPLE_SIZE for v in before[1].values() if isinstance(v, dace.symbolic.symbol)}
     rng = np.random.default_rng(0)
     args = {name: drawn(p.annotation, symbols, rng) for name, p in parameters.items()}
-    first, second = copy.deepcopy(args), copy.deepcopy(args)
     try:
-        returned = (runnable(*before)(**first), runnable(*after)(**second))
+        compared = compare_runnables(runnable(*before), runnable(*after), args)
     except Exception as err:  # noqa: BLE001 -- an example that fails on its inputs is refused, named
         return f"{where} fails on random inputs: {type(err).__name__}: {err}"
-    for name in args:
-        if not np.allclose(first[name], second[name], rtol=RTOL, atol=ATOL, equal_nan=True):
-            return f"{where}: before and after leave different values in {name}"
-    if not (returned[0] is None and returned[1] is None) and not np.allclose(
-        np.asarray(returned[0]), np.asarray(returned[1]), rtol=RTOL, atol=ATOL, equal_nan=True
-    ):
+    if compared.mismatched is not None:
+        return f"{where}: before and after leave different values in {compared.mismatched}"
+    if compared.returns_differ:
         return f"{where}: before and after return different values"
     return ""
+
+
+def _render(program: DaceProgram, targets: Targets) -> dace.SDFG:
+    """``program`` after canonicalization, under one fixed name, so two programs that canonicalize alike compare
+    equal."""
+    sdfg = program.to_sdfg(simplify=True)
+    canonicalize(sdfg, targets)
+    sdfg.name = "example"
+    return sdfg
+
+
+def _generated(sdfg: dace.SDFG) -> str:
+    """The C++ DaCe generates for the canonicalized ``sdfg``, blank lines dropped."""
+    return "\n".join(line.strip() for line in sdfg.generate_code()[0].clean_code.splitlines() if line.strip())
 
 
 def canonical_code(program: DaceProgram, targets: Targets) -> str:
     """The C++ DaCe generates for ``program`` after canonicalization, under one fixed name, so two programs that
     canonicalize alike compare equal."""
-    sdfg = program.to_sdfg(simplify=True)
-    canonicalize(sdfg, targets)
-    sdfg.name = "example"
-    return "\n".join(line.strip() for line in sdfg.generate_code()[0].clean_code.splitlines() if line.strip())
+    return _generated(_render(program, targets))
 
 
 #: A floating-point literal of the generated code: the values of a pattern, which clustering ignores. Integer literals
@@ -164,12 +200,9 @@ FLOAT_LITERAL = re.compile(r"(?<![\w.])(?:\d+\.\d*|\.\d+|\d+(?=[eE]))(?:[eE][+-]
 
 def named_code(program: DaceProgram, targets: Targets) -> tuple[str, list[str]]:
     """:func:`canonical_code` of ``program``, and the names of its data and symbols."""
-    sdfg = program.to_sdfg(simplify=True)
-    canonicalize(sdfg, targets)
-    sdfg.name = "example"
+    sdfg = _render(program, targets)
     names = [name for nested in sdfg.all_sdfgs_recursive() for name in (*nested.arrays, *nested.symbols)]
-    code = "\n".join(line.strip() for line in sdfg.generate_code()[0].clean_code.splitlines() if line.strip())
-    return code, names
+    return _generated(sdfg), names
 
 
 def normalized(source: str) -> str:
@@ -211,6 +244,8 @@ def pattern_key(example: Example, targets: Targets) -> str:
         codes.append(code)
         names += held
     text = "\n\0\n".join(codes)
+    if not names:  # a scalar-only pair names nothing to rename: hash it like a C pair
+        return hashlib.sha256(FLOAT_LITERAL.sub("<c>", text).encode()).hexdigest()
     # a name also starts the identifiers code generation derives from it (``a_idx``)
     alternatives = "|".join(re.escape(name) for name in sorted(set(names), key=len, reverse=True))
     words = re.compile(rf"\b({alternatives})(?=\b|_[A-Za-z])")

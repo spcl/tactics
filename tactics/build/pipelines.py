@@ -18,12 +18,19 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
-import subprocess
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 
-from tactics.build.toolchain import CXX_STD
+from tactics.build.toolchain import (
+    CXX_STD,
+    PROBE_TIMEOUT_S,
+    archive_commands,
+    openmp_compile_flags,
+    openmp_link_flags,
+    sealed_probe,
+    sidecar_path,
+)
 from tactics.build.toolchain import run as toolchain_run
 
 #: The front end's flags for IR that passes may still change: no optimization, and no ``optnone`` on functions.
@@ -46,9 +53,11 @@ ERROR_TAIL = 2000
 def cgeist_flags(compiler: str) -> tuple[str, ...]:
     """cgeist's flags, with the compiler's own builtin headers (``stddef.h``): Polygeist installs no clang resource
     directory of its own, so without them every unit that includes a C++ standard header fails."""
-    done = subprocess.run([compiler, "-print-resource-dir"], capture_output=True, text=True, check=False)
+    done = sealed_probe([compiler, "-print-resource-dir"])
+    if done is None or done.returncode != 0:
+        return CGEIST_FLAGS
     resource = Path(done.stdout.strip()) / "include"
-    return (*CGEIST_FLAGS, "-I", str(resource)) if done.returncode == 0 and resource.is_dir() else CGEIST_FLAGS
+    return (*CGEIST_FLAGS, "-I", str(resource)) if resource.is_dir() else CGEIST_FLAGS
 
 
 class PipelineError(RuntimeError):
@@ -80,18 +89,33 @@ def missing(tools: Sequence[str], compiler: str) -> list[str]:
     return [tool for tool in tools if sibling(compiler, tool) is None]
 
 
+def emit_flags(compiler: str) -> list[str]:
+    """The front end's flags for ``compiler``: :data:`EMIT_FLAGS` with its own OpenMP compile flags, so a clang
+    build selects libomp instead of its default runtime."""
+    return [*(flag for flag in EMIT_FLAGS if flag != "-fopenmp"), *openmp_compile_flags(compiler)]
+
+
+def backend_flags(compiler: str) -> list[str]:
+    """The back end's flags for ``compiler``: :data:`BACKEND_FLAGS` with its own OpenMP compile flags."""
+    return [*(flag for flag in BACKEND_FLAGS if flag != "-fopenmp"), *openmp_compile_flags(compiler)]
+
+
 def archived(compiler: str, objects: Sequence[Path], archive: Path, link: Sequence[str]) -> None:
-    """``archive`` from ``objects``, and its shared twin, which the oracle check loads."""
+    """``archive`` from ``objects``, and its shared twin, which the oracle check loads: the one shared
+    :func:`tactics.build.toolchain.archive_commands`, issued through :func:`run_step` so a PipelineError names the
+    step; with the toolchain's OpenMP link flags (never a bare ``-fopenmp``, which links each compiler family its
+    own default runtime)."""
     archive.unlink(missing_ok=True)
-    run_step("ar", ["ar", "rcs", str(archive), *map(str, objects)])
-    run_step(
-        "link", [compiler, "-shared", "-fopenmp", *map(str, objects), *link, "-o", str(archive.with_suffix(".so"))]
+    ar_cmd, link_cmd = archive_commands(
+        archive, objects, archive.with_suffix(".so"), compiler, [*openmp_link_flags(compiler), *link]
     )
+    run_step("ar", ar_cmd)
+    run_step("link", link_cmd)
 
 
 def compiled_ir(compiler: str, ir: Path) -> Path:
     obj = ir.with_suffix(".o")
-    run_step("back end", [compiler, *BACKEND_FLAGS, str(ir), "-o", str(obj)])
+    run_step("back end", [compiler, *backend_flags(compiler), str(ir), "-o", str(obj)])
     return obj
 
 
@@ -104,8 +128,11 @@ def build_llvm_pipeline(units: Sequence[Path], compiler: str, passes: str, archi
         raise PipelineError(f"no opt beside {compiler} on this machine")
     objects = []
     for unit in units:
-        ir, optimized = unit.with_suffix(".ll"), unit.with_suffix(".opt.ll")
-        run_step("front end", [compiler, *EMIT_FLAGS, f"-std={CXX_STD}", "-emit-llvm", "-S", str(unit), "-o", str(ir)])
+        ir, optimized = sidecar_path(unit.parent, unit, ".ll"), sidecar_path(unit.parent, unit, ".opt.ll")
+        run_step(
+            "front end",
+            [compiler, *emit_flags(compiler), f"-std={CXX_STD}", "-emit-llvm", "-S", str(unit), "-o", str(ir)],
+        )
         run_step("opt", [opt, f"-passes={passes}", str(ir), "-S", "-o", str(optimized)])
         objects.append(compiled_ir(compiler, optimized))
     archived(compiler, objects, archive, link)
@@ -123,8 +150,8 @@ def build_mlir_pipeline(
     tools = {tool: sibling(compiler, tool) or tool for tool in ("cgeist", "polygeist-opt", "mlir-translate")}
     objects = []
     for unit in units:
-        affine, moved = unit.with_suffix(".mlir"), unit.with_suffix(".opt.mlir")
-        lowered, ir = unit.with_suffix(".llvm.mlir"), unit.with_suffix(".ll")
+        affine, moved = sidecar_path(unit.parent, unit, ".mlir"), sidecar_path(unit.parent, unit, ".opt.mlir")
+        lowered, ir = sidecar_path(unit.parent, unit, ".llvm.mlir"), sidecar_path(unit.parent, unit, ".ll")
         run_step("cgeist", [tools["cgeist"], str(unit), *cgeist_flags(compiler), "-o", str(affine)])
         run_step("pipeline", [tools["polygeist-opt"], str(affine), f"--pass-pipeline={pipeline}", "-o", str(moved)])
         run_step("lowering", [tools["polygeist-opt"], str(moved), *MLIR_LOWERING, "-o", str(lowered)])
@@ -143,11 +170,11 @@ def pipeline_syntax_error(ir: str, compiler: str, pipeline: str) -> str:
     if tool is None:
         return f"this machine has no {'opt' if ir == 'llvm' else 'polygeist-opt'} for the {ir} pipeline"
     flag = f"-passes={pipeline}" if ir == "llvm" else f"--pass-pipeline={pipeline}"
-    done = subprocess.run(
+    done = sealed_probe(
         [tool, flag, "-disable-output" if ir == "llvm" else "-o=/dev/null"],
-        input=EMPTY_MODULE[ir],
-        capture_output=True,
-        text=True,
-        check=False,
+        input_text=EMPTY_MODULE[ir],
+        timeout=PROBE_TIMEOUT_S,
     )
+    if done is None:
+        return f"the {ir} pipeline probe failed to run (missing tool or timeout)"
     return "" if done.returncode == 0 else (done.stdout + done.stderr)[-ERROR_TAIL:].strip()

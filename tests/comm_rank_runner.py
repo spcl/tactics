@@ -11,6 +11,10 @@ from comm_rank_programs import FIXTURES
 from dace.sdfg.utils import load_precompiled_sdfg
 from mpi4py import MPI
 
+#: What the runner takes: the precompiled build folder, a fixture of ``comm_rank_programs.FIXTURES`` and the prefix
+#: each rank writes its ``<prefix>.<rank>.npz`` under.
+USAGE = "usage: python comm_rank_runner.py <build folder> <fixture> <output prefix>"
+
 
 def main(build: str, name: str, prefix: str) -> None:
     fixture = FIXTURES[name]
@@ -22,4 +26,8 @@ def main(build: str, name: str, prefix: str) -> None:
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:4])
+    argv = sys.argv[1:]
+    if len(argv) != 3 or argv[1] not in FIXTURES:
+        print(f"{USAGE}; known fixtures: {sorted(FIXTURES)}", file=sys.stderr)
+        sys.exit(2)
+    main(*argv)

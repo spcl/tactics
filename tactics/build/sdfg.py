@@ -11,7 +11,7 @@ import functools
 import hashlib
 import time
 import warnings
-from _ctypes import dlclose  # release a built .so mapping (BuiltSDFG.unload)
+from _ctypes import dlclose  # private hook, pinned in the Private-API shims section below (BuiltSDFG.unload)
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -29,7 +29,6 @@ from dace.transformation.passes.canonicalize.finalize import force_map_scoped_re
 from dace.transformation.passes.persistent_transients import MakeTransientsPersistent, persistent_size_symbols
 
 from tactics.build.toolchain import (
-    AR,
     AS_NEEDED,
     CXX_STD,
     DEFAULT_COMPILER,
@@ -37,13 +36,16 @@ from tactics.build.toolchain import (
     LIBOMP,
     Param,
     SymbolValue,
+    archive_commands,
     bind_argument,
     compiler_family,
     cudart_dir,
     cudart_link_flags,
+    ensure_dir,
     hip_link_flags,
     hip_runtime_dir,
     lib_linkable,
+    object_paths,
     openmp_compile_flags,
     openmp_link_flags,
     run,
@@ -182,6 +184,13 @@ def stack_candidates(sdfg: dace.SDFG, *, scope_default: bool) -> Iterator[Array]
 PROMOTE_IN_API = "MakeTransientsPersistent._promote_in"
 
 
+# --- Private-API shims ---
+# Both private hooks this module relies on live here, each pinned by name so a DaCe upgrade that moves them fails
+# loudly instead of silently changing behavior:
+# - ``MakeTransientsPersistent._promote_in`` (:data:`PROMOTE_IN_API`, via :func:`promoted_names`);
+# - ``_ctypes.dlclose`` (via :meth:`BuiltSDFG.unload`, which releases a built ``.so`` mapping).
+
+
 def promoted_names(
     promotable: MakeTransientsPersistent, owned: dace.SDFG, allowed: set[str], unit_extents: dict[Any, bool]
 ) -> set[str]:
@@ -277,7 +286,7 @@ def force_register_arrays(sdfg: dace.SDFG, kernels: bool = True) -> int:
 
 def generate_program_folder(sdfg: dace.SDFG, out_dir: Path) -> Path:
     """Write DaCe's source tree (``src/cpu/<name>.cpp`` and ``include/``) without compiling it."""
-    out_dir.mkdir(parents=True, exist_ok=True)
+    ensure_dir(out_dir)
     force_register_arrays(sdfg)
     with dace.config.temporary_config(), new_gpu_codegen():
         dace.config.Config.set("compiler", "emit_tree_reductions", value=True)
@@ -346,8 +355,8 @@ def build_archive(
     """Compile ``sources`` (against ``folder``'s headers, if given), archive them, and link ``shared`` from the
     whole archive."""
     cmds = build_commands(folder, opts)
-    objs = [archive.parent / f"{src.stem}.o" for src in sources]
-    archive.parent.mkdir(parents=True, exist_ok=True)
+    objs = object_paths(archive.parent, sources)
+    ensure_dir(archive.parent)
     t0 = time.perf_counter()
     for src, obj in zip(sources, objs):
         run([cmds.compiler, *cmds.cflags, "-c", *cmds.compile_extra, str(src), "-o", str(obj)])
@@ -361,9 +370,9 @@ def archive_and_link(
     """Archive ``objects`` into ``archive`` and link ``shared`` from the whole archive."""
     if archive.exists():
         archive.unlink()  # ar appends; a rebuild must not keep stale members
-    run([AR, "rcs", str(archive), *[str(obj) for obj in objects]])
-    whole = ["-Wl,--export-dynamic", "-Wl,--whole-archive", str(archive), "-Wl,--no-whole-archive"]
-    link_shared(linker, whole, link_libs, shared)
+    ar_cmd, link_cmd = archive_commands(archive, objects, shared, linker, link_libs)
+    run(ar_cmd)
+    run(link_cmd)
 
 
 def link_shared(linker: str, inputs: Sequence[str], link_libs: Sequence[str], shared: Path) -> None:
@@ -378,16 +387,16 @@ def build_device_archive(
     compiler: str,
     flags: Sequence[str],
     libraries: Sequence[str],
-    runtime: Sequence[str],
+    runtime_probe: Callable[[str], Sequence[str]],
 ) -> float:
     """Compile each device unit with ``compiler`` (nvcc or hipcc), archive the objects, and link ``shared`` with the
-    host compiler against ``libraries`` and the device ``runtime`` the compiler itself links."""
-    archive.parent.mkdir(parents=True, exist_ok=True)
+    host compiler against ``libraries`` and the device runtime ``runtime_probe`` maps the compiler to."""
+    ensure_dir(archive.parent)
     t0 = time.perf_counter()
-    objs = [archive.parent / f"{source.stem}.o" for source in sources]
+    objs = object_paths(archive.parent, sources)
     for source, obj in zip(sources, objs):
         run([compiler, *[f for f in flags if f != "-shared"], "-c", str(source), "-o", str(obj)])
-    archive_and_link(objs, archive, shared, DEFAULT_COMPILER, [*libraries, *runtime])
+    archive_and_link(objs, archive, shared, DEFAULT_COMPILER, [*libraries, *runtime_probe(compiler)])
     return time.perf_counter() - t0
 
 
@@ -395,16 +404,18 @@ def build_cuda_archive(
     sources: Sequence[Path], archive: Path, shared: Path, nvcc: str, flags: Sequence[str], libraries: Sequence[str]
 ) -> float:
     """:func:`build_device_archive` with ``nvcc`` and the ``libcudart`` it links."""
-    runtime = cudart_link_flags(cudart_dir(nvcc))
-    return build_device_archive(sources, archive, shared, nvcc, flags, libraries, runtime)
+    return build_device_archive(
+        sources, archive, shared, nvcc, flags, libraries, lambda tool: cudart_link_flags(cudart_dir(tool))
+    )
 
 
 def build_hip_archive(
     sources: Sequence[Path], archive: Path, shared: Path, hipcc: str, flags: Sequence[str], libraries: Sequence[str]
 ) -> float:
     """:func:`build_device_archive` with ``hipcc`` and the ``libamdhip64`` of its ROCm."""
-    runtime = hip_link_flags(hip_runtime_dir(hipcc))
-    return build_device_archive(sources, archive, shared, hipcc, flags, libraries, runtime)
+    return build_device_archive(
+        sources, archive, shared, hipcc, flags, libraries, lambda tool: hip_link_flags(hip_runtime_dir(tool))
+    )
 
 
 def program_compiler() -> str:

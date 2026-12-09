@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from dace.sdfg.state import LoopRegion
+from helpers import s231_session
 from hpcagent_bench.flags import openmp_launch_env
 
 from tactics import session as session_module
@@ -38,14 +39,6 @@ S231 = REPO_ROOT / "reference_solutions" / "tsvc_2_s231.py"
 CI_CONTEXT = Context("cpu", 1, "S")
 #: Timed calls per variant in the end-to-end test; the time is not asserted.
 QUICK_REPS = 1
-
-
-def s231_session(gpu: bool = False) -> Session:
-    kernel = corpus_kernel("tsvc_2_s231")
-    assert kernel is not None
-    session = Session(kernel.to_sdfg(), Targets(gpu=gpu), sizes=preset_sizes(kernel, "S"))
-    session.canonicalize()
-    return session
 
 
 def top_loops(session: Session) -> list[LoopRegion]:

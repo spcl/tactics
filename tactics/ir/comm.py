@@ -44,6 +44,12 @@ from tactics.records import Refusal, Refused
 REQUEST = "_request"
 
 
+def program_states(sdfg: dace.SDFG) -> list[SDFGState]:
+    """Every state of ``sdfg``, nested SDFGs included: a request forwarded through a copy in a nest, or waited on
+    there, is still the program's communication."""
+    return [block for block in sdfg.all_control_flow_blocks(recursive=True) if isinstance(block, SDFGState)]
+
+
 class CommClass(enum.Enum):
     """How a communication row may move (design, section 1)."""
 
@@ -129,7 +135,7 @@ def forwarded(sdfg: dace.SDFG, names: frozenset[str]) -> frozenset[str]:
     stay in flight."""
     copies = [
         (state, node)
-        for state in sdfg.states()
+        for state in program_states(sdfg)
         for node in state.nodes()
         if isinstance(node, nodes.CodeNode) and comm_class(node) is None
     ]
@@ -181,7 +187,7 @@ def forwarded_stored_requests(
     sdfg: dace.SDFG, reached: frozenset[str], stored: list[StoredRequest]
 ) -> list[StoredRequest]:
     """Every element a code node or copy stores the request into after its start, transitively by container."""
-    for other in sdfg.states():
+    for other in program_states(sdfg):
         for edge in other.edges():
             if edge.data.is_empty() or not isinstance(edge.dst, nodes.AccessNode) or comm_class(edge.src) is not None:
                 continue
@@ -308,7 +314,7 @@ def completing(sdfg: dace.SDFG, written: list[StoredRequest]) -> dict[int, Compl
     once a path has stored the request in one of the containers, the wait there completes it, and a store in the
     wait's own state that feeds the wait counts as stored."""
     found: dict[int, Completion] = {}
-    for state in sdfg.states():
+    for state in program_states(sdfg):
         for node in state.nodes():
             if comm_class(node) is not CommClass.WAIT:
                 continue
@@ -427,7 +433,7 @@ def starts_of(sdfg: dace.SDFG, state: SDFGState, wait: nodes.Node) -> list[tuple
     array counts, which keeps more buffers in flight and is safe."""
     reads = read_requests(state, wait)
     found = []
-    for other in sdfg.states():
+    for other in program_states(sdfg):
         for node in other.nodes():
             if comm_class(node) is not CommClass.START:
                 continue
@@ -466,7 +472,7 @@ def literal(sdfg: dace.SDFG, name: str) -> str | None:
         return None
     writes = [
         edge
-        for state in sdfg.states()
+        for state in program_states(sdfg)
         for node in state.data_nodes()
         if node.data == name
         for edge in state.in_edges(node)
@@ -479,12 +485,16 @@ def literal(sdfg: dace.SDFG, name: str) -> str | None:
 
 def operand(state: SDFGState, edge: MultiConnectorEdge) -> str:
     """What a peer or tag connector is passed: a literal, else its container, with the element when the container
-    holds more than one."""
+    holds more than one. The size is the viewed container's, never the view's."""
     value = literal(state.sdfg, str(edge.data.data))
     if value is not None:
         return value
     name = container(state, edge.src, str(edge.data.data))
-    if state.sdfg.arrays[str(edge.data.data)].total_size == 1:
+    desc = state.sdfg.arrays.get(name)
+    if desc is None:
+        name = str(edge.data.data)
+        desc = state.sdfg.arrays[name]
+    if desc.total_size == 1:
         return name
     return f"{name}[{edge.data.subset}]"
 
@@ -734,18 +744,23 @@ def skeleton(sdfg: dace.SDFG) -> Skeleton | None:
     return region_skeleton(sdfg, "top", ())
 
 
-def skeleton_rows(found: Skeleton | None) -> dict[str, tuple[tuple[str, ...], str]]:
-    """Each row of ``found``, by signature: the regions around it (kind and extent), outermost first, and its label."""
-    where: dict[str, tuple[tuple[str, ...], str]] = {}
+def skeleton_rows(found: Skeleton | None) -> dict[tuple[str, int], tuple[tuple[str, ...], str]]:
+    """Each row of ``found``, by signature and occurrence: the regions around it (kind and extent), outermost first,
+    and its label. The occurrence tells apart rows that sign alike."""
+    where: dict[tuple[str, int], tuple[tuple[str, ...], str]] = {}
 
     def walk(part: Skeleton, around: tuple[str, ...]) -> None:
         here = (*around, f"{part.kind} {', '.join(part.extent)}".strip())
-        named = dict(part.labels)
+        queues: dict[str, list[str]] = {}
+        for signature, label in part.labels:
+            queues.setdefault(signature, []).append(label)
+        seen: dict[str, int] = {}
         for row in (*part.rows, *part.waits):
             if isinstance(row, Skeleton):
                 walk(row, here)
             else:
-                where[row] = (here, named[row])
+                where[(row, seen.get(row, 0))] = (here, queues[row].pop(0))
+                seen[row] = seen.get(row, 0) + 1
 
     if found is not None:
         walk(found, ())

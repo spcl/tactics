@@ -5,4 +5,6 @@
 2. `score` the program as it is, to know where it stands before you change anything.
 3. Work your phases of the workflow in its order. `get_performance` compares your changes; `score` when a phase is
    done, to read the grade of what you keep.
+4. Keep improving: {{BUDGET}} work the largest-share kernels first; stop when no change lowers the time. `submit`
+   takes the program as it stands: `rollback` what did not pay first.
 {{MODE:closing}}

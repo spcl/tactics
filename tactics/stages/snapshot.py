@@ -26,7 +26,7 @@ from dace.transformation.interstate import InlineSDFG
 from tactics.ir.extract import scope_twin
 from tactics.records import Refusal, Refused
 
-#: The prefix of the transient that holds the copied slice.
+#: The suffix of the transient that holds the copied slice.
 SNAPSHOT_SUFFIX = "_snapshot"
 #: The code of the tasklet in the copy doall; a doall that only runs it is a snapshot already.
 COPY_CODE = "snap_out = snap_in"
@@ -151,7 +151,7 @@ def copy_slice(state: SDFGState, entry: nodes.MapEntry, read: SliceRead) -> str:
         f"snapshot_{read.data}",
         params,
         {"snap_in": Memlet(f"{read.data}[{', '.join(source)}]")},
-        "snap_out = snap_in",
+        COPY_CODE,
         {"snap_out": Memlet(f"{name}[{', '.join(params)}]")},
         input_nodes={read.data: cast(nodes.AccessNode, read.outer.src)},
         output_nodes={name: state.add_access(name)},
@@ -187,7 +187,7 @@ def snapshot(state: SDFGState, entry: nodes.MapEntry, written: set[str] | None =
         subset = Range([(i, i, 1) for i in index])
         state.remove_edge(read.inner)
         state.add_edge(entry, "OUT_" + connector, read.inner.dst, read.inner.dst_conn, Memlet(data=name, subset=subset))
-    for outer in {read.outer for read in reads}:
+    for outer in dict.fromkeys(read.outer for read in reads):
         conn = cast(str, outer.dst_conn)
         if not list(state.out_edges_by_connector(entry, "OUT_" + conn[len("IN_") :])):
             state.remove_edge(outer)

@@ -4,9 +4,7 @@
 text. The skill page tells the agent to undo a move with ``rollback``, never with its inverse move, so this must hold
 for every move kind. Each listed move of every fixture program of the session tests is applied and rolled back."""
 
-import hashlib
 import inspect
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -22,7 +20,6 @@ import test_move_soundness
 import test_persistent_kernel
 import test_pipeline_depth
 import test_run_on
-import test_scope_moves as scope_fixtures
 import test_session_moves
 import test_sink_invariant_code
 import test_skew_wavefront
@@ -30,6 +27,16 @@ import test_split_doall
 import test_unroll_config_moves
 import test_vectorize_doall_and_c_view as vectorize_fixtures
 from dace.frontend.python.parser import DaceProgram
+from helpers import (
+    NOT_MOVE_ARGUMENTS,
+    apply_listed,
+    chain,
+    listed_move,
+    make_session,
+    only_move,
+    state_of,
+    two_kernels,
+)
 
 from tactics.records import MoveStatus
 from tactics.session import UNDONE_BY, Move, MoveResult, Session
@@ -60,10 +67,6 @@ OWN_CASES = {
     "untile-for": "test_the_inverse_of_an_earlier_move_is_applied_as_a_move_and_rolled_back",
 }
 
-#: Fields of a listed move that are notes for the agent, not arguments of apply_move.
-NOT_ARGUMENTS = frozenset({"kind", "labels", "current"})
-
-
 #: The test modules whose module-level programs are the fixtures here.
 FIXTURE_MODULES = (
     test_session_moves,
@@ -92,35 +95,6 @@ def fixture_programs() -> list[tuple[str, dace.SDFG]]:
     return programs
 
 
-def without_guids(value: object) -> object:
-    """``value`` (an SDFG's JSON) without its ``guid`` fields: a node's identity, which every copy draws anew."""
-    if isinstance(value, dict):
-        return {key: without_guids(item) for key, item in value.items() if key != "guid"}
-    if isinstance(value, list):
-        return [without_guids(item) for item in value]
-    return value
-
-
-def content_of(sdfg: dace.SDFG) -> str:
-    """A digest of ``sdfg``'s content, node GUIDs aside."""
-    content = json.dumps(without_guids(json.loads(json.dumps(sdfg.to_json(), default=str))), sort_keys=True)
-    return hashlib.sha256(content.encode()).hexdigest()
-
-
-def state_of(session: Session) -> tuple[str, list[str], str, list[tuple[str, str, list[tuple[str, ...]]]]]:
-    """The program as the agent sees it: the SDFG (its content), the row labels, the tree text, and each kernel's
-    body as placed with the schedules its scope's moves report."""
-    kernels = [
-        (
-            info.name,
-            content_of(session.kernel(info.name).standalone_sdfg),
-            sorted((move.kind, *move.labels, str(move.current)) for move in session.list_moves(scope=info.name)),
-        )
-        for info in session.list_kernels()
-    ]
-    return content_of(session.sdfg), sorted(session.row_index()), session.describe(), kernels
-
-
 #: One applied move and rolled back: ``(program, kind, labels, what differed)``.
 Outcome = tuple[str, str, tuple[str, ...], str]
 
@@ -131,7 +105,7 @@ def applied_then_rolled_back(
     """Apply ``move``, run ``inside`` on the changed program, and roll ``move`` back; whether it applied, and what
     differs afterwards (empty: nothing)."""
     before = state_of(session)
-    arguments = {k: v for k, v in move.model_dump().items() if k not in NOT_ARGUMENTS}
+    arguments = {k: v for k, v in move.model_dump().items() if k not in NOT_MOVE_ARGUMENTS}
     result = session.apply_move(move.kind, move.labels, **arguments)
     if result.status is not MoveStatus.APPLIED:
         return False, ""
@@ -158,7 +132,10 @@ def uncovered_moves_after(session: Session, name: str, found: list[Outcome], out
 
 @pytest.fixture(scope="module")
 def outcomes(tmp_path_factory: pytest.TempPathFactory) -> list[Outcome]:
-    """Every listed move that applied, over every fixture program, and the uncovered kinds one move deep."""
+    """Every listed move that applied, over every fixture program, and the uncovered kinds one move deep.
+
+    Module-scoped and built once, by design: listing and rolling back every fixture program takes minutes, and both
+    tests only read the found rows, never mutate them."""
     found: list[Outcome] = []
     for name, sdfg in fixture_programs():
         session = Session(sdfg, work_dir=str(tmp_path_factory.mktemp(name.replace(".", "_"))))
@@ -201,9 +178,9 @@ def differs_after_rollback(session: Session, apply: Callable[[], MoveResult]) ->
 
 def test_rollback_after_drop_implied_guard(tmp_path: Path) -> None:
     """The guard reads a count only the canonical form makes, so the sweep before canonicalization never lists it."""
-    session = Session(test_session_moves.clip.to_sdfg(simplify=True), work_dir=str(tmp_path))
+    session = make_session(test_session_moves.clip, tmp_path)
     session.canonicalize()
-    (move,) = session.list_moves("drop-implied-guard")
+    move = listed_move(session, "drop-implied-guard")
 
     assert differs_after_rollback(session, lambda: session.apply_move(move.kind, move.labels)) == ""
 
@@ -223,12 +200,12 @@ def test_rollback_after_a_placement_move(tmp_path: Path, kind: str) -> None:
 
 
 def test_rollback_twice_takes_back_two_moves_and_with_nothing_kept_changes_nothing(tmp_path: Path) -> None:
-    session = Session(test_session_moves.guarded_map.to_sdfg(simplify=True), work_dir=str(tmp_path))
+    session = make_session(test_session_moves.guarded_map, tmp_path)
     start = state_of(session)
     nothing = session.apply_move(ROLLBACK, [])
     for move in session.list_moves()[:2]:
         session.apply_move(
-            move.kind, move.labels, **{k: v for k, v in move.model_dump().items() if k not in NOT_ARGUMENTS}
+            move.kind, move.labels, **{k: v for k, v in move.model_dump().items() if k not in NOT_MOVE_ARGUMENTS}
         )
 
     session.apply_move(ROLLBACK, [])
@@ -239,7 +216,7 @@ def test_rollback_twice_takes_back_two_moves_and_with_nothing_kept_changes_nothi
 
 
 def test_rollback_after_propagate_config(tmp_path: Path) -> None:
-    session = Session(test_unroll_config_moves.repeat.to_sdfg(simplify=True), work_dir=str(tmp_path))
+    session = make_session(test_unroll_config_moves.repeat, tmp_path)
     values = {name: 3 for name in config_names(session.sdfg) if name == "K"}
 
     differs = differs_after_rollback(session, lambda: session.apply_move("propagate-config", [], config_values=values))
@@ -256,19 +233,19 @@ def test_rollback_after_propagate_config(tmp_path: Path) -> None:
     ],
 )
 def test_rollback_after_a_scope_move(tmp_path: Path, kind: str, device: str, arguments: dict[str, Any]) -> None:
-    session, first, second = scope_fixtures.two_kernels(tmp_path, gpu=device == "gpu")
+    session, first, second = two_kernels(tmp_path, gpu=device == "gpu")
     session.place({first: device, second: device})
     if device == "gpu":
         session.insert_copies()
-    (move,) = session.list_moves(kind, scope=first)
+    labels = only_move(session, kind, first)
 
-    differs = differs_after_rollback(session, lambda: session.apply_move(kind, move.labels, scope=first, **arguments))
+    differs = differs_after_rollback(session, lambda: session.apply_move(kind, labels, scope=first, **arguments))
 
     assert not differs, differs
 
 
 def test_rollback_after_set_fp_mode(tmp_path: Path) -> None:
-    session, first, _ = scope_fixtures.two_kernels(tmp_path, gpu=False)
+    session, first, _ = two_kernels(tmp_path, gpu=False)
 
     differs = differs_after_rollback(
         session, lambda: session.apply_move("set-fp-mode", [], fp_mode="fast-math", scope=first)
@@ -288,19 +265,8 @@ def test_rollback_after_vectorizing_a_doall(tmp_path: Path) -> None:
     assert not differs, differs
 
 
-def listed_move(session: Session, kind: str) -> Move:
-    return session.list_moves(kind)[0]
-
-
-def apply_listed(session: Session, kind: str) -> MoveResult:
-    move = listed_move(session, kind)
-    return session.apply_move(
-        kind, move.labels, **{k: v for k, v in move.model_dump().items() if k not in NOT_ARGUMENTS}
-    )
-
-
 def test_the_inverse_of_the_last_move_on_the_rows_it_made_is_answered_by_rollback(tmp_path: Path) -> None:
-    session = Session(scope_fixtures.chain.to_sdfg(simplify=True), work_dir=str(tmp_path))
+    session = make_session(chain, tmp_path)
     before = state_of(session)
     assert apply_listed(session, "tile-doall").status is MoveStatus.APPLIED
 
@@ -313,14 +279,14 @@ def test_the_inverse_of_the_last_move_on_the_rows_it_made_is_answered_by_rollbac
 @pytest.mark.parametrize(
     ("program", "tile", "untile"),
     [
-        (scope_fixtures.chain, "tile-doall", "untile-doall"),
+        (chain, "tile-doall", "untile-doall"),
         (test_session_moves.calls_then_loops, "tile-for", "untile-for"),
     ],
 )
 def test_the_inverse_of_an_earlier_move_is_applied_as_a_move_and_rolled_back(
     tmp_path: Path, program: DaceProgram, tile: str, untile: str
 ) -> None:
-    session = Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path))
+    session = make_session(program, tmp_path)
     first, second = (move.labels for move in session.list_moves(tile)[:2])
     session.apply_move(tile, first, tile_sizes=[8])
     tiled_first = set(session.row_index())
@@ -334,25 +300,25 @@ def test_the_inverse_of_an_earlier_move_is_applied_as_a_move_and_rolled_back(
 
 
 def test_rollback_after_copy_to_tma(tmp_path: Path) -> None:
-    session, first, second = scope_fixtures.two_kernels(tmp_path, gpu=True)
+    session, first, second = two_kernels(tmp_path, gpu=True)
     session.place({first: "gpu", second: "gpu"})
     session.insert_copies()
-    (staging,) = session.list_moves("stage-loads-shared", scope=first)
-    session.apply_move("stage-loads-shared", staging.labels, scope=first, block=[64])
+    staging = only_move(session, "stage-loads-shared", first)
+    session.apply_move("stage-loads-shared", staging, scope=first, block=[64])
 
     with dace.config.set_temporary("compiler", "cuda", "cuda_arch", value="90"):
-        (move,) = session.list_moves("copy-to-tma", scope=first)
-        differs = differs_after_rollback(session, lambda: session.apply_move("copy-to-tma", move.labels, scope=first))
+        labels = only_move(session, "copy-to-tma", first)
+        differs = differs_after_rollback(session, lambda: session.apply_move("copy-to-tma", labels, scope=first))
 
     assert not differs, differs
 
 
 def test_rollback_after_set_pipeline_depth(tmp_path: Path) -> None:
     session, kernel = test_pipeline_depth.kernel_on(tmp_path, gpu=True)
-    (move,) = session.list_moves("set-pipeline-depth", scope=kernel)
+    labels = only_move(session, "set-pipeline-depth", kernel)
 
     differs = differs_after_rollback(
-        session, lambda: session.apply_move("set-pipeline-depth", move.labels, scope=kernel, depth=3)
+        session, lambda: session.apply_move("set-pipeline-depth", labels, scope=kernel, depth=3)
     )
 
     assert not differs, differs

@@ -18,6 +18,7 @@ from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, LoopRegion, SDFGState
 from dace.sdfg.utils import set_nested_sdfg_parent_references
 from dace.transformation.helpers import nest_state_subgraph
+from helpers import apply_listed, assert_same_values, listed_move, session_and_reference
 
 from tactics.ir.names import normalize_labels, top_level_map_entries
 from tactics.records import MoveStatus, Refusal
@@ -324,32 +325,9 @@ def map_writes(sdfg: dace.SDFG) -> list[list[str]]:
     )
 
 
-def session_and_reference(program: DaceProgram, simplify: bool = True) -> tuple[Session, dace.SDFG]:
-    sdfg = program.to_sdfg(simplify=simplify)
-    # one build folder per xdist worker: two workers compiling one program name race on it
-    sdfg.name = f"{sdfg.name}_{os.getpid()}"
-    reference = copy.deepcopy(sdfg)
-    reference.name = f"{sdfg.name}_reference"
-    return Session(sdfg), reference
-
-
-def apply_listed(session: Session, kind: str) -> MoveResult:
-    (move,) = session.list_moves(kind)
-    return session.apply_move(move.kind, move.labels, move.tile_sizes, move.implementation)
-
-
 def random_arrays(**shapes: tuple[int, ...]) -> dict[str, np.ndarray]:
     rng = np.random.default_rng(0)
     return {name: rng.random(shape) for name, shape in shapes.items()}
-
-
-def assert_same_values(reference: dace.SDFG, moved: dace.SDFG, arrays: dict[str, np.ndarray], **symbols: int) -> None:
-    expected = {name: value.copy() for name, value in arrays.items()}
-    actual = {name: value.copy() for name, value in arrays.items()}
-    reference(**expected, **symbols)
-    moved(**actual, **symbols)
-    for name in arrays:
-        np.testing.assert_allclose(actual[name], expected[name], rtol=1e-13, err_msg=name)
 
 
 # labels
@@ -419,7 +397,7 @@ def test_malformed_calls_and_labels_that_name_no_row_are_refused_and_change_noth
     assert result.status is MoveStatus.NOT_FOUND and "doall99" in result.reason, result
     assert digest(sut.sdfg) == before
 
-    (move,) = sut.list_moves("doall-fusion")
+    move = listed_move(sut, "doall-fusion")
     sut.apply_move(move.kind, move.labels)
     after_move = digest(sut.sdfg)
     result = sut.apply_move(move.kind, move.labels)

@@ -2,20 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """tactics.replay and tactics.server cleanup: replayed move fields, data loading, scope trees."""
 
-from tactics.corpus.bench import corpus_kernel, preset_sizes
+from helpers import s231_session
+
 from tactics.records import MoveStatus
 from tactics.replay import AppliedMove, Script
 from tactics.server import CALLS, needs_data
-from tactics.session import Move, MoveResult, Session
-from tactics.stages.canonicalize import Targets
-
-
-def s231_session() -> Session:
-    kernel = corpus_kernel("tsvc_2_s231")
-    assert kernel is not None
-    session = Session(kernel.to_sdfg(), Targets(gpu=False), sizes=preset_sizes(kernel, "S"))
-    session.canonicalize()
-    return session
+from tactics.session import Move, MoveResult
 
 
 # Reproducer: Script.apply dropped Move.lanes (with block, depth, at, fp_mode, dtype), so replaying a listed

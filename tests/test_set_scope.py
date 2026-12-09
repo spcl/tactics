@@ -11,13 +11,12 @@ from pathlib import Path
 import dace
 import numpy as np
 import pytest
-from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion, SDFGState
+from helpers import content_of, session_and_reference
 from test_fusion_fuzz import load_program
 from test_placement import chain
-from test_rollback_equivalence import content_of
 
 from tactics.records import MoveStatus
 from tactics.server import Setup, started_session
@@ -94,14 +93,6 @@ def map_then_matmul(A: dace.float64[N, N], B: dace.float64[N, N], C: dace.float6
     for i, j in dace.map[0:N, 0:N]:
         T[i, j] = A[i, j] * 2.0
     C[:] = T @ B
-
-
-def session_and_reference(program: DaceProgram, simplify: bool = True) -> tuple[Session, dace.SDFG]:
-    sdfg = program.to_sdfg(simplify=simplify)
-    sdfg.name = f"{sdfg.name}_{os.getpid()}"  # one build folder per xdist worker
-    reference = copy.deepcopy(sdfg)
-    reference.name = f"{sdfg.name}_reference"
-    return Session(sdfg), reference
 
 
 def map_labels(session: Session) -> list[str]:

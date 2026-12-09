@@ -13,7 +13,7 @@ import pytest
 from tactics.paths import REPO_ROOT
 
 SCRIPTS = REPO_ROOT / "scripts"
-SH_SCRIPTS = ["setup_apt.sh"]
+SH_SCRIPTS = ["setup_apt.sh", "setup_hptt.sh"]
 
 
 @pytest.mark.parametrize("name", SH_SCRIPTS)

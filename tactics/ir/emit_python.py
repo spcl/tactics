@@ -177,6 +177,36 @@ def shifted(index: ast.expr, desc: dt.Data | None) -> ast.expr:
 PYTHON_EXACT = frozenset({"float64", "complex128"})
 
 
+def binary_call(node: ast.Call) -> ast.AST | None:
+    """``node`` as a binary operator: the SymPy function heads DaCe prints in symbolic expressions."""
+    name = node.func.id if isinstance(node.func, ast.Name) else ""
+    if name in BINARY_OPS and len(node.args) == 2:
+        return ast.copy_location(ast.BinOp(node.args[0], BINARY_OPS[name](), node.args[1]), node)
+    return None
+
+
+def ceiling_call(node: ast.Call) -> ast.AST | None:
+    """``node`` as a ceiling: SymPy's ``ceiling`` in a size printed into a loop bound, or ``int_ceil(a / b)``."""
+    name = node.func.id if isinstance(node.func, ast.Name) else ""
+    if name == "ceiling" and len(node.args) == 1:
+        rounded = ast.Call(func=numpy_attr("ceil"), args=node.args, keywords=[])
+        return ast.copy_location(ast.Call(func=ast.Name(id="int", ctx=ast.Load()), args=[rounded], keywords=[]), node)
+    if name == "int_ceil" and len(node.args) == 2:  # ceil(a / b) == -((-a) // b)
+        neg = ast.BinOp(ast.UnaryOp(ast.USub(), node.args[0]), ast.FloorDiv(), node.args[1])
+        return ast.copy_location(ast.UnaryOp(ast.USub(), neg), node)
+    return None
+
+
+def round_call(node: ast.Call) -> ast.AST | None:
+    """``node`` as a rounding: ``round`` and ``iround`` round half away from zero, as ``std::round`` does."""
+    name = node.func.id if isinstance(node.func, ast.Name) else ""
+    if name in ("round", "iround") and len(node.args) == 1:
+        rounded = ast.Call(func=ast.Name(id=ROUND, ctx=ast.Load()), args=node.args, keywords=[])
+        whole = ast.Call(func=ast.Name(id="int", ctx=ast.Load()), args=[rounded], keywords=[])
+        return ast.copy_location(whole if name == "iround" else rounded, node)
+    return None
+
+
 class Normalize(ast.NodeTransformer):
     """Rewrite DaCe spellings to NumPy and Python, and data names to how the emitted function holds them; tasklet
     code divides and takes remainders as C does."""
@@ -257,21 +287,10 @@ class Normalize(ast.NodeTransformer):
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
         self.generic_visit(node)
+        for spelling in (binary_call(node), ceiling_call(node), round_call(node)):
+            if spelling is not None:
+                return spelling
         name = node.func.id if isinstance(node.func, ast.Name) else ""
-        if name in BINARY_OPS and len(node.args) == 2:
-            return ast.copy_location(ast.BinOp(node.args[0], BINARY_OPS[name](), node.args[1]), node)
-        if name == "ceiling" and len(node.args) == 1:  # SymPy's spelling, in a size printed into a loop bound
-            rounded = ast.Call(func=numpy_attr("ceil"), args=node.args, keywords=[])
-            return ast.copy_location(
-                ast.Call(func=ast.Name(id="int", ctx=ast.Load()), args=[rounded], keywords=[]), node
-            )
-        if name == "int_ceil" and len(node.args) == 2:  # ceil(a / b) == -((-a) // b)
-            neg = ast.BinOp(ast.UnaryOp(ast.USub(), node.args[0]), ast.FloorDiv(), node.args[1])
-            return ast.copy_location(ast.UnaryOp(ast.USub(), neg), node)
-        if name in ("round", "iround") and len(node.args) == 1:  # std::round, half away from zero
-            rounded = ast.Call(func=ast.Name(id=ROUND, ctx=ast.Load()), args=node.args, keywords=[])
-            whole = ast.Call(func=ast.Name(id="int", ctx=ast.Load()), args=[rounded], keywords=[])
-            return ast.copy_location(whole if name == "iround" else rounded, node)
         if name in BUILTINS:
             node.func = ast.Name(id=BUILTINS[name], ctx=ast.Load())
         elif name in NP_FUNCTIONS:

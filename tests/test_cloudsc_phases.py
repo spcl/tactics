@@ -51,7 +51,7 @@ def listed(cloudsc_monolith: Program) -> list[Move]:
 
 
 def test_listed_moves_grow_with_the_maps_not_with_their_pairs(cloudsc_monolith: Program, listed: list[Move]) -> None:
-    session = cloudsc_monolith[0]
+    session = cloudsc_monolith[0].trial()
     maps = sum(isinstance(n, nodes.MapEntry) for n, _ in session.sdfg.all_nodes_recursive())
 
     kinds = Counter(move.kind for move in listed)

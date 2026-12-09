@@ -162,14 +162,17 @@ def record(tracker: Tracker, consumer: str, arg: str, role: Role, fact: Fact) ->
 
 
 def view_roots(state: SDFGState) -> tuple[dict[int, None], dict[int, str]]:
-    """View-binding edges (they move no data) and each view node's viewed container."""
+    """View-binding edges (they move no data) and each view node's viewed container. A view with no binding is
+    skipped when it carries no memlet; one that does is refused."""
     bindings: dict[int, None] = {}
     roots: dict[int, str] = {}
     for node in state.data_nodes():
         if isinstance(node.desc(state.sdfg), dace.data.View):
             binding, root = sdutil.get_view_edge(state, node), sdutil.get_last_view_node(state, node)
             if binding is None or root is None:
-                raise UnsupportedProgram(f"view {node.data!r} in state {state.label!r} binds no container")
+                if any(not edge.data.is_empty() for edge in state.all_edges(node)):
+                    raise UnsupportedProgram(f"view {node.data!r} in state {state.label!r} binds no container")
+                continue
             bindings[id(binding)] = None
             roots[id(node)] = root.data
     return bindings, roots
@@ -273,7 +276,8 @@ def loop_flow(loop: LoopRegion, env: Env, tracker: Tracker) -> Outcome:
             fresh = tuple(p for p in fact.producers if p not in incoming.get(name, Fact()).producers)
             if fresh:
                 back[name] = Fact(fresh, (*fact.carried, loop.label))
-        grown = join(incoming, back) or incoming
+        grown = join(incoming, back)
+        assert grown is not None, "the join holds the incoming environment, so it is never empty"
         if grown == head:
             break
         head = grown

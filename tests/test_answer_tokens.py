@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``scripts/answer_tokens.py``: the answers of a fixed call sequence, rendered as the agent reads them and counted."""
 
-import importlib.util
 import json
 import sys
 from collections.abc import Iterator
@@ -10,20 +9,15 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from helpers import load_script
 from hpcagent_agent.plugins import Plugin
 
-from tactics.paths import REPO_ROOT
 from tactics.server import Reply
 
 
 def script() -> ModuleType:
     """The script as a module (``scripts/`` is no package)."""
-    spec = importlib.util.spec_from_file_location("answer_tokens", REPO_ROOT / "scripts" / "answer_tokens.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["answer_tokens"] = module
-    spec.loader.exec_module(module)
-    return module
+    return load_script("answer_tokens")
 
 
 @pytest.fixture(scope="module")

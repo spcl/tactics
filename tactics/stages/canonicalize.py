@@ -5,11 +5,12 @@ the fusion decisions."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import dace
 from dace.sdfg import nodes
-from dace.sdfg.graph import SubgraphView
+from dace.sdfg.graph import MultiConnectorEdge, SubgraphView
 from dace.sdfg.propagation import propagate_memlets_nested_sdfg, propagate_memlets_state
 from dace.sdfg.state import SDFGState
 from dace.transformation.helpers import nest_state_subgraph
@@ -28,6 +29,10 @@ from tactics.ir.names import inline_top_level_nsdfgs, is_copy
 
 FUSE_STAGE = "fuse"
 
+#: The largest default scope: a parallel map whose body holds more statements (tasklets) is split before it becomes
+#: a kernel.
+MAX_STATEMENTS = 200
+
 
 @dataclass(frozen=True, slots=True)
 class Targets:
@@ -35,7 +40,7 @@ class Targets:
     map whose body holds more statements (tasklets) is split before it becomes a kernel."""
 
     gpu: bool = False
-    max_statements: int = 200
+    max_statements: int = MAX_STATEMENTS
     #: Whether canonicalization skews wavefronts itself. Off for a session: the ``skew-wavefront`` move does it, and
     #: the default moves apply it everywhere it applies, so the defaults keep the canonical form's wavefronts.
     wavefront: bool = False
@@ -45,11 +50,21 @@ class Targets:
         return "gpu" if self.gpu else "cpu"
 
 
+def stage_labels_checked(target: str) -> list[str]:
+    """DaCe's canonicalization stage labels for ``target``.
+
+    :raises RuntimeError: DaCe renamed the fuse stage this module splits at."""
+    labels = stage_labels(target)
+    if FUSE_STAGE not in labels:
+        raise RuntimeError(f"DaCe's canonicalization has no {FUSE_STAGE!r} stage; stages are {labels}.")
+    return list(labels)
+
+
 def canonicalize(sdfg: dace.SDFG, targets: Targets) -> dace.SDFG:
     """Canonicalize ``sdfg`` in place up to, excluding, the fusion stage, then run DaCe's structural cleanup."""
     # the frontend binds derived loop bounds to fresh interstate symbols that extraction cannot pass in
     SymbolPropagation().apply_pass(sdfg, {})
-    labels = stage_labels(targets.canon_target)
+    labels = stage_labels_checked(targets.canon_target)
     dace_canonicalize(
         sdfg, target=targets.canon_target, stages=labels[: labels.index(FUSE_STAGE)], wavefront=targets.wavefront
     )
@@ -70,22 +85,24 @@ def skew_wavefronts(sdfg: dace.SDFG, targets: Targets) -> int:
     return WavefrontSkew(target=targets.canon_target).apply_pass(sdfg, {}) or 0
 
 
-def structural_cleanup(sdfg: dace.SDFG) -> None:
+def structural_cleanup(sdfg: dace.SDFG, forward_copies: bool = True) -> None:
     """DaCe's ``StructuralCleanup`` (states fused to a fixpoint, empty and dead states and unused symbols dropped,
     redundant copies folded), then every map body made canonical (see ``normalize_map_bodies``). Runs after
-    canonicalization and after every move."""
-    StructuralCleanup().apply_pass(sdfg, {})
+    canonicalization and after every move. Without ``forward_copies`` DaCe's ``ForwardCopyMaps`` is skipped: a copy
+    a move makes (``snapshot-reads``) is the move, and forwarding its readers back to the copied array would undo
+    it. Canonicalization forwards the copies the program came with."""
+    if forward_copies:
+        StructuralCleanup().apply_pass(sdfg, {})
+    else:
+        for unit in StructuralCleanup().units():
+            if not isinstance(unit, ForwardCopyMaps):
+                unit.apply_pass(sdfg, {})
     normalize_map_bodies(sdfg)
 
 
 def move_cleanup(sdfg: dace.SDFG) -> None:
-    """:func:`structural_cleanup` after a move, without DaCe's ``ForwardCopyMaps``: a copy a move makes
-    (``snapshot-reads``) is the move, and forwarding its readers back to the copied array would undo it.
-    Canonicalization forwards the copies the program came with."""
-    for unit in StructuralCleanup().units():
-        if not isinstance(unit, ForwardCopyMaps):
-            unit.apply_pass(sdfg, {})
-    normalize_map_bodies(sdfg)
+    """:func:`structural_cleanup` after a move, without copy forwarding (see ``forward_copies``)."""
+    structural_cleanup(sdfg, forward_copies=False)
 
 
 def explicit_copies(sdfg: dace.SDFG) -> None:
@@ -95,6 +112,13 @@ def explicit_copies(sdfg: dace.SDFG) -> None:
     InsertExplicitCopies(only=lambda state, edge: state.sdfg is sdfg and state.entry_node(edge.src) is None).apply_pass(
         sdfg, {}
     )
+
+
+def carrying_edges(state: SDFGState, node: nodes.Node) -> Iterator[MultiConnectorEdge]:
+    """Every edge into or out of ``node`` that carries data: an ordering-only empty memlet copies nothing."""
+    for edge in (*state.in_edges(node), *state.out_edges(node)):
+        if not edge.data.is_empty():
+            yield edge
 
 
 def implicit_copies(sdfg: dace.SDFG) -> int:
@@ -111,8 +135,8 @@ def implicit_copies(sdfg: dace.SDFG) -> int:
 def copy_edge_again(state: SDFGState, node: nodes.Node) -> bool:
     """Turn the copy ``node`` between access nodes of two arrays of one element type into a copy edge, its ordering
     edges kept on the access nodes; whether it did."""
-    ins = [e for e in state.in_edges(node) if not e.data.is_empty()]
-    outs = [e for e in state.out_edges(node) if not e.data.is_empty()]
+    ins = [edge for edge in carrying_edges(state, node) if edge.dst is node]
+    outs = [edge for edge in carrying_edges(state, node) if edge.src is node]
     if len(ins) != 1 or len(outs) != 1:
         return False
     src, dst = ins[0].src, outs[0].dst
@@ -177,26 +201,29 @@ def narrow_nested_memlets(sdfg: dace.SDFG) -> None:
 
 
 def after_fusion(targets: Targets) -> list[str]:
-    labels = stage_labels(targets.canon_target)
+    labels = stage_labels_checked(targets.canon_target)
     return list(labels[labels.index(FUSE_STAGE) + 1 :])
+
+
+def _finish_with(sdfg: dace.SDFG, targets: Targets, stages: list[str], lifts: bool) -> dace.SDFG:
+    """The lifts (when ``lifts``) and cleanup closing each fusion round, then ``stages`` of canonicalization."""
+    implicit_copies(sdfg)
+    if lifts:
+        for unit in prepared(after_fusion_units(lift=True, lift_copy=True, target=targets.canon_target)):
+            unit.apply_pass(sdfg, {})
+    dace_canonicalize(sdfg, target=targets.canon_target, stages=stages)
+    explicit_copies(sdfg)
+    return sdfg
 
 
 def fuse_and_finish(sdfg: dace.SDFG, targets: Targets) -> dace.SDFG:
     """Stage 2 default: canonicalization's own fusion stage, then the stages after it."""
     # map fusion never descends into a nested SDFG, and a re-inlined kernel arrives nested
     inline_top_level_nsdfgs(sdfg)
-    implicit_copies(sdfg)
-    dace_canonicalize(sdfg, target=targets.canon_target, stages=[FUSE_STAGE, *after_fusion(targets)])
-    explicit_copies(sdfg)
-    return sdfg
+    return _finish_with(sdfg, targets, [FUSE_STAGE, *after_fusion(targets)], lifts=False)
 
 
 def finish(sdfg: dace.SDFG, targets: Targets) -> dace.SDFG:
     """The lifts and cleanup that close each fusion round, then the stages after fusion, once moves chose the
     granularity by hand."""
-    implicit_copies(sdfg)
-    for unit in prepared(after_fusion_units(lift=True, lift_copy=True, target=targets.canon_target)):
-        unit.apply_pass(sdfg, {})
-    dace_canonicalize(sdfg, target=targets.canon_target, stages=after_fusion(targets))
-    explicit_copies(sdfg)
-    return sdfg
+    return _finish_with(sdfg, targets, after_fusion(targets), lifts=True)

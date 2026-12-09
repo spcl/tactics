@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import atexit
 import concurrent.futures
-import contextlib
 import copy
 import dataclasses
+import enum
 import re
 import shutil
 import tempfile
@@ -293,7 +293,7 @@ class Stopper:
     def clear(self) -> None:
         self.asked = False
 
-    @contextlib.contextmanager
+    @contextmanager
     def armed(self) -> Iterator[None]:
         before, self.armed_now = self.armed_now, True
         try:
@@ -429,7 +429,7 @@ def marked_persistent(tree: str, loops: frozenset[tuple[str, str]]) -> str:
     return "\n".join(marked(line) for line in tree.splitlines())
 
 
-#: The pass pipelines :meth:`Session.apply_pipeline` builds through, by the IR they run on.
+#: The pass pipelines :meth:`Session.set_pipeline` builds through, by the IR they run on.
 #: The kind of :attr:`Session.pipeline` that holds the MLIR and LLVM agent's moves (:mod:`tactics.build.pass_moves`).
 PASS_MOVES = "moves"
 PIPELINES = {"llvm": build_llvm_pipeline, "mlir": build_mlir_pipeline, PASS_MOVES: build_pass_moves}
@@ -479,12 +479,26 @@ TUNE_BUDGET_S = 600.0
 US_PER_S = 1_000_000.0
 
 
+class TunedValueStatus(enum.StrEnum):
+    """What a tried size of :meth:`Session.tune_move` came to, as words of the answer."""
+
+    NOW = "now"
+    MEASURED = "measured"
+    KEPT = "kept"
+    STOPPED = "stopped"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    ILLEGAL = "illegal"
+    NOT_FOUND = "not_found"
+    APPLIED = "applied"
+
+
 class TunedValue(Record):
     """One value :meth:`Session.tune_move` tried: the program's time with the move at it, or why it did not apply.
     ``sizes`` are the move's sizes argument (tile sizes, lanes or a block); empty: the program as it stands."""
 
     sizes: tuple[int, ...] = ()
-    status: str
+    status: TunedValueStatus
     time_us: float | None = None
     correct: bool | None = None
     reason: str = ""
@@ -503,7 +517,8 @@ def stopped_reason(limit: float, now: TunedValue, budget_bound: bool) -> str:
     """Why a tuned size was stopped, in the words of its two limits."""
     if budget_bound:
         return f"stopped after {limit:.0f} s: tune_move's {TUNE_BUDGET_S:.0f} s for its sizes ran out"
-    assert now.time_us is not None, "a size limit comes from a timed program"
+    if now.time_us is None:
+        return f"stopped after {limit:.0f} s: no baseline time for the program as it stands"
     seconds = now.time_us / US_PER_S
     return f"stopped after {limit:.0f} s: over {TUNE_SLOWER_STOP:g}x the {seconds:.3g} s of the program as it stands"
 
@@ -517,7 +532,7 @@ def fastest_beating(tried: Sequence[TunedValue]) -> int | None:
     timed = [
         (value.time_us, index)
         for index, value in enumerate(tried)
-        if value.status == "measured" and value.correct is True and value.time_us is not None
+        if value.status is TunedValueStatus.MEASURED and value.correct is True and value.time_us is not None
     ]
     if not timed:
         return None
@@ -571,6 +586,15 @@ COMMUNICATION_SYMBOL = re.compile(r"\bP?MPI_\w+|\b[nr]ccl[A-Z]\w*|<(?:mpi|nccl|r
 def illegal(kind: str, labels: tuple[str, ...], reason: str, status: MoveStatus = MoveStatus.ILLEGAL) -> MoveResult:
     """The answer of a call that changed nothing, for ``reason``: ``illegal`` unless another ``status`` is given."""
     return MoveResult(status=status, kind=kind, labels=labels, reason=reason)
+
+
+def unknown_kernel(missing: Sequence[str], kernels: Iterable[str]) -> Refused:
+    """Why names that are no kernel change nothing: one name, or several, with the kernels there are."""
+    names = sorted(kernels)
+    listed = ", ".join(names)
+    if len(missing) == 1:
+        return Refused(f"no kernel is named {missing[0]}; kernels are {listed}.", Refusal.UNKNOWN_LABEL)
+    return Refused(f"{', '.join(sorted(missing))} are no kernels; kernels are {listed}.", Refusal.UNKNOWN_LABEL)
 
 
 def row_kind(obj: object) -> str:
@@ -773,13 +797,13 @@ def undone_on_failure[**Params, Answer](
     return guarded
 
 
-#: How much slower than the fastest version a measured program must be before ``get_performance`` restores that
+#: How much slower than the fastest version a measured program must be before ``performance`` restores that
 #: version: a margin over the timing noise, so a tie never undoes the agent's work.
 GUARD_MARGIN = 1.03
 
 
 class Restored(Record):
-    """What ``get_performance`` did about a program slower than the fastest version it measured: ``rolled_back``
+    """What ``performance`` did about a program slower than the fastest version it measured: ``rolled_back``
     changes taken back to reach that version (0: out of reach of :data:`UNDO_DEPTH` rollbacks, nothing changed)."""
 
     fastest_us: float
@@ -832,6 +856,38 @@ class PhaseStep(Record):
     #: What the phase just left holds (P3, context management): its moves and the kernels, for the agent to keep
     #: instead of the answers it read there.
     summary: str = ""
+
+
+def arrays_equal(first: Mapping[str, np.ndarray], second: Mapping[str, np.ndarray]) -> bool:
+    """Whether two name-to-array maps hold the same arrays: same names, shapes, dtypes and values."""
+    if first.keys() != second.keys():
+        return False
+    return all(
+        first[name].shape == second[name].shape
+        and first[name].dtype == second[name].dtype
+        and bool(np.array_equal(first[name], second[name]))
+        for name in first
+    )
+
+
+def references_equal(first: Reference | None, second: Reference | None) -> bool:
+    """Whether two references grade the same: same tolerances, source, rule, sizes, layouts and outputs."""
+    if first is None or second is None:
+        return first is None and second is None
+    if first.rule is not second.rule:
+        return False
+    try:
+        layouts_same = dict(first.layouts) == dict(second.layouts)
+    except (ValueError, TypeError):
+        return False
+    return (
+        first.rtol == second.rtol
+        and first.atol == second.atol
+        and first.source == second.source
+        and dict(first.sizes) == dict(second.sizes)
+        and layouts_same
+        and arrays_equal(first.outputs, second.outputs)
+    )
 
 
 @dataclass(slots=True)
@@ -1038,7 +1094,7 @@ class Session:
         self.made_by_last: tuple[int, frozenset[str]] = (-1, frozenset())
         #: The kernel the agent's kernel work is scoped to (:meth:`focus_kernel`); ``None`` before the first.
         self.focus: str | None = None
-        #: The fastest correct program ``get_performance`` measured: its time and the changes that made it.
+        #: The fastest correct program ``performance`` measured: its time and the changes that made it.
         self.fastest: tuple[float, list[MoveResult]] | None = None
         #: The transformations the agent asked for (:meth:`request_transformation`), recorded in order.
         self.requests: list[Request] = []
@@ -1084,7 +1140,7 @@ class Session:
             self.costs,
             self.costs_skipped,
             dict(self.sources),
-            dict(self.builds),
+            {name: copy.deepcopy(build) for name, build in self.builds.items()},
             dict(self.prepared),
             self.measured,
             {name: dict(held) for name, held in self.gpu_choices.items()},
@@ -1098,17 +1154,16 @@ class Session:
     def restore(self, saved: Checkpoint) -> None:
         """Make ``saved`` the session's program again, its namer as it was: a crashed move or a refused batch is not
         journaled and the agent never read what it named, so a session rebuilt from the journal names the next rows
-        as this one does (:meth:`undo` and :meth:`rewind` keep labels growing). What the agent opened or set a
-        language for stays where its row is still there."""
-        viewed, languages = self.expanded, self.languages
+        as this one does (:meth:`undo` and :meth:`rewind` keep labels growing). The view back is the saved view,
+        kept only where its row is still there."""
         live = tree_rows(saved.sdfg).keys()
         self.namer = saved.namer
         self.sdfg, self.unplaced = saved.sdfg, saved.unplaced
         self.unscoped = saved.unscoped
         self.unlaid, self.layout = saved.unlaid, saved.layout
         self.applied = saved.applied
-        self.expanded = {**saved.expanded, **{label: shown for label, shown in viewed.items() if label in live}}
-        self.languages = {**saved.languages, **{label: lang for label, lang in languages.items() if label in live}}
+        self.expanded = {label: shown for label, shown in saved.expanded.items() if label in live}
+        self.languages = {label: lang for label, lang in saved.languages.items() if label in live}
         self.costs, self.costs_skipped = saved.costs, saved.costs_skipped
         # the rows and the kernel graph hold nodes of the program just dropped
         self.rows, self.kernel_deps = None, None
@@ -1142,6 +1197,7 @@ class Session:
     def recorded(self, done: MoveResult) -> MoveResult:
         """``done`` on :attr:`applied`, and the program before it kept for :meth:`undo`."""
         self.applied.append(done)
+        self.made_by_last = (-1, frozenset())
         self.remember()
         return done
 
@@ -1182,7 +1238,7 @@ class Session:
         return RequestResult(status="recorded", name=name, rows=tuple(rows))
 
     def keep_fastest(self, report: ProgramReport) -> Restored | None:
-        """After ``get_performance`` measured ``report``: a correct program faster than every one before becomes the
+        """After ``performance`` measured ``report``: a correct program faster than every one before becomes the
         fastest version; one slower by more than :data:`GUARD_MARGIN` is rolled back to it, when rollbacks reach it.
         One rule, no argument: no measured program is ever lost to a slower one."""
         if report.correct is not True or report.time_us is None:
@@ -1457,7 +1513,7 @@ class Session:
         results: list[MoveResult] = []
         checking = verify != "none" and check is not None and check.reference is not None
         if verify == "none":
-            unchecked = "not checked (verify none): get_performance checks the program"
+            unchecked = "not checked (verify none): performance checks the program"
         elif check is None or check.reference is None:
             unchecked = "the bench has no reference here"
         else:
@@ -1472,8 +1528,12 @@ class Session:
         for index, arguments in enumerate(moves):
             try:
                 result = self.apply_move(**arguments)
-            except (*CRASHES, TypeError) as err:
+            except (ValueError, KeyError, LookupError, RuntimeError, TypeError, dace.sdfg.InvalidSDFGError) as err:
                 return refused(index, "apply", f"{type(err).__name__}: {err}")
+            except BaseException:
+                self.restore(saved)
+                self.history[:] = history
+                raise
             if result.status is not MoveStatus.APPLIED:
                 return refused(index, "apply", str(result.reason) or result.status.name.lower())
             results.append(result)
@@ -1627,11 +1687,7 @@ class Session:
             case "round":
                 return self.rewind()
         if changed:
-            self.applied.append(
-                MoveResult(status=MoveStatus.APPLIED, kind=f"{DEFAULTS_PREFIX}{stage}", labels=(), reason="")
-            )
-            if stage in ("moves", "finish"):
-                self.remember()
+            self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=f"{DEFAULTS_PREFIX}{stage}", labels=(), reason=""))
         return done
 
     def collapse(self, labels: Sequence[str]) -> str:
@@ -1902,10 +1958,9 @@ class Session:
             reason = Refused(f"persistent-kernel takes scope, one of the kernels {sorted(kernels)}.", Refusal.ARGUMENT)
             return illegal(PERSISTENT_KERNEL, names, reason)
         if scope not in kernels:
-            reason = Refused(
-                f"no kernel is named {scope}; kernels are {', '.join(sorted(kernels))}.", Refusal.UNKNOWN_LABEL
-            )
-            return illegal(PERSISTENT_KERNEL, names, reason, MoveStatus.NOT_FOUND)
+            missing = self.unknown_scope(PERSISTENT_KERNEL, names, scope)
+            assert missing is not None, "an unknown scope is not found"
+            return missing
         held = sorted(block for kernel, block in self.persistent if kernel == scope)
         if held:
             reason = Refused(
@@ -1991,23 +2046,21 @@ class Session:
         kernels = self.kernels()
         unknown = sorted(set(names) - kernels.keys())
         if unknown:
-            reason = Refused(
-                f"{', '.join(unknown)} are no kernels; kernels are {sorted(kernels)}.", Refusal.UNKNOWN_LABEL
-            )
-            return illegal(kind, names, reason, MoveStatus.NOT_FOUND)
+            return illegal(kind, names, unknown_kernel(unknown, kernels), MoveStatus.NOT_FOUND)
         if device == "gpu" and not self.targets.gpu:
             reason = Refused(f"{kind}: this run has no GPU target.", Refusal.ARGUMENT)
             return illegal(kind, names, reason)
-        saved = self.saved()
         with self.atomic():
+            assert self.checkpoint is not None, "run_on runs under atomic"
+            kept_applied, kept_history = len(self.applied), len(self.history)
             outcome = self.placed_on(kind, device, names)
             if isinstance(outcome, Refused):
-                self.restore(saved)
+                self.restore(self.checkpoint)
+                del self.history[kept_history:]
                 return illegal(kind, names, outcome)
-            done = MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=names, reason=outcome)
-            self.applied = [*saved.applied, done]
-            self.remember()
-        return done
+            del self.applied[kept_applied:]
+            del self.history[kept_history:]
+            return self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=names, reason=outcome))
 
     def placed_on(self, kind: str, device: str, names: tuple[str, ...]) -> str | Refused:
         """:meth:`run_on`'s change, without its bookkeeping: what it did, or why it refuses."""
@@ -2063,7 +2116,6 @@ class Session:
         after = block_chain(region) or []
         members = [i for i, block in enumerate(after) if block not in before or block in homes]
         labels = [block.label for block in after[members[0] : members[-1] + 1]]
-        self.describe()  # the rows of the inlined blocks get their labels
         scoped = self.set_scope(labels)
         if scoped.status is not MoveStatus.APPLIED:
             return Refused(str(scoped.reason), Refusal.WRONG_ROW_KIND)
@@ -2078,8 +2130,9 @@ class Session:
             reason = Refused(f"set-fp-mode takes scope, one of the kernels {kernels}.", Refusal.ARGUMENT)
             return illegal(SET_FP_MODE, (), reason)
         if scope not in kernels:
-            reason = Refused(f"no kernel is named {scope}; kernels are {', '.join(kernels)}.", Refusal.UNKNOWN_LABEL)
-            return illegal(SET_FP_MODE, (), reason, MoveStatus.NOT_FOUND)
+            missing = self.unknown_scope(SET_FP_MODE, (), scope)
+            assert missing is not None, "an unknown scope is not found"
+            return missing
         if fp_mode is None or fp_mode not in offered:
             reason = Refused(
                 f"set-fp-mode takes one of {list(offered)} on this target; not {fp_mode!r}.", Refusal.ARGUMENT
@@ -2240,32 +2293,31 @@ class Session:
             return illegal(kind, names, refusal)
         if kind == SET_SCHEDULE_GPU:
             assert scope is not None, "scope_refusal requires one"
-            return self.apply_scoped_schedule(names, scope, tile_sizes, schedule, chunk)
+            return self.set_gpu_schedule(names, scope, tile_sizes, schedule, chunk)
         return self.commit_structured(
-            kind,
-            names,
-            scope,
-            tile_sizes,
-            implementation,
-            max_iterations,
-            config_values,
-            isa,
-            force,
-            schedule,
-            chunk,
-            threads,
-            container,
-            depth,
-            at,
+            Move(
+                kind=kind,
+                labels=names,
+                tile_sizes=tuple(tile_sizes),
+                implementation=implementation,
+                max_iterations=max_iterations,
+                config_values=dict(config_values or {}),
+                scope=scope,
+                isa=isa,
+                force=force,
+                schedule=schedule,
+                chunk=chunk,
+                threads=threads,
+                container=container,
+                depth=depth,
+                at=dict(at or {}),
+            )
         )
 
     def unknown_scope(self, kind: str, names: tuple[str, ...], scope: str | None) -> MoveResult | None:
         """``not-found`` when ``scope`` names no kernel of the program, else ``None``: a scoped move names its kernel."""
         if scope is not None and scope not in self.kernels():
-            reason = Refused(
-                f"no kernel is named {scope}; kernels are {', '.join(sorted(self.kernels()))}.", Refusal.UNKNOWN_LABEL
-            )
-            return illegal(kind, names, reason, MoveStatus.NOT_FOUND)
+            return illegal(kind, names, unknown_kernel((scope,), self.kernels()), MoveStatus.NOT_FOUND)
         return None
 
     def apply_program_kind(
@@ -2290,73 +2342,49 @@ class Session:
             return self.relayout(operation or {})
         return None
 
-    def apply_scoped_schedule(
-        self,
-        names: tuple[str, ...],
-        scope: str,
-        tile_sizes: Sequence[int],
-        schedule: str | None,
-        chunk: int | None,
-    ) -> MoveResult:
-        """``set-schedule-gpu`` on the doalls ``names`` of the GPU kernel ``scope``."""
-        return self.set_gpu_schedule(names, scope, tile_sizes, schedule, chunk)
-
-    def commit_structured(
-        self,
-        kind: str,
-        names: tuple[str, ...],
-        scope: str | None,
-        tile_sizes: Sequence[int],
-        implementation: str | None,
-        max_iterations: int,
-        config_values: Mapping[str, int | float] | None,
-        isa: str,
-        force: bool,
-        schedule: str | None,
-        chunk: int | None,
-        threads: int | None,
-        container: str | None,
-        depth: int,
-        at: Mapping[str, str] | None,
-    ) -> MoveResult:
-        """The rows ``names`` rewritten by ``kind`` inside kernel ``scope`` (the program when ``None``), brought back
+    def commit_structured(self, move: Move) -> MoveResult:
+        """The rows ``move`` names rewritten by its kind inside its scope (the program when ``None``), brought back
         to canonical form, named afresh and recorded; a device move is kept per kernel for the next placement."""
+        kind, names, scope = move.kind, move.labels, move.scope
         structured, device = self.move_programs(scope)
         target = device if kind in DEVICE_KINDS else structured
         rows = self.named_rows(kind, names, None if scope is None else tree_rows(target))
         if isinstance(rows, MoveResult):
             return rows
-        config = (config_values, target, self.work_dir / "config")
+        config = (move.config_values or None, target, self.work_dir / "config")
         plan = plan_move(
             kind,
             rows,
-            tile_sizes,
-            implementation,
-            max_iterations,
+            move.tile_sizes,
+            move.implementation,
+            move.max_iterations,
             *config,
-            isa=isa,
+            isa=move.isa,
             target=self.targets.canon_target,
-            force=force,
-            schedule=schedule,
-            chunk=chunk,
-            threads=threads,
-            container=container,
-            depth=depth,
-            at=at,
+            force=move.force,
+            schedule=move.schedule,
+            chunk=move.chunk,
+            threads=move.threads,
+            container=move.container,
+            depth=move.depth,
+            at=move.at or None,
             in_persistent=kind == SET_SCHEDULE_CPU and self.in_persistent_run(scope, rows[0][1], target),
         )
         if kind == SET_IMPLEMENTATION and isinstance(plan, Rewrite):
             node, state = cast(nodes.LibraryNode, rows[0][0]), rows[0][1]
             offered = implementations(node, self.targets.gpu, state is not None and in_doall(node, state))
-            if implementation not in offered:
+            if move.implementation not in offered:
                 plan = Refused(
-                    f"{names[0]} takes one of {list(offered)} on this target; not {implementation!r}.", Refusal.ARGUMENT
+                    f"{names[0]} takes one of {list(offered)} on this target; not {move.implementation!r}.",
+                    Refusal.ARGUMENT,
                 )
         if not isinstance(plan, Rewrite):
             return illegal(kind, names, plan)
         done = self.committed(kind, names, plan, scope, target)
         if kind in DEVICE_KINDS and scope is not None and done.status is MoveStatus.APPLIED:
-            made = Move(kind=kind, labels=names, block=tuple(tile_sizes), depth=depth, isa=isa, scope=scope)
+            made = Move(
+                kind=kind, labels=names, block=tuple(move.tile_sizes), depth=move.depth, isa=move.isa, scope=scope
+            )
             self.device_moves = {**self.device_moves, scope: (*self.device_moves.get(scope, ()), made)}
         return done
 
@@ -2482,9 +2510,11 @@ class Session:
         names = tuple(labels)
         if kind not in TUNABLE or not 1 <= len(values) <= MAX_TUNED_VALUES:
             reason = f"tune_move takes one of {sorted(TUNABLE)} and 1 to {MAX_TUNED_VALUES} values of its sizes"
-            return TuneResult(kind=kind, labels=names, values=[TunedValue(status="illegal", reason=reason)])
+            return TuneResult(
+                kind=kind, labels=names, values=[TunedValue(status=TunedValueStatus.ILLEGAL, reason=reason)]
+            )
         now = self.performance(inputs, reference, codegen=codegen).structured
-        tried = [TunedValue(status="now", time_us=now.time_us, correct=now.correct, reason=now.error)]
+        tried = [TunedValue(status=TunedValueStatus.NOW, time_us=now.time_us, correct=now.correct, reason=now.error)]
         own_limit = size_limit(tried[0])
         started = time.monotonic()
         for sizes in values:
@@ -2493,11 +2523,17 @@ class Session:
                 reason = (
                     f"not measured: tune_move's {TUNE_BUDGET_S:.0f} s for its sizes ran out; call it with this size"
                 )
-                tried.append(TunedValue(sizes=tuple(sizes), status="skipped", reason=reason))
+                tried.append(TunedValue(sizes=tuple(sizes), status=TunedValueStatus.SKIPPED, reason=reason))
                 continue
             result = self.apply_move(kind, names, scope=scope, **size_arguments(kind, sizes))
             if result.status is not MoveStatus.APPLIED:
-                tried.append(TunedValue(sizes=tuple(sizes), status=result.status.name.lower(), reason=result.reason))
+                tried.append(
+                    TunedValue(
+                        sizes=tuple(sizes),
+                        status=TunedValueStatus(result.status.name.lower()),
+                        reason=result.reason,
+                    )
+                )
                 continue
             limit = left if own_limit is None else min(own_limit, left)
             try:
@@ -2511,7 +2547,7 @@ class Session:
         if best is not None:
             result = self.apply_move(kind, names, scope=scope, **size_arguments(kind, tried[best].sizes))
             assert result.status is MoveStatus.APPLIED, "a size that applied and was rolled back applies again"
-            tried[best] = tried[best].model_copy(update={"status": "kept"})
+            tried[best] = tried[best].model_copy(update={"status": TunedValueStatus.KEPT})
         return TuneResult(kind=kind, labels=names, values=tried)
 
     def tuned_value(
@@ -2519,9 +2555,16 @@ class Session:
     ) -> TunedValue:
         """What one tuned size measured; a run its :func:`run_limit` cut is ``stopped``, not ``failed``."""
         stopped = report.error.startswith(f"timeout after {limit:.0f}s")
+        status = (
+            TunedValueStatus.STOPPED
+            if stopped
+            else TunedValueStatus.MEASURED
+            if not report.error
+            else TunedValueStatus.FAILED
+        )
         return TunedValue(
             sizes=tuple(sizes),
-            status="stopped" if stopped else "measured" if not report.error else "failed",
+            status=status,
             time_us=report.time_us,
             correct=report.correct,
             reason=stopped_reason(limit, now, budget_bound) if stopped else report.error,
@@ -2530,7 +2573,7 @@ class Session:
     def forget_stopped_verdicts(self, limit: float) -> None:
         """Drop the kernel verdicts the :func:`run_limit` of ``limit`` seconds cut short: the builds are shared with every
         trial, and a later measurement under the full limit must check those kernels again, not read the timeout."""
-        cut = f"timeout after {limit:.0f}s"
+        cut = f"timeout after {limit:.0f}s ("
         for build in [*self.builds.values(), *self.first_builds.values()]:
             if build.verdict is not None and build.verdict.error.startswith(cut):
                 build.verdict = None
@@ -2543,7 +2586,7 @@ class Session:
         """``kind`` on ``names`` answered by :meth:`undo`, when it exactly takes back the last change: the inverse
         (:data:`UNDONE_BY`) of the last applied move, in its scope, on rows that move made; else ``None``."""
         index, made = self.made_by_last
-        if force or not self.history or index != len(self.applied) - 1 or not set(names) <= made:
+        if force or not self.history or index != len(self.applied) - 1 or set(names) != made:
             return None
         last = self.applied[index]
         if UNDONE_BY.get(last.kind) != kind or last.scope != scope:
@@ -2666,9 +2709,9 @@ class Session:
         if self.unplaced is not None:
             make_persistent(self.unplaced, self.sizes, min_bytes)
         self.bump()
-        done = MoveResult(status=MoveStatus.APPLIED, kind="persist-temporaries", labels=(), reason=", ".join(names))
-        self.applied.append(done)
-        return done
+        return self.recorded(
+            MoveResult(status=MoveStatus.APPLIED, kind="persist-temporaries", labels=(), reason=", ".join(names))
+        )
 
     @undone_on_failure
     def set_scope(self, labels: Sequence[str]) -> MoveResult:
@@ -2692,9 +2735,9 @@ class Session:
             return illegal("define-scope", names, reason)
         self.unplaced = None
         self.bump(names)
-        done = MoveResult(status=MoveStatus.APPLIED, kind="define-scope", labels=names, reason=lowered[0].name)
-        self.applied.append(done)
-        return done
+        return self.recorded(
+            MoveResult(status=MoveStatus.APPLIED, kind="define-scope", labels=names, reason=lowered[0].name)
+        )
 
     @undone_on_failure
     def unset_scope(self, name: str) -> MoveResult:
@@ -2705,10 +2748,9 @@ class Session:
         """
         calls = self.kernels()
         if name not in calls:
-            reason = Refused(
-                f"no kernel is named {name}; kernels are {', '.join(sorted(calls))}.", Refusal.UNKNOWN_LABEL
-            )
-            return illegal("unset-scope", (name,), reason, MoveStatus.NOT_FOUND)
+            missing = self.unknown_scope("unset-scope", (name,), name)
+            assert missing is not None, "an unknown scope is not found"
+            return missing
         if calls[name].standalone_sdfg is None:
             reason = Refused(f"{name} keeps no SDFG of its nest to inline.", Refusal.WRONG_ROW_KIND)
             return illegal("unset-scope", (name,), reason)
@@ -2729,9 +2771,7 @@ class Session:
         self.gpu_choices = {kernel: held for kernel, held in self.gpu_choices.items() if kernel != name}
         self.device_moves = {kernel: held for kernel, held in self.device_moves.items() if kernel != name}
         self.bump()
-        done = MoveResult(status=MoveStatus.APPLIED, kind="unset-scope", labels=(name,), reason=name)
-        self.applied.append(done)
-        return done
+        return self.recorded(MoveResult(status=MoveStatus.APPLIED, kind="unset-scope", labels=(name,), reason=name))
 
     def kernel_graph(self) -> KernelGraph:
         """What can reach every kernel argument and program output (:func:`kernel_dependencies`), once per change."""
@@ -2884,7 +2924,7 @@ class Session:
         result = done if done is not None else PlaceResult(status=MoveStatus.APPLIED, devices=self.devices())
         if result.status is not MoveStatus.APPLIED:
             return result
-        reason = "every kernel is placed and its copies are in the program: get_performance now measures what you built"
+        reason = "every kernel is placed and its copies are in the program: performance now measures what you built"
         return result.model_copy(update={"reason": reason})
 
     def default_placement(self) -> PlaceResult | None:
@@ -3055,8 +3095,10 @@ class Session:
         if not verdict.ok and not verdict.unchecked:
             reason = verdict.error or f"max rel err {verdict.md_rel:.3g} at {verdict.fp_mode}"
             return KernelOutcome(kernel=name, status=KernelStatus.WRONG, reason=reason)
-        self.bind(name, KernelBuild(src, variant, archive, verdict))
-        self.applied.append(MoveResult(status=MoveStatus.APPLIED, kind="write-kernel", labels=(name,), reason=""))
+        build = KernelBuild(src, variant, archive, verdict)
+        with self.atomic():
+            self.bind(name, build)
+            self.recorded(MoveResult(status=MoveStatus.APPLIED, kind="write-kernel", labels=(name,), reason=""))
         if verdict.unchecked:
             return KernelOutcome(kernel=name, status=KernelStatus.UNCHECKED, reason=verdict.unchecked)
         return KernelOutcome(kernel=name, status=KernelStatus.OK, time_us=verdict.time_us)
@@ -3065,7 +3107,7 @@ class Session:
         """Build every kernel through the agent's own pass ``pipeline`` from now on (``ir``: ``llvm`` for ``opt
         -passes``, ``mlir`` for ``polygeist-opt --pass-pipeline``): the LLVM and MLIR agents' one setting, undone by
         ``rollback``. The pipeline's syntax is checked now; each build is checked by the reference at
-        ``get_performance``, not proven."""
+        ``performance``, not proven."""
         kind = f"{ir}-pipeline"
         compiler = shutil.which(PIPELINE_COMPILER)
         reason = (
@@ -3474,16 +3516,17 @@ class Session:
             agent_phases=self.agent_phases,
             disabled_families=self.disabled_families,
         )
-        # shared: a winner the trial sweeps serves this session's finalize too, kept in this session's folder
-        copied.swept, copied.swept_dir = self.swept, self.swept_dir
-        copied.first_builds, copied.sweep_cells = self.first_builds, self.sweep_cells
-        copied.check_sizes, copied.oracles_out_of_time = self.check_sizes, self.oracles_out_of_time
+        # copies: a winner the trial sweeps stays its own, so a check leaves the session untouched
+        copied.swept, copied.swept_dir = dict(self.swept), self.swept_dir
+        copied.first_builds = dict(self.first_builds)
+        copied.sweep_cells = {key: dict(cells) for key, cells in self.sweep_cells.items()}
+        copied.check_sizes, copied.oracles_out_of_time = self.check_sizes, set(self.oracles_out_of_time)
         copied.stopper = self.stopper
         copied.unplaced = copy.deepcopy(self.unplaced)
         copied.unlaid, copied.layout = self.unlaid, self.layout
         copied.kernel_modes, copied.pipeline, copied.persistent = self.kernel_modes, self.pipeline, self.persistent
-        # the copied kernels link this session's libraries, so the trial measures them instead of rebuilding defaults
-        copied.sources, copied.builds = dict(self.sources), dict(self.builds)
+        # deep copies: the trial measures these libraries instead of rebuilding defaults, without sharing verdicts
+        copied.sources, copied.builds = copy.deepcopy(self.sources), copy.deepcopy(self.builds)
         return copied
 
     def performance(
@@ -3502,7 +3545,12 @@ class Session:
             own ``codegen`` when ``None``."""
         codegen = codegen if codegen is not None else self.codegen
         cached = self.measured
-        if cached is not None and cached[0] is inputs and cached[1] is reference and cached[2:4] == (reps, codegen):
+        if (
+            cached is not None
+            and cached[2:4] == (reps, codegen)
+            and arrays_equal(cached[0], inputs)
+            and references_equal(cached[1], reference)
+        ):
             return cached[4]
         with self.stopper.armed():
             origins = self.origins()  # the rows as the agent sees them, before the trial cuts them into kernels

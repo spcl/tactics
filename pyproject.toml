@@ -53,7 +53,6 @@ dev = [
     "pre-commit",
     "mypy",
     "types-PyYAML",
-    "pyright",
     "pytest",
     "pytest-cov",
     "pytest-timeout",
@@ -95,11 +94,6 @@ known-third-party = ["helpers"]
 
 [tool.ruff.format]
 exclude = ["*.ipynb"]
-
-[tool.pyright]
-include = ["tactics", "tactics_bench", "scripts", "examples", "conftest.py"]
-pythonVersion = "3.12"
-typeCheckingMode = "basic"
 
 [tool.mypy]
 python_version = "3.12"
@@ -144,4 +138,3 @@ markers = [
 [tool.coverage.run]
 # Forked children leave through os._exit, which skips coverage's atexit save.
 patch = ["_exit"]
-parallel = true

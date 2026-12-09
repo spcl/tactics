@@ -85,6 +85,11 @@ def accumulate(target: str, wcr: str, value: str) -> str:
     return f"{target} = ({wcr})({target}, {value});"
 
 
+#: A string or character literal in emitted C: its text names no connector, so the connector pattern below
+#: matches around it, never inside it.
+LITERAL = r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
+
+
 def tasklet_c(state: SDFGState, tasklet: nodes.Tasklet) -> list[str]:
     """``tasklet`` with each connector replaced by the access its memlet names; an accumulated output keeps its
     connector as a local and is combined into its target after the code."""
@@ -106,18 +111,34 @@ def tasklet_c(state: SDFGState, tasklet: nodes.Tasklet) -> list[str]:
         else:
             folds.append(accumulate(target, edge.data.wcr, edge.src_conn))
     if named:
-        pattern = re.compile(r"\b(" + "|".join(map(re.escape, sorted(named, key=len, reverse=True))) + r")\b")
-        text = pattern.sub(lambda match: named[match.group(1)], text)
+        pattern = re.compile(
+            LITERAL + r"|\b(" + "|".join(map(re.escape, sorted(named, key=len, reverse=True))) + r")\b"
+        )
+        text = pattern.sub(lambda match: match.group(0) if match.group(1) is None else named[match.group(1)], text)
     return [line for line in text.splitlines() if line.strip()] + folds
+
+
+def address_of(access_text: str) -> str:
+    """``access_text`` as an address: already one when it spans more than one element."""
+    return access_text if access_text.startswith("&") else f"&{access_text}"
 
 
 def copy_c(state: SDFGState, memlet: dace.Memlet, src: nodes.AccessNode, dst: nodes.AccessNode) -> str:
     """A copy between two access nodes: the memlet's subset is of its own data, ``other_subset`` (default the same)
-    of the other end."""
+    of the other end. A multi-element copy is a ``memcpy``; the ``&`` form stays an address a tasklet connector
+    takes, never a whole copy."""
+    if memlet.data not in (src.data, dst.data):
+        raise ValueError(f"copy memlet {memlet.data!r} names neither {src.data!r} nor {dst.data!r}")
     own, other = memlet.subset, memlet.other_subset if memlet.other_subset is not None else memlet.subset
     assert isinstance(own, subsets.Subset) and isinstance(other, subsets.Subset), "a copy memlet has subsets"
     read, written = (own, other) if memlet.data == src.data else (other, own)
-    return f"{element(dst.data, written, offset_of(state.sdfg, dst.data))} = {element(src.data, read, offset_of(state.sdfg, src.data))};"
+    read_access = element(src.data, read, offset_of(state.sdfg, src.data))
+    written_access = element(dst.data, written, offset_of(state.sdfg, dst.data))
+    if own.num_elements() == 1 and other.num_elements() == 1:
+        return f"{written_access} = {read_access};"
+    extent = sym2cpp(own.num_elements())
+    ctype = state.sdfg.arrays[dst.data].dtype.ctype
+    return f"memcpy({address_of(written_access)}, {address_of(read_access)}, {extent} * sizeof({ctype}));"
 
 
 def access_out_c(state: SDFGState, node: nodes.AccessNode) -> list[str]:
@@ -148,7 +169,7 @@ def loop_header(entry: nodes.MapEntry) -> list[str]:
 
 
 def indent(lines: list[str]) -> list[str]:
-    """One level deeper: each line prefixed, an empty body kept as one pass."""
+    """One level deeper: each line prefixed."""
     return [INDENT + line for line in lines]
 
 
@@ -226,10 +247,13 @@ def scope_c(state: SDFGState, scope: nodes.MapEntry | None) -> list[str]:
 
 
 def conditional_c(block: ConditionalBlock) -> list[str]:
-    """``block``'s branches as ``if``/``else if``/``else``."""
+    """``block``'s branches as ``if``/``else if``/``else``; an unconditional branch before the last is refused, as the
+    Python emitter refuses it: ``else`` closes the chain."""
     lines: list[str] = []
     for index, (condition, branch) in enumerate(block.branches):
         if condition is None:
+            if index != len(block.branches) - 1:
+                raise ValueError(f"conditional {block.label} has an unconditional branch before its last")
             head = "} else {"
         else:
             test = py2cpp(condition.as_string, expr_semicolon=False)
@@ -240,21 +264,18 @@ def conditional_c(block: ConditionalBlock) -> list[str]:
 
 
 def edge_assignment_lines(region: ControlFlowRegion, block: ControlFlowBlock) -> list[str]:
-    """The interstate assignments on ``region``'s edges out of ``block``, under their condition when guarded."""
+    """The interstate assignments on ``region``'s edges out of ``block``. A conditional edge is refused, mirroring the
+    Python emitter: assigning only when its condition holds needs a guard the unstructured emission has none of."""
     lines: list[str] = []
     for edge in region.out_edges(block):
-        assigned = [f"{name} = {py2cpp(value, expr_semicolon=False)};" for name, value in edge.data.assignments.items()]
-        if assigned and not edge.data.is_unconditional():
-            # an edge taken only when its condition holds assigns only then
-            test = py2cpp(edge.data.condition.as_string, expr_semicolon=False)
-            assigned = [f"if ({test}) {{", *indent(assigned), "}"]
-        lines += assigned
+        if not edge.data.is_unconditional():
+            raise ValueError(f"conditional interstate edge into {edge.dst.label}: unstructured control flow")
+        lines += [f"{name} = {py2cpp(value, expr_semicolon=False)};" for name, value in edge.data.assignments.items()]
     return lines
 
 
 def region_c(region: ControlFlowRegion) -> list[str]:
-    """A control-flow region's blocks as C, in execution order, each followed by its interstate assignments (under
-    the edge's condition when it has one)."""
+    """A control-flow region's blocks as C, in execution order, each followed by its interstate assignments."""
     lines: list[str] = []
     for block in in_order(region):
         if isinstance(block, SDFGState):

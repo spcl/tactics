@@ -32,22 +32,7 @@ so reading a time or taking a score never changes the program.
 ## The phases
 
 Tactics owns its phases ([phases.md](phases.md)): the canonical parallel form runs once when the session starts,
-then the agent works through four phases in order. A packet's `TACTICS_AGENT_PHASES` names the phases its agent
-runs (unset: all); every other phase runs its default when the agent passes it with `advance_phase`, and
-`tactics/server.py` refuses a tool outside its phases (`TOOL_PHASES`, the same table `tactics/wire.py` labels each
-tool with).
-
-| Phase | Agent work | Default when the agent does not run it |
-|---|---|---|
-| `structured` | moves on the whole program: fusion, tiling, layouts, array precision | the default moves |
-| `scopes` | which parts become kernels, where they run, their schedules | the default scopes, then placement |
-| `scoped` | moves inside the kernels: vectorization, staging, library implementations, floating-point flags | nothing |
-| `kernels` | each kernel's code and its compiler configuration | nothing (finalize builds every kernel) |
-
-Leaving `scopes`, whoever runs it, places every kernel: what no scope covers gets its default scope first.
-`undo_phase` takes the current phase back completely, `return_to_phase` returns to an earlier phase. Moves on the
-program close at the first kernel, scopes are fixed from placement on, and kernel work is scoped to the kernel
-`focus_kernel` named last.
+then the agent works through four phases in order (table there).
 
 The packets:
 

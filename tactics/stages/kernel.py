@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import dace
 import numpy as np
@@ -31,6 +32,7 @@ from dace.transformation.passes.megakernel.megakernel import MegaKernelOptimizat
 from tactics.build.arena import (
     TIMED_REPS,
     DeviceCall,
+    DeviceResult,
     accumulating_outputs,
     bounded_oracle,
     call_device,
@@ -65,6 +67,7 @@ from tactics.corpus.translate import Prepared
 from tactics.ir.accumulation import accumulation_lengths
 from tactics.ir.extract import INT64, Boundary
 from tactics.stages.expand import pin_pure_without_library
+from tactics.stages.moves import MAX_BLOCK_DIMS as MAX_BLOCK_DIMS
 from tactics.stages.placement import kernel_device
 
 # Suffix of a GPU kernel's device unit: ``<kernel>_device.cu`` (``.hip``) beside the host unit ``<kernel>.cu``.
@@ -75,9 +78,6 @@ DEVICE_UNIT_MARKER = "// ---- device unit ----"
 #: Seconds a kernel's NumPy oracle may run per size: its loops are interpreted, about 1000x slower than the kernel's,
 #: and a program has dozens of kernels (harris_corner has 48, each about 55 s at XL).
 ORACLE_TIMEOUT_S = 10.0
-
-#: Dimensions of a GPU thread block: DaCe's GPU tiling gives a 2-D doall a 2-D block, which a 1-D launch conflicts with.
-MAX_BLOCK_DIMS = 3
 
 
 @dataclass(slots=True)
@@ -197,6 +197,22 @@ def build_cpu_library(
     build_archive(units, None, archive, archive.with_suffix(".so"), opts)
 
 
+def _build_gpu_archive(
+    archive_fn: Callable[..., Any],
+    default_flags: Callable[[], list[str]],
+    units: Sequence[Path],
+    compiler: str,
+    flags: list[str] | None,
+    archive: Path,
+    link: Sequence[str],
+    includes: Sequence[str] = (),
+) -> None:
+    """Build ``archive`` from ``units`` with ``archive_fn`` (a GPU archive builder), falling back to
+    ``default_flags`` when the sweep passes none."""
+    chosen = flags if flags is not None else default_flags()
+    archive_fn(units, archive, archive.with_suffix(".so"), compiler, [*chosen, *includes], link)
+
+
 def build_cuda_library(
     units: Sequence[Path],
     compiler: str,
@@ -205,8 +221,16 @@ def build_cuda_library(
     link: Sequence[str],
     includes: Sequence[str] = (),
 ) -> None:
-    chosen = flags if flags is not None else cuda_base_flags(cpf.CUDA_BUILD_FLAGS)
-    build_cuda_archive(units, archive, archive.with_suffix(".so"), compiler, [*chosen, *includes], link)
+    _build_gpu_archive(
+        build_cuda_archive,
+        lambda: cuda_base_flags(cpf.CUDA_BUILD_FLAGS),
+        units,
+        compiler,
+        flags,
+        archive,
+        link,
+        includes,
+    )
 
 
 def build_hip_library(
@@ -217,8 +241,7 @@ def build_hip_library(
     link: Sequence[str],
     includes: Sequence[str] = (),
 ) -> None:
-    chosen = flags if flags is not None else hip_base_flags()
-    build_hip_archive(units, archive, archive.with_suffix(".so"), compiler, [*chosen, *includes], link)
+    _build_gpu_archive(build_hip_archive, hip_base_flags, units, compiler, flags, archive, link, includes)
 
 
 def process_runtime_libraries() -> list[str]:
@@ -227,6 +250,8 @@ def process_runtime_libraries() -> list[str]:
 
 
 def cpu_runtime_libraries(compiler: str) -> list[str]:
+    """What a program linking a CPU kernel's library links: the process's runtime (``compiler`` is unused: the
+    runtime is the process's, not the kernel's)."""
     return process_runtime_libraries()
 
 
@@ -238,6 +263,21 @@ def cuda_runtime_libraries(compiler: str) -> list[str]:
 def hip_runtime_libraries(compiler: str) -> list[str]:
     """libomp, and the ``libamdhip64`` of the kernel's own hipcc."""
     return [*process_runtime_libraries(), *hip_link_flags(hip_runtime_dir(compiler))]
+
+
+#: A kernel archive builder: the units, the compiler, the sweep's flags (``None``: the backend default), the
+#: archive, the vendor libraries it calls and their headers.
+BuildLibrary = Callable[[Sequence[Path], str, list[str] | None, Path, Sequence[str], Sequence[str]], None]
+#: The runtimes a program linking a kernel's library, built by one compiler, must link after its objects.
+RuntimeLibraries = Callable[[str], list[str]]
+
+#: How a kernel library for each backend is built and linked: the archive builder and the runtimes after its
+#: objects. Kernel forms are built from this one table.
+BACKENDS: dict[str, tuple[BuildLibrary, RuntimeLibraries]] = {
+    "cpu": (build_cpu_library, cpu_runtime_libraries),
+    "cuda": (build_cuda_library, cuda_runtime_libraries),
+    "hip": (build_hip_library, hip_runtime_libraries),
+}
 
 
 class KernelNumbers(Result):
@@ -316,7 +356,7 @@ def measure_on_gpu(
         sizes,
         reps,
     )
-    res = run_spawned(call_device, call)
+    res = run_spawned(call_device, call, result=DeviceResult)
     if isinstance(res, Failure):
         return res
     return kernel_numbers(expected, res.outputs, res.time_us)
@@ -337,12 +377,12 @@ class KernelForm:
     runtime: Callable[[str], list[str]]
 
 
-CPU_FORM = KernelForm("c++", ".cpp", cpu_schedule, build_cpu_library, measure_on_cpu, cpu_runtime_libraries)
+CPU_FORM = KernelForm("c++", ".cpp", cpu_schedule, BACKENDS["cpu"][0], measure_on_cpu, BACKENDS["cpu"][1])
 
 #: The GPU form per DaCe GPU backend (``compiler.cuda.backend``, else probed from the machine).
 GPU_FORMS: dict[str, KernelForm] = {
-    "cuda": KernelForm("cuda", ".cu", gpu_schedule, build_cuda_library, measure_on_gpu, cuda_runtime_libraries),
-    "hip": KernelForm("hip", ".hip", gpu_schedule, build_hip_library, measure_on_gpu, hip_runtime_libraries),
+    "cuda": KernelForm("cuda", ".cu", gpu_schedule, BACKENDS["cuda"][0], measure_on_gpu, BACKENDS["cuda"][1]),
+    "hip": KernelForm("hip", ".hip", gpu_schedule, BACKENDS["hip"][0], measure_on_gpu, BACKENDS["hip"][1]),
 }
 
 
@@ -371,6 +411,8 @@ def with_megakernel_blocks(boundary: Boundary, loops: AbstractSet[str]) -> Bound
             continue
         for node, parent in loop.all_nodes_recursive():
             if isinstance(node, nodes.MapEntry) and parent.entry_node(node) is None and not node.map.gpu_block_size:
+                if not node.map.params:
+                    continue
                 node.map.gpu_block_size = [threads, *[1] * (min(len(node.map.params), MAX_BLOCK_DIMS) - 1)]
     return dataclasses.replace(boundary, standalone_sdfg=body)
 
@@ -558,9 +600,10 @@ def bounded_probe(
     if isinstance(small, Failure):
         return Probe(timed, checked, {}, f"its oracle did not finish ({small.error}); the whole program checks it")
     outputs, seconds = small
-    scale = math.prod(sizes[s] / check_sizes[s] for s in boundary.symbols if sizes.get(s) and check_sizes.get(s))
-    interpreted = re.search(r"^\s*(for|while) ", prep.numpy_source, re.MULTILINE)
-    if full and (not interpreted or seconds * scale <= ORACLE_TIMEOUT_S):
+    factors = [sizes[s] / check_sizes[s] for s in boundary.symbols if sizes.get(s) and check_sizes.get(s)]
+    scale = math.prod(factors)
+    interpreted = re.search(r"^\s*(for|while)\b", prep.numpy_source, re.MULTILINE)
+    if full and (not interpreted or (factors and seconds * scale <= ORACLE_TIMEOUT_S)):
         at_size = bounded_oracle(prep, boundary, timed.inputs, sizes, ORACLE_TIMEOUT_S)
         if not isinstance(at_size, Failure):
             return checked_probe(boundary, timed, timed, at_size[0])

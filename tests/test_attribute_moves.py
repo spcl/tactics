@@ -5,16 +5,12 @@ first written kernel, whose source the record keeps only as a hash."""
 
 import json
 import pathlib
-import subprocess
-import sys
 from typing import Any
 
 import pytest
+from helpers import run_script
 
-from tactics.paths import REPO_ROOT
 from tactics.stages.moves import journaled_arguments
-
-SCRIPT = REPO_ROOT / "scripts" / "attribute_moves.py"
 
 pytestmark = pytest.mark.e2e
 
@@ -31,10 +27,9 @@ def test_each_replayed_call_is_timed_and_named_by_family_up_to_the_first_written
     journal, out = tmp_path / "journal.jsonl", tmp_path / "attribution.json"
     journal.write_text("".join(json.dumps(call) + "\n" for call in JOURNAL))
 
-    subprocess.run(
-        [sys.executable, str(SCRIPT), "--journal", str(journal), "--kernel", "jacobi_1d", "--preset", "S",
-         "--repeats", "1", "--out", str(out)],
-        check=True,
+    run_script(
+        "attribute_moves", "--journal", journal, "--kernel", "jacobi_1d", "--preset", "S",
+        "--repeats", "1", "--out", out,
     )  # fmt: skip
 
     result = json.loads(out.read_text())

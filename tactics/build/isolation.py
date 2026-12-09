@@ -47,6 +47,9 @@ OPENMP_REGISTRATION = "/dev/shm/__KMP_REGISTERED_LIB_{pid}_{uid}"
 #: Bytes read from a child's result pipe at a time.
 PIPE_CHUNK = 65536
 
+#: Largest child answer accepted: a runaway child's pipe buffer is truncated reads, not a result.
+MAX_RESULT_BYTES = 64 << 20
+
 #: Set in a session that holds agent code, to the folder its builds and runs keep; the bench's seal hides the rest of
 #: what the judge can read. Unset, nothing is sealed: everything else that runs is code Tactics generated.
 SEAL_KEEP_ENV = "TACTICS_SEAL_KEEP"
@@ -222,6 +225,11 @@ def run_limit(seconds: float) -> Iterator[None]:
         RUN_LIMIT.reset(token)
 
 
+def timeout_failure(timeout: float) -> Failure:
+    """A child that runs past ``timeout`` becomes this; the spawn and fork awaits share the wording."""
+    return Failure(error=f"timeout after {timeout:.0f}s (runaway kernel)")
+
+
 def run_spawned[T: Result](
     target: Callable[[Any], T], payload: Any, timeout: float | None = None, result: type[T] | None = None
 ) -> T | Failure:
@@ -257,7 +265,7 @@ def spawned_result(receiver: Any, child: Any, timeout: float) -> Any:
     if not receiver.poll(timeout):
         child.kill()
         child.join()
-        return Failure(error=f"timeout after {timeout:.0f}s (runaway kernel)")
+        return timeout_failure(timeout)
     try:
         result = receiver.recv()
     except EOFError:  # the child exited, or was killed by a signal, without sending
@@ -329,40 +337,59 @@ def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: 
         return outcome if isinstance(outcome, Failure) else parse_result(outcome, result)
     except BaseException:  # the caller was stopped: its child must not stay on the cores
         with contextlib.suppress(ProcessLookupError, ChildProcessError):
-            os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
+            # re-check first: the child may already be reaped (by forked_result), and a blind SIGKILL could hit
+            # a recycled pid
+            exited, _status = os.waitpid(pid, os.WNOHANG)
+            if exited == 0:  # still running: kill it, then reap it
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
         raise
     finally:
         drop_openmp_registration(pid)
 
 
 def forked_result(pid: int, r: int, timeout: float) -> bytes | Failure:
-    """What the forked child wrote to pipe ``r``, or a :class:`Failure` when it crashes or hangs past ``timeout``;
-    the child is reaped either way."""
-    start, buf, timed_out = time.perf_counter(), b"", True
+    """What the forked child wrote to pipe ``r``, or a :class:`Failure` when it crashes, exits nonzero, hangs past
+    ``timeout`` or writes past :data:`MAX_RESULT_BYTES`; the child is reaped either way. A truncated pipe buffer is
+    refused: without an exit-status check it would decode as a success."""
+    start, buf, timed_out, oversized = time.perf_counter(), b"", False, False
     try:
         while True:
             remaining = timeout - (time.perf_counter() - start)
             if remaining <= 0:
+                timed_out = True
                 break
             ready, writable, exceptional = select.select([r], [], [], remaining)
             if not ready:
+                timed_out = True
                 break
             chunk = os.read(r, PIPE_CHUNK)
             if not chunk:  # the child closed the pipe: done, or dead
-                timed_out = False
                 break
             buf += chunk
+            if len(buf) > MAX_RESULT_BYTES:
+                oversized = True
+                break
     finally:
         os.close(r)
+    if oversized:
+        reaped, _status = os.waitpid(pid, os.WNOHANG)
+        if reaped == 0:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        return Failure(error=f"child produced more than {MAX_RESULT_BYTES} bytes (runaway result)")
     if timed_out:
         reaped, status = os.waitpid(pid, os.WNOHANG)
         if reaped == 0:
             os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)
-            return Failure(error=f"timeout after {timeout:.0f}s (runaway kernel)")
+            return timeout_failure(timeout)
     else:
         reaped_pid, status = os.waitpid(pid, 0)  # the child is exiting, so this returns
     if os.WIFSIGNALED(status):
         return Failure(error=f"crashed (signal {os.WTERMSIG(status)})")
+    if not os.WIFEXITED(status):
+        return Failure(error=f"crashed (no exit status {status:#x})")
+    if os.WEXITSTATUS(status) != 0:
+        return Failure(error=f"crashed (exit status {os.WEXITSTATUS(status)})")
     return buf

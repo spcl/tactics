@@ -8,6 +8,8 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import functools
+import hashlib
+import logging
 import os
 import re
 import shutil
@@ -16,12 +18,14 @@ import subprocess
 import tempfile
 import threading
 import warnings
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 C_SCALAR: dict[str, type[ctypes._SimpleCData[Any]]] = {
     "int8_t": ctypes.c_int8,
@@ -47,7 +51,7 @@ C_PTR: dict[str, type[ctypes._SimpleCData[Any]]] = {
     "std::complex<double>": ctypes.c_double,
 }
 
-DEFAULT_COMPILER = "g++"
+DEFAULT_COMPILER = os.environ.get("TOOLCHAIN_CXX", "g++")
 
 #: Records a shared library in DT_NEEDED only when something references it; every link passes it explicitly.
 AS_NEEDED = "-Wl,--as-needed"
@@ -56,8 +60,8 @@ CXX_STD = "c++20"
 
 DEFAULT_FLAGS = ["-O3", "-march=native", f"-std={CXX_STD}", "-fPIC", "-shared"]
 
-#: The archiver; no build uses -flto, so no plugin-aware gcc-ar is needed.
-AR = "ar"
+#: The archiver; no build uses -flto, so no plugin-aware gcc-ar is needed. ``TOOLCHAIN_AR`` names another one.
+AR = os.environ.get("TOOLCHAIN_AR", "ar")
 
 #: Wall-clock ceiling for one compile, link or archive command.
 COMPILE_TIMEOUT_S: float = float(os.environ.get("NF_COMPILE_TIMEOUT", "900"))
@@ -75,6 +79,27 @@ COMMAND_WORDS = 2
 #: libomp carries a GOMP compatibility layer for gcc's calls.
 LIBOMP = "omp"
 
+#: ``readelf``, which names the runtimes a kernel library links; ``TOOLCHAIN_READELF`` names another reader.
+READELF = os.environ.get("TOOLCHAIN_READELF", "readelf")
+
+#: ``llvm-config``, which locates an LLVM runtime off the default search path; ``TOOLCHAIN_LLVM_CONFIG`` names another.
+LLVM_CONFIG = os.environ.get("TOOLCHAIN_LLVM_CONFIG", "llvm-config")
+
+
+class ToolchainMissing(RuntimeError):
+    """A build tool neither on PATH nor under its ``TOOLCHAIN_*`` override; the message names the override to set."""
+
+
+def tool_path(name: str, env_var: str) -> str:
+    """``name`` under ``env_var`` when set, else on PATH; :class:`ToolchainMissing` when neither names it."""
+    configured = os.environ.get(env_var)
+    if configured:
+        return configured
+    found = shutil.which(name)
+    if found is None:
+        raise ToolchainMissing(f"no {name} on PATH (set {env_var} to its path)")
+    return found
+
 
 @functools.lru_cache(maxsize=None, typed=True)
 def compiler_family(compiler: str) -> str:
@@ -84,12 +109,31 @@ def compiler_family(compiler: str) -> str:
 
 
 def tool_stdout(cmd: list[str], timeout: float = PROBE_TIMEOUT_S) -> str | None:
-    """stdout of ``cmd``, or ``None`` when it cannot run, times out or fails."""
+    """stdout of ``cmd`` under the seal (:func:`sealed_probe`), or ``None`` when it cannot run, times out or fails;
+    the full command is logged at debug, since the short ``None`` hides which probe failed."""
+    done = sealed_probe(cmd, timeout=timeout)
+    if done is None:
+        logger.debug("probe failed to run: %r", cmd)
+        return None
+    if done.returncode != 0:
+        logger.debug("probe failed (exit %s): %r\n%s", done.returncode, cmd, (done.stdout + done.stderr)[-ERROR_TAIL:])
+        return None
+    return done.stdout
+
+
+def sealed_probe(
+    cmd: list[str], *, input_text: str | None = None, timeout: float | None = PROBE_TIMEOUT_S
+) -> subprocess.CompletedProcess[str] | None:
+    """``cmd`` under the seal (:func:`tactics.build.isolation.sealed_argv`), capturing its output; ``None`` when the
+    tool cannot run, times out or dies, which the caller maps to its own fallback (a probe must never hang a sweep)."""
+    from tactics.build.isolation import sealed_argv  # the package loads DaCe, and this module must not
+
     try:
-        done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(
+            sealed_argv(cmd), input=input_text, capture_output=True, text=True, timeout=timeout, check=False
+        )
     except (OSError, subprocess.SubprocessError):
         return None
-    return done.stdout if done.returncode == 0 else None
 
 
 @functools.lru_cache(maxsize=None, typed=True)
@@ -115,7 +159,7 @@ def shared_object_in(directory: str, soname: str) -> Path | None:
 def search_dirs() -> list[str]:
     """``llvm-config --libdir``, then ``LD_LIBRARY_PATH`` and ``LIBRARY_PATH``: where a runtime sits that no
     driver names (an LLVM install off the default path, a spack or module runtime)."""
-    dirs = [(tool_stdout(["llvm-config", "--libdir"]) or "").strip()] if shutil.which("llvm-config") else []
+    dirs = [(tool_stdout([LLVM_CONFIG, "--libdir"]) or "").strip()] if shutil.which(LLVM_CONFIG) else []
     for var in ("LD_LIBRARY_PATH", "LIBRARY_PATH"):
         dirs += os.environ.get(var, "").split(os.pathsep)
     return [d for d in dirs if d]
@@ -208,9 +252,28 @@ def bind_argument(arg: str, ctype: CType, buffers: dict[str, np.ndarray], sizes:
     return ctype(buffers[arg].item())
 
 
+def _cdll_key(so: str | Path) -> tuple[str, int]:
+    """``so`` resolved with its modification time: a rebuild at the same path is a new mapping, never stale code."""
+    resolved = Path(so).resolve()
+    return (str(resolved), resolved.stat().st_mtime_ns)
+
+
+@functools.cache
+def _cached_cdll(key: tuple[str, int]) -> ctypes.CDLL:
+    """One ``CDLL`` per library file, so repeated measurements stop paying a ``dlopen`` per call."""
+    return ctypes.CDLL(key[0])
+
+
 def entry(so: str | Path, symbol: str, argtypes: list[CType]) -> Any:
-    """The C function ``symbol`` of library ``so``, typed with ``argtypes`` and returning nothing."""
-    fn = ctypes.CDLL(str(so))[symbol]  # CDLL indexing, not getattr: any symbol name binds
+    """The C function ``symbol`` of library ``so``, typed with ``argtypes`` and returning nothing. One ``CDLL``
+    per library file, so repeated measurements stop paying a ``dlopen`` per call; a path with no file to key on
+    (a stubbed ``CDLL`` in tests) is loaded uncached."""
+    try:
+        key = _cdll_key(so)
+    except OSError:
+        fn = ctypes.CDLL(str(so))[symbol]  # CDLL indexing, not getattr: any symbol name binds
+    else:
+        fn = _cached_cdll(key)[symbol]
     fn.argtypes = argtypes
     fn.restype = None
     return fn
@@ -256,26 +319,35 @@ def split_params(param_str: str) -> list[str]:
     return out
 
 
+def _params(text: str, symbol: str, pattern: str, missing: str) -> str:
+    """The parameter text ``pattern`` (anchored on ``symbol``) captures in ``text``; :class:`LookupError` with
+    ``missing`` when it matches nothing. ``[^)]*`` (not ``.*?``): non-greedy backtracks across a preceding
+    prototype, capturing a bogus span."""
+    m = re.search(pattern, text, re.DOTALL)
+    if m is None:
+        raise LookupError(missing)
+    return m.group(1)
+
+
 def raw_signature(text: str, symbol: str) -> str:
     """The parameter text of the kernel entry's definition; :class:`LookupError` if it is absent. Anchored on
     ``void`` and the opening brace, since the bare name also matches a comment naming it."""
-    # `[^)]*` not `(.*?)`: non-greedy backtracks across a preceding prototype, capturing a bogus span
-    m = re.search(rf"void\s+{re.escape(symbol)}\s*\(([^)]*)\)\s*\{{", text, re.DOTALL)
-    if not m:
-        raise LookupError(f"entry {symbol} not found in the emitted source")
-    return m.group(1)
+    return _params(
+        text,
+        symbol,
+        rf"void\s+{re.escape(symbol)}\s*\(([^)]*)\)\s*\{{",
+        f"entry {symbol} not found in the emitted source",
+    )
 
 
 def signature(code: str, symbol: str) -> str:
     """The parameter list of symbol(...) in code; unlike raw_signature, matches a non-void DaCe declaration.
 
-    Like :func:`raw_signature`, ``[^)]*`` (not ``.*?``): non-greedy backtracks across a preceding prototype,
-    capturing a bogus span. The first occurrence is the match, which is safe here: DaCe emits the declaration
+    The first occurrence is the match, which is safe here: DaCe emits the declaration
     before the definition with the same parameters."""
-    m = re.search(rf"{re.escape(symbol)}\s*\(([^)]*)\)", code, re.DOTALL)
-    if not m:
-        raise LookupError(f"entry point {symbol} not found in generated code")
-    return m.group(1)
+    return _params(
+        code, symbol, rf"{re.escape(symbol)}\s*\(([^)]*)\)", f"entry point {symbol} not found in generated code"
+    )
 
 
 @dataclass(slots=True)
@@ -326,7 +398,8 @@ def path_executables(exe: str) -> list[str]:
 @functools.lru_cache(maxsize=None, typed=True)
 def nvcc_release(nvcc: str) -> str:
     """``major.minor`` of the CUDA toolkit ``nvcc`` belongs to."""
-    out = subprocess.run([nvcc, "--version"], capture_output=True, text=True, timeout=PROBE_TIMEOUT_S).stdout
+    done = sealed_probe([nvcc, "--version"])
+    out = "" if done is None else done.stdout
     match = re.search(r"release (\d+\.\d+)", out)
     if match is None:
         raise LookupError(f"{nvcc} --version names no CUDA release: {out[:ERROR_TAIL]!r}")
@@ -345,9 +418,11 @@ def linked_library_dir(compiler: str, flags: list[str], source_name: str, librar
         source = Path(scratch) / source_name
         source.write_text("int nf_link_probe() { return 0; }\n")
         link = [compiler, "-v", "-shared", *flags, str(source), "-o", str(Path(scratch) / "probe.so"), f"-l{library}"]
-        proc = subprocess.run(link, capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-    output = proc.stdout + proc.stderr
-    if proc.returncode != 0:
+        done = sealed_probe(link, timeout=COMPILE_TIMEOUT_S)
+    if done is None:
+        raise LookupError(f"{compiler} probe link for -l{library} failed to run (missing tool or timeout)")
+    output = done.stdout + done.stderr
+    if done.returncode != 0:
         raise LookupError(f"{compiler} cannot link -l{library}:\n{output[-ERROR_TAIL:]}")
     for directory in re.findall(r"(?<=-L)\S+", output):
         candidate = Path(directory.strip('"'))
@@ -399,7 +474,8 @@ class HipToolchain:
 @functools.lru_cache(maxsize=None, typed=True)
 def hipcc_release(hipcc: str) -> str:
     """``major.minor`` of the HIP release ``hipcc`` belongs to."""
-    out = subprocess.run([hipcc, "--version"], capture_output=True, text=True, timeout=PROBE_TIMEOUT_S).stdout
+    done = sealed_probe([hipcc, "--version"])
+    out = "" if done is None else done.stdout
     match = re.search(r"HIP version: (\d+\.\d+)", out)
     if match is None:
         raise LookupError(f"{hipcc} --version names no HIP release: {out[:ERROR_TAIL]!r}")
@@ -426,10 +502,11 @@ def hip_link_flags(directory: str) -> list[str]:
 
 def needed_libraries(shared: Path) -> list[str]:
     """The ``NEEDED`` sonames of a shared object, in ``readelf -d`` order."""
-    out = subprocess.run(
-        ["readelf", "-d", str(shared)], capture_output=True, text=True, check=True, timeout=PROBE_TIMEOUT_S
-    ).stdout
-    return re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", out)
+    done = sealed_probe([tool_path(READELF, "TOOLCHAIN_READELF"), "-d", str(shared)])
+    if done is None or done.returncode != 0:
+        detail = "" if done is None else (done.stdout + done.stderr)[-ERROR_TAIL:]
+        raise LookupError(f"{READELF} -d {shared} failed: {detail!r}")
+    return re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", done.stdout)
 
 
 #: Distinct warning kinds reported per tool before the rest are only counted.
@@ -479,11 +556,70 @@ def warn_once(tool: str, stderr: str) -> None:
     warnings.warn(f"{tool} warnings [{kinds}]:\n{stderr[-ERROR_TAIL:]}")
 
 
+#: Hex characters of the unit-path digest in a sidecar file name: two same-stem sources compiled side by side
+#: in one sweep never share an object (parallel sweeps of ``<stem>.cpp`` in different directories did).
+OBJECT_DIGEST_LENGTH = 8
+
+
+def sidecar_path(out_dir: Path, unit: Path, suffix: str) -> Path:
+    """``unit``'s ``suffix`` sidecar in ``out_dir``: its stem plus a digest of its full path, so same-stem units
+    from different directories never collide."""
+    digest = hashlib.sha256(str(unit).encode()).hexdigest()[:OBJECT_DIGEST_LENGTH]
+    return out_dir / f"{unit.stem}_{digest}{suffix}"
+
+
+def object_path(out_dir: Path, unit: Path) -> Path:
+    """``unit``'s object file in ``out_dir`` (:func:`sidecar_path` with ``.o``)."""
+    return sidecar_path(out_dir, unit, ".o")
+
+
+def object_paths(out_dir: Path, units: Sequence[Path]) -> list[Path]:
+    """One object file per unit in ``out_dir``: ``<stem>.o``, except that units sharing a stem (parallel sweeps of
+    same-named sources) each get their :func:`object_path` digest, so they never share a file."""
+    counts: dict[str, int] = {}
+    for unit in units:
+        counts[unit.stem] = counts.get(unit.stem, 0) + 1
+    return [object_path(out_dir, unit) if counts[unit.stem] > 1 else out_dir / f"{unit.stem}.o" for unit in units]
+
+
+def ensure_dir(path: Path) -> None:
+    """``mkdir -p`` of ``path``, refusing a symlink or a non-directory: a sweep building through a planted link
+    would write outside its folder."""
+    path.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink() or not path.is_dir():
+        raise RuntimeError(f"refusing to build through {path}: not a real directory")
+
+
+def archive_commands(
+    archive: Path, objects: Sequence[Path], shared: Path, linker: str, link_libs: Sequence[str]
+) -> tuple[list[str], list[str]]:
+    """The ``ar`` command archiving ``objects`` into ``archive`` and the link command for ``shared`` from the whole
+    archive: every builder chain issues these two through its own runner (``run`` or ``run_step``), so the archive
+    and link lines exist exactly once."""
+    whole = ["-Wl,--export-dynamic", "-Wl,--whole-archive", str(archive), "-Wl,--no-whole-archive"]
+    return (
+        [AR, "rcs", str(archive), *[str(obj) for obj in objects]],
+        [linker, "-shared", AS_NEEDED, *whole, *link_libs, "-o", str(shared)],
+    )
+
+
+def resolve_command(cmd: list[str]) -> list[str]:
+    """``cmd`` with its tool resolved on PATH; a bare name nothing provides raises :class:`ToolchainMissing`.
+    An explicit path is used as is, so discovered toolchains (absolute fake drivers in tests) keep working."""
+    if not cmd:
+        raise ToolchainMissing("no command to run")
+    if os.path.dirname(cmd[0]):
+        return cmd
+    return [tool_path(cmd[0], f"TOOLCHAIN_{cmd[0].upper()}"), *cmd[1:]]
+
+
 def run(cmd: list[str], timeout: float | None = COMPILE_TIMEOUT_S) -> None:
     """Run a build command, reporting its warnings through :func:`warn_once`. A failure or timeout raises
-    :class:`RuntimeError`, so a sweep moves on to its next cell."""
+    :class:`RuntimeError`, so a sweep moves on to its next cell. The full command is logged at debug, since the
+    short ``COMMAND_WORDS`` prefix hides which flags failed."""
     from tactics.build.isolation import sealed_argv  # the package loads DaCe, and this module must not
 
+    cmd = resolve_command(cmd)
     # its own process group: a timeout or an interrupt kills the compiler's children (cc1plus, ld) too
     with subprocess.Popen(
         sealed_argv(cmd), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True
@@ -492,13 +628,16 @@ def run(cmd: list[str], timeout: float | None = COMPILE_TIMEOUT_S) -> None:
             unused_stdout, stderr = p.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             kill_group(p)
+            logger.debug("command timed out: %r", cmd)
             raise RuntimeError(
                 f"command timed out after {timeout:.0f}s: {' '.join(cmd[:COMMAND_WORDS])} ... (the ceiling is NF_COMPILE_TIMEOUT)"
             ) from None
         except BaseException:
             kill_group(p)
+            logger.debug("command interrupted: %r", cmd)
             raise
     if p.returncode != 0:
+        logger.debug("command failed: %r\n%s", cmd, stderr[-ERROR_TAIL:])
         raise RuntimeError(f"command failed: {' '.join(cmd[:COMMAND_WORDS])} ...\n{stderr[-ERROR_TAIL:]}")
     if stderr.strip():
         warn_once(Path(cmd[0]).name, stderr)

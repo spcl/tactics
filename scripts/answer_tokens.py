@@ -62,6 +62,9 @@ class ToolAnswer(JudgeAnswer):
     performance: Performance | None = None
 
 
+#: The graded datatype the bench oracle grades, by default; shared by the scripts that start a session.
+DEFAULT_DATATYPE = "float64"
+
 #: How an answer is turned into the text the agent reads, by format name.
 Renderer = Callable[[str, Reply], str]
 
@@ -313,11 +316,14 @@ WRITERS = frozenset({"cat", "echo", "printf", "tee"})
 FILE_TOOLS = {"Read": "read", "Grep": "read", "Glob": "read", "Edit": "edit", "Write": "edit", "MultiEdit": "edit"}
 
 
-def shell_kind(command: str) -> str:
-    """``read``, ``edit``, ``build``, ``run`` or ``other`` for a shell command, by the first word of the last step of
-    its first line, before any pipe (``cd dir && make 2>&1 | tail`` builds; a heredoc's body is not looked at). ``sed -n`` reads, ``sed -i``
-    edits, and ``cat``, ``echo``, ``printf`` or ``tee`` writing into a file edit."""
-    step = re.split(r"&&|;|\|\|", command.splitlines()[0] if command.strip() else "")[-1]
+#: Cost rank of a shell step, highest first: an edit outweighs a build, a build a run, a run a read.
+SHELL_RANK = {"edit": 4, "build": 3, "run": 2, "read": 1, "other": 0}
+
+
+def shell_step_kind(step: str) -> str:
+    """``read``, ``edit``, ``build``, ``run`` or ``other`` for one shell step (no ``&&``/``;``/``||``), by its first
+    word before any pipe. ``sed -n`` reads, ``sed -i`` edits, and ``cat``, ``echo``, ``printf`` or ``tee`` writing
+    into a file edit."""
     last = step.split("|")[0].strip()
     words = last.split()
     while words and (words[0] in WRAPPERS or "=" in words[0] or (words[0].isdigit() and len(words) > 1)):
@@ -329,7 +335,17 @@ def shell_kind(command: str) -> str:
         return "edit" if re.search(r"\s-i", last) else "read"
     if word.startswith("./"):
         return "run"
-    return next((kind for kind, words in SHELL_KINDS.items() if word in words), "other")
+    return next((kind for kind, kind_words in SHELL_KINDS.items() if word in kind_words), "other")
+
+
+def shell_kind(command: str) -> str:
+    """``read``, ``edit``, ``build``, ``run`` or ``other`` for a shell command: the highest-cost kind of any step of
+    its first line (``make && ./k`` builds; ``cd dir && make 2>&1 | tail`` builds; a heredoc's body is not looked
+    at). Cost order is ``edit > build > run > read > other``."""
+    first = command.splitlines()[0] if command.strip() else ""
+    steps = re.split(r"&&|;|\|\|", first)
+    kinds = [shell_step_kind(step) for step in steps]
+    return max(kinds, key=lambda kind: SHELL_RANK[kind])
 
 
 def tool_group(tool: str, arguments: dict[str, Any]) -> str:
@@ -433,7 +449,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--kernel", help="The bench kernel the session serves; not needed with --recorded.")
     parser.add_argument("--preset", default="S")
-    parser.add_argument("--datatype", default="float64")
+    parser.add_argument("--datatype", default=DEFAULT_DATATYPE)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--calls", type=Path, help="JSONL of [tool, arguments], e.g. a move journal.")
     source.add_argument("--transcript", type=Path, help="An agent transcript; its Tactics calls are replayed.")

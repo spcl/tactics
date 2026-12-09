@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -28,15 +29,39 @@ from tactics.stages.authored import CATALOGUE_ENV, load_move
 from tactics.stages.gate import GateReport, example_failures, site_failures
 from tactics.stages.requests import Example
 
-#: The tests the suite step runs: the unit marker set of CI.
-SUITE_MARKERS = "not integration and not judge and not cloudsc and not gpu and not vendor"
+#: The tests the suite step runs: the unit marker set of CI (``pyproject.toml``).
+SUITE_MARKERS = "not integration and not judge and not e2e and not cloudsc and not gpu and not vendor and not mpi"
+#: Seconds a suite test may take before pytest-timeout stops it, as CI's unit job.
+SUITE_TIMEOUT = 900
+#: A catalogue kind is a folder name: lowercase, digits and hyphens only.
+KIND_RE = re.compile(r"^[a-z0-9-]+$")
+#: The graded datatype the bench oracle grades; kept equal to ``answer_tokens.DEFAULT_DATATYPE``.
+DEFAULT_DATATYPE = "float64"
 
 
 def suite_passes(catalogue: pathlib.Path) -> bool:
     """Tactics' unit suite with ``catalogue`` loaded in every session it starts."""
     env = os.environ | {CATALOGUE_ENV: str(catalogue)}
-    command = [sys.executable, "-m", "pytest", "-q", "-x", "-m", SUITE_MARKERS, "-n", "auto"]
+    command = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-q",
+        "-x",
+        "-m",
+        SUITE_MARKERS,
+        "-n",
+        "auto",
+        f"--timeout={SUITE_TIMEOUT}",
+    ]
     return subprocess.run(command, cwd=REPO_ROOT, env=env, check=False).returncode == 0
+
+
+def validated_kind(raw: str) -> str:
+    """``raw`` as a catalogue kind, or refuse: it becomes a folder name under the gate's work directory."""
+    if not KIND_RE.match(raw):
+        raise SystemExit(f"refusing catalogue kind {raw!r}: names are lowercase letters, digits and hyphens")
+    return raw
 
 
 def main() -> None:
@@ -50,27 +75,37 @@ def main() -> None:
     args = parser.parse_args()
 
     move = load_move(args.entry)
+    kind = validated_kind(move.kind)
     examples = [Example.model_validate(pair) for pair in json.loads(args.examples.read_text("utf-8"))]
-    work = pathlib.Path(tempfile.mkdtemp(prefix="gate-"))
-    catalogue = work / "catalogue"
-    shutil.copytree(args.entry, catalogue / move.kind)
-    os.environ[CATALOGUE_ENV] = str(catalogue)  # every session the corpus step starts loads this move alone
-
-    report = GateReport(move.kind, example_failures(move, examples, work))
-    for kernel in args.kernels or [k.short_name for k in iter_dace_kernels()]:
-        session, inputs, reference = start(Setup(kernel=kernel, preset=args.preset, datatype="float64", gpu=False))
-        if reference is None:
-            report.site_failures.append(f"{kernel}: the bench has no reference to check against")
-            continue
-        sites, failures = site_failures(session, move.kind, inputs, reference)
-        report.sites += sites
-        report.site_failures += failures
-    suite = suite_passes(catalogue) if args.suite else None
+    previous = os.environ.get(CATALOGUE_ENV)
+    with tempfile.TemporaryDirectory(prefix="gate-") as work_dir:
+        work = pathlib.Path(work_dir)
+        catalogue = work / "catalogue"
+        shutil.copytree(args.entry, catalogue / kind)
+        os.environ[CATALOGUE_ENV] = str(catalogue)  # every session the corpus step starts loads this move alone
+        try:
+            report = GateReport(kind, example_failures(move, examples, work))
+            for kernel in args.kernels or [k.short_name for k in iter_dace_kernels()]:
+                session, inputs, reference = start(
+                    Setup(kernel=kernel, preset=args.preset, datatype=DEFAULT_DATATYPE, gpu=False)
+                )
+                if reference is None:
+                    report.site_failures.append(f"{kernel}: the bench has no reference to check against")
+                    continue
+                sites, failures = site_failures(session, kind, inputs, reference)
+                report.sites += sites
+                report.site_failures += failures
+            suite = suite_passes(catalogue) if args.suite else None
+        finally:
+            if previous is None:
+                os.environ.pop(CATALOGUE_ENV, None)
+            else:
+                os.environ[CATALOGUE_ENV] = previous
     passed = report.passed and suite is not False
     args.out.write_text(
         json.dumps(
             {
-                "kind": move.kind,
+                "kind": kind,
                 "examples": len(examples),
                 "example_failures": report.example_failures,
                 "sites": report.sites,
@@ -83,7 +118,7 @@ def main() -> None:
         )
         + "\n"
     )
-    print(f"{move.kind}: gate {'passed' if passed else 'failed'} ({report.sites} sites) -> {args.out}")
+    print(f"{kind}: gate {'passed' if passed else 'failed'} ({report.sites} sites) -> {args.out}")
     sys.exit(0 if passed else 1)
 
 

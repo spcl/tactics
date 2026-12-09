@@ -10,15 +10,8 @@ applies: {explicit: true}
 `get_cpf` and `view_tree` print the program as a tree headed by `SDFG '<name>'`. Each row has a label, its name in
 every later call.
 
-| row | is |
-|---|---|
-| `for<n>  i=lo:hi` | a loop over a known range; its iterations run in order |
-| `while<n>  <cond>` | a loop that runs until its condition fails; no tiling or unrolling applies |
-| `if<n>` | a branch; its arms print as `when <cond>` / `else` |
-| `state<n>` | one step of the program, a dataflow graph |
-| `doall<n>  [i=lo:hi]` | a loop whose iterations are proven independent: they may run in any order or at once |
-| `lib_<family><n>  LIBNODE <Kind> [<implementation>]` | a library call (`lib_blas`, `lib_fft`, `lib_reduce`, `lib_copy`, ...), a doall you cannot see into |
-| `: <statement>` | one statement of a doall's body |
+Rows print as in [the IR](../../../../docs/ir.md): `for`, `while`, `if`, `state`, `doall`, `lib_*`, with reads,
+writes and labels. Packet guides add their own deltas; the columns are the same.
 
 | field | means |
 |---|---|
@@ -28,10 +21,7 @@ every later call.
 | `accum=(y += over i)` | the doall adds into `y` across `i`; `accum=(y +=)`: each iteration adds into its own element |
 | `[<implementation>]` | how a library call is built: the fastest this host has (`OpenBLAS`, `FFTW3`, a device library), until you set another |
 
-- **Names.** Labels (`doall3`) are never reused: a move retires the labels of the rows it took and labels the rows it
-  made afresh; a retired label is refused as unknown. Arguments keep the program's names. Temporaries the compiler
-  made are `tmp<n>` (one element) and `Tmp<n>` (an array); a name means one container everywhere, in Python, in C and
-  in `container=`.
+- **Names.** Labels are never reused: a move retires the labels it took ([labels](../../../../docs/ir.md#labels-and-names)). Arguments keep the program's names.
 - **What shows.** A closed state is one line. `view_tree expand=[labels]` opens a state (its doalls as rows) or a
   doall (its statements, nested doalls, and the states of its body, where `subgraph-fission` cuts). `collapse=[labels]`
   closes one. Bodies print as Python; `c=[labels]` prints them as C (vectorized tiles, inline assembly), `python=[labels]`
@@ -50,42 +40,38 @@ every later call.
 
 | call | does | changes the program |
 |---|---|---|
+| `get_cpf` | the program in canonical parallel form, as a labeled tree | no |
 | `view_tree` | the tree, with `expand`, `collapse`, `c`, `python`; one subtree with `root` | no |
 | `get_work_depth labels=[..]` | each row's work (operations) and depth (longest dependent chain) at this run's sizes; `formula=true` in the sizes | no |
 | `list_move_kinds` | every kind, one per line: the rows it takes in order (`[doall doall]`), the transformation it runs | no |
-| `list_moves [kind=..]` | the moves legal now, one per line: the kind, its labels, then each argument it was checked with as `name=value` (`tile_sizes=[32,32]`) | no |
-| `applied_moves` | the moves the program holds, one per line | no |
-| `get_performance` | each kernel's time and share, and ranked hints; rolls a correct program more than 3% slower than the fastest measured back to it | yes |
-| `apply_move kind labels [arguments]` | one move; answers `applied` or `illegal: <reason>` at once, without the tree | yes |
+| `list_moves [kind=..]` | every legal move of every enabled family, one per line: the kind, its labels, then each argument it was checked with as `name=value` (`tile_sizes=[32,32]`); `list_move_kinds` and the skill's Moves section say what each does | no |
+| `applied_moves` | every change this program holds, in order: moves, defaults, scopes, kernels | no |
+| `get_performance` | each kernel's time and share, and ranked hints; 3% guard, see `get_performance` help | yes |
+| `apply_move kind labels [arguments]` | one move; answers `applied` or `illegal: <reason>` at once, without a time; with the rewritten subtree as `tree` (see After a move) | yes |
 | `apply_move rollback []` | takes the last move back, labels included; again for the one before, up to 8 | yes |
 | `tune_move kind labels values [scope]` | a tiling move, `vectorize-doall` or `set-schedule-gpu` at 1 to 4 sizes (tile sizes, lanes, block), each measured; keeps the fastest if it beats the program, else nothing | yes |
-| `run_defaults stage=moves` / `finish` | the default moves (wavefronts, then fusion) / the stages after your moves | yes |
+| `run_defaults stage=moves` / `stage=finish` | the default moves (wavefronts, then fusion) / the stages after your moves | yes |
 | `request_transformation name description rows examples` | asks for a transformation no move offers, for a later round | no |
 
 Arguments, each meaning one thing: `tile_sizes` (tile extents), `lanes` (vector lanes), `block` (a GPU thread block),
 `max_iterations`, `implementation`, `config_values`, `operation`, `container`, `isa`, `schedule`, `chunk`,
-`threads`, `force`, `fp_mode`, `dtype`, `scope`.
+`threads`, `force`, `fp_mode`, `dtype`, `scope`, `at` (where `split-doall` cuts), `depth` (a pipeline's stages).
 
 `get_performance` times each kernel in one fixed build, so two measurements compare (`finalize`'s sweep, what `score`
 grades, is faster). Every move keeps the program's results: it changes how loops run, never what they compute.
 
-`score`, `get_performance` and `profile` answer as lines: the verdict first (`speedup=… correct=…`), the other fields
-as `name=value`, times with their unit (`1.35s`, `893ms`). A list of records (the graded cells, the kernels, the
-transfers) is a table under a `cells:`, `kernels:` or `transfers:` line, which states once the values every row shares.
-`apply_moves` answers its status first (`refused failed_at=1 substep=check: why`), then one line per move; `tune_move`
-the move, then a `values:` table of the sizes it tried (`now`: the program as it stands); a phase tool its status and
-phase, the summary of the phase it left, then the guide of the phase it reached. An error comes as it came.
+Answers come as lines: the verdict first (`speedup=… correct=…`), the other fields as `name=value`, lists of
+records as tables under a `cells:`, `kernels:` or `transfers:` line. The answer shapes are in `tactics/answers.py`.
 
 ## How to work
 
 1. `get_performance`; work on the kernel with the largest share (a move on a 2% kernel cannot pay).
 2. Open its rows and, if you need to rank loops, `get_work_depth` them.
-3. Pick a move below, `list_moves kind=...` for its labels, `apply_move`, then `get_performance`. A correct program
-   more than 3% slower than the fastest one measured is rolled back to it by `get_performance` itself, so measure
-   only after the moves that should pay together. To pick a tile size, `tune_move` instead of tiling, measuring and
+3. Pick a move below, `list_moves kind=...` for its labels, `apply_move`, then `get_performance`. `get_performance`
+   keeps the 3% guard (see its help), so measure only after the moves that should pay together. To pick a tile size, `tune_move` instead of tiling, measuring and
    untiling.
-4. Undo with `rollback`, never with an inverse move: an inverse makes new rows with new labels; `rollback` gives back
-   the very program. After a move, open only the rows you need; do not reprint the whole tree.
+4. Undo with `rollback`, and prefer it over an inverse move: the exact inverse on rows the last move made is also
+   answered as `rollback` (`UNDONE_BY` in `tactics/session.py`). After a move, open only the rows you need; do not reprint the whole tree.
 5. Hints outrank this page, in their order: a `failed` or `wrong result` kernel first (`rollback`), then `bytes
    spilled` (the body is too big: `doall-fission`), then `loop not vectorized` with the compiler's reason.
 6. If you think you need a transformation that no move offers (`list_moves` on the rows finds none), do not stop:
@@ -214,7 +200,7 @@ DaCe transformation behind each.
 - `set-schedule-cpu` `[doall]`, in a CPU kernel (`apply_scope_move`), with `schedule` (`static`, `dynamic`, `guided`,
   `default`) and optional `chunk` and `threads`: the OpenMP schedule of an outermost doall.
 - `set-schedule-gpu` `[doall]`, in a GPU kernel: on the kernel doall `block` (`[256]`, `[32, 8]`); on a doall inside
-  it `schedule`: `sequential` (each thread runs it), `static` (one iteration per thread), `dynamic` (a queue).
+  it `schedule`: `sequential` (each thread runs it), `static` (one iteration per thread), `dynamic` or `guided` (a queue, `guided` halving).
 - `stage-loads-shared` `[doall]` with `block`, in a GPU kernel with its copies in: the tiles its threads reread go
   through shared memory. Last: placing again drops it.
 - `copy-to-tma` `[doall]`, on a kernel `stage-loads-shared` staged: its tiles move with the TMA unit (CUDA,
@@ -224,10 +210,7 @@ DaCe transformation behind each.
 
 ## Scopes and kernels (when your tool list has them)
 
-The phases run in order: `structured`, `scopes`, `scoped`, `kernels`. `advance_phase` out of the scopes phase gives
-what no scope covers its default scope and places every kernel. `undo_phase` takes the current phase back completely
-and returns to the previous one as you left it; `return_to_phase` does that until the phase you name, after a `score`
-too.
+The phases run in order: `structured`, `scopes`, `scoped`, `kernels` ([phases](../../../../docs/phases.md)).
 
 - `set_scope labels=[...]` makes one kernel of several top-level doalls of one state (library calls among them) or of
   a straight run of blocks; group doalls that pass an array between them. `unset_scope` undoes it until the kernels

@@ -27,12 +27,12 @@ def recorded(folders: list[pathlib.Path]) -> Iterator[Asked]:
     """Every request kept under ``folders``, with its episode and kernel from the file name."""
     for folder in folders:
         for path in sorted(folder.rglob(f"{PREFIX}*.jsonl")):
-            episode, _, kernel = unquote(path.stem.removeprefix(PREFIX)).rpartition("@")
+            episode, sep, kernel = unquote(path.stem.removeprefix(PREFIX)).rpartition("@")
+            if not sep or not episode or not kernel:
+                raise SystemExit(f"not a request file: {path} (want requests-<episode>@<kernel>.jsonl)")
             for line in path.read_text("utf-8").splitlines():
                 if line.strip():
-                    arguments = json.loads(line)  # the tool call's arguments; ``reference`` is no part of a request
-                    fields = {key: arguments[key] for key in Request.model_fields if key in arguments}
-                    yield Asked(episode, kernel, Request.model_validate(fields))
+                    yield Asked(episode, kernel, Request.model_validate(json.loads(line)))
 
 
 def summary(cluster: Cluster) -> dict[str, object]:

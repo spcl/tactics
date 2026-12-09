@@ -36,6 +36,19 @@ def bindings(sdfg: dace.SDFG, name: str) -> Iterator[tuple[SDFGState, nodes.Acce
                 yield state, node
 
 
+def nested_arrays(sdfg: dace.SDFG, name: str) -> Iterator[tuple[dace.SDFG, str]]:
+    """Every nested SDFG ``name`` of ``sdfg`` passes into, with its name there, transitively."""
+    seen: set[tuple[int, str]] = set()
+    for state, node in bindings(sdfg, name):
+        for edge in state.all_edges(node):
+            path = state.memlet_path(edge)
+            for end, conn in ((path[-1].dst, path[-1].dst_conn), (path[0].src, path[0].src_conn)):
+                if isinstance(end, nodes.NestedSDFG) and conn in end.sdfg.arrays and (id(end.sdfg), conn) not in seen:
+                    seen.add((id(end.sdfg), conn))
+                    yield end.sdfg, conn
+                    yield from nested_arrays(end.sdfg, conn)
+
+
 def use_refusal(sdfg: dace.SDFG, name: str) -> str:
     """Empty when only statements read and write ``name``, directly or through nests; else what else touches it.
     A copy to or from another array, or a library call, would read the bytes in the old type."""
@@ -43,15 +56,13 @@ def use_refusal(sdfg: dace.SDFG, name: str) -> str:
         for edge in state.all_edges(node):
             path = state.memlet_path(edge)
             other = path[-1].dst if path[0].src is node else path[0].src
-            if isinstance(other, nodes.Tasklet):
-                continue
-            if isinstance(other, nodes.NestedSDFG):
-                inner = path[-1].dst_conn if path[-1].dst is other else path[0].src_conn
-                reason = use_refusal(other.sdfg, inner)
-                if reason:
-                    return reason
+            if isinstance(other, (nodes.Tasklet, nodes.NestedSDFG)):
                 continue
             return f"{name} is copied to or read by {other.label}, not only by statements"
+    for nested_sdfg, local in nested_arrays(sdfg, name):
+        reason = use_refusal(nested_sdfg, local)
+        if reason:
+            return reason
     return ""
 
 
@@ -75,13 +86,8 @@ def precision_refusal(sdfg: dace.SDFG, container: str | None, dtype: str | None)
 def set_precision(sdfg: dace.SDFG, container: str, dtype: str) -> None:
     """Store ``container`` as ``dtype`` in ``sdfg`` and in every nest it is passed to, under its name there."""
     sdfg.arrays[container].dtype = DTYPES[dtype]
-    for state, node in bindings(sdfg, container):
-        for edge in state.all_edges(node):
-            path = state.memlet_path(edge)
-            for end, conn in ((path[-1].dst, path[-1].dst_conn), (path[0].src, path[0].src_conn)):
-                if isinstance(end, nodes.NestedSDFG) and conn in end.sdfg.arrays:
-                    if end.sdfg.arrays[conn].dtype != DTYPES[dtype]:
-                        set_precision(end.sdfg, conn, dtype)
+    for nested_sdfg, local in nested_arrays(sdfg, container):
+        nested_sdfg.arrays[local].dtype = DTYPES[dtype]
 
 
 def precision_candidates(sdfg: dace.SDFG) -> list[str]:

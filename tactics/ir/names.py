@@ -226,7 +226,7 @@ def index_array_of(name: str, arguments: set[str]) -> str | None:
 def kernel_bound(sdfg: dace.SDFG) -> set[str]:
     """The containers a kernel (``ExternalCall``) of ``sdfg`` reads or writes. Their names are its interface: the
     kernel's ``abi_order`` and its body name them bare, its connectors prefixed, and a ``replace_dict`` reaches the
-    first two only (a loop kernel's ``__sym_out_nbase_iter`` became ``tmp165`` in ``abi_order`` alone, ``qe_cegterg``).
+    first two only (a loop kernel's ``__sym_out_nbase_iter`` became ``tmp165`` in ``abi_order`` alone).
     """
     bound: set[str] = set()
     for node, state in sdfg.all_nodes_recursive():

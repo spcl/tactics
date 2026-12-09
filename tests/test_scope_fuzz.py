@@ -15,34 +15,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
+from helpers import random_block_run
 from test_fusion_fuzz import inputs_for, load_program
 
-from tactics.ir.names import in_order
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
 
 NCASES = 8
 SIZE = 16
-
-
-def block_labels(session: Session) -> dict[int, str]:
-    """Tree label of every row object, keyed by the object's id."""
-    session.describe()
-    return {id(obj): label for label, (obj, _) in session.row_index().items()}
-
-
-def random_block_run(session: Session, rng: np.random.Generator) -> list[str]:
-    """Labels of a random straight run of one to three top-level blocks, following single unconditional edges."""
-    sdfg, labels = session.sdfg, block_labels(session)
-    blocks = [block for block in in_order(sdfg) if id(block) in labels]
-    run = [blocks[int(rng.integers(len(blocks)))]]
-    for _ in range(int(rng.integers(3))):
-        out = sdfg.out_edges(run[-1])
-        if len(out) != 1 or not out[0].data.is_unconditional() or sdfg.in_degree(out[0].dst) != 1:
-            break
-        run.append(out[0].dst)
-    return [labels[id(block)] for block in run]
 
 
 class Case:

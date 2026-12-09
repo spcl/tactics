@@ -36,6 +36,5 @@ Checks, all without an LLM (`tactics/stages/requests.py`), each refusing with it
 A recorded request is kept whole, examples included, in `requests-<episode>@<kernel>.jsonl` beside the journal; the
 plugin record counts the call as `recorded` or `refused`. The journal never repeats a request.
 
-Next steps (owner's design, `notes/design-transformation-requests.md` in the workspace): cluster requests by
-canonical pattern, author one move per cluster in the family `authored`, gate it on its examples, the full suite and
-a differential test over the corpus, and review it before it enters the catalogue.
+Next steps: cluster requests by canonical pattern, author one move per cluster in the family `authored`, gate it on
+its examples, the full suite and a differential test over the corpus, and review it before it enters the catalogue.

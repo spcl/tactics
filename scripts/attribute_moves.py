@@ -26,6 +26,9 @@ from tactics.stages.families import family_of
 from tactics.stages.moves import journaled_arguments
 from tactics.stages.performance import Reference
 
+#: The graded datatype the bench oracle grades; kept equal to ``answer_tokens.DEFAULT_DATATYPE``.
+DEFAULT_DATATYPE = "float64"
+
 #: What the calls from the first ``write_kernel`` on are summed as.
 KERNEL_CODE = "kernel code"
 #: The share of a call in no family (``run_defaults``, ``set_scope``, ``rollback``).
@@ -104,7 +107,7 @@ def main() -> None:
     parser.add_argument("--episode", default="", help="with --db: the episode's label")
     parser.add_argument("--kernel", required=True, help="the bench kernel the episode ran")
     parser.add_argument("--preset", default="S", help="the size preset to measure at")
-    parser.add_argument("--datatype", default="fp64", help="the graded datatype")
+    parser.add_argument("--datatype", default=DEFAULT_DATATYPE, help="the graded datatype")
     parser.add_argument("--gpu", action="store_true", help="the episode ran on the GPU")
     parser.add_argument("--repeats", type=int, default=2, help="measurements per prefix; their spread is the noise")
     parser.add_argument("--out", type=pathlib.Path, required=True, help="the JSON to write")
