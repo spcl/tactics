@@ -1,8 +1,9 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The agent side of Tactics: submit, score and profile. The other tools come from the judge's ``POST /tactics/mcp``
 ([judge_mcp] in plugin.toml); these three finalize the session's program first, so they stay here."""
 
+import dataclasses
 import os
 from collections.abc import Callable
 from typing import Any
@@ -104,13 +105,22 @@ RANKS = pydantic.Field(
 
 def profile_spec(setup: Setup) -> Spec:
     """The bench's ``profile`` on ``setup`` with its instruments only: the library comes from the session."""
-    offered = profile_tool.profile_input(setup).model_fields
+    # Tactics finalizes the configured target even when library mode leaves an ordinary agent's language unenforced.
+    profiling = dataclasses.replace(setup, language_enforced=True)
+    offered = profile_tool.profile_input(profiling).model_fields
     code = {*http_json.SubmissionInput.model_fields, "language", "requests"}
     fields: dict[str, Any] = {name: (field.annotation, field) for name, field in offered.items() if name not in code}
     if setup.request_actions.distributed and "ranks" not in fields:
         fields["ranks"] = (list[pydantic.PositiveInt] | None, RANKS)
     args = pydantic.create_model("ProfileArgs", __config__=pydantic.ConfigDict(extra="forbid"), **fields)
-    return Spec(PROFILE, args, f"- `profile` -- {PROFILE}", HINTS[Effect.READ])
+    prompt = f"- `profile` -- {PROFILE}"
+    if gpu_tools := profile_tool.GPU_PROFILE_TOOLS.get(profiling.gpu_track or ""):
+        trace, counters = gpu_tools
+        prompt += (
+            f" On this target, '{trace}' traces device activity; '{counters}' replays a longer run for hardware "
+            "counters. The tool schema offers only these target instruments."
+        )
+    return Spec(PROFILE, args, prompt, HINTS[Effect.READ])
 
 
 def profile_run(payload: dict[str, Any]) -> dict[str, Any]:

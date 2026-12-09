@@ -1,3 +1,5 @@
+<!-- Copyright 2021-2026 ETH Zurich and the Tactics authors. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Phases owned by Tactics
 
 [Docs](README.md) · [Stages](stages.md)
@@ -31,9 +33,10 @@ The names differ from the bench's own `next_phase` tool, which the agent's tool 
 
 ## Moves of the phases (P5, P6)
 
-- `apply_moves moves=[...]`: several moves in order, all or nothing; after each, the program is built and run at the
-  smallest preset against the reference. The answer names the first move refused or wrong, its substep (`apply` or
-  `check`) and why; each applied move stays its own change for `rollback`.
+- `apply_moves moves=[...]`: several moves in order, all or nothing; by default the final program is built and run
+  once at the smallest preset against the reference (`verify=batch`). If it is wrong, earlier prefixes find the first
+  wrong move. `verify=each` checks every prefix; `verify=none` checks nothing. The answer names the first move refused
+  or wrong, its substep (`apply` or `check`) and why; each applied move stays its own change for `rollback`.
 - In `scopes`, `apply_scope_move` places kernels: `run-on-cpu`, `run-on-gpu` (labels: the kernels), and
   `run-on-cpu-persistent`, `run-on-gpu-persistent`, which merge consecutive kernels into one (their scopes unset and
   set again as one) and run its longest run of blocks with doalls as one persistent kernel (MegakernelLoops). Each is

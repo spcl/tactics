@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Session: the one API over the seven stages, shared by the deterministic driver, humans and agents.
 
@@ -784,11 +784,15 @@ class Restored(Record):
     rolled_back: int
 
 
+#: How often ``apply_moves`` checks the program: once for the batch, after every move, or not at all.
+VerifyMode = Literal["batch", "each", "none"]
+
+
 class BatchResult(Record):
-    """What ``apply_moves`` did: every move ``applied``, each checked; or ``refused``, the program as before the batch.
-    A refusal names the move (``failed_at``, from 0), the substep that failed (``apply``: the move was refused or
-    crashed; ``check``: the program it left computes wrong at the small check sizes) and why. ``unchecked`` says why no
-    numerical check ran (the bench has no reference)."""
+    """What ``apply_moves`` did: every move ``applied``, checked as ``verify`` asked; or ``refused``, the program as
+    before the batch. A refusal names the move (``failed_at``, from 0), the substep that failed (``apply``: the move
+    was refused or crashed; ``check``: the program it left computes wrong at the small check sizes) and why.
+    ``unchecked`` says why no numerical check ran (verify none or no reference)."""
 
     status: Literal["applied", "refused"]
     results: tuple[MoveResult, ...] = ()
@@ -1409,7 +1413,7 @@ class Session:
         trial = self.trial()
         trial.sizes, trial.codegen = dict(check.sizes), "first"
         try:
-            report = trial.measure(check.inputs, check.reference, 1).structured
+            report = trial.check_program(check.inputs, check.reference)
         finally:
             shutil.rmtree(trial.work_dir, ignore_errors=True)
         if report.error:
@@ -1418,18 +1422,34 @@ class Session:
             return f"the outputs {report.mismatched} differ from the reference"
         return ""
 
-    def apply_moves(self, moves: Sequence[Mapping[str, Any]], check: CheckData | None = None) -> BatchResult:
-        """Apply ``moves`` (each the arguments of :meth:`apply_move`) in order, checking the program numerically after
-        each at the check sizes (``check``; none: no check). All or nothing: the first move refused, crashed or found
-        wrong takes the whole batch back, and the answer names it. Each applied move stays its own change, so
-        ``rollback`` takes back the last."""
-        saved, kept = self.saved(), len(self.history)
+    def apply_moves(
+        self,
+        moves: Sequence[Mapping[str, Any]],
+        check: CheckData | None = None,
+        verify: VerifyMode = "batch",
+    ) -> BatchResult:
+        """Apply ``moves`` (each the arguments of :meth:`apply_move`) in order and check the program numerically at the
+        check sizes (``check``; none: no check). All or nothing: the first move refused, crashed or found wrong takes
+        the whole batch back, and the answer names it. Each applied move stays its own change, so ``rollback`` takes
+        back the last.
+
+        ``verify`` says how often the program is checked (spcl/tactics#128): ``batch`` checks the program the batch
+        leaves once, and only when that is wrong checks prefixes from the first to name the first wrong move;
+        ``each`` checks after every move; ``none`` checks nothing (the answer says so)."""
+        saved, history = self.saved(), list(self.history)
         results: list[MoveResult] = []
-        unchecked = "" if check is not None and check.reference is not None else "the bench has no reference here"
+        checking = verify != "none" and check is not None and check.reference is not None
+        if verify == "none":
+            unchecked = "not checked (verify none): get_performance checks the program"
+        elif check is None or check.reference is None:
+            unchecked = "the bench has no reference here"
+        else:
+            unchecked = ""
+        after: list[Checkpoint] = []
 
         def refused(index: int, substep: Literal["apply", "check"], reason: str) -> BatchResult:
             self.restore(saved)
-            del self.history[kept:]
+            self.history[:] = history
             return BatchResult(status="refused", failed_at=index, substep=substep, reason=reason, unchecked=unchecked)
 
         for index, arguments in enumerate(moves):
@@ -1440,11 +1460,30 @@ class Session:
             if result.status is not MoveStatus.APPLIED:
                 return refused(index, "apply", str(result.reason) or result.status.name.lower())
             results.append(result)
-            if check is not None and check.reference is not None:
+            if checking and verify == "each":
+                assert check is not None, "checking needs the check data"
                 wrong = self.check_numerics(check)
                 if wrong:
                     return refused(index, "check", wrong)
+            elif checking and index < len(moves) - 1:
+                after.append(self.saved())
+        if checking and verify == "batch":
+            assert check is not None, "checking needs the check data"
+            wrong = self.check_numerics(check)
+            if wrong:
+                first, reason = self.first_wrong(after, check, wrong)
+                return refused(first, "check", reason)
         return BatchResult(status="applied", results=tuple(results), unchecked=unchecked)
+
+    def first_wrong(self, after: Sequence[Checkpoint], check: CheckData, last_wrong: str) -> tuple[int, str]:
+        """The first wrong move of a failed batch; a later move may repair a wrong prefix, so prefixes are not
+        monotone and only a forward scan can name the first. The caller restores the pre-batch program afterwards."""
+        for index, checkpoint in enumerate(after):
+            self.restore(checkpoint)
+            wrong = self.check_numerics(check)
+            if wrong:
+                return index, wrong
+        return len(after), last_wrong
 
     # Phases (``tactics.stages.phases``)
 
@@ -3367,6 +3406,39 @@ class Session:
         self.measured = inputs, reference, reps, codegen, measured
         return measured
 
+    def whole_program_run(
+        self, inputs: dict[str, np.ndarray], reference: Reference | None
+    ) -> tuple[dict[str, str], tuple[Transfer, ...] | None, dict[str, np.ndarray], Reference | None]:
+        """What a run of the whole program needs on this session, a self: the default scopes (a program without
+        kernels) and placement (a GPU target), then each kernel's device, the transfers, and ``inputs`` and
+        ``reference`` as the program's laid-out arguments."""
+        if not external_calls(self.sdfg):
+            self.default_scopes()
+        # as finalize: placing a CPU program changes nothing but drops its kernels' builds
+        if self.targets.gpu:
+            self.default_placement()
+        devices = self.devices()
+        moves = self.transfers(devices)
+        if self.layout:
+            # the program works on its arguments laid out: they go in laid out and its outputs come back read
+            assert self.unlaid is not None, "a laid-out program keeps the program before its layout"
+            layouts = argument_layouts(self.unlaid, self.layout)
+            sizes = {name: int(value) for name, value in self.sizes.items()}
+            inputs = physical_inputs(inputs, layouts, sizes)
+            if reference is not None:
+                reference = dataclasses.replace(reference, layouts=layouts, sizes=sizes)
+        return devices, moves, inputs, reference
+
+    def check_program(self, inputs: dict[str, np.ndarray], reference: Reference | None) -> ProgramReport:
+        """The whole program built and run once against ``reference``, on this session, a self: :meth:`measure` without
+        what only feedback needs (each kernel's own verdict and compiler remarks, the offloading report), which on a GPU
+        starts one device process per kernel (spcl/tactics#128)."""
+        devices, _, inputs, reference = self.whole_program_run(inputs, reference)
+        self.default_builds(ext.name for ext in external_calls(self.sdfg))
+        return time_program(
+            self.sdfg, self.work_dir / "program", inputs, reference, self.sizes, 1, "gpu" in devices.values()
+        )
+
     def measure(
         self,
         inputs: dict[str, np.ndarray],
@@ -3377,22 +3449,8 @@ class Session:
     ) -> Performance:
         """The feedback of :meth:`performance` on this session, a self; ``origins`` are the rows the hints name
         (:meth:`origins` of the session this is a trial of)."""
-        if not external_calls(self.sdfg):
-            self.default_scopes()
-        # as finalize: placing a CPU program changes nothing but drops its kernels' builds
-        if self.targets.gpu:
-            self.default_placement()
-        devices = self.devices()
-        moves = self.transfers(devices)
+        devices, moves, inputs, reference = self.whole_program_run(inputs, reference)
         evidence = self.kernel_evidence(reps)
-        if self.layout:
-            # the program works on its arguments laid out: they go in laid out and its outputs come back read
-            assert self.unlaid is not None, "a laid-out program keeps the program before its layout"
-            layouts = argument_layouts(self.unlaid, self.layout)
-            sizes = {name: int(value) for name, value in self.sizes.items()}
-            inputs = physical_inputs(inputs, layouts, sizes)
-            if reference is not None:
-                reference = dataclasses.replace(reference, layouts=layouts, sizes=sizes)
         program = time_program(
             self.sdfg, self.work_dir / "program", inputs, reference, self.sizes, reps, "gpu" in devices.values()
         )

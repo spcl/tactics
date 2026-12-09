@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``run_isolated`` turns a crash, a hang or a malformed result of fresh generated code into a result the sweep can
 record, and the parent survives each one. The assertions read the returned model, since a dying child takes its
@@ -35,7 +35,15 @@ from tactics.build.isolation import (
 )
 from tactics.build.sdfg import build_linked_program
 from tactics.stages import kernel as kernel_stage
-from tactics.stages.kernel import KILLED_ERRORS, KILLED_REASON, KernelSource, Probe, Workload, measure_kernel
+from tactics.stages.kernel import (
+    KILLED_ERRORS,
+    KILLED_REASON,
+    KernelNumbers,
+    KernelSource,
+    Probe,
+    Workload,
+    measure_kernel,
+)
 
 #: Seconds the background thread of the warning test stays alive; it only needs to outlive one fork.
 ISOLATION_WAIT_S = 5.0
@@ -132,13 +140,21 @@ def test_a_child_killed_by_sigkill_fails_as_the_kernel_stage_reads_a_kill() -> N
 class KilledForm:
     """A kernel form whose measurement fails with ``error``, as a killed or crashed child does."""
 
-    def __init__(self, error: str) -> None:
-        self.error = error
+    __slots__ = ("calls", "error", "succeed_first")
 
-    def measure(self, *args: object) -> Failure:
+    def __init__(self, error: str, succeed_first: bool = False) -> None:
+        self.error = error
+        self.succeed_first = succeed_first
+        self.calls = 0
+
+    def measure(self, *args: object) -> KernelNumbers | Failure:
+        self.calls += 1
+        if self.succeed_first and self.calls == 1:
+            return KernelNumbers(maxdiff=0.0, md_rel=0.0, within=True, time_us=1.0)
         return Failure(error=self.error)
 
 
+# Reproducer: poisson_cg_3d extcall_for0's OOM-killed check was reported as a kernel bug (spcl/tactics#126)
 @pytest.mark.parametrize("error", KILLED_ERRORS)
 def test_a_killed_kernel_check_is_unchecked_and_a_crash_is_still_a_failure(
     monkeypatch: pytest.MonkeyPatch, error: str
@@ -159,6 +175,16 @@ def test_a_killed_kernel_check_is_unchecked_and_a_crash_is_still_a_failure(
     assert crashed.error and not crashed.unchecked
 
 
+# Reproducer: a SIGKILL in the second, timed measurement was reported as a kernel bug (spcl/tactics#126)
+def test_a_kill_in_the_timed_measurement_is_also_unchecked(monkeypatch: pytest.MonkeyPatch) -> None:
+    probe = Probe(Workload({}, {}), Workload({}, {}), {})
+    src = cast(KernelSource, SimpleNamespace(device="cpu"))
+    form = KilledForm(KILLED_ERRORS[0], succeed_first=True)
+    monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: form)
+
+    killed = measure_kernel(Path("k.a"), src, probe, 1, "strict-ieee")
+
+    assert form.calls == 2 and killed.unchecked == KILLED_REASON and not killed.error
 def test_a_child_that_exits_without_writing_is_an_error_not_an_empty_success() -> None:
     """An empty pipe must not decode as "no differences found" -- an absent result is a failure."""
 

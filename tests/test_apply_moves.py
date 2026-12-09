@@ -1,17 +1,19 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``apply_moves``: several moves in order, all or nothing. After each move the program is built and run at the small
-check sizes against the reference; the first move refused or found wrong takes the whole batch back, and the answer
-names it, the substep and why. Each applied move stays its own change for ``rollback``."""
+"""``apply_moves``: several moves in order, all or nothing. The program is built and run at the small check sizes
+against the reference once for the batch (``verify="batch"``), after every move (``each``) or not at all (``none``).
+A failed batch checks prefixes from the first to name the first wrong move. The first refusal or wrong program takes
+the whole batch back; each applied move stays its own change for ``rollback``."""
 
 from pathlib import Path
 from typing import Any
 
 import dace
 import numpy as np
+import pytest
 from dace.sdfg import nodes
 
-from tactics.session import CheckData, Session
+from tactics.session import UNDO_DEPTH, CheckData, Session
 from tactics.stages.performance import Reference
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -53,7 +55,7 @@ def doalls(sut: Session) -> int:
     return sum(isinstance(n, nodes.MapEntry) for n, _ in sut.sdfg.all_nodes_recursive())
 
 
-def test_a_batch_applies_every_move_checks_each_and_rollback_takes_back_the_last(tmp_path: Path) -> None:
+def test_a_batch_applies_every_move_and_rollback_takes_back_the_last(tmp_path: Path) -> None:
     sut = session(tmp_path)
     before = doalls(sut)
     (fusion,) = fusions(sut)
@@ -98,3 +100,136 @@ def test_without_a_reference_the_batch_applies_and_says_it_went_unchecked(tmp_pa
     done = sut.apply_moves(fusions(sut), CheckData(data.inputs, None, data.sizes))
 
     assert done.status == "applied" and "no reference" in done.unchecked
+
+
+def tiles(sut: Session, count: int) -> list[dict[str, Any]]:
+    """Tilings of ``count`` different doalls, each move adding one doall."""
+    labels = list(dict.fromkeys(m.labels[0] for m in sut.list_moves("tile-doall")))[:count]
+    assert len(labels) == count, "the program offers a tiling per doall"
+    return [{"kind": "tile-doall", "labels": [label], "tile_sizes": [4]} for label in labels]
+
+
+def counted_checks(sut: Session, monkeypatch: pytest.MonkeyPatch, wrong_from: int | None = None) -> list[int]:
+    """Count the checks, each recorded as the number of doalls it saw; with ``wrong_from``, a program with at least
+    that many more doalls than now is wrong (the moves before are right, the ones from it on are not)."""
+    before, seen = doalls(sut), []
+
+    def fake(checked: Session, check: CheckData) -> str:
+        seen.append(doalls(checked) - before)
+        return "the outputs ['C'] differ" if wrong_from is not None and seen[-1] >= wrong_from else ""
+
+    monkeypatch.setattr(Session, "check_numerics", fake)  # a slotted session takes no instance attribute
+    return seen
+
+
+# Reproducer: a numerical batch check also ran every kernel's separate evidence measurement (spcl/tactics#128)
+def test_a_numerical_check_runs_only_the_whole_program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_kernel_evidence(checked: Session, reps: int) -> None:
+        raise AssertionError("a lean whole-program check must not measure kernels separately")
+
+    monkeypatch.setattr(Session, "kernel_evidence", no_kernel_evidence)
+
+    assert session(tmp_path).check_numerics(check()) == ""
+
+
+# Reproducer: a GPU apply_moves batch built the whole program after every move (spcl/tactics#128)
+def test_a_right_batch_is_checked_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session(tmp_path)
+    seen = counted_checks(sut, monkeypatch)
+
+    done = sut.apply_moves(tiles(sut, 3), check())
+
+    assert done.status == "applied"
+    assert seen == [3], "one check, of the program the batch leaves"
+
+
+# Reproducer: a failed batch must retain all-or-nothing failure attribution (spcl/tactics#128)
+def test_a_wrong_batch_names_its_first_wrong_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session(tmp_path)
+    tree = sut.describe()
+    seen = counted_checks(sut, monkeypatch, wrong_from=2)
+
+    done = sut.apply_moves(tiles(sut, 3), check())
+
+    assert (done.status, done.failed_at, done.substep) == ("refused", 1, "check")
+    assert seen == [3, 1, 2], "the last program, then prefixes from the first"
+    assert sut.describe() == tree and sut.applied == []
+
+
+def test_a_repaired_wrong_prefix_does_not_hide_the_first_failure_of_a_wrong_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sut = session(tmp_path)
+    sut.apply_moves(tiles(sut, 3), verify="none")
+    before = doalls(sut)
+    seen: list[int] = []
+
+    def fake(checked: Session, check: CheckData) -> str:
+        added = doalls(checked) - before
+        seen.append(added)
+        return "the outputs ['C'] differ" if added in {1, 3, 4} else ""
+
+    monkeypatch.setattr(Session, "check_numerics", fake)
+
+    done = sut.apply_moves(tiles(sut, 4), check())
+
+    assert (done.status, done.failed_at) == ("refused", 0)
+    assert seen == [4, 1], "the second prefix is correct, but the first was already wrong"
+
+
+def test_a_correct_final_batch_is_accepted_without_checking_a_wrong_intermediate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sut = session(tmp_path)
+    before = doalls(sut)
+    seen: list[int] = []
+
+    def fake(checked: Session, check: CheckData) -> str:
+        added = doalls(checked) - before
+        seen.append(added)
+        return "the outputs ['C'] differ" if added == 1 else ""
+
+    monkeypatch.setattr(Session, "check_numerics", fake)
+
+    done = sut.apply_moves(tiles(sut, 3), check())
+
+    assert done.status == "applied" and seen == [3]
+
+
+# Reproducer: a refused batch replaced a saturated undo history instead of restoring it (spcl/tactics#128)
+def test_a_refused_batch_restores_a_full_rollback_history(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    trees = [sut.describe()]
+    for _ in range(UNDO_DEPTH):
+        done = sut.apply_moves(tiles(sut, 1), verify="none")
+        assert done.status == "applied"
+        trees.append(sut.describe())
+
+    refused = sut.apply_moves(
+        [tiles(sut, 1)[0], {"kind": "doall-fusion", "labels": ["no_such_row", "doall0"]}],
+        check(),
+    )
+
+    assert refused.status == "refused" and sut.describe() == trees[-1]
+    sut.apply_move("rollback", [])
+    assert sut.describe() == trees[-2]
+
+
+def test_verify_each_checks_after_every_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session(tmp_path)
+    seen = counted_checks(sut, monkeypatch, wrong_from=2)
+
+    done = sut.apply_moves(tiles(sut, 3), check(), verify="each")
+
+    assert (done.status, done.failed_at) == ("refused", 1)
+    assert seen == [1, 2], "a check after each move, up to the first wrong one"
+
+
+def test_verify_none_checks_nothing_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session(tmp_path)
+    seen = counted_checks(sut, monkeypatch, wrong_from=0)
+
+    done = sut.apply_moves(tiles(sut, 2), check(), verify="none")
+
+    assert done.status == "applied" and seen == []
+    assert "verify none" in done.unchecked

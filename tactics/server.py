@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A :class:`Session` in a process of its own, driven over a pipe: the caller's threads never fork, and a crash in
 generated code ends this process, not the caller. The HPCAgent-Bench plugin serves each episode's kernel with one.
@@ -495,7 +495,7 @@ def session_data(setup: Setup, session: Session) -> tuple[dict[str, np.ndarray],
 
 
 def check_data(setup: Setup, session: Session) -> CheckData:
-    """What ``apply_moves`` checks each move on: the bench's data at :data:`CHECK_RUNG`, and the sizes it binds."""
+    """What ``apply_moves`` checks its program on: the bench's data at :data:`CHECK_RUNG`, and the sizes it binds."""
     small = dataclasses.replace(setup, preset=CHECK_RUNG)
     inputs, reference = bench_data(small)
     kernel = corpus_kernel(setup.kernel)
@@ -765,7 +765,7 @@ def serve(connection: Connection, setup: Setup) -> None:
             if data is None and tool in MEASURING:
                 with session.stopper.armed():
                     data = session_data(setup, session)
-            if tool == "apply_moves" and timed:
+            if tool == "apply_moves" and timed and arguments.get("verify", "batch") != "none":
                 if check is None:
                     with session.stopper.armed():
                         check = check_data(setup, session)
