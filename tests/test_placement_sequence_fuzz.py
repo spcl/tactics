@@ -30,8 +30,7 @@ from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
 from dace.libraries.standard.nodes.external_call import ExternalCall, call_site, external_calls
 from dace.sdfg import nodes
 from test_fusion_fuzz import load_program
-from test_rollback_equivalence import state_of
-from test_scope_fuzz import random_block_run
+from helpers import random_block_run, state_of
 
 from tactics.records import MoveStatus
 from tactics.server import answer

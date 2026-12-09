@@ -94,8 +94,8 @@ def test_operand_sizes_the_viewed_container_not_the_view() -> None:
 
 # Reproducer: skeleton_rows collapsed duplicate signatures, hiding a removed row (tactics/ir/comm.py)
 def test_skeleton_difference_sees_one_of_two_identical_rows_removed() -> None:
-    before = comm.Skeleton("top", (), ("send", "send"), (), labels=[("send", "r0"), ("send", "r1")])
-    after = comm.Skeleton("top", (), ("send",), (), labels=[("send", "r0")])
+    before = comm.Skeleton("top", (), ("send", "send"), (), labels=(("send", "r0"), ("send", "r1")))
+    after = comm.Skeleton("top", (), ("send",), (), labels=(("send", "r0"),))
 
     assert comm.skeleton_rows(before)[("send", 1)] == (("top",), "r1")
     assert comm.skeleton_difference(before, after) == "remove r1"

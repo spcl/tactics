@@ -56,7 +56,7 @@ from tactics import plugin_record
 from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal, Refused
 from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply, Setup, size_rung
-from tactics.session import KernelOutcome, Move, MoveResult, Restored, Session, TunedValue, TuneResult
+from tactics.session import KernelOutcome, Move, MoveResult, Restored, Session, TunedValue, TunedValueStatus, TuneResult
 from tactics.stages.families import FAMILIES
 from tactics_bench import DefaultOptimizer, NoWaveOptimizer, ReferenceOptimizer
 
@@ -758,18 +758,18 @@ def test_a_written_kernel_and_a_sweep_are_journaled_as_their_unchecked_untimed_r
 def test_a_tune_move_is_journaled_as_the_move_at_the_size_it_kept_or_not_at_all(loaded: None) -> None:
     route = sys.modules[ROUTES["tactics"].handler.__module__]
     call = ("tune_move", {"kind": "tile-doall", "labels": ["doall8"], "values": [[32, 32], [64, 64]]})
-    now = TunedValue(status="now", time_us=30.0, correct=True)
+    now = TunedValue(status=TunedValueStatus.NOW, time_us=30.0, correct=True)
     kept = TuneResult(
         kind="tile-doall",
         labels=("doall8",),
         values=[
             now,
-            TunedValue(sizes=(32, 32), status="measured"),
-            TunedValue(sizes=(64, 64), status="kept"),
+            TunedValue(sizes=(32, 32), status=TunedValueStatus.MEASURED),
+            TunedValue(sizes=(64, 64), status=TunedValueStatus.KEPT),
         ],
     )
     none = TuneResult(
-        kind="tile-doall", labels=("doall8",), values=[now, TunedValue(sizes=(32, 32), status="measured")]
+        kind="tile-doall", labels=("doall8",), values=[now, TunedValue(sizes=(32, 32), status=TunedValueStatus.MEASURED)]
     )
 
     assert route.repeats_of(call, Reply(result=kept)) == [

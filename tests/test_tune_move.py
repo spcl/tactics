@@ -21,6 +21,7 @@ from tactics.session import (
     TUNE_START_MARGIN_S,
     Session,
     TunedValue,
+    TunedValueStatus,
     fastest_beating,
     size_limit,
 )
@@ -109,16 +110,16 @@ def test_the_fastest_size_that_beats_the_program_is_kept_and_rollback_takes_it_b
 
 
 def test_only_a_correct_measured_size_faster_than_a_correct_program_wins() -> None:
-    now = TunedValue(status="now", time_us=10.0, correct=True)
+    now = TunedValue(status=TunedValueStatus.NOW, time_us=10.0, correct=True)
 
-    assert fastest_beating([now, TunedValue(sizes=(8,), status="measured", time_us=5.0, correct=True)]) == 1
-    assert fastest_beating([now, TunedValue(sizes=(8,), status="measured", time_us=5.0, correct=False)]) is None
-    assert fastest_beating([now, TunedValue(sizes=(8,), status="illegal")]) is None
+    assert fastest_beating([now, TunedValue(sizes=(8,), status=TunedValueStatus.MEASURED, time_us=5.0, correct=True)]) == 1
+    assert fastest_beating([now, TunedValue(sizes=(8,), status=TunedValueStatus.MEASURED, time_us=5.0, correct=False)]) is None
+    assert fastest_beating([now, TunedValue(sizes=(8,), status=TunedValueStatus.ILLEGAL)]) is None
     assert (
         fastest_beating(
             [
-                TunedValue(status="now", correct=False, time_us=10.0),
-                TunedValue(sizes=(8,), status="measured", time_us=5.0, correct=True),
+                TunedValue(status=TunedValueStatus.NOW, correct=False, time_us=10.0),
+                TunedValue(sizes=(8,), status=TunedValueStatus.MEASURED, time_us=5.0, correct=True),
             ]
         )
         is None
@@ -234,8 +235,8 @@ def test_sizes_past_the_call_s_budget_are_skipped_and_named(tmp_path: Path, monk
 def test_without_a_correct_program_to_compare_a_size_gets_only_the_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert size_limit(TunedValue(status="now", correct=False, time_us=10.0)) is None
-    assert size_limit(TunedValue(status="now", correct=True)) is None
+    assert size_limit(TunedValue(status=TunedValueStatus.NOW, correct=False, time_us=10.0)) is None
+    assert size_limit(TunedValue(status=TunedValueStatus.NOW, correct=True)) is None
     sut = session(tmp_path)
     (move,) = sut.list_moves("tile-doall")
     limits = faked_by_tile_size(monkeypatch, {0: 30.0}, runaway=frozenset({4}), now_correct=False)
