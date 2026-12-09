@@ -141,7 +141,7 @@ def program_names(sdfg: dace.SDFG) -> frozenset[str]:
     names = set(container_names(sdfg))
     for sd in root.all_sdfgs_recursive():
         names |= sd.symbols.keys()
-    for node, _ in root.all_nodes_recursive():
+    for node, parent in root.all_nodes_recursive():
         if isinstance(node, nodes.MapEntry):
             names.update(strings(node.map.params))
     for block in root.all_control_flow_regions(recursive=True):
@@ -358,6 +358,8 @@ SKIP_REASON_CHARS = 160
 
 class WorkDepthTimeout(Exception):
     """The work-depth pass outlasted :data:`WORK_DEPTH_BUDGET_S`."""
+
+    __slots__ = ()
 
 
 @contextlib.contextmanager

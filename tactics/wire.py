@@ -10,6 +10,7 @@ from typing import Any, Literal, NamedTuple
 import pydantic
 
 __all__ = [
+    "AGENT_PHASES_ENV",
     "CALL_REPORT",
     "IDENTITY",
     "MCP_PATH",
@@ -47,6 +48,15 @@ CALL_REPORT = frozenset(
 #: The packet setting naming the phases its agent runs, comma-separated; unset, every phase. Like the families, a
 #: packet's ``env`` reaches only the agent's side, so every call carries it to the judge, which fixes it at the first.
 AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
+
+#: The pipeline stages ``set-pipeline-depth`` applies when ``depth`` is not given; mirrors ``PROBE_PIPELINE_DEPTH``.
+DEFAULT_PIPELINE_DEPTH = 2
+#: The largest trip count an unroll applies with when ``max_iterations`` is not given; mirrors ``PROBE_UNROLL``.
+DEFAULT_UNROLL_CAP = 16
+#: How many of the last changes ``rollback`` can take back.
+ROLLBACK_WINDOW = 8
+#: How many percent slower than the fastest measured program a program must be before ``get_performance`` rolls it back.
+ROLLBACK_SLOWDOWN = 3
 
 
 class Phase(enum.StrEnum):
@@ -203,11 +213,18 @@ class ApplyMove(Labeled):
         None, description="set-library-implementation: one implementation list_moves offered for the row."
     )
     depth: int = pydantic.Field(
-        2,
-        description="set-pipeline-depth: the stages of the loop's pipeline, the buffers its tiles rotate through (2+).",
+        DEFAULT_PIPELINE_DEPTH,
+        description=(
+            "set-pipeline-depth: the stages of the loop's pipeline, the buffers its tiles rotate through "
+            f"({DEFAULT_PIPELINE_DEPTH}+)."
+        ),
     )
     max_iterations: int = pydantic.Field(
-        16, description="unroll-for, unroll-doall: the largest trip count you accept to unroll; list_moves checks 16."
+        DEFAULT_UNROLL_CAP,
+        description=(
+            "unroll-for, unroll-doall: the largest trip count you accept to unroll; "
+            f"list_moves checks {DEFAULT_UNROLL_CAP}."
+        ),
     )
     config_values: dict[str, int | float] = pydantic.Field(
         default_factory=dict,
@@ -289,7 +306,7 @@ class ListScopeMoves(ListMoves, InScope):
 MOVE_DEFAULTS: dict[str, object] = {
     name: field.get_default(call_default_factory=True)
     for name, field in ApplyMove.model_fields.items()
-    if not field.is_required()
+    if not field.is_required() and not field.exclude
 }
 
 
@@ -298,11 +315,10 @@ class ApplyScopeMove(ApplyMove, InScope):
 
 
 class RunDefaults(Args):
-    stage: Literal["moves", "finish", "scopes", "placement", "round"] = pydantic.Field(
+    stage: Literal["moves", "finish", "scopes", "placement"] = pydantic.Field(
         description="moves: default fusion and the stages after it; finish: the stages after your own moves; "
         "scopes: the default kernels (parallel maps; sequential and mixed loops whole); placement: fixes the kernels "
-        "(what no scope covers gets its default scope) and puts parallel kernels on the GPU when it is a target; "
-        "round: back to the program as the moves left it, dropping scopes and kernel code."
+        "(what no scope covers gets its default scope) and puts parallel kernels on the GPU when it is a target."
     )
 
 
@@ -431,7 +447,7 @@ TOOLS: dict[str, ToolDef] = {
         "at once with the outcome, not with a time: call get_performance after the moves you want to compare. It "
         "retires the labels of the rows it took; its tree field is the subtree it rewrote under the rows around it (the "
         "rest of the tree you read is unchanged), or the whole tree when the change reaches the top. kind rollback, labels [], "
-        "takes the last change back (the last 8 can be).",
+        f"takes the last change back (the last {ROLLBACK_WINDOW} can be).",
     ),
     "tune_move": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
@@ -545,7 +561,7 @@ TOOLS: dict[str, ToolDef] = {
         "with hints. Kernels are built with one fixed configuration, so two measurements compare; finalize's compiler "
         "sweep makes the graded library faster than this. It waits for a device slot and takes minutes on the first "
         "call; kernels a move left unchanged are not measured again, and an unchanged program answers at once. A "
-        "correct program more than 3% slower than the fastest one measured is rolled back to that one (the answer "
+        f"correct program more than {ROLLBACK_SLOWDOWN}% slower than the fastest one measured is rolled back to that one (the answer "
         "says how many changes), so no measured program is lost to a slower one; measure only when you want to keep "
         "the result.",
     ),

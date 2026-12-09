@@ -64,13 +64,11 @@ depth of one kernel. `list_move_kinds()` (`moves.move_kinds`) is this table as r
 | `unflatten-doall` | doall of two or more dimensions | `MapExpansion`, each nested doall keeping the schedule |
 | `doall-to-for` | one-dimensional outermost doall that holds a doall | `MapToForLoop`: the outer doall becomes a loop, the doalls inside stay parallel; empty states it leaves are dropped |
 | `for-to-doall` | for loop (+ `force`) | `LoopToMap`; with `force`, its permissive check, which waives conflicting writes and some carried-read checks, but not a read its memlet test ties to another iteration's write, a range the body changes, or a symbol one iteration hands the next; Tactics refuses, before DaCe, a body with its own break, continue or return and a loop holding a call with an ordered side effect (communication); the answer of a forced move carries `forced` and a warning |
-| `set-schedule-cpu` | outermost doall of a kernel on the CPU, only in a scope (+ `schedule`, `chunk`, `threads`) | sets the map's `omp_schedule`, `omp_chunk_size` and `omp_num_threads`, which the CPU code generator emits as `schedule(...)` and `num_threads(...)`; `list_scope_moves` gives each doall's schedule now as `current` |
-| `set-schedule-gpu` | in a scope placed on the GPU: the kernel doall (+ `block`), or a doall directly inside it (+ `schedule`: `sequential`, `static`, `dynamic`) | the session keeps the choice per kernel and sets it on the placed body after every placement (offloading resets schedules): `gpu_block_size` on the kernel doall, `GPU_ThreadBlock` (static: a constant extent of at most 1024) or `GPU_ThreadBlock_Dynamic` (dynamic: one dimension) inside; the block comes from one place, as DaCe's GPU code generator requires; `guided` is refused until DaCe has it |
 | `snapshot-reads` | doall that reads a slice (one index per dimension: a map parameter or a value the doall does not change) of an array another doall of its state writes | a doall per slice copies it into a transient and the doall reads the transient, so `doall-fusion` can merge the two doalls; the copy is a doall because a plain copy is folded back by the cleanup |
 | `hoist-invariant-code` | for loop holding a loop-invariant statement or sub-block, or doall holding a statement no parameter of its nest changes | `LoopInvariantCodeMotion` on that one row: `hoist_loop_region` for a for loop, `hoist_map_scope` for a doall, judged against the outermost doall of a perfect nest |
 | `sink-invariant-code` | for loop or doall (+ `container`, a temporary it reads) | `sink_into_loop` / `sink_into_map` (`tactics/stages/sinking.py`): the tasklets that compute the temporary, in the state just before the row (or above the doall in its state), move to the start of the loop body or into the doall's body as its first state; refused where the temporary is used anywhere else, a statement has a side effect, or the row writes what the statements read |
 | `vectorize-doall` | top-level doall (+ `lanes`, per vectorized dimension, innermost last; + `isa`: `auto`, `avx512`, `avx2`, `sve`, `neon`, `scalar`) | `VectorizeMap`: the doall alone is nested and `VectorizeCPUMultiDim` tiles its innermost maps, a masked tile for the remainder, tile nodes expanded into the ISA's tile functions; every other doall stays scalar. `sve` takes its own vector length, so its `lanes` are ignored. Judged when applied, on a copy first. A kernel holding the result has no NumPy oracle (its body is C++), so its builds are `unchecked` and the whole program checks them |
-| `relayout` | none (+ `operation`, one operation of the bench's `requests` on an array argument; listed as a transpose of the two innermost dimensions of the first argument that has two) | relayout's `apply_requests` without conversion: the program works on the argument as `permute`, `block` / `unblock`, `split` / `unsplit`, `pad` / `unpad`, `shuffle`, `linear_shuffle` or `cast` lays it out; every operation so far is laid out again from the program before the first. Only before any other change. The operations are the submission's `requests` (`Final.requests`): the harness lays the arguments out before the call and back after it, and Tactics times the program the same way (`stages/layout.py`). `finalize` refuses a `cast` until the bench's entry takes per-argument precisions |
+| `relayout` | none (+ `operation`, one operation of the bench's `requests` on an array argument; listed as a transpose of the two innermost dimensions of the first argument that has two) | relayout's `apply_requests` without conversion: the program works on the argument as `permute`, `block` / `unblock`, `split` / `unsplit`, `pad` / `unpad`, `shuffle`, `linear_shuffle` or `cast` lays it out; every operation so far is laid out again from the program before the first. Only before any other change, except on arrays the program makes itself: those are laid out in place instead, at any point (marked `(internal)` in the journal). The operations are the submission's `requests` (`Final.requests`): the harness lays the arguments out before the call and back after it, and Tactics times the program the same way (`stages/layout.py`). `finalize` refuses a `cast` until the bench's entry takes per-argument precisions |
 | `skew-wavefront` | for loop whose nest is a wavefront (+ `tile_sizes`, optional: two extents, along the loop and along the diagonal) | `WavefrontSkew`: DaCe derives the skew from the dependences and rewrites the nest into a sequential loop over diagonals (iterator `_skew_t_<n>`) holding a doall per diagonal, or a diagonal of tiles where the dependences allow (64 by 64 by default). A loop that is no wavefront is refused with `WavefrontSkew.plan_or_reason`'s sentence, class `dependence` |
 | `tile-for` | for loop (+ `tile_sizes`, one size) | `LoopTiling`: a tile loop holding a clamped point loop |
 | `untile-for` | tile for loop | `UntileLoops.untile_loop` |
@@ -125,6 +123,18 @@ body, its rows labeled as in the program; they change nothing outside it. Before
 placed, a structured move rewrites the body before placement (kept in `unplaced`) and the kernel is placed again, so the
 default lowering keeps it. `stage-loads-shared` rewrites the lowered GPU body instead and needs the copies inserted;
 placing again or a later structured move inside the scope drops it, so it comes last.
+
+The schedules are moves of the scopes phase, not of stage 2: `list_scope_moves(scope=name)` gives each doall's
+schedule now as `current`, and `apply_scope_move` sets it. `set-schedule-cpu` on an outermost doall of a kernel on
+the CPU sets the map's `omp_schedule`, `omp_chunk_size` and `omp_num_threads` (+ `schedule`, `chunk`, `threads`),
+which the CPU code generator emits as `schedule(...)` and `num_threads(...)`. `set-schedule-gpu` in a scope placed
+on the GPU sets `gpu_block_size` on the kernel doall (+ `block`), or `GPU_ThreadBlock` (static: a constant extent
+of at most 1024) / `GPU_ThreadBlock_Dynamic` (dynamic) on a doall directly inside it (+ `schedule`); the session keeps the choice per
+kernel and sets it on the placed body after every placement (offloading resets schedules). `guided` is refused until
+DaCe has it. `persistent-kernel` is served the same way, with the kernel as `scope`: consecutive rows of one region
+of its body (for loops, states, a doall standing for its state) run as one persistent kernel (on the GPU one launch
+with grid barriers, behind a size test; on the CPU one team with explicit barriers). One run per kernel: roll back
+to change it. The tree marks the kernel row `persistent: <blocks>`.
 
 Scalar inputs cross the boundary by value; an array input crosses by pointer, a length-1 one included (a host one
 as a pointer to the call's copy of its element).
@@ -247,3 +257,19 @@ It is cached until the program or a kernel library changes.
 |---|---|
 | default | `feedback()`, `performance(inputs, reference)` |
 | code | `tactics/stages/feedback.py`, `tactics/stages/performance.py` |
+
+## Pass moves (baseline)
+
+The `tactics-passes` packet offers compiler passes as moves instead of Tactics moves, one at a time, with the loops
+after each: MLIR passes first, then LLVM passes on the IR the fixed lowering writes, for CPU kernels only.
+`list_pass_moves` lists the moves of the agent's phase (only what this machine's tools register), `view_ir` prints
+one row per loop of every kernel (`for`/`sfor`/`par` with bounds in the MLIR phase, `loop` with header block and
+vector width in the LLVM phase, plus the IR of rows `loops` names), `apply_pass_move` appends one move, and
+`advance_pass_phase` moves from MLIR to LLVM (the MLIR moves close after it). A move answers `applied`, or `illegal`
+naming `no change` (the IR came out identical, nothing is recorded) or `failed` (the tool's output); `rollback`
+takes the last change back. `get_performance` checks and times the result, with the same 3% guard as above.
+
+| | |
+|---|---|
+| agent | `view_ir`, `list_pass_moves`, `apply_pass_move`, `advance_pass_phase` |
+| code | `tactics/build/pass_moves.py`, `tactics/session.py` |

@@ -794,7 +794,7 @@ def plan_split_blocking(row: Row) -> Callable[[], object] | str:
 
     def commit() -> None:
         sdfg = state.sdfg
-        request, _ = sdfg.add_array(
+        request, request_array = sdfg.add_array(
             "split_request", [1], dtypes.opaque("MPI_Request"), transient=True, find_new_name=True
         )
         start = started(state, node)

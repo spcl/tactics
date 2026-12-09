@@ -267,8 +267,12 @@ def raw_signature(text: str, symbol: str) -> str:
 
 
 def signature(code: str, symbol: str) -> str:
-    """The parameter list of symbol(...) in code; unlike raw_signature, matches a non-void DaCe declaration."""
-    m = re.search(rf"{re.escape(symbol)}\s*\((.*?)\)", code, re.DOTALL)
+    """The parameter list of symbol(...) in code; unlike raw_signature, matches a non-void DaCe declaration.
+
+    Like :func:`raw_signature`, ``[^)]*`` (not ``.*?``): non-greedy backtracks across a preceding prototype,
+    capturing a bogus span. The first occurrence is the match, which is safe here: DaCe emits the declaration
+    before the definition with the same parameters."""
+    m = re.search(rf"{re.escape(symbol)}\s*\(([^)]*)\)", code, re.DOTALL)
     if not m:
         raise LookupError(f"entry point {symbol} not found in generated code")
     return m.group(1)
@@ -485,7 +489,7 @@ def run(cmd: list[str], timeout: float | None = COMPILE_TIMEOUT_S) -> None:
         sealed_argv(cmd), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True
     ) as p:
         try:
-            _, stderr = p.communicate(timeout=timeout)
+            unused_stdout, stderr = p.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             kill_group(p)
             raise RuntimeError(

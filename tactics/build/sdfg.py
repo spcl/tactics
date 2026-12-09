@@ -96,6 +96,8 @@ class BuiltSDFG:
         return self.entries[symbol]
 
     def init(self, sizes: Mapping[str, SymbolValue]) -> None:
+        if self.handle is not None:
+            raise RuntimeError(f"{self.name}: init() called twice without close(); the first handle would leak")
         fn = self.function(f"__dace_init_{self.name}", ctypes.c_void_p, [p.ctype for p in self.init_params])
         # each parameter's own ctype: symbol widths differ between programs
         handle = fn(*[symbol_argument(p.ctype, sizes[p.name]) for p in self.init_params])
@@ -175,6 +177,25 @@ def stack_candidates(sdfg: dace.SDFG, *, scope_default: bool) -> Iterator[Array]
             yield desc
 
 
+#: Pinned private DaCe API: MakeTransientsPersistent._promote_in as of dace-extended 1.0.5 (see pyproject.toml).
+#: A DaCe upgrade that renames or removes it fails loudly at import and in test_build_cleanup.py.
+PROMOTE_IN_API = "MakeTransientsPersistent._promote_in"
+
+
+def promoted_names(
+    promotable: MakeTransientsPersistent, owned: dace.SDFG, allowed: set[str], unit_extents: dict[Any, bool]
+) -> set[str]:
+    """The names in ``owned`` every access node allows promoting, via DaCe's private
+    :data:`PROMOTE_IN_API` (no public hook lists promotable arrays)."""
+    try:
+        promote_in = promotable._promote_in
+    except AttributeError:
+        raise RuntimeError(
+            f"DaCe removed {PROMOTE_IN_API}: re-pin the promotable-array query to the new DaCe API"
+        ) from None
+    return set(promote_in(owned, allowed, unit_extents))
+
+
 #: A host transient of at least this many bytes is kept across program calls: below it, allocating it per call costs
 #: less than the page faults of a fresh megabyte (4086 minor faults per call for two 134 MB arrays).
 PERSISTENT_MIN_BYTES = 1 << 20
@@ -205,7 +226,7 @@ def persistent_candidates(
     for owned in sdfg.all_sdfgs_recursive():
         if on_device(owned):
             continue
-        promoted = promotable._promote_in(owned, allowed, unit_extents)
+        promoted = promoted_names(promotable, owned, allowed, unit_extents)
         for name, desc in owned.arrays.items():
             heap = desc.storage in (dace.StorageType.Default, dace.StorageType.CPU_Heap)
             scoped = desc.lifetime == dace.AllocationLifetime.Scope
@@ -221,9 +242,9 @@ def make_persistent(
     """Allocate each candidate (:func:`persistent_candidates`) once at init instead of on every program call; returns
     their ``sdfg.array`` names. A transient is written before it is read, so a call never reads what the last left."""
     found = list(persistent_candidates(sdfg, sizes, min_bytes))
-    for _, desc in found:
+    for qualified_name, desc in found:
         desc.lifetime = dace.AllocationLifetime.Persistent
-    return [name for name, _ in found]
+    return [name for name, array_desc in found]
 
 
 def on_device(sdfg: dace.SDFG) -> bool:

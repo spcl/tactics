@@ -4,7 +4,8 @@
 
 The body is one JSON-RPC message of MCP's streamable HTTP transport (JSON answers, no stream), beside the judge's own
 ``episode_id`` and ``rank``. ``tools/list`` gives every served tool with the schema of its pydantic model
-(:func:`~tactics.wire.mcp_tools`); ``tools/call`` runs exactly what ``POST /tactics/<tool>`` runs, with the identity
+(:func:`~hpcagent_bench_plugins.tactics.wire.mcp_tools`); ``tools/call`` runs exactly what
+``POST /tactics/<tool>`` runs, with the identity
 fields (``kernel``, ``tokens``, ``disabled_families``, ``agent_phases``) in ``params._meta``, and answers the text the
 agent-side tool shows (:func:`~hpcagent_bench_plugins.tactics.answers.agent_answer`). Plain dicts, so the judge needs
 no MCP library.
@@ -26,6 +27,8 @@ from tactics.server import CALLS
 PROTOCOL = "2025-06-18"
 #: JSON-RPC's code for a method the endpoint does not serve.
 NO_METHOD = -32601
+#: JSON-RPC's code for a request whose params are not what the method takes.
+INVALID_PARAMS = -32602
 
 #: A route's answer: the HTTP status and the payload; ``None`` when the client left before it.
 Outcome = tuple[int, JudgeAnswer] | None
@@ -52,12 +55,21 @@ def call_result(name: str, done: tuple[int, JudgeAnswer]) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": json.dumps(shown)}], "structuredContent": shown, "isError": False}
 
 
+def invalid_params(message_id: int | str | None, message: str) -> Outcome:
+    """A JSON-RPC ``-32602`` answer: the request's params are not what the method takes."""
+    error: dict[str, Any] = {"code": INVALID_PARAMS, "message": message}
+    return HTTPStatus.OK, RpcAnswer(jsonrpc="2.0", id=message_id, error=error)
+
+
 def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
     """The answer to the JSON-RPC message in ``request.body``; tool calls go through ``call``, the route's own."""
     body = request.body
     method, message_id = body.get("method"), body.get("id")
-    params = body.get("params") if isinstance(body.get("params"), dict) else {}
-    assert isinstance(params, dict), "checked above"
+    answer_id: int | str | None = message_id if isinstance(message_id, (int, str)) else None
+    raw_params = body.get("params")
+    if "params" in body and not isinstance(raw_params, dict):
+        return invalid_params(answer_id, "params must be an object")
+    params: Mapping[str, object] = raw_params if isinstance(raw_params, dict) else {}
     if method == "initialize":
         result: dict[str, Any] = {
             "protocolVersion": params.get("protocolVersion") or PROTOCOL,
@@ -70,9 +82,14 @@ def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
         result = {"tools": mcp_tools(CALLS)}
     elif method == "tools/call":
         name = str(params.get("name") or "")
-        arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-        meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
-        assert isinstance(arguments, dict) and isinstance(meta, dict), "checked above"
+        raw_arguments = params.get("arguments")
+        if "arguments" in params and not isinstance(raw_arguments, dict):
+            return invalid_params(answer_id, "arguments must be an object")
+        raw_meta = params.get("_meta")
+        if "_meta" in params and not isinstance(raw_meta, dict):
+            return invalid_params(answer_id, "_meta must be an object")
+        arguments: Mapping[str, object] = raw_arguments if isinstance(raw_arguments, dict) else {}
+        meta: Mapping[str, object] = raw_meta if isinstance(raw_meta, dict) else {}
         identity = {key: value for key, value in meta.items() if key in IDENTITY}
         done = call(judge, name, {**arguments, **identity}, request.episode_id, bool(meta.get("terminal")))
         if done is None:
@@ -83,5 +100,5 @@ def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
         return HTTPStatus.ACCEPTED, RpcAnswer()
     else:
         error = {"code": NO_METHOD, "message": f"the tactics endpoint serves no {method!r}"}
-        return HTTPStatus.OK, RpcAnswer(jsonrpc="2.0", id=message_id, error=error)
-    return HTTPStatus.OK, RpcAnswer(jsonrpc="2.0", id=message_id, result=result)
+        return HTTPStatus.OK, RpcAnswer(jsonrpc="2.0", id=answer_id, error=error)
+    return HTTPStatus.OK, RpcAnswer(jsonrpc="2.0", id=answer_id, result=result)

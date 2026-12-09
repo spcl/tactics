@@ -35,6 +35,12 @@ RESULT_HEAD = ("status", "kind", "labels", "reason", "warning", "tree")
 
 #: Significant digits a measured number keeps: timings repeat to about 1%, so more digits are noise.
 DIGITS = 3
+#: Below this absolute value a plain number keeps its exponent: ``1e-05`` reads better than ``0.00001``.
+PLAIN_MIN = 1e-4
+#: At or above this absolute value a plain number prints without an exponent: ``1e+15`` reads as digits.
+PLAIN_MAX = 1e15
+#: A duration prints in the largest unit it reaches at least one of.
+UNIT_MIN = 1.0
 #: The ``score`` fields its first line prints, in this order.
 SCORE_HEAD = ("speedup", "correct", "build_ok", "timed_out")
 #: ``score`` fields about the grading protocol, the same in every answer of a run; never what the program did.
@@ -147,7 +153,7 @@ def kinds_answer(answer: dict[str, Any]) -> dict[str, Any]:
 def number(value: float) -> str:
     """``value`` at :data:`DIGITS` significant digits, without an exponent where one is not needed."""
     text = f"{value:.{DIGITS}g}"
-    return text if "e" not in text or abs(value) < 1e-4 or abs(value) >= 1e15 else f"{float(text):.0f}"
+    return text if "e" not in text or abs(value) < PLAIN_MIN or abs(value) >= PLAIN_MAX else f"{float(text):.0f}"
 
 
 def duration(seconds: float) -> str:
@@ -155,7 +161,7 @@ def duration(seconds: float) -> str:
     ``893ms``."""
     for unit, size in PRINTED_UNITS:
         scaled = float(f"{seconds / size:.{DIGITS}g}")
-        if abs(scaled) >= 1 or unit == "ns":
+        if abs(scaled) >= UNIT_MIN or unit == "ns":
             return f"{number(scaled)}{unit}"
     raise AssertionError("unreachable: the last unit always prints")
 
@@ -230,7 +236,7 @@ def table(
     return [
         head,
         f"| {' | '.join(columns)} |",
-        f"|{'|'.join(' --- ' for _ in columns)}|",
+        f"|{'|'.join(' --- ' for column in columns)}|",
         *(f"| {' | '.join(cell_text(row.get(name, '-')) for name in columns)} |" for row in rows),
     ]
 

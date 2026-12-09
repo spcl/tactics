@@ -69,6 +69,7 @@ from tactics.stages.moves import (
 )
 from tactics.stages.performance import BENCH_REFERENCE, NUMPY_REFERENCE, Performance, Reference
 from tactics.stages.phases import PhaseName
+from tactics.stages.requests import RequestResult
 
 if TYPE_CHECKING:
     from hpcagent_bench.harness.judge_scheduler import DeviceSlot
@@ -178,16 +179,66 @@ def run_defaults(session: Session, stage: Stage) -> object:
     return session.run_defaults(stage)
 
 
+def listed_kinds(session: Session) -> list[MoveKind]:
+    """Every move kind ``list_move_kinds`` lists: the catalogue's and the authored family's."""
+    return offered_kinds(session) + authored_kinds(session)
+
+
+def applied_moves(session: Session) -> list[MoveResult]:
+    """The moves the session applied, oldest first."""
+    return session.applied
+
+
+def unmeasured(session: Session) -> None:
+    """No direct answer: ``get_performance`` answers the measurement :func:`timed_call` takes after the call."""
+    return None
+
+
+def set_llvm_pipeline(session: Session, passes: str) -> MoveResult:
+    """The session's LLVM pipeline set to ``passes``."""
+    return session.set_pipeline("llvm", passes)
+
+
+def set_mlir_pipeline(session: Session, pipeline: str) -> MoveResult:
+    """The session's MLIR pipeline set to ``pipeline``."""
+    return session.set_pipeline("mlir", pipeline)
+
+
+def view_outline_ir(session: Session, loops: list[str]) -> str:
+    """The outline's IR, with the IR of the rows ``loops`` names too."""
+    return session.view_ir(tuple(loops))
+
+
+def apply_named_pass_move(
+    session: Session, kind: str, arguments: dict[str, str | int | bool | list[int]]
+) -> MoveResult:
+    """The pass move ``kind`` applied with ``arguments``."""
+    return session.apply_pass_move(kind, arguments)
+
+
+def request_named_transformation(
+    session: Session, name: str, description: str, rows: list[str], examples: list[dict[str, Any]]
+) -> RequestResult:
+    """The transformation ``name`` recorded for the authoring step; the program is unchanged."""
+    return session.request_transformation(
+        name,
+        description,
+        rows,
+        examples,
+        reference=reference_source(session.bench.kernel) if session.bench is not None else "",
+    )
+
+
 #: Tool -> the session call it makes, the tool's validated arguments passed as keywords.
 CALLS: dict[str, Callable[..., object]] = {
     "get_cpf": Session.cpf,
     "view_tree": Session.view,
     "get_work_depth": Session.work_depth,
-    "list_move_kinds": lambda session: offered_kinds(session) + authored_kinds(session),
+    "list_move_kinds": listed_kinds,
     "list_moves": Session.list_moves,
     "apply_move": with_tree(Session.apply_move),
     "apply_moves": with_tree(Session.apply_moves),
-    "applied_moves": lambda session: session.applied,
+    "applied_moves": applied_moves,
     "run_defaults": run_defaults,
     "set_scope": until(is_placed, SCOPES_FIXED, Session.set_scope),
     "unset_scope": until(is_placed, SCOPES_FIXED, Session.unset_scope),
@@ -195,40 +246,45 @@ CALLS: dict[str, Callable[..., object]] = {
     "advance_phase": Session.next_phase,
     "undo_phase": Session.prev_phase,
     "return_to_phase": Session.goto_phase,
-    "apply_scope_move": Session.apply_move,
+    "apply_scope_move": with_tree(Session.apply_move),
     "finalize_scope": Session.finalize_scope,
     "list_kernels": Session.list_kernels,
     "focus_kernel": Session.focus_kernel,
     "read_kernel": Session.kernel_source,
     "write_kernel": focused(Session.set_kernel_source),
     "tune_kernel": focused(Session.sweep),
-    "get_performance": lambda session: None,
+    "get_performance": unmeasured,
     "tune_move": Session.tune_move,
-    "set_llvm_passes": lambda session, passes: session.set_pipeline("llvm", passes),
-    "set_mlir_passes": lambda session, pipeline: session.set_pipeline("mlir", pipeline),
-    "view_ir": lambda session, loops: session.view_ir(tuple(loops)),
+    "set_llvm_passes": set_llvm_pipeline,
+    "set_mlir_passes": set_mlir_pipeline,
+    "view_ir": view_outline_ir,
     "list_pass_moves": Session.list_pass_moves,
-    "apply_pass_move": lambda session, kind, arguments: session.apply_pass_move(kind, arguments),
+    "apply_pass_move": apply_named_pass_move,
     "advance_pass_phase": Session.advance_pass_phase,
-    "request_transformation": lambda session, name, description, rows, examples: session.request_transformation(
-        name,
-        description,
-        rows,
-        examples,
-        reference=reference_source(session.bench.kernel) if session.bench is not None else "",
-    ),
+    "request_transformation": request_named_transformation,
     "finalize": finalize,
 }
 
 #: Tools whose answer carries :meth:`Session.performance`; a move answers at once and is measured on request.
 TIMED = frozenset({"write_kernel", "tune_kernel", "get_performance"})
 
-#: Tools that build or run code, so they hold a device slot and need the bench's data. Everything else is Python on
-#: the session's program: a read or a move takes a fraction of a second and no device.
+#: Tools that build or run code, so they hold a device slot and a leaving client stops them. Everything else is
+#: Python on the session's program: a read or a move takes a fraction of a second and no device. Which of them loads
+#: the bench's data is :func:`needs_data`'s call, not this set's.
 MEASURING = TIMED | {"finalize", "tune_move", "apply_moves"}
 
 #: Tools that measure inside the call itself, so they take the bench's data as arguments.
 TAKES_DATA = frozenset({"tune_move"})
+
+
+def needs_data(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
+    """Whether a call needs the bench's data loaded first: a tool that measures on it (:data:`TAKES_DATA` or
+    :data:`TIMED`), or an ``apply_moves`` that checks the program. ``finalize`` builds from the session's sizes, and
+    a rebuild's repeat (``timed`` false) never checks, so neither loads it."""
+    if tool in TAKES_DATA or tool in TIMED:
+        return True
+    return tool == "apply_moves" and timed and arguments.get("verify", "batch") != "none"
+
 
 #: Tools whose calls change the session's program; one that fails, its timed answer included, leaves it as it was.
 #: A fresh session repeats them to be the program the agent left: a sweep too, finalize sweeps no written kernel, and a
@@ -762,7 +818,7 @@ def serve(connection: Connection, setup: Setup) -> None:
             environment[SEAL_KEEP_ENV] = tempfile.gettempdir()  # the session holds agent code from here on
         try:
             pin(slot, setup.gpu, cores, environment)
-            if data is None and tool in MEASURING:
+            if data is None and needs_data(tool, arguments, timed):
                 with session.stopper.armed():
                     data = session_data(setup, session)
             if tool == "apply_moves" and timed and arguments.get("verify", "batch") != "none":

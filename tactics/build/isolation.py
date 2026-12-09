@@ -61,8 +61,18 @@ class ChildCpus:
     cpus: set[int]
 
 
+def affinity_available() -> bool:
+    """Whether the OS lets a process set its CPU mask (Linux does; macOS has no such call)."""
+    try:
+        os.sched_getaffinity
+        os.sched_setaffinity
+    except AttributeError:
+        return False
+    return True
+
+
 #: Whether the OS lets a process set its CPU mask (Linux does; macOS has no such call).
-HAS_AFFINITY = "sched_getaffinity" in vars(os) and "sched_setaffinity" in vars(os)
+HAS_AFFINITY = affinity_available()
 
 
 def process_cpus() -> set[int]:
@@ -212,9 +222,12 @@ def run_limit(seconds: float) -> Iterator[None]:
         RUN_LIMIT.reset(token)
 
 
-def run_spawned[T: Result](target: Callable[[Any], T], payload: Any, timeout: float | None = None) -> T | Failure:
+def run_spawned[T: Result](
+    target: Callable[[Any], T], payload: Any, timeout: float | None = None, result: type[T] | None = None
+) -> T | Failure:
     """:func:`run_isolated` in a freshly spawned interpreter: a CUDA context does not survive a fork. ``target``
-    and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force."""
+    and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force. ``result`` checks the
+    child's answer is that :class:`Result` (as :func:`run_isolated` parses it); ``None`` trusts it, as before."""
     timeout = RUN_LIMIT.get() if timeout is None else timeout
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
@@ -226,8 +239,10 @@ def run_spawned[T: Result](target: Callable[[Any], T], payload: Any, timeout: fl
     assert child.pid is not None, "a started process has a pid"
     sender.close()
     try:
-        result: T | Failure = spawned_result(receiver, child, timeout)
-        return result
+        outcome: T | Failure = spawned_result(receiver, child, timeout)
+        if result is not None and not isinstance(outcome, Failure) and not isinstance(outcome, result):
+            return Failure(error=f"child produced {type(outcome).__name__}, not {result.__name__}")
+        return outcome
     except BaseException:  # the caller was stopped: its child must not stay on the device
         child.kill()
         child.join()
@@ -269,6 +284,16 @@ def spawned_entry(
     sender.close()
 
 
+def write_all(fd: int, data: bytes) -> None:
+    """Write all of ``data`` to ``fd``; a single :func:`os.write` may write only part of it."""
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written == 0:
+            raise OSError("os.write wrote nothing; the pipe cannot drain")
+        view = view[written:]
+
+
 def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: float | None = None) -> T | Failure:
     """``work_fn()`` from a forked child, or a :class:`Failure` on an exception, crash, timeout or bad result.
     ``timeout`` defaults to the :func:`run_limit` in force."""
@@ -295,7 +320,7 @@ def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: 
                 payload = work_fn().model_dump_json()
             except BaseException as e:
                 payload = error_result(e).model_dump_json()
-            os.write(w, payload.encode())
+            write_all(w, payload.encode())
         finally:
             os._exit(0)
     os.close(w)
@@ -320,7 +345,7 @@ def forked_result(pid: int, r: int, timeout: float) -> bytes | Failure:
             remaining = timeout - (time.perf_counter() - start)
             if remaining <= 0:
                 break
-            ready, _, _ = select.select([r], [], [], remaining)
+            ready, writable, exceptional = select.select([r], [], [], remaining)
             if not ready:
                 break
             chunk = os.read(r, PIPE_CHUNK)
@@ -337,7 +362,7 @@ def forked_result(pid: int, r: int, timeout: float) -> bytes | Failure:
             os.waitpid(pid, 0)
             return Failure(error=f"timeout after {timeout:.0f}s (runaway kernel)")
     else:
-        _, status = os.waitpid(pid, 0)  # the child is exiting, so this returns
+        reaped_pid, status = os.waitpid(pid, 0)  # the child is exiting, so this returns
     if os.WIFSIGNALED(status):
         return Failure(error=f"crashed (signal {os.WTERMSIG(status)})")
     return buf

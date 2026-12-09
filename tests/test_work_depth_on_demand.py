@@ -58,7 +58,7 @@ def test_an_unknown_label_is_named_and_nothing_is_computed_for_it(tmp_path: Path
 
     answer = sut.work_depth(["doall99"])
 
-    assert answer.startswith("not-found") or "doall99" in answer, answer
+    assert answer.startswith("not-found") and "doall99" in answer, answer
 
 
 def test_a_small_whole_cost_prints_as_an_integer_and_a_large_one_to_three_digits() -> None:

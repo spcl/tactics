@@ -4,7 +4,7 @@
 
 [Docs](README.md) · [Stages](stages.md)
 
-Status: built (2026-11-18), owner's spec of 2026-11-18 (items P1 and P2 of `notes/phases-plan.md` in the workspace).
+Status: built (2026-11-18).
 
 ## Goal
 
@@ -61,8 +61,8 @@ The names differ from the bench's own `next_phase` tool, which the agent's tool 
 - The server refuses a tool outside its phases (`server.TOOL_PHASES`, the same table `wire.py` labels each tool with):
   moves on the program in `structured`, moves with a `scope` in `scoped`, placement and schedule kinds in `scopes`.
   A journal's repeat is not gated: it passed the gate when the agent made it.
-- Each packet's prompt carries the guide of its agent's first phase (`prompt/phase-<phase>.yaml`); the phase tools'
-  answers carry the guide of the phase they reach (`prompt/phases/<phase>.md`).
+- Each packet's prompt carries the guide of its agent's first phase (`plugin/tactics/prompt/phase-<phase>.yaml`);
+  the phase tools' answers carry the guide of the phase they reach (`plugin/tactics/prompt/phases/<phase>.md`).
 
 ## Context management (P3)
 

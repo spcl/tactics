@@ -13,6 +13,8 @@ MLIR: ``cgeist`` lowers the unit to affine MLIR, ``polygeist-opt --pass-pipeline
 transforms it, the fixed lowering (:data:`MLIR_LOWERING`) takes it to the LLVM dialect with C-style memrefs (bare
 pointers, the entry's own ABI), and ``mlir-translate`` writes the IR the LLVM steps above compile."""
 
+from __future__ import annotations
+
 import os
 import shlex
 import shutil
@@ -20,6 +22,9 @@ import subprocess
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
+
+from tactics.build.toolchain import CXX_STD
+from tactics.build.toolchain import run as toolchain_run
 
 #: The front end's flags for IR that passes may still change: no optimization, and no ``optnone`` on functions.
 EMIT_FLAGS: tuple[str, ...] = ("-O0", "-Xclang", "-disable-O0-optnone", "-fopenmp", "-fPIC", "-march=native")
@@ -50,10 +55,14 @@ class PipelineError(RuntimeError):
     """A step of the pipeline failed; the message names the step and ends with the tool's output."""
 
 
-def run(step: str, command: Sequence[str]) -> None:
-    done = subprocess.run(list(command), capture_output=True, text=True, check=False)
-    if done.returncode != 0:
-        raise PipelineError(f"{step} failed: {shlex.join(command)}\n{(done.stdout + done.stderr)[-ERROR_TAIL:]}")
+def run_step(step: str, command: Sequence[str], timeout: float | None = None) -> None:
+    """Run a compiler step under the seal and the timeout of :func:`tactics.build.toolchain.run`.
+
+    :raises PipelineError: The step failed or timed out, with the tool's output."""
+    try:
+        toolchain_run(list(command), timeout=timeout)
+    except RuntimeError as err:
+        raise PipelineError(f"{step} failed: {shlex.join(command)}\n{err}") from err
 
 
 def sibling(compiler: str, tool: str) -> str | None:
@@ -74,13 +83,15 @@ def missing(tools: Sequence[str], compiler: str) -> list[str]:
 def archived(compiler: str, objects: Sequence[Path], archive: Path, link: Sequence[str]) -> None:
     """``archive`` from ``objects``, and its shared twin, which the oracle check loads."""
     archive.unlink(missing_ok=True)
-    run("ar", ["ar", "rcs", str(archive), *map(str, objects)])
-    run("link", [compiler, "-shared", "-fopenmp", *map(str, objects), *link, "-o", str(archive.with_suffix(".so"))])
+    run_step("ar", ["ar", "rcs", str(archive), *map(str, objects)])
+    run_step(
+        "link", [compiler, "-shared", "-fopenmp", *map(str, objects), *link, "-o", str(archive.with_suffix(".so"))]
+    )
 
 
 def compiled_ir(compiler: str, ir: Path) -> Path:
     obj = ir.with_suffix(".o")
-    run("back end", [compiler, *BACKEND_FLAGS, str(ir), "-o", str(obj)])
+    run_step("back end", [compiler, *BACKEND_FLAGS, str(ir), "-o", str(obj)])
     return obj
 
 
@@ -94,8 +105,8 @@ def build_llvm_pipeline(units: Sequence[Path], compiler: str, passes: str, archi
     objects = []
     for unit in units:
         ir, optimized = unit.with_suffix(".ll"), unit.with_suffix(".opt.ll")
-        run("front end", [compiler, *EMIT_FLAGS, "-std=c++20", "-emit-llvm", "-S", str(unit), "-o", str(ir)])
-        run("opt", [opt, f"-passes={passes}", str(ir), "-S", "-o", str(optimized)])
+        run_step("front end", [compiler, *EMIT_FLAGS, f"-std={CXX_STD}", "-emit-llvm", "-S", str(unit), "-o", str(ir)])
+        run_step("opt", [opt, f"-passes={passes}", str(ir), "-S", "-o", str(optimized)])
         objects.append(compiled_ir(compiler, optimized))
     archived(compiler, objects, archive, link)
 
@@ -114,10 +125,10 @@ def build_mlir_pipeline(
     for unit in units:
         affine, moved = unit.with_suffix(".mlir"), unit.with_suffix(".opt.mlir")
         lowered, ir = unit.with_suffix(".llvm.mlir"), unit.with_suffix(".ll")
-        run("cgeist", [tools["cgeist"], str(unit), *cgeist_flags(compiler), "-o", str(affine)])
-        run("pipeline", [tools["polygeist-opt"], str(affine), f"--pass-pipeline={pipeline}", "-o", str(moved)])
-        run("lowering", [tools["polygeist-opt"], str(moved), *MLIR_LOWERING, "-o", str(lowered)])
-        run("mlir-translate", [tools["mlir-translate"], "--mlir-to-llvmir", str(lowered), "-o", str(ir)])
+        run_step("cgeist", [tools["cgeist"], str(unit), *cgeist_flags(compiler), "-o", str(affine)])
+        run_step("pipeline", [tools["polygeist-opt"], str(affine), f"--pass-pipeline={pipeline}", "-o", str(moved)])
+        run_step("lowering", [tools["polygeist-opt"], str(moved), *MLIR_LOWERING, "-o", str(lowered)])
+        run_step("mlir-translate", [tools["mlir-translate"], "--mlir-to-llvmir", str(lowered), "-o", str(ir)])
         objects.append(compiled_ir(compiler, ir))
     archived(compiler, objects, archive, link)
 

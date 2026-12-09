@@ -196,7 +196,7 @@ def logical_outputs(
 ) -> dict[str, np.ndarray]:
     """The flat ``buffers`` a run left, every laid-out argument read back into its logical shape."""
     out = dict(buffers)
-    for name, (layout, _) in layouts.items():
+    for name, (layout, layout_dtype) in layouts.items():
         if name in out:
             shape = tuple(eval_index(extent, sizes, f"array {name!r}") for extent in layout.extents())
             out[name] = from_layout(out[name].reshape(shape), layout, sizes)

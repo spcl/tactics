@@ -162,7 +162,9 @@ def hints(ev: Evidence, share: float) -> list[tuple[int, str]]:
 def no_times_head(evidence: list[Evidence]) -> str:
     """The first line of a report with no kernel timed: a failure only when some kernel failed or computed wrong; when
     every kernel was only not checkable alone, the whole program checks them, which is not a failure."""
-    if evidence and all(ev.verdict.unchecked and not ev.verdict.error for ev in evidence):
+    if not evidence:
+        return "no kernels to time: the report has no evidence, so there is nothing to hint at"
+    if all(ev.verdict.unchecked and not ev.verdict.error for ev in evidence):
         return "no kernel timed alone: none can run standalone, the whole program checks them"
     return "no kernel ran correctly"
 

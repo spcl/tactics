@@ -54,6 +54,8 @@ class OffloadKernels(OffloadToAccelerator):
         """DaCe's host maps, and every map outside the kernels pinned to the host: only a scope placed on the GPU
         runs there, so the program's own maps stay host code, as in its CPU form."""
         super().find_taskloops(sdfg)
+        # DaCe's own set (OffloadToAccelerator._host_pinned, filled by the super() call above): not ours to rename,
+        # and it needs no slot, since DaCe's pass base carries an instance __dict__.
         for state in sdfg.states():
             self._host_pinned |= OrderedSet(n for n in state.scope_children()[None] if isinstance(n, nodes.MapEntry))
 

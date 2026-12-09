@@ -10,6 +10,8 @@ MLIR: ``cgeist`` lowers the unit to affine MLIR, ``polygeist-opt`` runs every ML
 call per move, since the knobs a move takes (``-force-vector-width``, ``-unroll-count``) are process-wide. The back
 end then compiles what the moves left."""
 
+from __future__ import annotations
+
 import json
 import re
 import subprocess
@@ -26,7 +28,7 @@ from tactics.build.pipelines import (
     cgeist_flags,
     compiled_ir,
     missing,
-    run,
+    run_step,
     sibling,
 )
 
@@ -134,10 +136,20 @@ def parsed(spec: str) -> PassProgram:
     return PassProgram(str(raw["phase"]), moves)
 
 
+def integer_text(value: object) -> str:
+    """``value`` as a pass option or knob spells an integer: lists truncate floats silently, so a non-integral
+    float is refused instead of becoming its floor."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"an integer argument takes an int, not {value!r}")
+    if isinstance(value, float) and not value.is_integer():
+        raise ValueError(f"an integer argument takes an int, not non-integral {value!r}")
+    return str(int(value))
+
+
 def argument_text(value: object) -> str:
     """An argument as its pass option or knob spells it: a list joined by ``,``."""
     if isinstance(value, (list, tuple)):
-        return ",".join(str(int(v)) for v in value)
+        return ",".join(integer_text(item) for item in value)
     if isinstance(value, bool):
         return "true" if value else "false"
     return str(value)
@@ -148,11 +160,15 @@ def made_move(ir: str, kind: str, arguments: dict[str, object]) -> PassMove | st
     kinds = KINDS[ir]
     if kind not in kinds:
         return f"{kind} is no {ir} move; the {ir} moves are {sorted(kinds)}."
-    takes = {name for name, _ in kinds[kind].options} | {name for name, _ in kinds[kind].knobs if name}
+    takes = {name for name, option in kinds[kind].options} | {name for name, knob in kinds[kind].knobs if name}
     unknown = sorted(set(arguments) - takes)
     if unknown:
         return f"{kind} takes {sorted(takes) or 'no arguments'}; not {unknown}."
-    return PassMove(ir, kind, tuple(sorted((name, argument_text(value)) for name, value in arguments.items())))
+    try:
+        rendered = tuple(sorted((name, argument_text(value)) for name, value in arguments.items()))
+    except ValueError as err:
+        return f"{kind} refuses {err}."
+    return PassMove(ir, kind, rendered)
 
 
 def mlir_pipeline(moves: Sequence[PassMove]) -> str:
@@ -183,8 +199,8 @@ def mlir_after(unit: Path, compiler: str, moves: Sequence[PassMove]) -> Path:
     found = tools(compiler)
     affine, moved = unit.with_suffix(".mlir"), unit.with_suffix(".moved.mlir")
     if not affine.exists():
-        run("cgeist", [found["cgeist"], str(unit), *front_end_flags(compiler), "-o", str(affine)])
-    run(
+        run_step("cgeist", [found["cgeist"], str(unit), *front_end_flags(compiler), "-o", str(affine)])
+    run_step(
         "MLIR moves", [found["polygeist-opt"], str(affine), f"--pass-pipeline={mlir_pipeline(moves)}", "-o", str(moved)]
     )
     return moved
@@ -195,11 +211,11 @@ def llvm_after(unit: Path, compiler: str, program: PassProgram) -> Path:
     found = tools(compiler)
     moved = mlir_after(unit, compiler, program.of("mlir"))
     lowered, ir = unit.with_suffix(".llvm.mlir"), unit.with_suffix(".ll")
-    run("lowering", [found["polygeist-opt"], str(moved), *MLIR_LOWERING, "-o", str(lowered)])
-    run("mlir-translate", [found["mlir-translate"], "--mlir-to-llvmir", str(lowered), "-o", str(ir)])
+    run_step("lowering", [found["polygeist-opt"], str(moved), *MLIR_LOWERING, "-o", str(lowered)])
+    run_step("mlir-translate", [found["mlir-translate"], "--mlir-to-llvmir", str(lowered), "-o", str(ir)])
     for number, move in enumerate(program.of("llvm")):
         out = unit.with_suffix(f".llvm{number}.ll")
-        run(
+        run_step(
             f"LLVM move {move.kind}",
             [found["opt"], f"-passes={move.text()}", *move.knobs(), str(ir), "-S", "-o", str(out)],
         )

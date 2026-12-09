@@ -93,5 +93,5 @@ def precision_candidates(sdfg: dace.SDFG) -> list[str]:
         and isinstance(desc, dace.data.Array)
         and desc.dtype == dace.float64
         and not use_refusal(sdfg, name)
-        and any(True for _ in bindings(sdfg, name))
+        and any(True for binding in bindings(sdfg, name))
     ]

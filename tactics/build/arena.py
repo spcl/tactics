@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import Any, cast
 
 import numpy as np
@@ -40,6 +41,9 @@ def resolve_shape(shape: Sequence[Any], sizes: Mapping[str, SymbolValue]) -> tup
 #: Upper bound of random inputs [0, INPUT_HIGH); must stay <= 1/4 so TSVC s232's squaring recurrence converges.
 INPUT_HIGH = 0.25
 
+#: Probability a random bool input is true; both truth values must occur across a kernel's inputs.
+BOOL_TRUE_PROB = 0.5
+
 
 def make_inputs(boundary: Boundary, sizes: Mapping[str, SymbolValue], seed: int = 0) -> dict[str, np.ndarray]:
     """Seeded random inputs, and zeroed outputs and scratch buffers, all allocated by the caller. A bool input takes
@@ -56,7 +60,7 @@ def make_inputs(boundary: Boundary, sizes: Mapping[str, SymbolValue], seed: int 
         if name in zero_filled:
             arrays[name] = np.zeros(shape, dt)
         elif dt.kind == "b":
-            arrays[name] = rng.random(shape) < 0.5
+            arrays[name] = rng.random(shape) < BOOL_TRUE_PROB
         elif dt.kind in "iu":
             arrays[name] = index_fill(shape, dt, seed, stream=len(arrays))
         else:
@@ -95,6 +99,17 @@ def run_oracle(
     return {o: args[o] for o in boundary.outputs}
 
 
+def emitted_function(module: ModuleType, name: str) -> Callable[..., float]:
+    """The emitted oracle ``name`` of ``module``; :class:`AttributeError` when the emit renamed it."""
+    try:
+        func = module.__dict__[name]
+    except KeyError:
+        raise AttributeError(f"emitted module has no function {name!r}") from None
+    if not callable(func):
+        raise TypeError(f"emitted module entry {name!r} is not callable")
+    return cast("Callable[..., float]", func)
+
+
 def call_oracle(
     prep: Prepared, boundary: Boundary, args: dict[str, np.ndarray], sizes: Mapping[str, SymbolValue]
 ) -> float:
@@ -107,7 +122,7 @@ def call_oracle(
         )
     module = load_emitted(prep.numpy_source, prep.name)
     start = time.perf_counter()
-    vars(module)[prep.name](**{**args, **{s: sizes[s] for s in boundary.symbols}})
+    emitted_function(module, prep.name)(**{**args, **{s: sizes[s] for s in boundary.symbols}})
     return time.perf_counter() - start
 
 
@@ -172,7 +187,7 @@ def call_native(
     reps: int,
     copy_inputs: bool = True,
     copy_outputs: bool = True,
-    on_outputs: Callable[[dict[str, np.ndarray]], object] | None = None,
+    on_outputs: Callable[[Mapping[str, np.ndarray]], object] | None = None,
 ) -> tuple[dict[str, np.ndarray] | None, float]:
     """Call the compiled entry once and snapshot its outputs, then time ``reps`` calls on the same buffers.
 
@@ -180,7 +195,8 @@ def call_native(
     unnoticed. A read-write output is restored before every timed call (see :func:`accumulating_outputs`).
     ``copy_inputs=False`` works on the caller's buffers; ``copy_outputs=False`` skips the snapshot.
     ``on_outputs`` sees the outputs of the correctness call in place, before any timed call overwrites them: a caller
-    that only compares them needs no snapshot, which for a large kernel is as big as its outputs.
+    that only compares them needs no snapshot, which for a large kernel is as big as its outputs. The mapping
+    aliases the timed buffers, so the callback must copy anything it keeps.
     """
     fn = entry(so, symbol, argtypes)
     work = {k: v.copy() for k, v in inputs.items()} if copy_inputs else inputs
@@ -197,7 +213,7 @@ def call_native(
     warm = time.perf_counter()
     fn(*args)
     reps = reps_within_budget(reps, time.perf_counter() - warm)
-    for _ in range(reps):
+    for rep_index in range(reps):
         rewind(snapshot)
         t0 = time.perf_counter()
         fn(*args)
@@ -274,8 +290,11 @@ class DeviceMemory:
         self.runtime.check(status, f"copy of {name} to the host")
 
     def free(self) -> None:
-        for pointer in self.pointers.values():
-            self.runtime.call("Free", pointer)
+        try:
+            for pointer in self.pointers.values():
+                self.runtime.call("Free", pointer)
+        finally:
+            self.pointers.clear()  # a second free frees nothing: double-freeing the device allocation faults
 
 
 def device_memory(runtime: DeviceRuntime, buffers: dict[str, np.ndarray], names: Sequence[str]) -> DeviceMemory:
@@ -300,7 +319,12 @@ def time_device_reps(
     reps: int,
 ) -> tuple[dict[str, np.ndarray], float]:
     """One correctness call and its outputs, a warm call, then ``reps`` timed calls; an accumulating output in
-    ``restore`` is uploaded again from its pristine host copy before every call, outside the timed region."""
+    ``restore`` is uploaded again from its pristine host copy before every call, outside the timed region.
+
+    :raises KeyError: An output names no device buffer (only pointer arguments are copied to the device)."""
+    missing = [name for name in output_names if name not in memory.pointers]
+    if missing:
+        raise KeyError(f"outputs {missing} have no device buffer (only pointer arguments live on the device)")
     fn(*args)  # the CPF entry synchronizes before it returns
     outputs = {name: host[name].copy() for name in output_names if name in memory.pointers}
     for name, buffer in outputs.items():
@@ -310,7 +334,7 @@ def time_device_reps(
     warm = time.perf_counter()
     fn(*args)
     reps, total = reps_within_budget(reps, time.perf_counter() - warm), 0.0
-    for _ in range(reps):
+    for rep_index in range(reps):
         for name in restore:
             memory.upload(name, host[name])
         t0 = time.perf_counter()

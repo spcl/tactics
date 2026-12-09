@@ -76,6 +76,9 @@ DEVICE_UNIT_MARKER = "// ---- device unit ----"
 #: and a program has dozens of kernels (harris_corner has 48, each about 55 s at XL).
 ORACLE_TIMEOUT_S = 10.0
 
+#: Dimensions of a GPU thread block: DaCe's GPU tiling gives a 2-D doall a 2-D block, which a 1-D launch conflicts with.
+MAX_BLOCK_DIMS = 3
+
 
 @dataclass(slots=True)
 class KernelSource:
@@ -253,7 +256,7 @@ def kernel_numbers(expected: Expected | None, outputs: dict[str, np.ndarray], ti
     if expected is None:
         return KernelNumbers(maxdiff=0.0, md_rel=0.0, within=True, time_us=time_us)
     grade = grade_kernel(expected, outputs)
-    maxdiff, _ = diff_stats(expected.outputs, outputs)
+    maxdiff, scaled = diff_stats(expected.outputs, outputs)
     return KernelNumbers(
         maxdiff=maxdiff, md_rel=grade.error, within=grade.ok, time_us=time_us, ungradeable=grade.ungradeable
     )
@@ -283,7 +286,7 @@ def measure_on_cpu(
             sizes,
             reps,
             copy_outputs=False,
-            on_outputs=lambda outs: graded.append(kernel_numbers(expected, outs, 0.0)),
+            on_outputs=lambda outs: graded.append(kernel_numbers(expected, dict(outs), 0.0)),
         )
         return graded[0].model_copy(update={"time_us": us})
 
@@ -305,7 +308,9 @@ def measure_on_gpu(
         src.symbol,
         list(src.abi_order),
         raw_signature(src.unit.read_text(), src.symbol),
-        list(src.boundary.outputs),
+        # without a comparison there is nothing to grade: leave the outputs on the device, as the CPU path skips
+        # its snapshot when there is nothing to compare.
+        list(src.boundary.outputs) if expected is not None else [],
         accumulating_outputs(src.boundary, inputs),
         inputs,
         sizes,
@@ -366,7 +371,7 @@ def with_megakernel_blocks(boundary: Boundary, loops: AbstractSet[str]) -> Bound
             continue
         for node, parent in loop.all_nodes_recursive():
             if isinstance(node, nodes.MapEntry) and parent.entry_node(node) is None and not node.map.gpu_block_size:
-                node.map.gpu_block_size = [threads, *[1] * (min(len(node.map.params), 3) - 1)]
+                node.map.gpu_block_size = [threads, *[1] * (min(len(node.map.params), MAX_BLOCK_DIMS) - 1)]
     return dataclasses.replace(boundary, standalone_sdfg=body)
 
 
@@ -528,7 +533,9 @@ def checked_probe(boundary: Boundary, timed: Workload, checked: Workload, oracle
 
 
 def full_probe(prep: Prepared, boundary: Boundary, sizes: Mapping[str, SymbolValue]) -> Probe:
-    """A probe at ``sizes``, however long the oracle takes."""
+    """A probe at ``sizes`` with no timeout: the oracle runs interpreted in this process (:func:`run_oracle`),
+    however long that takes. Only callers without a time budget use this (``Session.kernel_probe`` when the session
+    names no ``check_sizes``); everywhere else :func:`bounded_probe` caps the oracle at :data:`ORACLE_TIMEOUT_S`."""
     timed = Workload(make_inputs(boundary, sizes), sizes)
     return checked_probe(boundary, timed, timed, run_oracle(prep, boundary, timed.inputs, sizes))
 
@@ -578,7 +585,11 @@ def measure_kernel(archive: Path, src: KernelSource, probe: Probe, reps: int, fp
         return verdict
     timed = measure(shared, src, probe.timed.inputs, None, probe.timed.sizes, reps)
     if isinstance(timed, Failure):
-        return killed_verdict(fp_mode, timed) or failed_verdict(fp_mode, timed.error)
+        # the comparison above already passed: keep its evidence, only the timed time is missing.
+        killed = killed_verdict(fp_mode, timed)
+        if killed is not None:
+            return dataclasses.replace(verdict, time_us=float("inf"), unchecked=killed.unchecked)
+        return dataclasses.replace(verdict, time_us=float("inf"), error=timed.error)
     return dataclasses.replace(verdict, time_us=timed.time_us)
 
 

@@ -475,6 +475,9 @@ TUNE_START_MARGIN_S = 30.0
 #: and named, so the call answers with what it measured instead of running into the tool's own timeout.
 TUNE_BUDGET_S = 600.0
 
+#: Microseconds in one second: program times are kept in microseconds, limits in seconds.
+US_PER_S = 1_000_000.0
+
 
 class TunedValue(Record):
     """One value :meth:`Session.tune_move` tried: the program's time with the move at it, or why it did not apply.
@@ -493,7 +496,7 @@ def size_limit(now: TunedValue) -> float | None:
     (no limit of its own) when the program as it stands has no time to compare with."""
     if now.time_us is None or now.correct is not True:
         return None
-    return TUNE_SLOWER_STOP * now.time_us / 1e6 + TIMED_BUDGET_S + TUNE_START_MARGIN_S
+    return TUNE_SLOWER_STOP * now.time_us / US_PER_S + TIMED_BUDGET_S + TUNE_START_MARGIN_S
 
 
 def stopped_reason(limit: float, now: TunedValue, budget_bound: bool) -> str:
@@ -501,7 +504,7 @@ def stopped_reason(limit: float, now: TunedValue, budget_bound: bool) -> str:
     if budget_bound:
         return f"stopped after {limit:.0f} s: tune_move's {TUNE_BUDGET_S:.0f} s for its sizes ran out"
     assert now.time_us is not None, "a size limit comes from a timed program"
-    seconds = now.time_us / 1e6
+    seconds = now.time_us / US_PER_S
     return f"stopped after {limit:.0f} s: over {TUNE_SLOWER_STOP:g}x the {seconds:.3g} s of the program as it stands"
 
 
@@ -787,6 +790,9 @@ class Restored(Record):
 #: How often ``apply_moves`` checks the program: once for the batch, after every move, or not at all.
 VerifyMode = Literal["batch", "each", "none"]
 
+#: The exact spellings ``verify`` takes: a value outside these is refused, never silently treated as ``none``.
+VERIFY_MODES: tuple[str, ...] = ("batch", "each", "none")
+
 
 class BatchResult(Record):
     """What ``apply_moves`` did: every move ``applied``, checked as ``verify`` asked; or ``refused``, the program as
@@ -852,6 +858,7 @@ class Checkpoint:
     kernel_modes: frozenset[tuple[str, str]]
     pipeline: tuple[str, str] | None
     persistent: frozenset[tuple[str, str]]
+    made_by_last: tuple[int, frozenset[str]]
 
 
 class Session:
@@ -1085,6 +1092,7 @@ class Session:
             self.kernel_modes,
             self.pipeline,
             self.persistent,
+            self.made_by_last,
         )
 
     def restore(self, saved: Checkpoint) -> None:
@@ -1111,6 +1119,7 @@ class Session:
         self.kernel_modes = saved.kernel_modes
         self.pipeline = saved.pipeline
         self.persistent = saved.persistent
+        self.made_by_last = saved.made_by_last
 
     def namer_back(self, kept: Namer, live: Iterable[str]) -> Namer:
         """The namer for the program ``kept`` named, back in place of this one: ``kept``'s names, but no counter lower
@@ -1192,7 +1201,7 @@ class Session:
             ),
             0,
         )
-        for _ in range(depth):
+        for rollback_step in range(depth):
             self.undo()
         return Restored(fastest_us=fastest_us, now_us=report.time_us, rolled_back=depth)
 
@@ -1223,11 +1232,11 @@ class Session:
         if not opened and language is None:
             return
         rows = self.row_index()
-        fresh = set()
+        fresh: dict[str, None] = {}
         for label in rows:
             match = ROW_NAME.match(label)
             if match is not None and int(match["index"]) >= issued.get(match["kind"], 0):
-                fresh.add(label)
+                fresh[label] = None
         for label in fresh:
             obj, state = rows[label]
             if any(row in fresh for row in enclosing_rows(obj, state)):
@@ -1436,6 +1445,14 @@ class Session:
         ``verify`` says how often the program is checked (spcl/tactics#128): ``batch`` checks the program the batch
         leaves once, and only when that is wrong checks prefixes from the first to name the first wrong move;
         ``each`` checks after every move; ``none`` checks nothing (the answer says so)."""
+        if verify not in VERIFY_MODES:
+            return BatchResult(
+                status="refused",
+                failed_at=None,
+                substep="apply",
+                reason=f"verify takes {', '.join(VERIFY_MODES)}, not {verify!r}",
+                unchecked="not checked (verify refused)",
+            )
         saved, history = self.saved(), list(self.history)
         results: list[MoveResult] = []
         checking = verify != "none" and check is not None and check.reference is not None
@@ -1635,7 +1652,10 @@ class Session:
         return graph.line(node.label) if node.label in graph.kernels else None
 
     def list_moves(self, kind: str | None = None, scope: str | None = None) -> list[Move]:
-        """Every legal move right now, of ``kind`` or of every kind, in the program or inside the kernel ``scope``."""
+        """Every legal move right now, of ``kind`` or of every kind, in the program or inside the kernel ``scope``;
+        none when ``scope`` names no kernel."""
+        if scope is not None and scope not in self.kernels():
+            return []
         structured, device = self.move_programs(scope)
         found = self.legal_matches(kind, structured, device)
         rows = self.row_index() if scope is None else tree_rows(structured)
@@ -1650,13 +1670,17 @@ class Session:
         if kind in (None, PERSISTENT_KERNEL) and scope is not None and all(k != scope for k, _ in self.persistent):
             moves += [Move(kind=PERSISTENT_KERNEL, labels=run, scope=scope) for run in persistent_runs(structured)]
         moves += self.program_moves(kind, scope)
-        if scope is not None:  # what staging_refusal would refuse is not offered
-            moves = [
-                move
-                for move in moves
-                if move.kind not in DEVICE_KINDS or self.staging_refusal(move.kind, scope) is None
-            ]
+        moves = self.unstaged(moves, scope)
         return [move for move in moves if switched_off(move.kind, self.disabled_families) is None]
+
+    def unstaged(self, moves: list[Move], scope: str | None) -> list[Move]:
+        """``moves`` without the device moves that would clash with what the GPU kernel ``scope`` holds: staging sets
+        a thread block of its own, so what :meth:`staging_refusal` would refuse is not offered."""
+        if scope is None:
+            return moves
+        return [
+            move for move in moves if move.kind not in DEVICE_KINDS or self.staging_refusal(move.kind, scope) is None
+        ]
 
     def legal_matches(
         self, kind: str | None, structured: dace.SDFG, device: dace.SDFG
@@ -1808,7 +1832,7 @@ class Session:
         """``set-schedule-gpu`` on the doall ``names`` of the GPU kernel ``scope``: the choice is kept per kernel and
         set on its placed body, now and after every later placement, which resets thread blocks and schedules."""
         kind = SET_SCHEDULE_GPU
-        structured, _ = self.move_programs(scope)
+        structured = self.move_programs(scope)[0]
         rows = self.named_rows(kind, names, tree_rows(structured))
         if isinstance(rows, MoveResult):
             return rows
@@ -1874,9 +1898,14 @@ class Session:
         region) as one persistent kernel from now on; refused, before anything changes, when MegakernelLoops fuses
         nothing of them in the scheduled body, or the kernel holds a persistent run already."""
         kernels = self.kernels()
-        if scope is None or scope not in kernels:
+        if scope is None:
             reason = Refused(f"persistent-kernel takes scope, one of the kernels {sorted(kernels)}.", Refusal.ARGUMENT)
             return illegal(PERSISTENT_KERNEL, names, reason)
+        if scope not in kernels:
+            reason = Refused(
+                f"no kernel is named {scope}; kernels are {', '.join(sorted(kernels))}.", Refusal.UNKNOWN_LABEL
+            )
+            return illegal(PERSISTENT_KERNEL, names, reason, MoveStatus.NOT_FOUND)
         held = sorted(block for kernel, block in self.persistent if kernel == scope)
         if held:
             reason = Refused(
@@ -2045,9 +2074,12 @@ class Session:
         has no build of."""
         kernels = sorted(self.kernels())
         offered = fp_modes(self.targets.gpu)
-        if scope is None or scope not in kernels:
+        if scope is None:
             reason = Refused(f"set-fp-mode takes scope, one of the kernels {kernels}.", Refusal.ARGUMENT)
             return illegal(SET_FP_MODE, (), reason)
+        if scope not in kernels:
+            reason = Refused(f"no kernel is named {scope}; kernels are {', '.join(kernels)}.", Refusal.UNKNOWN_LABEL)
+            return illegal(SET_FP_MODE, (), reason, MoveStatus.NOT_FOUND)
         if fp_mode is None or fp_mode not in offered:
             reason = Refused(
                 f"set-fp-mode takes one of {list(offered)} on this target; not {fp_mode!r}.", Refusal.ARGUMENT
@@ -2181,6 +2213,9 @@ class Session:
         :raises ValueError: ``kind`` is unknown or ``labels`` has the wrong count.
         """
         names = tuple(labels)
+        missing = self.unknown_scope(kind, names, scope)
+        if missing is not None:
+            return missing
         if kind in self.authored:
             return self.apply_authored_move(self.authored[kind], names, scope)
         family_off = self.call_refusal(kind, names)
@@ -2197,20 +2232,95 @@ class Session:
         undone = self.inverse_of_last(kind, names, scope, force)
         if undone is not None:
             return undone
+        program = self.apply_program_kind(kind, names, scope, container, dtype, operation, fp_mode)
+        if program is not None:
+            return program
+        refusal = self.where_refusal(kind, scope)
+        if refusal is not None:
+            return illegal(kind, names, refusal)
+        if kind == SET_SCHEDULE_GPU:
+            assert scope is not None, "scope_refusal requires one"
+            return self.apply_scoped_schedule(names, scope, tile_sizes, schedule, chunk)
+        return self.commit_structured(
+            kind,
+            names,
+            scope,
+            tile_sizes,
+            implementation,
+            max_iterations,
+            config_values,
+            isa,
+            force,
+            schedule,
+            chunk,
+            threads,
+            container,
+            depth,
+            at,
+        )
+
+    def unknown_scope(self, kind: str, names: tuple[str, ...], scope: str | None) -> MoveResult | None:
+        """``not-found`` when ``scope`` names no kernel of the program, else ``None``: a scoped move names its kernel."""
+        if scope is not None and scope not in self.kernels():
+            reason = Refused(
+                f"no kernel is named {scope}; kernels are {', '.join(sorted(self.kernels()))}.", Refusal.UNKNOWN_LABEL
+            )
+            return illegal(kind, names, reason, MoveStatus.NOT_FOUND)
+        return None
+
+    def apply_program_kind(
+        self,
+        kind: str,
+        names: tuple[str, ...],
+        scope: str | None,
+        container: str | None,
+        dtype: str | None,
+        operation: Mapping[str, object] | None,
+        fp_mode: str | None,
+    ) -> MoveResult | None:
+        """The program-wide ``kind`` on ``names``, or ``None`` when ``kind`` is none of them: a persistent run, a
+        kernel's floating-point mode, an array's precision, or a relayout, each rewriting the whole program."""
         if kind == PERSISTENT_KERNEL:
             return self.make_persistent(names, scope)
         if kind == SET_FP_MODE:
             return self.set_fp_mode(scope, fp_mode)
-        refusal = self.where_refusal(kind, scope)
-        if refusal is not None:
-            return illegal(kind, names, refusal)
         if kind == CHANGE_PRECISION:
             return self.change_precision(container, dtype)
         if kind == RELAYOUT:
             return self.relayout(operation or {})
-        if kind == SET_SCHEDULE_GPU:
-            assert scope is not None, "scope_refusal requires one"
-            return self.set_gpu_schedule(tuple(names), scope, tile_sizes, schedule, chunk)
+        return None
+
+    def apply_scoped_schedule(
+        self,
+        names: tuple[str, ...],
+        scope: str,
+        tile_sizes: Sequence[int],
+        schedule: str | None,
+        chunk: int | None,
+    ) -> MoveResult:
+        """``set-schedule-gpu`` on the doalls ``names`` of the GPU kernel ``scope``."""
+        return self.set_gpu_schedule(names, scope, tile_sizes, schedule, chunk)
+
+    def commit_structured(
+        self,
+        kind: str,
+        names: tuple[str, ...],
+        scope: str | None,
+        tile_sizes: Sequence[int],
+        implementation: str | None,
+        max_iterations: int,
+        config_values: Mapping[str, int | float] | None,
+        isa: str,
+        force: bool,
+        schedule: str | None,
+        chunk: int | None,
+        threads: int | None,
+        container: str | None,
+        depth: int,
+        at: Mapping[str, str] | None,
+    ) -> MoveResult:
+        """The rows ``names`` rewritten by ``kind`` inside kernel ``scope`` (the program when ``None``), brought back
+        to canonical form, named afresh and recorded; a device move is kept per kernel for the next placement."""
         structured, device = self.move_programs(scope)
         target = device if kind in DEVICE_KINDS else structured
         rows = self.named_rows(kind, names, None if scope is None else tree_rows(target))
@@ -3254,7 +3364,7 @@ class Session:
         archives = self.compile_at_once(jobs)
         for name in todo:
             if name not in known:
-                src, variant, _ = jobs[name]
+                src, variant, folder = jobs[name]
                 self.bind(name, KernelBuild(src, variant, archives[name].result()))
                 known[name] = self.remember_first_build(name, keys[name])
             self.bind(name, known[name])

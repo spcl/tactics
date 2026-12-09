@@ -1,8 +1,8 @@
 #!/usr/bin/env python
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Require the copyright and SPDX header on every Python file under tactics/, scripts/, tests/ and examples/, and
-on conftest.py.
+"""Require the copyright and SPDX header on every Python file under tactics/, tactics_bench/, scripts/, tests/,
+examples/, plugin/ and reference_solutions/, and on conftest.py.
 
 The header follows an optional shebang and coding line. A header with another year or project name is accepted;
 ``--fix`` adds the canonical one to files that have none. Without file arguments, every tracked file is checked.
@@ -20,7 +20,15 @@ SPDX_LINE = "# SPDX-License-Identifier: GPL-3.0-or-later"
 HEADER = ("# Copyright 2021 ETH Zurich and the Tactics authors.", SPDX_LINE)
 COPYRIGHT_RE = re.compile(r"^# Copyright \d{4}(?:-\d{4})? ETH Zurich and the [\w.-]+ authors\.$")
 CODING_RE = re.compile(r"^[ \t\f]*#.*?coding[:=]")
-SCOPE_PREFIXES = ("tactics/", "scripts/", "tests/", "examples/")
+SCOPE_PREFIXES: tuple[str, ...] = (
+    "tactics/",
+    "tactics_bench/",
+    "scripts/",
+    "tests/",
+    "examples/",
+    "plugin/",
+    "reference_solutions/",
+)
 
 
 def in_scope(rel: str) -> bool:

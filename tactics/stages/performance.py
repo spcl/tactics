@@ -168,7 +168,7 @@ def run_program(call: ProgramCall) -> ProgramTime:
         mismatched, detail = call.reference.graded(call.buffers) if call.reference is not None else (None, "")
         call_once = built.bind(call.buffers, call.sizes)  # rewind restores in place, so the bound pointers stay valid
         total = 0.0
-        for _ in range(reps):
+        for rep in range(reps):
             rewind(pristine)
             start = time.perf_counter()
             call_once()

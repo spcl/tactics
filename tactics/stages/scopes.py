@@ -412,7 +412,7 @@ def split_large_maps(sdfg: dace.SDFG, max_statements: int) -> int:
         assert state is not None, "a map row carries its state"
         least = int(MIN_PIECE * map_statements(state, entry))
         others = set(top_level_map_entries(state)) - {entry}
-        for _ in range(MAX_CUTS):
+        for cut_index in range(MAX_CUTS):
             pieces = [e for e in top_level_map_entries(state) if e not in others]
             if not pieces:
                 break

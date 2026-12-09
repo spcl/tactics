@@ -200,6 +200,8 @@ GPU_INNER_SCHEDULES = {
 GPU_QUEUE_SCHEDULES = ("dynamic", "guided")
 #: The most threads a block has on every GPU Tactics targets.
 MAX_BLOCK_THREADS = 1024
+#: Dimensions of a GPU thread block: a shorter block reads as CUDA reads dim3, the missing sizes 1.
+MAX_BLOCK_DIMS = 3
 #: The move kinds that work only inside a kernel (a scope): a schedule belongs to the device it is placed on.
 SCOPE_KINDS = frozenset({SET_SCHEDULE_CPU, SET_SCHEDULE_GPU})
 #: The move kind that skews a loop nest into a wavefront: a sequential diagonal loop over a doall per diagonal.
@@ -369,7 +371,7 @@ def probe_sizes(kind: str, rows: Sequence[Row]) -> tuple[int, ...]:
         return ()
     head = rows[0][0]
     dims = len(head.map.params) if isinstance(head, nodes.MapEntry) else 1
-    return (PROBE_TILE,) * (min(dims, 3) if kind == "stage-loads-shared" else dims)
+    return (PROBE_TILE,) * (min(dims, MAX_BLOCK_DIMS) if kind == "stage-loads-shared" else dims)
 
 
 def probe_implementation(kind: str, rows: Sequence[Row]) -> str | None:
@@ -1860,10 +1862,10 @@ def kernel_doall_choice(
         )
     last = int(dace.Config.get("compiler", "cuda", "block_size_lastdim_limit"))
     if (
-        not 1 <= len(block) <= 3
+        not 1 <= len(block) <= MAX_BLOCK_DIMS
         or any(size < 1 for size in block)
         or prod(block) > MAX_BLOCK_THREADS
-        or (len(block) == 3 and block[2] > last)
+        or (len(block) == MAX_BLOCK_DIMS and block[2] > last)
     ):
         return Refused(
             f"block takes one to three positive sizes of at most {MAX_BLOCK_THREADS} threads in all, the third of "
@@ -1877,8 +1879,41 @@ def kernel_doall_choice(
             Refusal.ARGUMENT,
         )
     # a block shorter than the doall's rank reads as CUDA reads dim3(256): the missing sizes are 1 (spcl/tactics#112)
-    rank = min(len(entry.map.params), 3)
+    rank = min(len(entry.map.params), MAX_BLOCK_DIMS)
     return GpuChoice(block=(*block, *(1,) * (rank - len(block))))
+
+
+def sibling_clash(
+    entry: nodes.MapEntry, state: SDFGState, schedule: str, chosen: Mapping[str, GpuChoice]
+) -> str | None:
+    """Why ``schedule`` on ``entry`` clashes with a sibling doall in the same kernel doall: static and dynamic doalls
+    cannot share a kernel; ``None`` when every sibling shares it the same way."""
+    kernel = cast(nodes.MapEntry, state.entry_node(entry))
+    siblings = {
+        other.map.label: chosen.get(other.map.label, GpuChoice()).schedule
+        for other in state.scope_children()[kernel]
+        if isinstance(other, nodes.MapEntry) and other is not entry
+    }
+    kind = GPU_INNER_SCHEDULES[schedule]
+    clash = [name for name, held in siblings.items() if held != "sequential" and GPU_INNER_SCHEDULES[held] is not kind]
+    if not clash:
+        return None
+    return (
+        f"{', '.join(clash)} in the same kernel is shared another way; static and dynamic doalls cannot share a kernel."
+    )
+
+
+def static_extent_refusal(entry: nodes.MapEntry) -> str | None:
+    """Why a static inner doall ``entry`` cannot give each thread of the block one iteration: its extent is unbounded
+    or above :data:`MAX_BLOCK_THREADS`; ``None`` when it fits."""
+    # bounded the way DaCe sizes a thread block: min(N, (i + 1) * 32) - i * 32 is 32, its last block guarded
+    extent = prod(dace.symbolic.overapproximate(size) for size in entry.map.range.size())
+    if dace.symbolic.issymbolic(extent) or int(extent) > MAX_BLOCK_THREADS:
+        return (
+            f"a static doall gives each thread of the block one iteration, so its extent ({extent}) must be "
+            f"bounded by a constant of at most {MAX_BLOCK_THREADS}; tile it first, or take dynamic."
+        )
+    return None
 
 
 def inner_doall_choice(
@@ -1913,30 +1948,15 @@ def inner_doall_choice(
             "place only. Roll that move back first.",
             Refusal.ARGUMENT,
         )
-    siblings = {
-        other.map.label: chosen.get(other.map.label, GpuChoice()).schedule
-        for other in state.scope_children()[kernel]
-        if isinstance(other, nodes.MapEntry) and other is not entry
-    }
-    kind = GPU_INNER_SCHEDULES[schedule]
-    clash = [name for name, held in siblings.items() if held != "sequential" and GPU_INNER_SCHEDULES[held] is not kind]
-    if clash:
-        return Refused(
-            f"{', '.join(clash)} in the same kernel is shared another way; static and dynamic doalls cannot share a "
-            "kernel.",
-            Refusal.ARGUMENT,
-        )
+    clash = sibling_clash(entry, state, schedule, chosen)
+    if clash is not None:
+        return Refused(clash, Refusal.ARGUMENT)
     if schedule in GPU_QUEUE_SCHEDULES and len(entry.map.params) != 1:
         return Refused(f"a {schedule} doall has one dimension; {label} has {len(entry.map.params)}.", Refusal.ARGUMENT)
     if schedule == "static":
-        # bounded the way DaCe sizes a thread block: min(N, (i + 1) * 32) - i * 32 is 32, its last block guarded
-        extent = prod(dace.symbolic.overapproximate(size) for size in entry.map.range.size())
-        if dace.symbolic.issymbolic(extent) or int(extent) > MAX_BLOCK_THREADS:
-            return Refused(
-                f"a static doall gives each thread of the block one iteration, so its extent ({extent}) must be "
-                f"bounded by a constant of at most {MAX_BLOCK_THREADS}; tile it first, or take dynamic.",
-                Refusal.ARGUMENT,
-            )
+        refused = static_extent_refusal(entry)
+        if refused is not None:
+            return Refused(refused, Refusal.ARGUMENT)
     return GpuChoice(schedule=schedule, chunk=chunk or 0)
 
 
@@ -2466,6 +2486,60 @@ def move_kinds() -> list[MoveKind]:
     ]
 
 
+def shape_refusal(kind: str, rows: Sequence[Row]) -> str | None:
+    """Why ``rows`` cannot make a move of ``kind``: a row of the wrong kind; ``None`` when every row fits."""
+    for (obj, row_state), wanted in zip(rows, MOVE_SHAPES[kind]):
+        if not isinstance(obj, wanted):
+            expected = ", ".join(ROW_KEYWORDS[t] for t in MOVE_SHAPES[kind])
+            return Refused(
+                f"{kind} takes ({expected}); {tree_label(obj)!r} is a {type(obj).__name__}.", Refusal.WRONG_ROW_KIND
+            )
+    return None
+
+
+def dispatch_shaped_move(
+    kind: str,
+    rows: Sequence[Row],
+    tile_sizes: Sequence[int],
+    implementation: str | None,
+    max_iterations: int,
+    isa: str,
+    target: str,
+    force: bool,
+    schedule: str | None,
+    chunk: int | None,
+    threads: int | None,
+    container: str | None,
+    depth: int,
+    at: Mapping[str, str] | None,
+    in_persistent: bool,
+) -> Rewrite | str:
+    """The move ``kind`` makes of shape-checked ``rows``; ``plan_move`` judges the shapes first."""
+    if kind == VECTORIZE_DOALL:
+        return plan_auto_vectorize(rows[0], tile_sizes=tile_sizes, isa=isa)
+    if kind == SKEW_WAVEFRONT:
+        return plan_skew_wavefront(rows[0], tile_sizes=tile_sizes, target=target)
+    if kind == FOR_TO_DOALL:
+        return plan_for_to_doall(rows[0], force=force)
+    if kind == SINK_INVARIANT_CODE:
+        return plan_sink_invariant_code(rows[0], container=container)
+    if kind == SET_PIPELINE_DEPTH:
+        return plan_set_pipeline_depth(rows[0], depth=depth)
+    if kind == SPLIT_DOALL:
+        return plan_split_doall(rows[0], at=at)
+    if kind == SET_SCHEDULE_CPU:
+        return plan_set_schedule_cpu(
+            rows[0], schedule=schedule, chunk=chunk, threads=threads, in_persistent=in_persistent
+        )
+    if kind in SIZED:
+        return PLANNERS[kind](*rows, tile_sizes=tile_sizes)
+    if kind == SET_IMPLEMENTATION:
+        return PLANNERS[kind](*rows, implementation=implementation)
+    if kind in UNROLLS:
+        return PLANNERS[kind](*rows, max_iterations=max_iterations)
+    return PLANNERS[kind](*rows)
+
+
 def plan_move(
     kind: str,
     rows: Sequence[Row],
@@ -2496,35 +2570,26 @@ def plan_move(
     if kind == PROPAGATE_CONFIG:
         assert program is not None and output_dir is not None, "propagate-config is planned on a program"
         return plan_propagate_config(program, config_values or {}, output_dir)
-    for (obj, _), wanted in zip(rows, MOVE_SHAPES[kind]):
-        if not isinstance(obj, wanted):
-            expected = ", ".join(ROW_KEYWORDS[t] for t in MOVE_SHAPES[kind])
-            return Refused(
-                f"{kind} takes ({expected}); {tree_label(obj)!r} is a {type(obj).__name__}.", Refusal.WRONG_ROW_KIND
-            )
-    if kind == VECTORIZE_DOALL:
-        return plan_auto_vectorize(rows[0], tile_sizes=tile_sizes, isa=isa)
-    if kind == SKEW_WAVEFRONT:
-        return plan_skew_wavefront(rows[0], tile_sizes=tile_sizes, target=target)
-    if kind == FOR_TO_DOALL:
-        return plan_for_to_doall(rows[0], force=force)
-    if kind == SINK_INVARIANT_CODE:
-        return plan_sink_invariant_code(rows[0], container=container)
-    if kind == SET_PIPELINE_DEPTH:
-        return plan_set_pipeline_depth(rows[0], depth=depth)
-    if kind == SPLIT_DOALL:
-        return plan_split_doall(rows[0], at=at)
-    if kind == SET_SCHEDULE_CPU:
-        return plan_set_schedule_cpu(
-            rows[0], schedule=schedule, chunk=chunk, threads=threads, in_persistent=in_persistent
-        )
-    if kind in SIZED:
-        return PLANNERS[kind](*rows, tile_sizes=tile_sizes)
-    if kind == SET_IMPLEMENTATION:
-        return PLANNERS[kind](*rows, implementation=implementation)
-    if kind in UNROLLS:
-        return PLANNERS[kind](*rows, max_iterations=max_iterations)
-    return PLANNERS[kind](*rows)
+    refused = shape_refusal(kind, rows)
+    if refused is not None:
+        return refused
+    return dispatch_shaped_move(
+        kind,
+        rows,
+        tile_sizes,
+        implementation,
+        max_iterations,
+        isa,
+        target,
+        force,
+        schedule,
+        chunk,
+        threads,
+        container,
+        depth,
+        at,
+        in_persistent,
+    )
 
 
 # candidate rows per kind; plan_move judges them
@@ -2541,11 +2606,8 @@ def map_rows(sdfg: dace.SDFG) -> Iterator[tuple[SDFGState, nodes.MapEntry]]:
             yield from ((state, n) for n in state.nodes() if isinstance(n, nodes.MapEntry))
 
 
-def split_points(state: SDFGState, entry: nodes.MapEntry) -> list[dict[str, str]]:
-    """The cuts ``split-doall`` is listed with on the top-level doall ``entry``: for each element a communication row
-    of its region writes and the doall reads, the first and the one past the last iteration that reads it (from the
-    offsets of the doall's read range to its own range, design 12.2), where that cut lies strictly inside the range."""
-    region = state.parent_graph
+def comm_writes(region: ControlFlowRegion) -> dict[str, list[subsets.Subset]]:
+    """Per array, the extents every communication row of ``region`` writes (design 12.2)."""
     received: dict[str, list[subsets.Subset]] = {}
     for block in region.nodes():
         if not isinstance(block, SDFGState):
@@ -2555,28 +2617,49 @@ def split_points(state: SDFGState, entry: nodes.MapEntry) -> list[dict[str, str]
                 continue
             for name, extent in (effect_of(block, node).write_extents or {}).items():
                 received.setdefault(name, []).extend(extent or [])
+    return received
+
+
+def range_cut_params(
+    entry: nodes.MapEntry, read: subsets.Subset, received: dict[str, list[subsets.Subset]], name: str
+) -> list[tuple[str, str]]:
+    """``(param, cut)`` for one range ``entry`` reads ``name`` on ``read``: the first and the one past the last
+    iteration reading each written element (from the offsets of the read range to the entry's own range, design 12.2),
+    where that cut lies strictly inside the range."""
+    cuts: list[tuple[str, str]] = []
+    for param, (lo, hi, step) in zip(entry.map.params, entry.map.range, strict=True):
+        if step != 1:
+            continue
+        for dim, (first, last, read_step) in enumerate(read):
+            below, above = sympy.simplify(first - lo), sympy.simplify(last - hi)
+            if not (below.is_number and above.is_number):
+                continue
+            for part in received[name]:
+                if dim >= part.dims():
+                    continue
+                start, stop, part_step = part[dim]
+                ends = (sympy.simplify(start - above), sympy.simplify(stop - below + 1))
+                # a cut at either end splits off nothing; one not proven outside the range is offered
+                cuts.extend(
+                    (param, str(cut))
+                    for cut in ends
+                    if sympy.simplify(cut - lo).is_positive is not False
+                    and sympy.simplify(hi + 1 - cut).is_positive is not False
+                )
+    return cuts
+
+
+def split_points(state: SDFGState, entry: nodes.MapEntry) -> list[dict[str, str]]:
+    """The cuts ``split-doall`` is listed with on the top-level doall ``entry``: for each element a communication row
+    of its region writes and the doall reads, the first and the one past the last iteration that reads it, where that
+    cut lies strictly inside the range."""
+    received = comm_writes(state.parent_graph)
     cuts: dict[tuple[str, str], None] = {}
     for edge in state.in_edges(entry):
         if edge.data.is_empty() or edge.data.data not in received or edge.data.subset is None:
             continue
-        read = edge.data.subset
-        for param, (lo, hi, step) in zip(entry.map.params, entry.map.range, strict=True):
-            if step != 1:
-                continue
-            for dim, (first, last, _) in enumerate(read):
-                below, above = sympy.simplify(first - lo), sympy.simplify(last - hi)
-                if not (below.is_number and above.is_number):
-                    continue
-                for part in received[edge.data.data]:
-                    if dim >= part.dims():
-                        continue
-                    start, stop, _ = part[dim]
-                    for cut in (sympy.simplify(start - above), sympy.simplify(stop - below + 1)):
-                        # a cut at either end splits off nothing; one not proven outside the range is offered
-                        if sympy.simplify(cut - lo).is_positive is not False and (
-                            sympy.simplify(hi + 1 - cut).is_positive is not False
-                        ):
-                            cuts[(param, str(cut))] = None
+        for param, cut in range_cut_params(entry, edge.data.subset, received, edge.data.data):
+            cuts[(param, cut)] = None
     return [{param: cut} for param, cut in cuts]
 
 

@@ -55,7 +55,7 @@ every later call.
 | `list_move_kinds` | every kind, one per line: the rows it takes in order (`[doall doall]`), the transformation it runs | no |
 | `list_moves [kind=..]` | the moves legal now, one per line: the kind, its labels, then each argument it was checked with as `name=value` (`tile_sizes=[32,32]`) | no |
 | `applied_moves` | the moves the program holds, one per line | no |
-| `get_performance` | each kernel's time and share, and ranked hints | no |
+| `get_performance` | each kernel's time and share, and ranked hints; rolls a correct program more than 3% slower than the fastest measured back to it | yes |
 | `apply_move kind labels [arguments]` | one move; answers `applied` or `illegal: <reason>` at once, without the tree | yes |
 | `apply_move rollback []` | takes the last move back, labels included; again for the one before, up to 8 | yes |
 | `tune_move kind labels values [scope]` | a tiling move, `vectorize-doall` or `set-schedule-gpu` at 1 to 4 sizes (tile sizes, lanes, block), each measured; keeps the fastest if it beats the program, else nothing | yes |

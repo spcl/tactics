@@ -164,30 +164,45 @@ def request_range(state: SDFGState, end: nodes.Node, edge: MultiConnectorEdge) -
 type StoredRequest = tuple[RequestRange, SDFGState, nodes.AccessNode]
 
 
-def written_requests(sdfg: dace.SDFG, state: SDFGState, start: nodes.Node) -> list[StoredRequest]:
-    """Where ``start``'s request ends up, and where it is stored there: what it writes through ``_request`` (in its
-    own state), and every element a code node or a copy then stores it into, transitively, as :func:`forwarded`
-    follows it by container."""
-    reached = forwarded(sdfg, requests_of(state, start, written=True))
-    stored = [(request_range(state, e.dst, e), state, e.dst) for e in state.out_edges(start) if e.src_conn == REQUEST]
+def direct_stored_requests(state: SDFGState, start: nodes.Node) -> list[StoredRequest]:
+    """What ``start`` writes through ``_request`` in its own ``state``."""
+    return [(request_range(state, e.dst, e), state, e.dst) for e in state.out_edges(start) if e.src_conn == REQUEST]
+
+
+def edge_sources(other: SDFGState, edge: dace.sdfg.graph.MultiConnectorEdge[dace.Memlet]) -> set[str]:
+    """The containers ``edge`` moves a request from, through its source node."""
+    source = edge.src.data if isinstance(edge.src, nodes.AccessNode) else None
+    if source is not None:
+        return {container(other, edge.src, source)}
+    return {container(other, e.src, str(e.data.data)) for e in other.in_edges(edge.src) if not e.data.is_empty()}
+
+
+def forwarded_stored_requests(
+    sdfg: dace.SDFG, reached: frozenset[str], stored: list[StoredRequest]
+) -> list[StoredRequest]:
+    """Every element a code node or copy stores the request into after its start, transitively by container."""
     for other in sdfg.states():
         for edge in other.edges():
             if edge.data.is_empty() or not isinstance(edge.dst, nodes.AccessNode) or comm_class(edge.src) is not None:
                 continue
             source = edge.src.data if isinstance(edge.src, nodes.AccessNode) else None
-            sources = (
-                {container(other, edge.src, source)}
-                if source is not None
-                else {
-                    container(other, e.src, str(e.data.data)) for e in other.in_edges(edge.src) if not e.data.is_empty()
-                }
-            )
-            if sources & reached and container(other, edge.dst, str(edge.dst.data)) in reached:
-                name, elements = request_range(other, edge.dst, edge)
-                if source is not None and edge.data.data == source:
-                    elements = edge.data.dst_subset  # a copy names the source; the destination's elements differ
-                stored.append(((name, elements), other, edge.dst))
+            if not (edge_sources(other, edge) & reached):
+                continue
+            if container(other, edge.dst, str(edge.dst.data)) not in reached:
+                continue
+            name, elements = request_range(other, edge.dst, edge)
+            if source is not None and edge.data.data == source:
+                elements = edge.data.dst_subset  # a copy names the source; the destination's elements differ
+            stored.append(((name, elements), other, edge.dst))
     return stored
+
+
+def written_requests(sdfg: dace.SDFG, state: SDFGState, start: nodes.Node) -> list[StoredRequest]:
+    """Where ``start``'s request ends up, and where it is stored there: what it writes through ``_request`` (in its
+    own state), and every element a code node or a copy then stores it into, transitively, as :func:`forwarded`
+    follows it by container."""
+    reached = forwarded(sdfg, requests_of(state, start, written=True))
+    return forwarded_stored_requests(sdfg, reached, direct_stored_requests(state, start))
 
 
 def read_requests(state: SDFGState, wait: nodes.Node) -> list[RequestRange]:
@@ -211,6 +226,7 @@ class Junction:
     """A point of the control flow that is not a state: the head of a loop, the fork or the join of a branch."""
 
     __slots__ = ("label",)
+    label: str
 
     def __init__(self, label: str) -> None:
         self.label = label
@@ -249,7 +265,7 @@ def control_flow(sdfg: dace.SDFG) -> FlowEdges:
             return [head], [head]
         if isinstance(block, ConditionalBlock):
             fork, join = Junction(f"{block.label} fork"), Junction(f"{block.label} join")
-            for _, body in block.branches:
+            for condition_branch, body in block.branches:
                 entries, exits = region(body)
                 for entry in entries:
                     link(fork, entry, False)
@@ -257,7 +273,7 @@ def control_flow(sdfg: dace.SDFG) -> FlowEdges:
                     link(exit_, join, False)
                 if not entries:
                     link(fork, join, False)
-            if all(condition is not None for condition, _ in block.branches):
+            if all(condition is not None for condition, branch in block.branches):
                 link(fork, join, False)
             return [fork], [join]
         if isinstance(block, ControlFlowRegion):
@@ -297,18 +313,86 @@ def completing(sdfg: dace.SDFG, written: list[StoredRequest]) -> dict[int, Compl
             if comm_class(node) is not CommClass.WAIT:
                 continue
             through = frozenset(
-                w[0] for w, _, _ in written for r in read_requests(state, node) if same_request(sdfg, w, r)
+                stored_range[0]
+                for stored_range, stored_state, stored_node in written
+                for r in read_requests(state, node)
+                if same_request(sdfg, stored_range, r)
             )
             if not through:
                 continue
             ahead = frozenset(
-                w[0]
-                for w, home, access in written
-                if home is state and w[0] in through and node in set(state.bfs_nodes(access))
+                stored_range[0]
+                for stored_range, home, access in written
+                if home is state and stored_range[0] in through and node in set(state.bfs_nodes(access))
             )
             known, early = found.get(id(state), (frozenset(), frozenset()))
             found[id(state)] = (known | through, early | ahead)
     return found
+
+
+def path_stores(written: list[StoredRequest]) -> dict[int, frozenset[str]]:
+    """The request containers stored in each state (by ``id``)."""
+    stores: dict[int, frozenset[str]] = {}
+    for (name, elements), state, access_node in written:
+        stores[id(state)] = stores.get(id(state), frozenset()) | {name}
+    return stores
+
+
+def forward_paths(
+    successors: FlowEdges,
+    waits: dict[int, Completion],
+    wait: SDFGState,
+    stores: dict[int, frozenset[str]],
+    pending: list[PathKey],
+    nodes_of: dict[PathKey, FlowNode],
+    parents: dict[PathKey, list[PathKey]],
+    arrivals: list[PathKey],
+) -> tuple[dict[PathKey, FlowNode], dict[PathKey, list[PathKey]], list[PathKey]]:
+    """Worklist expansion of ``pending`` over ``successors``, stopping at waits that complete the request first."""
+    while pending:
+        key = pending.pop()
+        origin, stepped, stored = key
+        for after, step in successors.get(origin, []):
+            through, early = waits.get(id(after), (frozenset(), frozenset()))
+            if through & (stored | early):
+                if after is wait:
+                    arrivals.append(key)
+                continue  # another wait completes the request first
+            child: PathKey = (id(after), stepped or step, stored | stores.get(id(after), frozenset()))
+            parents.setdefault(child, []).append(key)
+            if child not in nodes_of:
+                nodes_of[child] = after
+                pending.append(child)
+    return nodes_of, parents, arrivals
+
+
+def backtrack_paths(parents: dict[PathKey, list[PathKey]], arrivals: list[PathKey]) -> set[PathKey]:
+    """Every key on a path from the start to an arrival, following ``parents`` back."""
+    on_path: set[PathKey] = set()
+    pending = list(arrivals)
+    while pending:
+        key = pending.pop()
+        if key in on_path:
+            continue
+        on_path.add(key)
+        pending += parents.get(key, [])
+    return on_path
+
+
+def collect_between(
+    on_path: set[PathKey],
+    nodes_of: dict[PathKey, FlowNode],
+    start: SDFGState,
+    wait: SDFGState,
+) -> list[tuple[SDFGState, bool]]:
+    """The states on ``on_path`` between ``start`` and ``wait``, in deterministic label order."""
+    between: dict[int, tuple[SDFGState, bool]] = {}
+    ordered = sorted(on_path, key=lambda key: (str(nodes_of[key].label), key[1], key[0]))
+    for key in ordered:
+        node = nodes_of[key]
+        if isinstance(node, SDFGState) and node is not start and node is not wait:
+            between[key[0]] = (node, key[1] or (key[0] in between and between[key[0]][1]))
+    return list(between.values())
 
 
 def paths_between(
@@ -322,46 +406,16 @@ def paths_between(
     if start is wait:
         return []
     successors = control_flow(sdfg)
-    stores: dict[int, frozenset[str]] = {}
-    for (name, _), state, _ in written:
-        stores[id(state)] = stores.get(id(state), frozenset()) | {name}
+    stores = path_stores(written)
     waits = completing(sdfg, written)
-    nodes_of: dict[PathKey, FlowNode] = {}
+    first: PathKey = (id(start), False, stores.get(id(start), frozenset()))
+    nodes_of: dict[PathKey, FlowNode] = {first: start}
     parents: dict[PathKey, list[PathKey]] = {}
     arrivals: list[PathKey] = []
-    first: PathKey = (id(start), False, stores.get(id(start), frozenset()))
-    nodes_of[first] = start
-    pending: list[PathKey] = [first]
-    while pending:
-        key = pending.pop()
-        _, stepped, stored = key
-        for after, step in successors.get(key[0], []):
-            through, early = waits.get(id(after), (frozenset(), frozenset()))
-            if through & (stored | early):
-                if after is wait:
-                    arrivals.append(key)
-                continue  # another wait completes the request first
-            child: PathKey = (id(after), stepped or step, stored | stores.get(id(after), frozenset()))
-            parents.setdefault(child, []).append(key)
-            if child not in nodes_of:
-                nodes_of[child] = after
-                pending.append(child)
+    nodes_of, parents, arrivals = forward_paths(successors, waits, wait, stores, [first], nodes_of, parents, arrivals)
     if not arrivals:
         return None
-    on_path: set[PathKey] = set()
-    pending = list(arrivals)
-    while pending:
-        key = pending.pop()
-        if key in on_path:
-            continue
-        on_path.add(key)
-        pending += parents.get(key, [])
-    between: dict[int, tuple[SDFGState, bool]] = {}
-    for key in on_path:
-        node = nodes_of[key]
-        if isinstance(node, SDFGState) and node is not start and node is not wait:
-            between[key[0]] = (node, key[1] or (key[0] in between and between[key[0]][1]))
-    return list(between.values())
+    return collect_between(backtrack_paths(parents, arrivals), nodes_of, start, wait)
 
 
 def starts_of(sdfg: dace.SDFG, state: SDFGState, wait: nodes.Node) -> list[tuple[SDFGState, nodes.Node]]:
@@ -378,7 +432,7 @@ def starts_of(sdfg: dace.SDFG, state: SDFGState, wait: nodes.Node) -> list[tuple
             if comm_class(node) is not CommClass.START:
                 continue
             written = written_requests(sdfg, other, node)
-            if not any(same_request(sdfg, w, r) for w, _, _ in written for r in reads):
+            if not any(same_request(sdfg, stored, r) for stored, stored_state, stored_node in written for r in reads):
                 continue
             if paths_between(sdfg, other, state, written) is not None:
                 found.append((other, node))
@@ -419,7 +473,7 @@ def literal(sdfg: dace.SDFG, name: str) -> str | None:
     ]
     if len(writes) != 1 or not isinstance(writes[0].src, nodes.Tasklet) or writes[0].src.in_connectors:
         return None
-    _, assigned, value = writes[0].src.code.as_string.partition("=")
+    target, assigned, value = writes[0].src.code.as_string.partition("=")
     return value.strip() if assigned else None
 
 
@@ -453,7 +507,7 @@ def comm_fields(state: SDFGState, node: nodes.Node) -> list[str]:
     if kind is CommClass.START:
         fields.append(f"request={','.join(shown_requests(state.sdfg, state, node))}")
     if kind is CommClass.WAIT:
-        completed = sorted(str(start.label) for _, start in starts_of(state.sdfg, state, node))
+        completed = sorted(str(start.label) for start_state, start in starts_of(state.sdfg, state, node))
         fields.append(f"completes=[{', '.join(completed)}]")
     peers = {e.dst_conn: e for e in state.in_edges(node) if e.dst_conn in PEER_FIELDS and not e.data.is_empty()}
     fields += [f"{field}={operand(state, peers[conn])}" for conn, field in PEER_FIELDS.items() if conn in peers]
@@ -533,7 +587,7 @@ def in_flight_extents(sdfg: dace.SDFG, state: SDFGState, wait: nodes.Node, write
 
 def starting_rows(block: ControlFlowBlock) -> list[str]:
     """The labels of the rows in ``block`` that start communication (R1), at any depth."""
-    return [n.label for n, _ in block.all_nodes_recursive() if comm_class(n) in STARTING]
+    return [n.label for n, parent in block.all_nodes_recursive() if comm_class(n) in STARTING]
 
 
 def motion_refusal(node: nodes.Node, state: SDFGState, target: ControlFlowBlock, place: str) -> Refused | None:
@@ -740,6 +794,32 @@ def work_label(node: nodes.Node) -> str:
     return str(node.map.label) if isinstance(node, nodes.MapEntry) else str(node.label)
 
 
+def cut_scopes(state: SDFGState, moved: list[nodes.Node]) -> list[nodes.Node]:
+    """Every node moved when ``moved`` work is cut out of ``state``: whole map scopes, single rows otherwise."""
+    return [
+        n
+        for entry in moved
+        for n in (state.scope_subgraph(entry).nodes() if isinstance(entry, nodes.MapEntry) else [entry])
+    ]
+
+
+def split_one_row(state: SDFGState, row: nodes.Node, work: list[nodes.Node]) -> SDFGState:
+    """Cut ``row`` (or the work before it) out of ``state`` into an earlier state; refuses unordered work."""
+    before, after = reached(state, row, forward=False), reached(state, row, forward=True)
+    unordered = [n for n in work if n is not row and n not in before and n not in after]
+    if unordered:
+        raise ValueError(
+            f"{row.label} and {work_label(unordered[0])} share {state.label} with no data flow between them, so "
+            "nothing orders them; split the program there"
+        )
+    earlier = [n for n in work if n in before]
+    moved = earlier or [row]
+    first = state_fission(SubgraphView(state, cut_scopes(state, moved)), label=f"{state.label}_before_{row.label}")
+    if len(placed_work(first)) == len(work):  # the cut moved everything: no progress is possible
+        raise ValueError(f"{row.label} cannot be cut out of {state.label}")
+    return first
+
+
 def isolate_communication(sdfg: dace.SDFG) -> int:
     """Give every row other than ``QUERY`` a state of its own (section 2), in the order the data flow fixes: the work
     the row depends on moves to a state before it, and the row to a state before the work that depends on it. Returns
@@ -754,24 +834,7 @@ def isolate_communication(sdfg: dace.SDFG) -> int:
         rows = [n for n in work if comm_class(n) not in (None, CommClass.QUERY)]
         if not rows or len(work) == 1:
             continue
-        row = rows[0]
-        before, after = reached(state, row, forward=False), reached(state, row, forward=True)
-        unordered = [n for n in work if n is not row and n not in before and n not in after]
-        if unordered:
-            raise ValueError(
-                f"{row.label} and {work_label(unordered[0])} share {state.label} with no data flow between them, so "
-                "nothing orders them; split the program there"
-            )
-        earlier = [n for n in work if n in before]
-        moved = earlier or [row]
-        scopes = [
-            n
-            for entry in moved
-            for n in (state.scope_subgraph(entry).nodes() if isinstance(entry, nodes.MapEntry) else [entry])
-        ]
-        first = state_fission(SubgraphView(state, scopes), label=f"{state.label}_before_{row.label}")
-        if len(placed_work(first)) == len(work):  # the cut moved everything: no progress is possible
-            raise ValueError(f"{row.label} cannot be cut out of {state.label}")
+        first = split_one_row(state, rows[0], work)
         pending += [first, state]
         split += 1
     return split

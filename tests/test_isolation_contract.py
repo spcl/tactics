@@ -45,6 +45,12 @@ from tactics.stages.kernel import (
     measure_kernel,
 )
 
+#: Seconds the parent waits for a spawned process's answer on the queue; the child builds a program first.
+SPAWN_ANSWER_WAIT_S = 600.0
+
+#: Seconds an isolated child gets to answer; a normal child answers at once, a runaway is killed.
+ISOLATION_TIMEOUT_S = 60.0
+
 #: Seconds the background thread of the warning test stays alive; it only needs to outlive one fork.
 ISOLATION_WAIT_S = 5.0
 
@@ -77,12 +83,14 @@ class Opaque(Result):
 
 
 def test_a_result_comes_back_from_the_child_unchanged() -> None:
-    assert run_isolated(lambda: Answer(value=41 + 1, name="ok"), Answer, timeout=60) == Answer(value=42, name="ok")
+    assert run_isolated(lambda: Answer(value=41 + 1, name="ok"), Answer, timeout=ISOLATION_TIMEOUT_S) == Answer(
+        value=42, name="ok"
+    )
 
 
 def test_an_answer_of_another_shape_is_a_failure_not_a_coerced_result() -> None:
     # the child's answer is deliberately of another record type than the one asked for
-    sut = run_isolated(cast(Callable[[], Pid], lambda: Answer(value=42, name="ok")), Pid, timeout=60)
+    sut = run_isolated(cast(Callable[[], Pid], lambda: Answer(value=42, name="ok")), Pid, timeout=ISOLATION_TIMEOUT_S)
 
     assert sut == Failure(error="child produced malformed result (crashed mid-write)")
 
@@ -94,7 +102,7 @@ def test_an_exception_in_the_child_returns_an_error_instead_of_killing_the_sweep
     def boom() -> Never:
         raise ValueError("bad argument shape")
 
-    result = run_isolated(boom, Done, timeout=60)
+    result = run_isolated(boom, Done, timeout=ISOLATION_TIMEOUT_S)
     assert isinstance(result, Failure) and result.error.startswith("ValueError: bad argument shape")
 
 
@@ -105,7 +113,7 @@ def test_the_error_text_is_truncated_so_one_bad_kernel_cannot_flood_the_report()
     def verbose() -> Never:
         raise RuntimeError("x" * (ERROR_CHARS * 3))
 
-    result = run_isolated(verbose, Done, timeout=60)
+    result = run_isolated(verbose, Done, timeout=ISOLATION_TIMEOUT_S)
     assert isinstance(result, Failure) and len(result.error) <= ERROR_CHARS + len("RuntimeError: ")
 
 
@@ -117,9 +125,9 @@ def test_a_segfault_is_reported_as_a_signal_and_the_parent_survives() -> None:
         os.kill(os.getpid(), signal.SIGSEGV)
         return Done(ok=False)
 
-    result = run_isolated(crash, Done, timeout=60)
+    result = run_isolated(crash, Done, timeout=ISOLATION_TIMEOUT_S)
     assert result == Failure(error=f"crashed (signal {int(signal.SIGSEGV)})")
-    assert run_isolated(lambda: Done(ok=True), Done, timeout=60) == Done(ok=True)  # the sweep moves on
+    assert run_isolated(lambda: Done(ok=True), Done, timeout=ISOLATION_TIMEOUT_S) == Done(ok=True)  # the sweep moves on
 
 
 def killed_by_sigkill(payload: object = None) -> Done:
@@ -131,8 +139,8 @@ def killed_by_sigkill(payload: object = None) -> Done:
 def test_a_child_killed_by_sigkill_fails_as_the_kernel_stage_reads_a_kill() -> None:
     """Issue #126: the kernel stage tells a killed check (unchecked: out of memory) from a broken kernel by these
     errors, so a forked and a spawned child must keep failing exactly so."""
-    forked = run_isolated(killed_by_sigkill, Done, timeout=60)
-    spawned = run_spawned(killed_by_sigkill, None, timeout=60)
+    forked = run_isolated(killed_by_sigkill, Done, timeout=ISOLATION_TIMEOUT_S)
+    spawned = run_spawned(killed_by_sigkill, None, timeout=ISOLATION_TIMEOUT_S)
     assert isinstance(forked, Failure) and isinstance(spawned, Failure)
     assert (forked.error, spawned.error) == KILLED_ERRORS
 
@@ -185,13 +193,17 @@ def test_a_kill_in_the_timed_measurement_is_also_unchecked(monkeypatch: pytest.M
     killed = measure_kernel(Path("k.a"), src, probe, 1, "strict-ieee")
 
     assert form.calls == 2 and killed.unchecked == KILLED_REASON and not killed.error
+
+
 def test_a_child_that_exits_without_writing_is_an_error_not_an_empty_success() -> None:
     """An empty pipe must not decode as "no differences found" -- an absent result is a failure."""
 
     def vanish() -> None:
         os._exit(0)
 
-    assert run_isolated(cast(Callable[[], Done], vanish), Done, timeout=60) == Failure(error="child produced no result")
+    assert run_isolated(cast(Callable[[], Done], vanish), Done, timeout=ISOLATION_TIMEOUT_S) == Failure(
+        error="child produced no result"
+    )
 
 
 def test_a_runaway_child_is_killed_and_reported_rather_than_hanging_the_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -225,7 +237,7 @@ def test_a_runaway_child_is_killed_and_reported_rather_than_hanging_the_sweep(mo
 def test_a_child_returning_something_unserialisable_reports_the_reason() -> None:
     """``work_fn`` promises a JSON-able model. Breaking that promise is the author's bug, and it comes
     back named rather than as a silent empty result."""
-    result = run_isolated(lambda: Opaque(array=object()), Opaque, timeout=60)
+    result = run_isolated(lambda: Opaque(array=object()), Opaque, timeout=ISOLATION_TIMEOUT_S)
     assert isinstance(result, Failure) and result.error.startswith("PydanticSerializationError:")
 
 
@@ -305,7 +317,8 @@ def test_a_child_runs_on_the_session_cores_when_openmp_bound_the_caller_to_one()
     with multiprocessing.get_context("spawn").Pool(1) as pool:
         full, bound, child = pool.apply(child_mask_after_openmp_bound_the_caller)
 
-    assert len(full) >= 2, "one CPU: nothing for OpenMP to narrow"
+    if len(full) < 2:
+        pytest.skip("one CPU: nothing for OpenMP to narrow")
     assert bound == full[:1]
     assert child == full
 
@@ -329,7 +342,7 @@ def in_fresh_process(target: Callable[..., None], *arguments: object) -> Any:  #
     answers = context.Queue()
     process = context.Process(target=target, args=(answers, *arguments))
     process.start()
-    answer = answers.get(timeout=600)
+    answer = answers.get(timeout=SPAWN_ANSWER_WAIT_S)
     process.join()
     return answer
 
@@ -341,7 +354,8 @@ def test_a_spawned_child_runs_on_the_session_cores_when_openmp_bound_the_caller_
     session's program would run its CPU parts there (spcl/tactics#99)."""
     full, child = in_fresh_process(spawned_child_mask_after_openmp_bound_the_caller)
 
-    assert len(full) >= 2, "one CPU: nothing for OpenMP to narrow"
+    if len(full) < 2:
+        pytest.skip("one CPU: nothing for OpenMP to narrow")
     assert child == Mask(cpus=full)
 
 

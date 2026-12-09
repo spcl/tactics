@@ -259,7 +259,7 @@ def count_region(region: ControlFlowRegion, frame: Frame, ledger: Ledger) -> Non
         elif isinstance(block, LoopRegion):
             count_region(block, loop_frame(block, frame), ledger)
         elif isinstance(block, ConditionalBlock):
-            for _, body in block.branches:
+            for condition_branch, body in block.branches:
                 count_region(body, frame, ledger)
         elif isinstance(block, ControlFlowRegion):
             count_region(block, frame, ledger)
@@ -304,7 +304,7 @@ def accumulation_lengths(
     fallback = max((int(array.size) for array in arrays.values()), default=1)
     lengths = {key: own_length(ledger, key, fallback) for key in ledger.writes}
     # a container inherits the length of the scratch it is computed from; each round reaches one step further
-    for _ in range(len(lengths)):
+    for propagation_round in range(len(lengths)):
         changed = False
         for key in lengths:
             read = ledger.reads(key)

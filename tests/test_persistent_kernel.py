@@ -188,7 +188,7 @@ def test_rows_of_two_regions_a_second_run_and_an_unknown_kernel_are_refused(tmp_
     again = sut.apply_move("persistent-kernel", [first], scope=kernel)
 
     assert (split.status, split.refusal) == (MoveStatus.ILLEGAL, Refusal.WRONG_ROW_KIND)
-    assert (unknown.status, unknown.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
+    assert (unknown.status, unknown.refusal) == (MoveStatus.NOT_FOUND, Refusal.UNKNOWN_LABEL)
     assert (again.status, again.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
 
 

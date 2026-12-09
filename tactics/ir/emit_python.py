@@ -69,6 +69,7 @@ class RuntimeSizedScratch(UnsupportedNest):
     ``neighbor_counts[l]``), so no caller can allocate it: the kernel has no NumPy oracle and allocates it itself."""
 
     __slots__ = ("arrays",)
+    arrays: tuple[str, ...]
 
     def __init__(self, message: str, arrays: tuple[str, ...]) -> None:
         super().__init__(message)
@@ -181,6 +182,8 @@ class Normalize(ast.NodeTransformer):
     code divides and takes remainders as C does."""
 
     __slots__ = ("names", "tasklet")
+    names: Names
+    tasklet: bool
 
     def __init__(self, names: Names, tasklet: bool = False) -> None:
         self.names, self.tasklet = names, tasklet
@@ -198,7 +201,8 @@ class Normalize(ast.NodeTransformer):
         table = {**self.names.symbols, **{name: desc.dtype for name, desc in self.names.arrays.items()}}
         try:
             dtype = infer_expr_type(ast.unparse(operand), table)
-        except Exception:  # inference walks arbitrary expression ASTs; an untypeable operand is not integral
+        except (TypeError, SyntaxError, ValueError, KeyError, AttributeError):
+            # inference walks arbitrary expression ASTs; an untypeable operand is not integral
             return False
         return isinstance(dtype, dtypes.typeclass) and np.issubdtype(dtype.as_numpy_dtype(), np.integer)
 
@@ -323,42 +327,67 @@ def expand_unspelled(sdfg: dace.SDFG) -> None:
     raise UnsupportedNest(f"library nodes of {sdfg.name} still expand to library nodes after {attempt + 1} rounds")
 
 
+def view_nest_edge(
+    view: nodes.AccessNode, state: SDFGState
+) -> tuple[dace.sdfg.graph.MultiConnectorEdge[dace.Memlet], nodes.NestedSDFG, bool] | None:
+    """The nest a slice View alone feeds or drains, with its edge and whether the View feeds the nest."""
+    desc = state.sdfg.arrays[view.data]
+    if not isinstance(desc, dt.ArrayView):
+        return None
+    view_edge = get_view_edge(state, view)
+    if view_edge is None or view_edge.data.data == view.data:
+        return None
+    others = [e for e in state.all_edges(view) if e is not view_edge]
+    if len(others) != 1:
+        return None
+    (edge,) = others
+    reads = view_edge.dst is view
+    nest = edge.dst if reads else edge.src
+    if not isinstance(nest, nodes.NestedSDFG):
+        return None
+    array, window, other_subset = memlet_parts(view_edge.data)
+    if not isinstance(window, subsets.Range) or edge.data.subset != subsets.Range.from_array(desc):
+        return None
+    mapping = map_view_to_array(desc, state.sdfg.arrays[array], window)
+    if mapping is None or mapping[1]:  # a View that adds axes is no slice of the array
+        return None
+    return view_edge, nest, reads
+
+
+def rewire_view_nest(
+    view: nodes.AccessNode,
+    state: SDFGState,
+    view_edge: dace.sdfg.graph.MultiConnectorEdge[dace.Memlet],
+    nest: nodes.NestedSDFG,
+    edge: dace.sdfg.graph.MultiConnectorEdge[dace.Memlet],
+    reads: bool,
+) -> None:
+    """Bind ``nest`` straight to the window ``view`` views, removing ``view`` when nothing else uses it."""
+    array, window, other_subset = memlet_parts(view_edge.data)
+    assert isinstance(window, subsets.Range), "a bound view shows a range window"
+    bound = dace.Memlet(data=array, subset=copy.deepcopy(window))
+    if reads:
+        state.add_edge(view_edge.src, view_edge.src_conn, nest, edge.dst_conn, bound)
+    else:
+        state.add_edge(nest, edge.src_conn, view_edge.dst, view_edge.dst_conn, bound)
+    state.remove_node(view)
+    if not any(n.data == view.data for s in state.sdfg.states() for n in s.data_nodes()):
+        state.sdfg.remove_data(view.data, validate=False)
+
+
 def bind_nests_through_views(sdfg: dace.SDFG) -> None:
     """Bind each nested SDFG that a slice View alone feeds or drains straight to the viewed window. A multi-state
     nest inside a map (an expansion's init then update) does not inline, RemoveViews keeps a View that binds a
     nest, and a transient View left behind would be scratch the caller allocates; ``ExpandNestedSDFGInputs`` then
     widens the connector to the whole array."""
     for view, state in placed(sdfg, nodes.AccessNode):
-        desc = state.sdfg.arrays[view.data]
-        if not isinstance(desc, dt.ArrayView):
+        found = view_nest_edge(view, state)
+        if found is None:
             continue
-        view_edge = get_view_edge(state, view)
-        if view_edge is None or view_edge.data.data == view.data:
-            continue
-        others = [e for e in state.all_edges(view) if e is not view_edge]
-        if len(others) != 1:
-            continue
+        view_edge, nest, reads = found
+        others = [e for e in state.all_edges(view) if e is not get_view_edge(state, view)]
         (edge,) = others
-        reads = view_edge.dst is view
-        nest = edge.dst if reads else edge.src
-        array, window, _ = memlet_parts(view_edge.data)
-        if (
-            not isinstance(nest, nodes.NestedSDFG)
-            or not isinstance(window, subsets.Range)
-            or edge.data.subset != subsets.Range.from_array(desc)
-        ):
-            continue
-        mapping = map_view_to_array(desc, state.sdfg.arrays[array], window)
-        if mapping is None or mapping[1]:  # a View that adds axes is no slice of the array
-            continue
-        bound = dace.Memlet(data=array, subset=copy.deepcopy(window))
-        if reads:
-            state.add_edge(view_edge.src, view_edge.src_conn, nest, edge.dst_conn, bound)
-        else:
-            state.add_edge(nest, edge.src_conn, view_edge.dst, view_edge.dst_conn, bound)
-        state.remove_node(view)
-        if not any(n.data == view.data for s in state.sdfg.states() for n in s.data_nodes()):
-            state.sdfg.remove_data(view.data, validate=False)
+        rewire_view_nest(view, state, view_edge, nest, edge, reads)
 
 
 def check_binding(inner: dace.SDFG, outer: dace.SDFG, conn: str, data: str, bound: Mapping[str, str]) -> None:
@@ -555,7 +584,7 @@ def loop_ranges(sdfg: dace.SDFG) -> dict[str, tuple[Any, Any]]:
 def widest(dim: Any, ranges: dict[str, tuple[Any, Any]]) -> sympy.Expr:
     """``dim`` with each loop variable at its extreme value."""
     extent = sympy.sympify(dim)
-    for _ in range(len(ranges) + 1):  # a bound may itself name an outer loop's variable
+    for iteration in range(len(ranges) + 1):  # a bound may itself name an outer loop's variable
         loop_vars = [s for s in extent.free_symbols if str(s) in ranges]
         if not loop_vars:
             break
@@ -623,7 +652,7 @@ def as_range(subset: subsets.Subset) -> subsets.Range:
 def indexed_shape(subset: subsets.Subset) -> str:
     """The shape ``index(subset)`` selects, as a tuple literal: single-element axes drop, as in NumPy."""
     selected = as_range(subset)
-    kept = [extent for (begin, end, _), extent in zip(selected.ranges, selected.size()) if begin != end]
+    kept = [extent for (begin, end, step), extent in zip(selected.ranges, selected.size()) if begin != end]
     return "(" + "".join(f"{symbolic.symstr(extent, cpp_mode=False)}, " for extent in kept) + ")"
 
 
@@ -669,18 +698,22 @@ def assign(scope: Scope, target: str, value: str) -> str:
     return f"{target} = {expr(value, scope.names)}"
 
 
-def tasklet_lines(scope: Scope, state: SDFGState, node: nodes.Tasklet) -> list[str]:
-    """A tasklet's body between the reads and writes of the connectors it still has."""
-    if node.code.language != dtypes.Language.Python:
-        raise UnsupportedNest(f"tasklet {node.label} is {node.code.language.name}, not Python")
-    body = python(node.code.as_string, scope.names, tasklet=True)
-    used = {n.id for n in ast.walk(ast.parse(node.code.as_string)) if isinstance(n, ast.Name)}
+def tasklet_input_lines(scope: Scope, state: SDFGState, node: nodes.Tasklet, used: set[str]) -> list[str]:
+    """The reads of the connectors ``node`` still has, before its body."""
     before: list[str] = []
     for edge in state.in_edges(node):
         if edge.dst_conn not in used or edge.data.is_empty():
             continue
         value = edge.src_conn if isinstance(edge.src, nodes.Tasklet) else access(scope, *memlet_parts(edge.data)[:2])
         before.append(f"{edge.dst_conn} = {value}")
+    return before
+
+
+def tasklet_output_lines(
+    scope: Scope, state: SDFGState, node: nodes.Tasklet, used: set[str]
+) -> tuple[list[str], list[str]]:
+    """The ``before`` seeds and ``after`` stores of the outputs ``node`` still has."""
+    before: list[str] = []
     after: list[str] = []
     for edge in state.out_edges(node):
         if edge.src_conn not in used or edge.data.is_empty() or isinstance(edge.dst, nodes.Tasklet):
@@ -688,6 +721,18 @@ def tasklet_lines(scope: Scope, state: SDFGState, node: nodes.Tasklet) -> list[s
         seed, store = output_lines(scope, edge)
         before += seed
         after += store
+    return before, after
+
+
+def tasklet_lines(scope: Scope, state: SDFGState, node: nodes.Tasklet) -> list[str]:
+    """A tasklet's body between the reads and writes of the connectors it still has."""
+    if node.code.language != dtypes.Language.Python:
+        raise UnsupportedNest(f"tasklet {node.label} is {node.code.language.name}, not Python")
+    body = python(node.code.as_string, scope.names, tasklet=True)
+    used = {n.id for n in ast.walk(ast.parse(node.code.as_string)) if isinstance(n, ast.Name)}
+    before = tasklet_input_lines(scope, state, node, used)
+    seed, after = tasklet_output_lines(scope, state, node, used)
+    before += seed
     return (
         [line for text in before for line in python(text, scope.names)]
         + body
@@ -862,7 +907,7 @@ def fold_of(scope: Scope, state: SDFGState, node: nodes.NestedSDFG, edge: MultiC
         raise UnsupportedNest(
             f"nested SDFG {node.label} writes {connector!r} through {wcr!r}: only a sum or product folds"
         )
-    data, subset, _ = memlet_parts(memlet)
+    data, subset, other_subset = memlet_parts(memlet)
     single = not isinstance(subset, subsets.Range) or subset.num_elements() == 1
     fresh = unwritten_local(scope, state, edge)
     return Fold(access(scope, data, subset), wcr, FOLD_IDENTITY[kind], not single, fresh)
@@ -983,7 +1028,7 @@ def matmul_lines(scope: Scope, state: SDFGState, node: nodes.LibraryNode) -> lis
 def kept_axes(subset: subsets.Subset, axes: Iterable[int]) -> tuple[int, ...]:
     """``axes`` of ``subset`` as axes of what :func:`index` selects, which drops the single-element ones."""
     ranges: list[tuple[Any, Any, Any]] = as_range(subset).ranges
-    kept = [axis for axis, (begin, end, _) in enumerate(ranges) if begin != end]
+    kept = [axis for axis, (begin, end, step) in enumerate(ranges) if begin != end]
     return tuple(kept.index(axis) for axis in axes if axis in kept)
 
 
@@ -996,7 +1041,7 @@ def identity_text(identity: object) -> str:
 
 def reduce_lines(scope: Scope, state: SDFGState, node: nodes.LibraryNode) -> list[str]:
     (edge,) = state.in_edges_by_connector(node, node.INPUT_CONNECTOR_NAME)
-    data, subset, _ = memlet_parts(edge.data)
+    data, subset, other_subset = memlet_parts(edge.data)
     arguments = [access(scope, data, subset), "axis=None"]
     if node.axes is not None:
         assert subset is not None, "a reduction over axes reads a range"
@@ -1031,7 +1076,7 @@ def fft_lines(scope: Scope, state: SDFGState, node: nodes.LibraryNode) -> list[s
     """NumPy's transform over the node's axes, scaled by the node's factor: the node's own transform is unnormalized in
     both directions, which ``norm="forward"`` makes of NumPy's inverse. A half spectrum's real side sets the lengths."""
     (edge,) = state.in_edges_by_connector(node, "_inp")
-    data, subset, _ = memlet_parts(edge.data)
+    data, subset, other_subset = memlet_parts(edge.data)
     assert subset is not None, "a transform reads a range"
     axes = kept_axes(subset, range(subset.dims()) if node.axes is None else node.axes)
     target = write_of(scope, state, node, "_out")
@@ -1208,7 +1253,7 @@ def module(fn_name: str, args: list[str], body: list[str], constants: Mapping[st
 def render(fn_name: str, args: list[str], sdfg: dace.SDFG) -> str:
     """The module defining ``fn_name(args)`` over a lowered ``sdfg``; a constant of the program it reads is defined
     in the module with its value, as the kernel's C source fixes it, never taken as an argument."""
-    constants = {name: value for name, (_, value) in sdfg.constants_prop.items() if name not in args}
+    constants = {name: value for name, (prop, value) in sdfg.constants_prop.items() if name not in args}
     return module(fn_name, args, region_lines(scope_of(sdfg), sdfg, None), constants)
 
 

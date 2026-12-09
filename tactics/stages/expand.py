@@ -141,7 +141,7 @@ def set_default_implementations(sdfg: dace.SDFG, targets: Targets) -> None:
     twin = copy.deepcopy(sdfg)
     pairs = list(zip(sdfg.all_nodes_recursive(), twin.all_nodes_recursive()))
     canonicalize_set_fast_implementations(twin, dace.DeviceType.GPU if targets.gpu else dace.DeviceType.CPU)
-    for (node, _), (chosen, _) in pairs:
+    for (node, node_state), (chosen, chosen_state) in pairs:
         if selectable(node) and node.auto_select_implementation:
             node.implementation = cast(nodes.LibraryNode, chosen).implementation
 
