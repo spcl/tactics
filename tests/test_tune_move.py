@@ -112,8 +112,13 @@ def test_the_fastest_size_that_beats_the_program_is_kept_and_rollback_takes_it_b
 def test_only_a_correct_measured_size_faster_than_a_correct_program_wins() -> None:
     now = TunedValue(status=TunedValueStatus.NOW, time_us=10.0, correct=True)
 
-    assert fastest_beating([now, TunedValue(sizes=(8,), status=TunedValueStatus.MEASURED, time_us=5.0, correct=True)]) == 1
-    assert fastest_beating([now, TunedValue(sizes=(8,), status=TunedValueStatus.MEASURED, time_us=5.0, correct=False)]) is None
+    assert (
+        fastest_beating([now, TunedValue(sizes=(8,), status=TunedValueStatus.MEASURED, time_us=5.0, correct=True)]) == 1
+    )
+    assert (
+        fastest_beating([now, TunedValue(sizes=(8,), status=TunedValueStatus.MEASURED, time_us=5.0, correct=False)])
+        is None
+    )
     assert fastest_beating([now, TunedValue(sizes=(8,), status=TunedValueStatus.ILLEGAL)]) is None
     assert (
         fastest_beating(
