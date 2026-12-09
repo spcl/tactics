@@ -821,7 +821,8 @@ VERIFY_MODES: tuple[str, ...] = get_args(VerifyMode)
 class BatchResult(Record):
     """What ``apply_moves`` did: every move ``applied``, checked as ``verify`` asked; or ``refused``, the program as
     before the batch. A refusal names the move (``failed_at``, from 0), the substep that failed (``apply``: the move
-    was refused or crashed; ``check``: the program it left computes wrong at the small check sizes) and why.
+    was refused; ``check``: the program it left computes wrong at the small check sizes) and why. An expected
+    validation failure is refused; any other exception rolls the batch back and propagates to the caller.
     ``unchecked`` says why no numerical check ran (verify none or no reference)."""
 
     status: Literal["applied", "refused"]
@@ -965,6 +966,7 @@ class Session:
         "in_atomic",
         "checkpoint",
         "history",
+        "program_version",
         "focus",
         "disabled_families",
         "authored",
@@ -1090,6 +1092,9 @@ class Session:
         # the program before the change :meth:`atomic` is running, and before each of the last changes kept for undo
         self.checkpoint: Checkpoint | None = None
         self.history: list[Checkpoint] = []
+        #: A clock on the program itself: every commit and every restore moves it forward, never back, so a stamp
+        #: taken with a check bundle tells whether the program changed since (names and labels alone can repeat).
+        self.program_version: int = 0
         #: The rows the last applied move made, with that move's index in :attr:`applied`; any later change voids it.
         self.made_by_last: tuple[int, frozenset[str]] = (-1, frozenset())
         #: The kernel the agent's kernel work is scoped to (:meth:`focus_kernel`); ``None`` before the first.
@@ -1126,7 +1131,8 @@ class Session:
             self.in_atomic, self.checkpoint = False, None
 
     def saved(self) -> Checkpoint:
-        """The program and everything a change can touch, copied so that :meth:`restore` brings it back."""
+        """The program and everything a change can touch, copied so that :meth:`restore` brings it back. The check
+        sizes are caller-owned configuration, never touched by a move, so they stay out of the checkpoint."""
         return Checkpoint(
             copy.deepcopy(self.sdfg),
             copy.deepcopy(self.unplaced),
@@ -1157,6 +1163,7 @@ class Session:
         as this one does (:meth:`undo` and :meth:`rewind` keep labels growing). The view back is the saved view,
         kept only where its row is still there."""
         live = tree_rows(saved.sdfg).keys()
+        self.program_version += 1
         self.namer = saved.namer
         self.sdfg, self.unplaced = saved.sdfg, saved.unplaced
         self.unscoped = saved.unscoped
@@ -1197,6 +1204,7 @@ class Session:
     def recorded(self, done: MoveResult) -> MoveResult:
         """``done`` on :attr:`applied`, and the program before it kept for :meth:`undo`."""
         self.applied.append(done)
+        self.program_version += 1
         self.made_by_last = (-1, frozenset())
         self.remember()
         return done
@@ -1494,9 +1502,9 @@ class Session:
         verify: VerifyMode = "batch",
     ) -> BatchResult:
         """Apply ``moves`` (each the arguments of :meth:`apply_move`) in order and check the program numerically at the
-        check sizes (``check``; none: no check). All or nothing: the first move refused, crashed or found wrong takes
-        the whole batch back, and the answer names it. Each applied move stays its own change, so ``rollback`` takes
-        back the last.
+        check sizes (``check``; none: no check). All or nothing: the first move refused or found wrong takes
+        the whole batch back, and the answer names it; an unexpected error takes the batch back and propagates.
+        Each applied move stays its own change, so ``rollback`` takes back the last.
 
         ``verify`` says how often the program is checked (spcl/tactics#128): ``batch`` checks the program the batch
         leaves once, and only when that is wrong checks prefixes from the first to name the first wrong move;
@@ -2572,11 +2580,17 @@ class Session:
 
     def forget_stopped_verdicts(self, limit: float) -> None:
         """Drop the kernel verdicts the :func:`run_limit` of ``limit`` seconds cut short: the builds are shared with every
-        trial, and a later measurement under the full limit must check those kernels again, not read the timeout."""
+        trial, and a later measurement under the full limit must check those kernels again, not read the timeout.
+        Checkpoints hold their own copies of the builds, so their stale timeouts go too: a later ``undo`` must not
+        resurrect a verdict this call dropped."""
         cut = f"timeout after {limit:.0f}s ("
         for build in [*self.builds.values(), *self.first_builds.values()]:
             if build.verdict is not None and build.verdict.error.startswith(cut):
                 build.verdict = None
+        for checkpoint in self.history:
+            for build in checkpoint.builds.values():
+                if build.verdict is not None and build.verdict.error.startswith(cut):
+                    build.verdict = None
 
     def labels_in(self, scope: str | None, target: dace.SDFG) -> set[str]:
         """The row labels of the program, or of the kernel body ``target`` a scope move rewrites."""

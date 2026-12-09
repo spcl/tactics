@@ -139,24 +139,48 @@ def test_tool_traits_derive_the_measuring_sets() -> None:
 
 
 class _Program:
-    """The least a check bundle keys on: what the session changed last."""
+    """The least a check bundle keys on: the session's program clock."""
 
-    def __init__(self, change: str) -> None:
-        self._change = change
-
-    def last_change(self) -> str:
-        return self._change
+    def __init__(self, version: int) -> None:
+        self.program_version = version
 
 
 # Reproducer: a verify-batch after a retreat reused the check sizes of the program before it
 # (tactics/server.py serve).
 def test_stale_check_rebuilds_once_the_program_changed() -> None:
-    staying = cast("Session", _Program("tile-doall on doall0"))
+    staying = cast("Session", _Program(7))
     assert stale_check(None, staying, None)
-    assert stale_check(None, staying, "tile-doall on doall0")
-    assert not stale_check(cast("Any", object()), staying, "tile-doall on doall0")
-    assert stale_check(cast("Any", object()), staying, "tile-for on for1")
-    assert stale_check(cast("Any", object()), cast("Session", _Program("")), "tile-for on for1")
+    assert stale_check(None, staying, 7)
+    assert not stale_check(cast("Any", object()), staying, 7)
+    assert stale_check(cast("Any", object()), staying, 8)
+    assert stale_check(cast("Any", object()), cast("Session", _Program(0)), 8)
+
+
+# Reproducer: two batches naming the same kind and labels shared one check bundle although the
+# program changed between them (tactics/server.py stale_check keyed on the change's name).
+def test_stale_check_rebuilds_when_only_the_parameters_changed() -> None:
+    before = cast("Session", _Program(3))
+    after = cast("Session", _Program(4))
+    assert stale_check(cast("Any", object()), after, 3)
+
+
+# Reproducer: a checkpoint restored a timeout verdict forget_stopped_verdicts had dropped, so the
+# next measurement read the timeout instead of re-measuring (tactics/session.py forget/restore).
+def test_forget_clears_timeout_verdicts_in_checkpoints_too() -> None:
+    from types import SimpleNamespace
+
+    from tactics.session import Session
+
+    def timed_out() -> Any:
+        return SimpleNamespace(verdict=SimpleNamespace(error="timeout after 10s (runaway kernel)"))
+
+    live = {"k": timed_out()}
+    kept = {"k": timed_out()}
+    session = cast("Session", SimpleNamespace(builds=live, first_builds={}, history=[SimpleNamespace(builds=kept)]))
+    Session.forget_stopped_verdicts(session, 10)
+
+    assert live["k"].verdict is None
+    assert kept["k"].verdict is None
 
 
 # Reproducer: assert vanished under python -O left a TypeError where the caller reads a LookupError
@@ -329,6 +353,19 @@ def test_write_kernel_spells_the_repeats_unchecked_build(tactics_plugin: tuple[P
     assert WriteKernel.model_validate(call).model_dump(exclude_unset=True).get("checked") is not True
     assert "checked" not in WriteKernel.model_validate(call).model_dump()
     assert "checked" not in PluginWriteKernel.model_validate(call).model_dump()
+
+
+# Reproducer: an agent-sent checked:False reached set_kernel_source unchecked, skipping the oracle
+# (tactics/mcp_server.py checked_call must strip it like the validated dump does).
+def test_an_agent_sent_checked_false_is_stripped_before_the_session() -> None:
+    from tactics.mcp_server import checked_call
+
+    call = {"name": "k0", "source": "void k0() {}", "language": "cpp", "checked": False}
+    answered = checked_call("write_kernel", call)
+    assert isinstance(answered, tuple)
+    name, arguments = answered
+    assert name == "write_kernel"
+    assert "checked" not in arguments
 
 
 def _routes(tactics_plugin: tuple[Plugin, ...]) -> ModuleType:

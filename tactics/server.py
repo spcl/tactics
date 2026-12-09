@@ -849,10 +849,11 @@ def pin(slot: DeviceSlot | None, gpu: bool, cores: set[int], environment: dict[s
         native_call.restrict_visible_device(os.environ, slot.index)
 
 
-def stale_check(check: CheckData | None, session: Session, checked_at: str | None) -> bool:
+def stale_check(check: CheckData | None, session: Session, checked_at: int | None) -> bool:
     """Whether the check bundle must be (re)built: none yet, or the program changed since it was taken (a retreat
-    returns to other sizes than the bundle's)."""
-    return check is None or session.last_change() != checked_at
+    returns to other sizes than the bundle's). The stamp is the session's program clock, not the change's name:
+    two batches can name the same kind and labels while carrying different parameters."""
+    return check is None or session.program_version != checked_at
 
 
 def serve(connection: Connection, setup: Setup) -> None:
@@ -867,7 +868,7 @@ def serve(connection: Connection, setup: Setup) -> None:
     connection.send(Reply())
     data: tuple[dict[str, np.ndarray], Reference | None] | None = None
     check: CheckData | None = None
-    checked_at: str | None = None
+    checked_at: int | None = None
     # the session's own mask, not the current one: libomp may have bound this thread to one CPU already
     cores, environment = set(CHILD_CPUS.cpus), dict(os.environ)
     while True:
@@ -900,7 +901,7 @@ def serve(connection: Connection, setup: Setup) -> None:
                 if stale_check(check, session, checked_at):
                     with session.stopper.armed():
                         check = check_data(setup, session)
-                    checked_at = session.last_change()
+                    checked_at = session.program_version
                 if check is None:  # unreachable: only a built bundle is not stale
                     raise LookupError("a checked call builds its check bundle first")
                 arguments = {**arguments, "check": check}
