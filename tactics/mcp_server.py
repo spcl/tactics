@@ -69,6 +69,8 @@ def server(session: SessionProcess) -> Server:
         if isinstance(call, str):
             return failed(call)
         async with lock:
+            # Timed, without a device slot: MCP names no slot and no rebuild repeat, so every call measures, holding
+            # nothing, one at a time.
             reply = await anyio.to_thread.run_sync(session.call, *call)
         return tool_result(reply)
 

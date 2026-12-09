@@ -50,9 +50,13 @@ from tactics.session import (
     MoveResult,
     PhaseStep,
     PlaceResult,
+    Restored,
     Session,
     Stage,
     Stopped,
+    Sweep,
+    TuneResult,
+    VerifyMode,
 )
 from tactics.stages.authored import AUTHORED_FAMILY
 from tactics.stages.canonicalize import Targets
@@ -70,6 +74,7 @@ from tactics.stages.moves import (
 from tactics.stages.performance import BENCH_REFERENCE, NUMPY_REFERENCE, Performance, Reference
 from tactics.stages.phases import PhaseName
 from tactics.stages.requests import RequestResult
+from tactics.wire import TOOLS, Phase
 
 if TYPE_CHECKING:
     from hpcagent_bench.harness.judge_scheduler import DeviceSlot
@@ -160,6 +165,29 @@ def focused(call: Callable[..., object]) -> Callable[..., object]:
     return run
 
 
+#: A serialized record's statuses that changed the program, as :func:`is_applied` reads the records themselves.
+APPLIED_STATUSES = frozenset({"applied", "moved", "ok", "unchecked", "kept"})
+
+
+def is_applied(result: object) -> bool:
+    """Whether a call's result changed the program: only an applied move, scope, kernel source, sweep, tuning or
+    phase step does. A sweep or tuning without a winner changed nothing, but answers no status of its own, so
+    :func:`repeats_of` filters those; any other shape (a tree, a listing, an error's payload) did not."""
+    if isinstance(result, MoveResult):
+        return result.status is MoveStatus.APPLIED
+    if isinstance(result, PlaceResult):
+        return result.status is MoveStatus.APPLIED
+    if isinstance(result, KernelOutcome):
+        return result.status is KernelStatus.OK or result.status is KernelStatus.UNCHECKED
+    if isinstance(result, PhaseStep):
+        return result.status == "moved"
+    if isinstance(result, BatchResult):
+        return result.status == "applied"
+    if isinstance(result, (Sweep, TuneResult, Restored)):
+        return True
+    return False
+
+
 def with_tree(call: Callable[..., MoveResult | BatchResult]) -> Callable[..., MoveResult | BatchResult]:
     """``call``, whose applied answer carries the subtree it rewrote, so the agent need not read the whole tree again;
     it keeps ``call``'s signature, which the tool's arguments are checked against."""
@@ -167,8 +195,7 @@ def with_tree(call: Callable[..., MoveResult | BatchResult]) -> Callable[..., Mo
     @functools.wraps(call)
     def answered(session: Session, **arguments: object) -> MoveResult | BatchResult:
         result = call(session, **arguments)
-        applied = result.status is MoveStatus.APPLIED if isinstance(result, MoveResult) else result.status == "applied"
-        return result.model_copy(update={"tree": session.changed_tree()}) if applied else result
+        return result.model_copy(update={"tree": session.changed_tree()}) if is_applied(result) else result
 
     return answered
 
@@ -202,18 +229,6 @@ def set_llvm_pipeline(session: Session, passes: str) -> MoveResult:
 def set_mlir_pipeline(session: Session, pipeline: str) -> MoveResult:
     """The session's MLIR pipeline set to ``pipeline``."""
     return session.set_pipeline("mlir", pipeline)
-
-
-def view_outline_ir(session: Session, loops: list[str]) -> str:
-    """The outline's IR, with the IR of the rows ``loops`` names too."""
-    return session.view_ir(tuple(loops))
-
-
-def apply_named_pass_move(
-    session: Session, kind: str, arguments: dict[str, str | int | bool | list[int]]
-) -> MoveResult:
-    """The pass move ``kind`` applied with ``arguments``."""
-    return session.apply_pass_move(kind, arguments)
 
 
 def request_named_transformation(
@@ -257,24 +272,47 @@ CALLS: dict[str, Callable[..., object]] = {
     "tune_move": Session.tune_move,
     "set_llvm_passes": set_llvm_pipeline,
     "set_mlir_passes": set_mlir_pipeline,
-    "view_ir": view_outline_ir,
+    "view_ir": Session.view_ir,
     "list_pass_moves": Session.list_pass_moves,
-    "apply_pass_move": apply_named_pass_move,
+    "apply_pass_move": Session.apply_pass_move,
     "advance_pass_phase": Session.advance_pass_phase,
     "request_transformation": request_named_transformation,
     "finalize": finalize,
 }
 
+#: The ``apply_moves`` check the batch path runs by default; ``none`` checks nothing.
+VERIFY_DEFAULT: VerifyMode = "batch"
+#: The ``apply_moves`` spelling that checks nothing; ``get_performance`` checks later.
+VERIFY_NONE: VerifyMode = "none"
+
+
+def wants_check(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
+    """Whether the call checks the program at the check sizes: an ``apply_moves`` whose ``verify`` is not
+    :data:`VERIFY_NONE`, unless the call is a rebuild's repeat (``timed`` false), which never checks."""
+    return tool == "apply_moves" and timed and arguments.get("verify", VERIFY_DEFAULT) != VERIFY_NONE
+
+
+#: What each measuring-adjacent tool does: ``timed`` answers carry :meth:`Session.performance`, ``measuring`` calls
+#: hold a device slot, ``takes_data`` calls measure inside the call itself and take the bench's data as arguments.
+TOOL_DATA: dict[str, frozenset[str]] = {
+    "write_kernel": frozenset({"timed", "measuring"}),
+    "tune_kernel": frozenset({"timed", "measuring"}),
+    "get_performance": frozenset({"timed", "measuring"}),
+    "finalize": frozenset({"measuring"}),
+    "tune_move": frozenset({"measuring", "takes_data"}),
+    "apply_moves": frozenset({"measuring"}),
+}
+
 #: Tools whose answer carries :meth:`Session.performance`; a move answers at once and is measured on request.
-TIMED = frozenset({"write_kernel", "tune_kernel", "get_performance"})
+TIMED = frozenset({tool for tool, traits in TOOL_DATA.items() if "timed" in traits})
 
 #: Tools that build or run code, so they hold a device slot and a leaving client stops them. Everything else is
 #: Python on the session's program: a read or a move takes a fraction of a second and no device. Which of them loads
 #: the bench's data is :func:`needs_data`'s call, not this set's.
-MEASURING = TIMED | {"finalize", "tune_move", "apply_moves"}
+MEASURING = frozenset({tool for tool, traits in TOOL_DATA.items() if "measuring" in traits})
 
 #: Tools that measure inside the call itself, so they take the bench's data as arguments.
-TAKES_DATA = frozenset({"tune_move"})
+TAKES_DATA = frozenset({tool for tool, traits in TOOL_DATA.items() if "takes_data" in traits})
 
 
 def needs_data(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
@@ -283,7 +321,7 @@ def needs_data(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
     a rebuild's repeat (``timed`` false) never checks, so neither loads it."""
     if tool in TAKES_DATA or tool in TIMED:
         return True
-    return tool == "apply_moves" and timed and arguments.get("verify", "batch") != "none"
+    return wants_check(tool, arguments, timed)
 
 
 #: Tools whose calls change the session's program; one that fails, its timed answer included, leaves it as it was.
@@ -382,7 +420,8 @@ def bench_data(setup: Setup) -> tuple[dict[str, np.ndarray], Reference | None]:
     from hpcagent_bench.support.bindings.contract import graded_datatype
 
     kernel = corpus_kernel(setup.kernel)
-    assert kernel is not None, "start() checked the kernel"
+    if kernel is None:
+        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load bench data from")
     data = Benchmark(kernel.short_name).get_data(preset=Preset.parse(size_rung(setup.preset)))
     # the program names an argument the generator renamed by its new name; unmapped, it would run on zeros
     renames = kernel.renames()
@@ -538,13 +577,23 @@ def distributed_arguments(short_name: str) -> frozenset[str]:
     return frozenset(str(name) for name in arrays)
 
 
+def session_inputs(setup: Setup, session: Session, preset: str) -> tuple[dict[str, np.ndarray], Reference | None]:
+    """The bench's inputs at ``preset`` and its reference outputs, with the program's closure arrays filled in. The
+    thin callers bind sizes from them: :func:`session_data` at the session's preset, :func:`check_data` at
+    :data:`CHECK_RUNG`."""
+    scoped = setup if setup.preset == preset else dataclasses.replace(setup, preset=preset)
+    inputs, reference = bench_data(scoped)
+    kernel = corpus_kernel(setup.kernel)
+    if kernel is None:
+        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load inputs from")
+    inputs |= closure_inputs(kernel.program(), session.sdfg)
+    return inputs, reference
+
+
 def session_data(setup: Setup, session: Session) -> tuple[dict[str, np.ndarray], Reference | None]:
     """The data ``session``'s whole program runs on; binds the sizes that come from it. Only code that runs needs it,
     so a read never waits for the reference. Call it after canonicalization: that promotes a scalar input to a symbol."""
-    inputs, reference = bench_data(setup)
-    kernel = corpus_kernel(setup.kernel)
-    assert kernel is not None, "the session started from it"
-    inputs |= closure_inputs(kernel.program(), session.sdfg)
+    inputs, reference = session_inputs(setup, session, setup.preset)
     session.sizes = session.sizes | symbol_inputs(session.sdfg, inputs)
     session.check_sizes = check_rung_sizes(setup, session)
     return inputs, reference
@@ -552,11 +601,10 @@ def session_data(setup: Setup, session: Session) -> tuple[dict[str, np.ndarray],
 
 def check_data(setup: Setup, session: Session) -> CheckData:
     """What ``apply_moves`` checks its program on: the bench's data at :data:`CHECK_RUNG`, and the sizes it binds."""
-    small = dataclasses.replace(setup, preset=CHECK_RUNG)
-    inputs, reference = bench_data(small)
+    inputs, reference = session_inputs(setup, session, CHECK_RUNG)
     kernel = corpus_kernel(setup.kernel)
-    assert kernel is not None, "the session started from it"
-    inputs |= closure_inputs(kernel.program(), session.sdfg)
+    if kernel is None:
+        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load check sizes from")
     sizes = session.sizes | preset_sizes(kernel, CHECK_RUNG) | symbol_inputs(session.sdfg, inputs)
     return CheckData(inputs, reference, sizes)
 
@@ -567,7 +615,8 @@ def check_rung_sizes(setup: Setup, session: Session) -> dict[str, SymbolValue]:
     from hpcagent_bench.frameworks.benchmark import Benchmark
 
     kernel = corpus_kernel(setup.kernel)
-    assert kernel is not None, "the session started from it"
+    if kernel is None:
+        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load check sizes from")
     data = Benchmark(kernel.short_name).get_data(preset=Preset.parse(CHECK_RUNG))
     renames = kernel.renames()
     # a scalar argument comes back as an array in the program; a rung that names no value keeps the graded one
@@ -623,15 +672,19 @@ def move_text(arguments: dict[str, Any]) -> str:
     return f"{arguments['kind']} on {', '.join(arguments['labels'])}"
 
 
-def applied(reply: Reply) -> bool:
-    """Whether a change's answer changed the program: a refused move or kernel is an answer and changes nothing."""
-    result = reply.result
-    if isinstance(result, PhaseStep):
-        return not reply.error and result.status == "moved"
-    if isinstance(result, BatchResult):
-        return not reply.error and result.status == "applied"
-    status = result.status if isinstance(result, (MoveResult, PlaceResult, KernelOutcome)) else MoveStatus.APPLIED
-    return not reply.error and status in (MoveStatus.APPLIED, KernelStatus.OK, KernelStatus.UNCHECKED)
+def applied(reply: Reply, tool: str = "") -> bool:
+    """Whether the change ``tool`` answered changed the program: a refused move or kernel is an answer and changes
+    nothing. A focused kernel answers its name, which is the change; any other text (a tree, a listing) is not, and
+    neither is any other shape but a serialized record whose status says it changed."""
+    if reply.error:
+        return False
+    if is_applied(reply.result):
+        return True
+    if isinstance(reply.result, str):
+        return tool == "focus_kernel"
+    if isinstance(reply.result, dict):
+        return str(reply.result.get("status")) in APPLIED_STATUSES
+    return False
 
 
 def timed_call(
@@ -646,12 +699,14 @@ def timed_call(
 
     :param timed: False for a rebuild's repeat: nobody reads its performance."""
     if tool in TAKES_DATA:
-        assert data is not None, "a tool that measures has its data loaded"
+        if data is None:
+            raise LookupError(f"{tool} measures, so its data must be loaded first")
         arguments = {**arguments, "inputs": data[0], "reference": data[1], "codegen": FEEDBACK_CODEGEN}
     result = CALLS[tool](session, **arguments)
     if tool not in TIMED or not timed:
         return Reply(result=result)
-    assert data is not None, "a timed tool measures, so its data was loaded"
+    if data is None:
+        raise LookupError(f"{tool} is timed, so its data must be loaded first")
     try:
         performance = session.performance(*data, codegen=FEEDBACK_CODEGEN)
         if tool == "get_performance":
@@ -663,24 +718,13 @@ def timed_call(
         return Reply(result=result)
 
 
-#: The phases each tool works in; a tool not here works in every phase. ``list_moves``, ``apply_move`` and
-#: ``tune_move`` take the program in the structured phase and a kernel (``scope``) in the scoped phase.
+#: The phases each tool works in, from the wire table (:data:`tactics.wire.TOOLS`); a tool not here (an ``any``
+#: tool there) works in every phase. ``list_moves``, ``apply_move`` and ``tune_move`` take the program in the
+#: structured phase and a kernel (``scope``) in the scoped phase.
 TOOL_PHASES: dict[str, frozenset[PhaseName]] = {
-    "list_moves": frozenset({PhaseName.STRUCTURED, PhaseName.SCOPED}),
-    "apply_move": frozenset({PhaseName.STRUCTURED, PhaseName.SCOPED}),
-    "apply_moves": frozenset({PhaseName.STRUCTURED, PhaseName.SCOPED}),
-    "tune_move": frozenset({PhaseName.STRUCTURED, PhaseName.SCOPED}),
-    "run_defaults": frozenset({PhaseName.STRUCTURED, PhaseName.SCOPES}),
-    "set_scope": frozenset({PhaseName.SCOPES}),
-    "unset_scope": frozenset({PhaseName.SCOPES}),
-    "list_scope_moves": frozenset({PhaseName.SCOPES}),
-    "apply_scope_move": frozenset({PhaseName.SCOPES}),
-    "finalize_scope": frozenset({PhaseName.SCOPES}),
-    "list_kernels": frozenset({PhaseName.KERNELS}),
-    "focus_kernel": frozenset({PhaseName.KERNELS}),
-    "read_kernel": frozenset({PhaseName.KERNELS}),
-    "write_kernel": frozenset({PhaseName.KERNELS}),
-    "tune_kernel": frozenset({PhaseName.KERNELS}),
+    name: frozenset(PhaseName(phase.value) for phase in tool.phases if phase is not Phase.ANY)
+    for name, tool in TOOLS.items()
+    if any(phase is not Phase.ANY for phase in tool.phases)
 }
 #: The ``run_defaults`` stages of each phase; ``round`` is ``return_to_phase`` now.
 STAGE_PHASES: dict[str, PhaseName] = {
@@ -694,6 +738,33 @@ STAGE_PHASES: dict[str, PhaseName] = {
 SCOPES_PHASE_KINDS = frozenset({SET_SCHEDULE_CPU, SET_SCHEDULE_GPU, PERSISTENT_KERNEL, *RUN_ON_KINDS})
 
 
+def apply_moves_refusal(session: Session, moves: object) -> str | None:
+    """Why one of the ``apply_move`` calls ``moves`` names cannot run in the session's phase, the first one, or
+    ``None``."""
+    refusals = (
+        (phase_refusal(session, "apply_move", move) for move in moves if isinstance(move, Mapping))
+        if isinstance(moves, list)
+        else ()
+    )
+    return next((f"move {i}: {why}" for i, why in enumerate(refusals) if why), None)
+
+
+def run_defaults_refusal(session: Session, stage: str) -> str | None:
+    """Why the ``run_defaults`` ``stage`` cannot run in the session's phase (no stage, or another phase's), or
+    ``None``."""
+    phase, home = session.phase, STAGE_PHASES.get(stage)
+    if home is None:
+        return f"run_defaults {stage} is not a stage of the phase {phase}" + (
+            "; return_to_phase returns to an earlier phase" if stage == "round" else ""
+        )
+    if home is not phase:
+        return (
+            f"run_defaults {stage} is a stage of the phase {home.value}; this kernel is in the phase {phase}: "
+            "call advance_phase or undo_phase"
+        )
+    return None
+
+
 def phase_refusal(session: Session, tool: str, arguments: Mapping[str, Any]) -> str | None:
     """Why ``tool`` cannot run in the session's phase, or ``None``."""
     phase = session.phase
@@ -702,26 +773,10 @@ def phase_refusal(session: Session, tool: str, arguments: Mapping[str, Any]) -> 
         names = ", ".join(sorted(p.value for p in allowed))
         return f"{tool} is a tool of the phase {names}; this kernel is in the phase {phase}: call advance_phase or undo_phase"
     if tool == "apply_moves":
-        moves = arguments.get("moves")
-        refusals = (
-            (phase_refusal(session, "apply_move", move) for move in moves if isinstance(move, Mapping))
-            if isinstance(moves, list)
-            else ()
-        )
-        return next((f"move {i}: {why}" for i, why in enumerate(refusals) if why), None)
+        return apply_moves_refusal(session, arguments.get("moves"))
     kind, scoped = str(arguments.get("kind") or ""), arguments.get("scope") is not None
     if tool == "run_defaults":
-        stage = str(arguments.get("stage"))
-        home = STAGE_PHASES.get(stage)
-        if home is None:
-            return f"run_defaults {stage} is not a stage of the phase {phase}" + (
-                "; return_to_phase returns to an earlier phase" if stage == "round" else ""
-            )
-        if home is not phase:
-            return (
-                f"run_defaults {stage} is a stage of the phase {home.value}; this kernel is in the phase {phase}: "
-                "call advance_phase or undo_phase"
-            )
+        return run_defaults_refusal(session, str(arguments.get("stage")))
     if tool in ("list_moves", "apply_move", "tune_move"):
         return move_phase_refusal(phase, kind, scoped)
     if tool == "apply_scope_move" and kind not in SCOPES_PHASE_KINDS and kind != ROLLBACK:
@@ -794,6 +849,12 @@ def pin(slot: DeviceSlot | None, gpu: bool, cores: set[int], environment: dict[s
         native_call.restrict_visible_device(os.environ, slot.index)
 
 
+def stale_check(check: CheckData | None, session: Session, checked_at: str | None) -> bool:
+    """Whether the check bundle must be (re)built: none yet, or the program changed since it was taken (a retreat
+    returns to other sizes than the bundle's)."""
+    return check is None or session.last_change() != checked_at
+
+
 def serve(connection: Connection, setup: Setup) -> None:
     """The child: build the session, report ready (or why not), then answer ``(tool, arguments, slot, timed)`` until
     closed: ``slot`` is the device slot the call holds, ``timed`` as :func:`timed_call` takes it."""
@@ -806,25 +867,42 @@ def serve(connection: Connection, setup: Setup) -> None:
     connection.send(Reply())
     data: tuple[dict[str, np.ndarray], Reference | None] | None = None
     check: CheckData | None = None
+    checked_at: str | None = None
     # the session's own mask, not the current one: libomp may have bound this thread to one CPU already
     cores, environment = set(CHILD_CPUS.cpus), dict(os.environ)
     while True:
         try:
-            tool, arguments, slot, timed = connection.recv()
+            received = connection.recv()
         except EOFError:
             return
+        if (
+            not isinstance(received, tuple)
+            or len(received) != 4
+            or not isinstance(received[0], str)
+            or not isinstance(received[1], dict)
+            or not isinstance(received[3], bool)
+        ):
+            connection.send(Reply(error=f"a call is (tool, arguments, slot, timed); got {received!r}"))
+            continue
+        tool, arguments, slot, timed = received
         session.stopper.clear()
-        if tool == "write_kernel":
-            environment[SEAL_KEEP_ENV] = tempfile.gettempdir()  # the session holds agent code from here on
+        # the seal only for this call's children: the session holds agent code from here on, but a later call
+        # starts from the session's first environment again
+        call_environment = (
+            {**environment, SEAL_KEEP_ENV: tempfile.gettempdir()} if tool == "write_kernel" else environment
+        )
         try:
-            pin(slot, setup.gpu, cores, environment)
+            pin(slot, setup.gpu, cores, call_environment)
             if data is None and needs_data(tool, arguments, timed):
                 with session.stopper.armed():
                     data = session_data(setup, session)
-            if tool == "apply_moves" and timed and arguments.get("verify", "batch") != "none":
-                if check is None:
+            if wants_check(tool, arguments, timed):
+                if stale_check(check, session, checked_at):
                     with session.stopper.armed():
                         check = check_data(setup, session)
+                    checked_at = session.last_change()
+                if check is None:  # unreachable: only a built bundle is not stale
+                    raise LookupError("a checked call builds its check bundle first")
                 arguments = {**arguments, "check": check}
             connection.send(answer(session, tool, arguments, data, timed))
         except Stopped:
@@ -835,10 +913,15 @@ def serve(connection: Connection, setup: Setup) -> None:
 
 def end_with_parent(parent: int, scratch: str) -> None:
     """End the session once ``parent``, the judge, is gone: only the judge bounds its calls. Not ``PR_SET_PDEATHSIG``,
-    which fires when the creating thread ends, and a handler thread ends with its connection."""
+    which fires when the creating thread ends, and a handler thread ends with its connection. A PID read once may be
+    reused by an unrelated process by the time the parent is gone; the session then ends with that process' group, and
+    a scratch removed here is one this session made, so ending early only loses this session."""
     while os.getppid() == parent:
         time.sleep(POLL_S)
-    shutil.rmtree(scratch, ignore_errors=True)
+    try:
+        shutil.rmtree(scratch, ignore_errors=False)
+    except OSError as err:
+        print(f"tactics: the session scratch {scratch} was not removed: {err}", file=sys.stderr)
     os.killpg(0, signal.SIGKILL)
 
 
@@ -927,8 +1010,10 @@ class SessionProcess:
         :param gone: Set when the client left; a call that holds no device slot finishes either way, for its retry.
         :param slot: The device slot the call holds, which what it starts runs on.
         :param timed: False to leave out the performance of a timed tool."""
-        with contextlib.suppress(BrokenPipeError, ConnectionResetError):  # a dead session answers EOF below
+        try:
             self.connection.send((tool, arguments, slot, timed))
+        except (BrokenPipeError, ConnectionResetError):  # a dead session: read its EOF below, not a timeout
+            return self.receive()
         deadline = time.monotonic() + timeout_s
         while not self.connection.poll(POLL_S):
             if not self.alive:  # its forked child keeps the pipe open, so no EOF comes
@@ -950,7 +1035,7 @@ class SessionProcess:
             if self.connection.poll(POLL_S):
                 return self.received(tool, timeout_s)
         self.close()
-        return Reply(error=f"{tool} did not answer within {timeout_s:.0f} s; the session was ended")
+        return Reply(error=f"{tool} did not answer within {timeout_s:.0f} s; the session was ended", stopped=True)
 
     def close(self) -> None:
         self.connection.close()

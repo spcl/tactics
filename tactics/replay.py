@@ -29,8 +29,8 @@ import sys
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import numpy as np
 from dace.sdfg.state import ControlFlowBlock
 
 from tactics.ir.introspect import Row, nest_reads_writes
@@ -40,6 +40,9 @@ from tactics.server import Setup, start
 from tactics.session import Move, Session
 from tactics.stages.moves import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL
 from tactics.stages.performance import Reference
+
+if TYPE_CHECKING:
+    import numpy as np
 
 #: The command line's one-line help.
 DESCRIPTION = "Replay a benchmark's reference solution: a Python script of stage 2 calls, run next to the default."
@@ -65,6 +68,8 @@ ERROR_CELL = 80
 SHORT_SHA = 9
 #: Hex digits of a full git commit SHA.
 FULL_SHA = 40
+#: The suffix :func:`tactics_commit` appends when the tree has uncommitted changes.
+DIRTY_SUFFIX = "+dirty"
 #: The characters of a git SHA.
 HEX_DIGITS = frozenset("0123456789abcdef")
 #: Variants the report checks: the baseline and the reference, in run order.
@@ -97,7 +102,11 @@ class Context:
         parts = text.split(":")
         if len(parts) != CONFIG_FIELDS or parts[0] not in ("cpu", "gpu"):
             raise ValueError(f"a config is device:threads:preset, e.g. cpu:72:M; got {text!r}")
-        return cls(parts[0], int(parts[1]), parts[2])
+        try:
+            threads = int(parts[1])
+        except ValueError:
+            raise ValueError(f"a config's threads are an integer, e.g. cpu:72:M; got {text!r}") from None
+        return cls(parts[0], threads, parts[2])
 
 
 class AppliedMove(Record):
@@ -133,9 +142,9 @@ class AppliedMove(Record):
     scope: str | None = None
 
 
-#: The fields of a listed move a script passes on to ``apply_move``: every :class:`AppliedMove` argument but the
-#: run's own ``reason``. ``current`` stays out: it names what the call had, not what it should apply.
-REPLAYED: set[str] = set(AppliedMove.model_fields) - {"reason"}
+#: The fields of a listed move a script passes on to ``apply_move``: every :class:`Move` field but ``current``,
+#: which names what the call had, not what it should apply, plus the run's own ``reason`` on :class:`AppliedMove`.
+REPLAYED: set[str] = set(Move.model_fields) - {"current"}
 
 
 def row_containers(row: Row) -> tuple[set[str], set[str]]:
@@ -286,9 +295,12 @@ def load_solution(path: Path) -> Solution:
     missing = [name for name in ("KERNEL", "CONFIGS", "solve") if name not in names]
     if missing:
         raise ImportError(f"{path} defines no {', '.join(missing)}")
+    kernel = names["KERNEL"]
+    if not isinstance(kernel, str) or not kernel or "/" in kernel or "\\" in kernel or ".." in kernel:
+        raise ImportError(f"{path} names no corpus kernel: KERNEL is {kernel!r}, not a kernel name")
     return Solution(
         path=path.resolve(),
-        kernel=names["KERNEL"],
+        kernel=kernel,
         solve=names["solve"],
         configs=tuple(names["CONFIGS"]),
         ci_skip=str(names.get("CI_SKIP", "")),
@@ -342,14 +354,16 @@ def run_variant(
     """``steps`` on a copy of the canonicalized session, then timed and checked: ``finish`` closes stage 2 unless the
     script did, and :meth:`Session.performance` takes the program through the default scopes, placement and builds on
     its own trial. The recorded tree is the stage 2 program, before those defaults."""
-    trial = session.trial()
-    script = Script(trial)
+    try:
+        script = Script(session.trial())
+    except Exception as err:  # noqa: BLE001 -- one variant failing is its record, the others still run
+        return VariantRecord(name=name, error=f"{type(err).__name__}: {err}")
     try:
         steps(script, ctx)
         if not script.finished:
             script.finish()
-        tree = trial.describe()
-        perf = trial.performance(data[0], data[1], reps).structured
+        tree = script.session.describe()
+        perf = script.session.performance(data[0], data[1], reps).structured
     except ReplayError as err:
         return VariantRecord(name=name, moves=tuple(script.applied), error=str(err))
     except Exception as err:  # noqa: BLE001 -- one variant failing is its record, the others still run
@@ -371,7 +385,10 @@ def with_speedups(variants: list[VariantRecord]) -> tuple[VariantRecord, ...]:
     """Each variant with the baseline's time over its own."""
     base = variants[0].time_ms
     return tuple(
-        v.model_copy(update={"speedup": base / v.time_ms}) if base is not None and v.time_ms else v for v in variants
+        v.model_copy(update={"speedup": base / v.time_ms})
+        if base is not None and v.time_ms is not None and v.time_ms != 0
+        else v
+        for v in variants
     )
 
 
@@ -396,7 +413,7 @@ def tactics_commit() -> str:
         dirty = subprocess.run(["git", "status", "--porcelain"], cwd=REPO_ROOT, capture_output=True, text=True).stdout
     except (OSError, subprocess.CalledProcessError):
         return "unknown"
-    return head + ("+dirty" if dirty.strip() else "")
+    return head + (DIRTY_SUFFIX if dirty.strip() else "")
 
 
 def pins() -> dict[str, str]:
@@ -458,7 +475,8 @@ def read_reports(folder: Path) -> list[ReplayReport]:
 
 def short(commit: str) -> str:
     """A full commit SHA cut to :data:`SHORT_SHA` digits; any other spelling (a version, a label) kept whole."""
-    return commit[:SHORT_SHA] if len(commit) == FULL_SHA and all(c in HEX_DIGITS for c in commit) else commit
+    core = commit.removesuffix(DIRTY_SUFFIX)
+    return core[:SHORT_SHA] if len(core) == FULL_SHA and all(c in HEX_DIGITS for c in core) else commit
 
 
 def cell(value: float | None, fmt: str) -> str:
@@ -562,6 +580,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse(argv)
     solution = load_solution(args.solution)
     configs: list[Context] = args.config or list(solution.configs)
+    if not configs:
+        print(f"error: {solution.path} defines no CONFIGS and --config was not given", file=sys.stderr)
+        return 2
     status = max(run_config(solution, ctx, args.reps) for ctx in configs)
     if args.md is not None:
         table = markdown(read_reports(REPLAY_DIR / solution.kernel))

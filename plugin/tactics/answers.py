@@ -5,6 +5,7 @@ The judge, its journal and every other caller keep the records; only the agent's
 only, so the agent image (no DaCe, no Tactics) runs it."""
 
 import contextlib
+import functools
 import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
@@ -103,13 +104,19 @@ def move_line(move: Mapping[str, Any], defaults: Mapping[str, object]) -> str:
     return " ".join([str(move["kind"]), *map(str, move.get("labels", ())), *extras(move, MOVE_HEAD, defaults)])
 
 
+def shaped_line(record: Mapping[str, Any], fields: Sequence[str], warning_key: str | None = None) -> str:
+    """A record's line: its status, then ``fields``, then ``: reason``; with ``warning_key``, ``(warning: ...)``."""
+    line = " ".join([str(record["status"]), *fields])
+    if record.get("reason"):
+        line = f"{line}: {record['reason']}"
+    warning = record.get(warning_key) if warning_key else None
+    return f"{line} (warning: {warning})" if warning else line
+
+
 def result_line(result: Mapping[str, Any]) -> str:
     """What a move did: its status, kind and labels, the rest as ``name=value``, then its reason and any warning."""
-    line = " ".join([str(result["status"]), str(result["kind"]), *map(str, result.get("labels", ()))])
-    line = " ".join([line, *extras(result, RESULT_HEAD, {})])
-    if result.get("reason"):
-        line = f"{line}: {result['reason']}"
-    return f"{line} (warning: {result['warning']})" if result.get("warning") else line
+    fields = [str(result["kind"]), *map(str, result.get("labels", ())), *extras(result, RESULT_HEAD, {})]
+    return shaped_line(result, fields, warning_key="warning")
 
 
 def kind_line(kind: Mapping[str, Any]) -> str:
@@ -135,19 +142,24 @@ def wrapper(answer: Mapping[str, Any], rendered: Collection[str]) -> dict[str, A
     }
 
 
+def render_list_answer(answer: dict[str, Any], line: Callable[[Mapping[str, Any]], str]) -> dict[str, Any]:
+    """``answer`` with its list of records as one ``line`` each; an error, or any other shape, as it came."""
+    return lines(answer, line)
+
+
 def moves_answer(answer: dict[str, Any], defaults: Mapping[str, object]) -> dict[str, Any]:
     """``list_moves``' answer as one move per line."""
-    return lines(answer, lambda move: move_line(move, defaults))
+    return render_list_answer(answer, lambda move: move_line(move, defaults))
 
 
 def results_answer(answer: dict[str, Any]) -> dict[str, Any]:
     """``applied_moves``' answer as one move result per line."""
-    return lines(answer, result_line)
+    return render_list_answer(answer, result_line)
 
 
 def kinds_answer(answer: dict[str, Any]) -> dict[str, Any]:
     """``list_move_kinds``' answer as one kind per line."""
-    return lines(answer, kind_line)
+    return render_list_answer(answer, kind_line)
 
 
 def number(value: float) -> str:
@@ -266,7 +278,10 @@ def score_answer(answer: dict[str, Any]) -> dict[str, Any]:
         # what the grade's own fields already say is left out of each cell
         same = {name for cell in cells for name, value in cell.items() if name in answer and answer[name] == value}
         text += table("cells", cells, ("label",), same)
-    return {"text": "\n".join(line for line in text if line)}
+    return {
+        **wrapper(answer, [name for name in answer if name not in score_skip(answer)]),
+        "text": "\n".join(line for line in text if line),
+    }
 
 
 def offloaded(offloading: Mapping[str, Any]) -> bool:
@@ -325,8 +340,7 @@ def record_of(answer: Mapping[str, Any], own: str) -> dict[str, Any] | None:
 def status_line(record: Mapping[str, Any], head: Collection[str]) -> str:
     """A record's status, then its ``head`` fields that say something as ``name=value``, then ``: reason``."""
     said = [f"{name}={plain(record[name])}" for name in head if not unset_measurement(record.get(name))]
-    line = " ".join([str(record["status"]), *said])
-    return f"{line}: {record['reason']}" if record.get("reason") else line
+    return shaped_line(record, said)
 
 
 def batch_answer(answer: dict[str, Any]) -> dict[str, Any]:
@@ -403,10 +417,17 @@ def with_guide(answer: dict[str, Any]) -> dict[str, Any]:
     """A phase tool's ``answer`` with the guide of the phase it moved to."""
     result = answer.get("result")
     if isinstance(result, dict) and result.get("status") == "moved":
-        guide = PHASE_GUIDES / f"{result.get('phase')}.md"
-        if guide.is_file():
-            return {**answer, "guide": guide.read_text()}
+        guide = guide_text(str(result.get("phase")))
+        if guide is not None:
+            return {**answer, "guide": guide}
     return answer
+
+
+@functools.lru_cache
+def guide_text(phase: str) -> str | None:
+    """The guide of the phase a phase tool moved to: its prompt file, or ``None`` when none is shipped."""
+    guide = PHASE_GUIDES / f"{phase}.md"
+    return guide.read_text(encoding="utf-8") if guide.is_file() else None
 
 
 def agent_answer(name: str, answer: dict[str, Any], defaults: Mapping[str, object]) -> dict[str, Any]:

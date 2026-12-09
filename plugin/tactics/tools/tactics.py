@@ -36,13 +36,14 @@ def agent_phases() -> list[str]:
     return [name.strip() for name in os.environ.get(AGENT_PHASES_ENV, "").split(",") if name.strip()]
 
 
-def poster(name: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    """The tool ``name``: its call posted to the judge, and the answer as the agent reads it (:mod:`answers`)."""
+def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """The tool ``name``: its call posted to the judge (``query`` appended to its route), and the answer as the
+    agent reads it (:mod:`answers`)."""
 
     def run(payload: dict[str, Any]) -> dict[str, Any]:
         kernel = http_json.assigned_kernel(payload)
         answer = http_json.post_judge(
-            f"/{ROUTE}/{name}",
+            f"/{ROUTE}/{name}{query}",
             {**payload, "kernel": kernel, "disabled_families": disabled_families(), "agent_phases": agent_phases()},
         )
         return agent_answer(name, answer, MOVE_DEFAULTS)
@@ -62,19 +63,24 @@ def rendered(
 
 
 def delivering(
-    deliver: Callable[[dict[str, Any]], dict[str, Any]], finalize: str = "finalize"
+    deliver: Callable[[dict[str, Any]], dict[str, Any]], finalize: str = "finalize", query: str = ""
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
     """``deliver`` of the library ``finalize`` builds from the session: the program is what the moves made of it."""
 
     def run(payload: dict[str, Any]) -> dict[str, Any]:
         # finalize takes no arguments: what the call adds (an instrument, say) is for ``deliver`` alone
-        built = poster(finalize)({"kernel": http_json.assigned_kernel(payload)})
+        built = poster(finalize, query)({"kernel": http_json.assigned_kernel(payload)})
         if "error" in built:
-            return {"ok": False, "error": built["error"]}
-        final = built["result"]
+            failed: dict[str, Any] = {"ok": False, "error": built["error"]}
+            if built.get("cause"):
+                failed["cause"] = built["cause"]
+            return failed
+        final = built.get("result") or {}
         # the argument layouts the program works on; the harness lays the arguments out by them
         laid = {"requests": final["requests"]} if final.get("requests") else {}
-        return deliver({**payload, "library": final["library"], "workspace_bytes": final["workspace_bytes"], **laid})
+        return deliver(
+            {**payload, "library": final.get("library"), "workspace_bytes": final.get("workspace_bytes"), **laid}
+        )
 
     return run
 
@@ -82,7 +88,7 @@ def delivering(
 SUBMIT = "Finalize the program as your moves left it and submit that library for the recorded grade. Takes no code."
 SCORE = "Finalize the program as your moves left it and preview that library's grade. Takes no code; never recorded."
 tool(spec=Spec(SUBMIT, NoArgs, submit.PROMPT, HINTS[Effect.ADD]), name="submit", overrides=True)(
-    delivering(submit.run, "finalize?terminal=1")  # the build queues as the /submit it delivers to does
+    delivering(submit.run, query="?terminal=1")  # the build queues as the /submit it delivers to does
 )
 tool(spec=Spec(SCORE, NoArgs, f"- `score` -- {SCORE}", HINTS[Effect.READ]), name="score", preview=True, overrides=True)(
     rendered(delivering(score.run), score_answer)
@@ -92,10 +98,14 @@ PROFILE = (
     "Finalize the program as your moves left it and show where that library's time goes. Takes no code; never scored."
 )
 
+#: The fewest rank counts a distributed profile run takes: one per row of its runs table.
+RANKS_MIN = 1
+
+
 #: The bench's agent-side ``profile`` does not offer the judge's ``ranks`` (bench B2), so the plugin adds it.
 RANKS = pydantic.Field(
     None,
-    min_length=1,
+    min_length=RANKS_MIN,
     description="Distributed task only: run the program at each of these rank counts as a grade runs it, never "
     "scored. Each run reports time_us (the timed bracket on the slowest rank), mpi_time_us (the time inside MPI calls "
     "on that rank: what an overlap of communication and compute reduces) and whether the outputs are correct. "

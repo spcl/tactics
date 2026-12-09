@@ -12,11 +12,14 @@ import pydantic
 __all__ = [
     "AGENT_PHASES_ENV",
     "CALL_REPORT",
+    "EXAMPLES_MIN",
     "IDENTITY",
     "MCP_PATH",
     "MOVE_DEFAULTS",
     "ROUTE",
     "TOOLS",
+    "TUNE_SIZES_MAX",
+    "TUNE_SIZES_MIN",
     "Args",
     "Effect",
     "NoArgs",
@@ -32,8 +35,8 @@ MCP_PATH = "mcp"
 
 #: Body fields the transport adds to every request; never a tool argument.
 IDENTITY = frozenset({"kernel", "rank", "episode_id", "optimizer", "tokens", "disabled_families", "agent_phases"})
-#: What ``http_json.post_judge`` adds to every body beside the identity (``call_report``: the token split, the model
-#: calls, the episode's clock and start source); a route records it, never validates it as a tool's argument.
+#: What ``http_json.post_judge`` adds to every body beside the identity; a route strips it before validation, never
+#: validating it as a tool's argument.
 CALL_REPORT = frozenset(
     {
         "fresh_input_tokens",
@@ -57,6 +60,11 @@ DEFAULT_UNROLL_CAP = 16
 ROLLBACK_WINDOW = 8
 #: How many percent slower than the fastest measured program a program must be before ``get_performance`` rolls it back.
 ROLLBACK_SLOWDOWN = 3
+#: The fewest and most sizes one ``tune_move`` call tries; the most mirrors :data:`tactics.session.MAX_TUNED_VALUES`.
+TUNE_SIZES_MIN = 1
+TUNE_SIZES_MAX = 4
+#: The fewest before/after program pairs a transformation request shows; mirrors :data:`tactics.stages.requests.MIN_EXAMPLES`.
+EXAMPLES_MIN = 5
 
 
 class Phase(enum.StrEnum):
@@ -122,8 +130,8 @@ class TuneMove(Labeled):
         description="The move to try sizes of: tile sizes (tiling), lanes (vectorize-doall), block (set-schedule-gpu)."
     )
     values: list[list[int]] = pydantic.Field(
-        min_length=1,
-        max_length=4,
+        min_length=TUNE_SIZES_MIN,
+        max_length=TUNE_SIZES_MAX,
         description="1 to 4 values of the kind's sizes, each as apply_move takes them, e.g. [[64], [128], [256]].",
     )
     scope: str | None = pydantic.Field(
@@ -146,7 +154,8 @@ class RequestTransformation(Args):
     description: str = pydantic.Field(description="What it does and when it is legal, in a few sentences.")
     rows: list[str] = pydantic.Field(description="The rows of the current tree it would apply to.")
     examples: list[ExamplePair] = pydantic.Field(
-        min_length=5, description="At least 5 pairs of small programs of your own, before and after; not the task."
+        min_length=EXAMPLES_MIN,
+        description="At least 5 pairs of small programs of your own, before and after; not the task.",
     )
 
 
@@ -338,6 +347,9 @@ class WriteKernel(KernelName):
     language: Literal["cpp", "cuda", "hip"] = pydantic.Field(
         description="cpp for a CPU kernel; for a GPU kernel the dialect read_kernel showed (cuda or hip)."
     )
+    # What a rebuild's repeat passes: the source matched its oracle when written, so it builds unchecked.
+    # Excluded, so only the journal's repeats carry it; an agent sending it is answered as if it had not.
+    checked: bool = pydantic.Field(default=True, exclude=True)
 
 
 class TuneKernel(KernelName):
@@ -355,7 +367,7 @@ class Effect(enum.StrEnum):
 
 
 class GotoPhase(Args):
-    phase: str = pydantic.Field(
+    phase: Literal["structured", "scopes", "scoped", "kernels"] = pydantic.Field(
         description="An earlier phase to return to: structured, scopes, scoped or kernels (one the run gives the agent)."
     )
 
@@ -571,7 +583,12 @@ TOOLS: dict[str, ToolDef] = {
         "Every change this program holds, in order: moves, defaults, scopes, kernels.",
         Effect.READ,
     ),
-    "finalize": ToolDef(phases(Phase.ANY), NoArgs, "Build the program as one library in the bench C ABI."),
+    "finalize": ToolDef(
+        phases(Phase.ANY),
+        NoArgs,
+        "Build the program as one library in the bench C ABI.",
+        # ADD, not READ: the library is written into the folder the judge and the agent share.
+    ),
 }
 
 ApplyMoves.model_rebuild()

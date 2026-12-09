@@ -48,10 +48,12 @@ def episode_record(
 
 def keep_capped(keep: Callable[[dict[str, Any]], object], data: dict[str, Any]) -> None:
     """``keep(data)``; over the bench's cap, again without the calls that changed nothing, marked ``truncated``. The
-    journal is never shortened.
+    journal is never shortened. The calls that changed something, applied or failed, stay: a truncated record still
+    replays the program.
 
     :raises ValueError: The record is over the cap even so."""
     try:
         keep(data)
     except ValueError:
-        keep({**data, "calls": [call for call in data["calls"] if call["status"] != "ok"], "truncated": True})
+        calls = data.get("calls") or []
+        keep({**data, "calls": [call for call in calls if call.get("status") != "ok"], "truncated": True})

@@ -25,6 +25,8 @@ from tactics.server import CALLS
 
 #: The MCP revision the endpoint speaks when the client names none.
 PROTOCOL = "2025-06-18"
+#: The JSON-RPC version every answer carries.
+JSONRPC_VERSION = "2.0"
 #: JSON-RPC's code for a method the endpoint does not serve.
 NO_METHOD = -32601
 #: JSON-RPC's code for a request whose params are not what the method takes.
@@ -39,26 +41,34 @@ ToolCall = Callable[[Judge, str, Mapping[str, object], str, bool], Outcome]
 class RpcAnswer(JudgeAnswer):
     """One JSON-RPC answer; a notification's is empty."""
 
-    jsonrpc: str = "2.0"
+    jsonrpc: str = JSONRPC_VERSION
     id: int | str | None = None
     result: dict[str, Any] | None = None
     error: dict[str, Any] | None = None
 
 
 def call_result(name: str, done: tuple[int, JudgeAnswer]) -> dict[str, Any]:
-    """The route's answer to ``name`` as an MCP tool result: the agent's text, or the error."""
+    """The route's answer to ``name`` as an MCP tool result: the agent's text and rendered answer, or the error with
+    its cause, so a client acting on the class reads it."""
     code, payload = done
     body = payload.to_json()
     if code != HTTPStatus.OK:
-        return {"content": [{"type": "text", "text": str(body.get("error", body))}], "isError": True}
+        text = str(body.get("error", body))
+        if body.get("cause"):
+            text += f" (cause: {body['cause']})"
+        return {"content": [{"type": "text", "text": text}], "isError": True}
     shown = agent_answer(name, body, MOVE_DEFAULTS)
-    return {"content": [{"type": "text", "text": json.dumps(shown)}], "structuredContent": shown, "isError": False}
+    return {
+        "content": [{"type": "text", "text": json.dumps(shown)}],
+        "structuredContent": shown,
+        "isError": False,
+    }
 
 
 def invalid_params(message_id: int | str | None, message: str) -> Outcome:
     """A JSON-RPC ``-32602`` answer: the request's params are not what the method takes."""
     error: dict[str, Any] = {"code": INVALID_PARAMS, "message": message}
-    return HTTPStatus.OK, RpcAnswer(jsonrpc="2.0", id=message_id, error=error)
+    return HTTPStatus.OK, RpcAnswer(jsonrpc=JSONRPC_VERSION, id=message_id, error=error)
 
 
 def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
@@ -91,6 +101,8 @@ def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
         arguments: Mapping[str, object] = raw_arguments if isinstance(raw_arguments, dict) else {}
         meta: Mapping[str, object] = raw_meta if isinstance(raw_meta, dict) else {}
         identity = {key: value for key, value in meta.items() if key in IDENTITY}
+        # ``terminal`` only when the client sends it in ``_meta``: the packet's meta map does not, so the agent's
+        # calls queue behind a grading submit and submit's own ``?terminal=1`` posts do not.
         done = call(judge, name, {**arguments, **identity}, request.episode_id, bool(meta.get("terminal")))
         if done is None:
             return None
@@ -100,5 +112,5 @@ def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
         return HTTPStatus.ACCEPTED, RpcAnswer()
     else:
         error = {"code": NO_METHOD, "message": f"the tactics endpoint serves no {method!r}"}
-        return HTTPStatus.OK, RpcAnswer(jsonrpc="2.0", id=answer_id, error=error)
-    return HTTPStatus.OK, RpcAnswer(jsonrpc="2.0", id=answer_id, result=result)
+        return HTTPStatus.OK, RpcAnswer(jsonrpc=JSONRPC_VERSION, id=answer_id, error=error)
+    return HTTPStatus.OK, RpcAnswer(jsonrpc=JSONRPC_VERSION, id=answer_id, result=result)

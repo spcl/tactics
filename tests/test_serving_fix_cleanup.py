@@ -1,0 +1,515 @@
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Serving-loop and review-cleanup regressions: one reproducer per fix of the batched review pass."""
+
+from __future__ import annotations
+
+import json
+from http import HTTPStatus
+from pathlib import Path
+from types import ModuleType
+from typing import Any, cast
+
+import pytest
+from hpcagent_agent.plugins import Plugin
+
+from tactics.paths import REPO_ROOT
+from tactics.records import KernelStatus, MoveStatus, Refusal
+from tactics.replay import (
+    DIRTY_SUFFIX,
+    REPLAYED,
+    AppliedMove,
+    Context,
+    VariantRecord,
+    load_solution,
+    main,
+    short,
+    with_speedups,
+)
+from tactics.server import (
+    CALLS,
+    TOOL_DATA,
+    TOOL_PHASES,
+    VERIFY_DEFAULT,
+    VERIFY_NONE,
+    Reply,
+    applied,
+    apply_moves_refusal,
+    is_applied,
+    needs_data,
+    phase_refusal,
+    run_defaults_refusal,
+    stale_check,
+    timed_call,
+    wants_check,
+)
+from tactics.session import (
+    BatchResult,
+    KernelOutcome,
+    Move,
+    MoveResult,
+    PhaseStep,
+    PlaceResult,
+    Restored,
+    Session,
+    Sweep,
+    TunedValue,
+    TunedValueStatus,
+    TuneResult,
+)
+from tactics.stages.phases import PhaseName
+from tactics.wire import GotoPhase, WriteKernel
+
+
+def applied_move() -> MoveResult:
+    return MoveResult(status=MoveStatus.APPLIED, kind="doall-fusion", labels=("doall0", "doall1"), reason="MapFission")
+
+
+# Reproducer: applied() defaulted unknown result types to APPLIED (tactics/server.py applied).
+def test_applied_ignores_results_that_changed_nothing() -> None:
+    assert is_applied(applied_move())
+    assert is_applied(PlaceResult(status=MoveStatus.APPLIED))
+    assert is_applied(KernelOutcome(kernel="k0", status=KernelStatus.OK))
+    assert is_applied(KernelOutcome(kernel="k0", status=KernelStatus.UNCHECKED))
+    assert is_applied(PhaseStep(status="moved", phase="structured"))
+    assert is_applied(BatchResult(status="applied", results=()))
+    assert not is_applied(
+        MoveResult(status=MoveStatus.ILLEGAL, kind="fuse", labels=(), reason="no", refusal=Refusal.DEPENDENCE)
+    )
+    assert not is_applied(KernelOutcome(kernel="k0", status=KernelStatus.REFUSED, reason="no"))
+    assert not is_applied(PhaseStep(status="refused", phase="structured", reason="no"))
+    assert not is_applied(BatchResult(status="refused", reason="no"))
+    assert not is_applied("a tree")
+    assert not is_applied(None)
+    assert not is_applied([applied_move()])
+    assert is_applied(Sweep(kernel="k0", cells=1, winner=None, config=None))
+    assert is_applied(TuneResult(kind="tile-doall", labels=(), values=[]))
+    assert is_applied(Restored(fastest_us=1.0, now_us=2.0, rolled_back=0))
+    assert applied(Reply(result=applied_move()))
+    assert not applied(Reply(result=applied_move(), error="ValueError: gone"))
+    assert not applied(Reply(result="a tree"))
+    assert not applied(Reply(result="a tree"), "view_tree")
+    assert applied(Reply(result="kernel_0"), "focus_kernel")
+    assert applied(Reply(result={"status": "applied"}))
+    assert applied(Reply(result={"status": "ok"}))
+    assert not applied(Reply(result={"status": "refused"}))
+    assert not applied(Reply(result={"library": "/shared/lib.so"}))
+
+
+# Reproducer: a dozen one-line CALLS forwarders hid the session calls they wrap (tactics/server.py CALLS).
+def test_calls_point_at_the_session_calls() -> None:
+    assert CALLS["view_ir"] is Session.view_ir
+    assert CALLS["apply_pass_move"] is Session.apply_pass_move
+
+
+# Reproducer: the verify gate was spelled out twice and drifted (tactics/server.py needs_data/serve).
+def test_wants_check_is_the_one_verify_gate() -> None:
+    assert VERIFY_DEFAULT == "batch"
+    assert VERIFY_NONE == "none"
+    assert wants_check("apply_moves", {}, True)
+    assert wants_check("apply_moves", {"verify": "batch"}, True)
+    assert wants_check("apply_moves", {"verify": "each"}, True)
+    assert not wants_check("apply_moves", {"verify": "none"}, True)
+    assert not wants_check("apply_moves", {}, False)
+    assert not wants_check("list_moves", {}, True)
+    assert not wants_check("finalize", {}, True)
+    assert needs_data("apply_moves", {}, True)
+    assert not needs_data("apply_moves", {"verify": "none"}, True)
+
+
+# Reproducer: TIMED/MEASURING/TAKES_DATA were re-encoded by hand (tactics/server.py TOOL_DATA).
+def test_tool_traits_derive_the_measuring_sets() -> None:
+    assert {tool for tool, traits in TOOL_DATA.items() if "timed" in traits} == {
+        "write_kernel",
+        "tune_kernel",
+        "get_performance",
+    }
+    assert {tool for tool, traits in TOOL_DATA.items() if "measuring" in traits} == {
+        "write_kernel",
+        "tune_kernel",
+        "get_performance",
+        "finalize",
+        "tune_move",
+        "apply_moves",
+    }
+    assert {tool for tool, traits in TOOL_DATA.items() if "takes_data" in traits} == {"tune_move"}
+    assert "apply_moves" not in {
+        tool for tool, traits in TOOL_DATA.items() if "timed" in traits or "takes_data" in traits
+    }
+
+
+class _Program:
+    """The least a check bundle keys on: what the session changed last."""
+
+    def __init__(self, change: str) -> None:
+        self._change = change
+
+    def last_change(self) -> str:
+        return self._change
+
+
+# Reproducer: a verify-batch after a retreat reused the check sizes of the program before it
+# (tactics/server.py serve).
+def test_stale_check_rebuilds_once_the_program_changed() -> None:
+    staying = cast("Session", _Program("tile-doall on doall0"))
+    assert stale_check(None, staying, None)
+    assert stale_check(None, staying, "tile-doall on doall0")
+    assert not stale_check(cast("Any", object()), staying, "tile-doall on doall0")
+    assert stale_check(cast("Any", object()), staying, "tile-for on for1")
+    assert stale_check(cast("Any", object()), cast("Session", _Program("")), "tile-for on for1")
+
+
+# Reproducer: assert vanished under python -O left a TypeError where the caller reads a LookupError
+# (tactics/server.py timed_call).
+def test_a_timed_call_without_its_data_is_a_lookup_error() -> None:
+    session = cast("Session", None)
+    with pytest.raises(LookupError, match="tune_move measures"):
+        timed_call(session, "tune_move", {}, None)
+    with pytest.raises(LookupError, match="get_performance is timed"):
+        timed_call(session, "get_performance", {}, None)
+
+
+# Reproducer: TOOL_PHASES restated the wire table's phases (tactics/server.py TOOL_PHASES).
+def test_tool_phases_come_from_the_wire_table() -> None:
+    from tactics.wire import TOOLS, Phase
+
+    assert TOOL_PHASES == {
+        name: frozenset(PhaseName(phase.value) for phase in tool.phases if phase is not Phase.ANY)
+        for name, tool in TOOLS.items()
+        if any(phase is not Phase.ANY for phase in tool.phases)
+    }
+    assert TOOL_PHASES == {
+        "list_moves": frozenset({PhaseName.STRUCTURED, PhaseName.SCOPED}),
+        "apply_move": frozenset({PhaseName.STRUCTURED, PhaseName.SCOPED}),
+        "apply_moves": frozenset({PhaseName.STRUCTURED, PhaseName.SCOPED}),
+        "tune_move": frozenset({PhaseName.STRUCTURED, PhaseName.SCOPED}),
+        "run_defaults": frozenset({PhaseName.STRUCTURED, PhaseName.SCOPES}),
+        "set_scope": frozenset({PhaseName.SCOPES}),
+        "unset_scope": frozenset({PhaseName.SCOPES}),
+        "list_scope_moves": frozenset({PhaseName.SCOPES}),
+        "apply_scope_move": frozenset({PhaseName.SCOPES}),
+        "finalize_scope": frozenset({PhaseName.SCOPES}),
+        "list_kernels": frozenset({PhaseName.KERNELS}),
+        "focus_kernel": frozenset({PhaseName.KERNELS}),
+        "read_kernel": frozenset({PhaseName.KERNELS}),
+        "write_kernel": frozenset({PhaseName.KERNELS}),
+        "tune_kernel": frozenset({PhaseName.KERNELS}),
+    }
+
+
+def _structured_session() -> Session:
+    import dace
+    from dace.sdfg import nodes
+
+    N = dace.symbol("N", dtype=dace.int64)
+
+    @dace.program
+    def three_stages(A: dace.float64[N], C: dace.float64[N]) -> None:
+        T = dace.define_local([N], dtype=dace.float64)
+        for i in dace.map[0:N]:
+            T[i] = A[i] + 1.0
+        for i in dace.map[0:N]:
+            C[i] = T[i] * 2.0
+
+    session = Session(three_stages.to_sdfg(simplify=True))
+    session.canonicalize()
+    session.enter_first_phase()
+    assert any(isinstance(obj, nodes.MapEntry) for _, (obj, _) in session.row_index().items())
+    return session
+
+
+# Reproducer: phase_refusal grew past review shape with its batch and stage branches inline
+# (tactics/server.py apply_moves_refusal/run_defaults_refusal).
+def test_the_phase_helpers_refuse_batches_stages_and_scopes() -> None:
+    session = _structured_session()
+    assert "phase scopes" in str(phase_refusal(session, "set_scope", {"labels": ["doall0"]}))
+    assert "scoped" in str(phase_refusal(session, "list_moves", {"scope": "anything"}))
+    assert "a stage of the phase scopes" in str(run_defaults_refusal(session, "placement"))
+    assert run_defaults_refusal(session, "moves") is None
+    assert "not a stage" in str(run_defaults_refusal(session, "round"))
+    assert apply_moves_refusal(session, [{"kind": "doall-fusion", "labels": ["doall0"]}]) is None
+    scoped = apply_moves_refusal(session, [{"kind": "tile-doall", "labels": ["doall0"], "scope": "k0"}])
+    assert str(scoped).startswith("move 0: ")
+
+
+# Reproducer: REPLAYED hand-mirrored AppliedMove and drifted (tactics/replay.py REPLAYED).
+def test_replayed_fields_are_move_fields_without_current() -> None:
+    assert REPLAYED == set(Move.model_fields) - {"current"}
+    assert set(AppliedMove.model_fields) - {"reason"} == set(Move.model_fields) - {"current"}
+
+
+# Reproducer: int() escaped Context.parse with the literal's message (tactics/replay.py Context.parse).
+def test_a_config_with_non_integer_threads_says_so() -> None:
+    with pytest.raises(ValueError, match="threads"):
+        Context.parse("cpu:x:M")
+    assert Context.parse("cpu:72:M") == Context("cpu", 72, "M")
+
+
+# Reproducer: short() kept a dirty SHA whole (tactics/replay.py short).
+def test_short_strips_the_dirty_suffix_before_cutting() -> None:
+    assert short("a" * 40 + DIRTY_SUFFIX) == "a" * 9
+    assert short("a" * 40) == "a" * 9
+    assert short("v1.2" + DIRTY_SUFFIX) == "v1.2" + DIRTY_SUFFIX
+
+
+# Reproducer: a trial that fails to copy escaped run_variant instead of becoming its record
+# (tactics/replay.py run_variant).
+def test_a_trial_that_fails_to_copy_is_the_variants_record() -> None:
+    from tactics.replay import run_variant
+
+    class _Uncopyable:
+        def trial(self) -> Session:
+            raise RuntimeError("no copy")
+
+    record = run_variant(
+        cast("Session", _Uncopyable()),
+        Context("cpu", 1, "S"),
+        "reference",
+        lambda script, ctx: None,
+        ({}, None),
+        1,
+    )
+    assert record.error == "RuntimeError: no copy" and record.moves == ()
+
+
+def _variant(time_ms: float | None) -> VariantRecord:
+    return VariantRecord(name="reference", time_ms=time_ms)
+
+
+# Reproducer: with_speedups divided by a possibly-None time (tactics/replay.py with_speedups).
+def test_with_speedups_leaves_unmeasured_variants_alone() -> None:
+    assert with_speedups([_variant(2.0), _variant(1.0)])[1].speedup == pytest.approx(2.0)
+    assert with_speedups([_variant(None), _variant(1.0)])[1].speedup is None
+    assert with_speedups([_variant(2.0), _variant(None)])[1].speedup is None
+    assert with_speedups([_variant(None), _variant(None)])[0].speedup is None
+
+
+# Reproducer: max() over an empty config list failed with a bare ValueError (tactics/replay.py main).
+def test_main_without_configs_is_a_usage_error(tmp_path: Path) -> None:
+    solution = tmp_path / "no_configs.py"
+    solution.write_text('KERNEL = "tsvc_2_s231"\nCONFIGS = []\ndef solve(script, ctx):\n    return None\n')
+    assert main([str(solution)]) == 2
+
+
+# Reproducer: a solution's KERNEL reached the filesystem unchecked (tactics/replay.py load_solution).
+def test_load_solution_rejects_kernel_paths(tmp_path: Path) -> None:
+    traversal = tmp_path / "traversal.py"
+    traversal.write_text('KERNEL = "../evil"\nCONFIGS = []\ndef solve(script, ctx):\n    return None\n')
+    with pytest.raises(ImportError, match="not a kernel name"):
+        load_solution(traversal)
+    empty = tmp_path / "empty.py"
+    empty.write_text('KERNEL = ""\nCONFIGS = []\ndef solve(script, ctx):\n    return None\n')
+    with pytest.raises(ImportError, match="not a kernel name"):
+        load_solution(empty)
+
+
+# Reproducer: the two wire copies drifted apart before (tactics/wire.py, plugin/tactics/wire.py).
+def test_the_plugin_reads_the_same_wire_table() -> None:
+    assert (REPO_ROOT / "tactics" / "wire.py").read_text() == (REPO_ROOT / "plugin" / "tactics" / "wire.py").read_text()
+
+
+# Reproducer: GotoPhase took any string and refused it at the session (tactics/wire.py GotoPhase).
+def test_goto_phase_validates_its_phase(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench_plugins.tactics.wire import GotoPhase as PluginGotoPhase
+    from pydantic import ValidationError
+
+    assert GotoPhase.model_validate({"phase": "scopes"}).phase == "scopes"
+    assert PluginGotoPhase.model_validate({"phase": "kernels"}).phase == "kernels"
+    with pytest.raises(ValidationError):
+        GotoPhase.model_validate({"phase": "sideways"})
+    with pytest.raises(ValidationError):
+        PluginGotoPhase.model_validate({"phase": "sideways"})
+
+
+# Reproducer: the journal's write_kernel checked:False had no wire spelling (plugin/tactics/routes/tactics.py).
+def test_write_kernel_spells_the_repeats_unchecked_build(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench_plugins.tactics.wire import WriteKernel as PluginWriteKernel
+
+    call = {"name": "k0", "source": "void k0() {}", "language": "cpp", "checked": False}
+    assert WriteKernel.model_validate(call).model_dump(exclude_unset=True).get("checked") is not True
+    assert "checked" not in WriteKernel.model_validate(call).model_dump()
+    assert "checked" not in PluginWriteKernel.model_validate(call).model_dump()
+
+
+def _routes(tactics_plugin: tuple[Plugin, ...]) -> ModuleType:
+    from hpcagent_bench_plugins.tactics.routes import tactics as routes
+
+    return cast("ModuleType", routes)
+
+
+# Reproducer: the not-in-CALLS branch answered 501 with no test pinning it
+# (plugin/tactics/routes/tactics.py outcome).
+def test_an_unserved_wire_tool_answers_not_implemented(
+    tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hpcagent_bench.plugin_api import Judge
+
+    routes = _routes(tactics_plugin)
+    judge = cast("Judge", None)
+    monkeypatch.setattr(routes, "CALLS", {})
+    done = routes.outcome(judge, "advance_phase", {}, "episode-serving", False)
+    assert done is not None
+    code, payload = done
+    assert code == HTTPStatus.NOT_IMPLEMENTED
+    assert payload.to_json()["cause"] == "not-implemented"
+
+
+# Reproducer: family_of coerced a non-string kind before classifying it
+# (plugin/tactics/routes/tactics.py call_entry).
+def test_a_non_string_kind_has_no_family(tactics_plugin: tuple[Plugin, ...]) -> None:
+    routes = _routes(tactics_plugin)
+    entry = routes.call_entry("apply_move", {"kind": 5}, Reply(error="ValueError: no"), None)
+    assert entry["family"] is None
+    assert entry["status"] == "failed"
+
+
+# Reproducer: a tune_move that kept nothing was journaled as applied
+# (plugin/tactics/routes/tactics.py call_entry).
+def test_a_tune_move_without_a_kept_size_is_no_change(tactics_plugin: tuple[Plugin, ...]) -> None:
+    routes = _routes(tactics_plugin)
+    measured = TuneResult(
+        kind="tile-doall",
+        labels=("doall0",),
+        values=[TunedValue(sizes=(32,), status=TunedValueStatus.MEASURED, time_us=1.0, correct=True)],
+    )
+    assert routes.call_entry("tune_move", {"kind": "tile-doall"}, Reply(result=measured), None)["status"] == "ok"
+    kept = TuneResult(
+        kind="tile-doall",
+        labels=("doall0",),
+        values=[TunedValue(sizes=(32,), status=TunedValueStatus.KEPT, time_us=1.0, correct=True)],
+    )
+    assert routes.call_entry("tune_move", {"kind": "tile-doall"}, Reply(result=kept), None)["status"] == "kept"
+
+
+# Reproducer: assert vanished under python -O in the journal replay (plugin/tactics/routes/tactics.py repeats_of).
+def test_repeating_a_sweep_or_measurement_without_its_answer_is_a_lookup_error(
+    tactics_plugin: tuple[Plugin, ...],
+) -> None:
+    routes = _routes(tactics_plugin)
+    with pytest.raises(LookupError, match="needs its sweep"):
+        routes.repeats_of(("tune_kernel", {}), Reply(result="no sweep"))
+    with pytest.raises(LookupError, match="needs what it measured"):
+        routes.repeats_of(("tune_move", {}), Reply(result="no measurement"))
+
+
+# Reproducer: holds_device let a call skip the slot when the journal could not be read
+# (plugin/tactics/routes/tactics.py holds_device).
+def test_an_unreadable_journal_holds_a_slot(
+    tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    routes = _routes(tactics_plugin)
+    episode = routes.Episode()
+
+    def unreadable(episode_id: str, kernel: str) -> list[Any]:
+        raise LookupError("the journal is gone")
+
+    monkeypatch.setattr(routes, "journal_of", unreadable)
+    assert routes.holds_device(episode, "k0", "view_tree", "episode-gone") is True
+
+
+# Reproducer: swallowed call-log and record writes left no trace (plugin/tactics/routes/tactics.py).
+def test_unwritable_calls_and_records_are_counted(
+    tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    routes = _routes(tactics_plugin)
+
+    def broken(episode_id: str, kernel: str, log: str = "journal") -> Path:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(routes, "journal_file", broken)
+    before = dict(routes.DROPPED)
+    try:
+        routes.log_call("episode-full", "k0", {"tool": "view_tree"})
+        assert routes.DROPPED["calls"] == before["calls"] + 1
+        routes.keep_episode_record("episode-full", "k0", {"kernels": {}}, ())
+        assert routes.DROPPED["records"] == before["records"] + 1
+    finally:
+        routes.DROPPED.update(before)
+
+
+# Reproducer: the error's cause never reached the agent over MCP (plugin/tactics/mcp_endpoint.py call_result).
+def test_an_mcp_error_keeps_its_cause(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench.plugin_api import JudgeError
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import call_result
+
+    result = call_result("apply_move", (HTTPStatus.BAD_REQUEST, JudgeError(error="boom", cause="arg")))
+    assert result["isError"] is True
+    assert "boom" in result["content"][0]["text"] and "arg" in result["content"][0]["text"]
+
+
+# Reproducer: call_result crashed on finalize (plugin/tactics/mcp_endpoint.py call_result).
+def test_an_mcp_finalize_answer_is_json_text_and_a_structured_copy(
+    tactics_plugin: tuple[Plugin, ...],
+) -> None:
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import call_result
+    from hpcagent_bench_plugins.tactics.routes import tactics as routes
+
+    final = {
+        "library": "/shared/lib.so",
+        "workspace_bytes": "0",
+        "source": "void k0() {}",
+        "link": [],
+        "kernels": {"k0": "first"},
+    }
+    done = (HTTPStatus.OK, routes.ToolAnswer(tool="finalize", result=final))
+    result = call_result("finalize", done)
+    assert result["isError"] is False
+    assert json.loads(result["content"][0]["text"])["result"]["library"] == "/shared/lib.so"
+    assert result["structuredContent"]["result"]["library"] == "/shared/lib.so"
+
+
+# Reproducer: the submit query rode in the tool name (plugin/tactics/tools/tactics.py poster).
+def test_submit_posts_its_terminal_query_beside_the_tool_name(
+    tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hpcagent_agent.tools import http_json
+    from hpcagent_bench_plugins.tactics.tools import tactics as agent_tools
+
+    posted: dict[str, str] = {}
+
+    def fake_post_judge(route: str, body: dict[str, Any]) -> dict[str, Any]:
+        posted["route"] = route
+        return {"ok": True, "result": {"library": "/shared/lib.so", "workspace_bytes": "0"}}
+
+    monkeypatch.setattr(http_json, "post_judge", fake_post_judge)
+    poster = agent_tools.poster("finalize", "?terminal=1")
+    answer = poster({"kernel": "k0"})
+    assert posted["route"] == "/tactics/finalize?terminal=1"
+    assert answer == {"ok": True, "result": {"library": "/shared/lib.so", "workspace_bytes": "0"}}
+
+
+# Reproducer: the agent's deliver dropped the judge error's cause (plugin/tactics/tools/tactics.py delivering).
+def test_a_failed_finalize_keeps_its_cause_for_deliver(
+    tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hpcagent_agent.tools import http_json
+    from hpcagent_bench_plugins.tactics.tools import tactics as agent_tools
+
+    def fake_post_judge(route: str, body: dict[str, Any]) -> dict[str, Any]:
+        return {"error": "the session died", "cause": "judge-fault"}
+
+    monkeypatch.setattr(http_json, "post_judge", fake_post_judge)
+    run = agent_tools.delivering(lambda payload: payload)
+    assert run({"kernel": "k0"}) == {"ok": False, "error": "the session died", "cause": "judge-fault"}
+
+
+# Reproducer: score_answer dropped the wrapper identity its siblings keep (plugin/tactics/answers.py score_answer).
+def test_a_score_keeps_its_wrapper_fields_beside_the_text(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench_plugins.tactics import answers
+
+    grade = {"speedup": 1.5, "correct": True, "kernel": "s231", "grading_protocol": "sealed-nonce-v1"}
+    answer = answers.score_answer(grade)
+    assert "speedup=1.5" in answer["text"] and "kernel" not in answer["text"]
+    assert answer["kernel"] == "s231" and answer["grading_protocol"] == "sealed-nonce-v1"
+
+
+# Reproducer: every phase guide read hit the disk (plugin/tactics/answers.py with_guide).
+def test_guides_are_read_once_and_as_utf8(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench_plugins.tactics import answers
+
+    answers.guide_text.cache_clear()
+    first = answers.guide_text("structured")
+    assert isinstance(first, str) and first
+    assert answers.guide_text("structured") == first
+    assert answers.guide_text.cache_info().hits >= 1
+    assert answers.guide_text("no-such-phase") is None

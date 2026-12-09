@@ -50,8 +50,8 @@ undoes it), `replace` overwrites earlier work (`write_kernel`, `unset_scope`, `u
 | any | `advance_phase`, `undo_phase`, `return_to_phase`, `applied_moves`, `get_performance`, `finalize` (plus `request_transformation`, and the pass tools, in their packets) | both for `get_performance`, `finalize`; phase tools in `tactics-full` |
 
 Six tools measure, so they hold a device slot: `get_performance`, `write_kernel`, `tune_kernel`, `finalize`,
-`tune_move` and `apply_moves` (`tactics/server.py`: `TIMED` plus `finalize`, `tune_move`, `apply_moves`). Of the
-writers, only `apply_move` and `run_defaults` answer at once without measuring. Stages not reached yet run with
+`tune_move` and `apply_moves` (`tactics/server.py`: `TIMED` plus `finalize`, `tune_move`, `apply_moves`). Every
+other program call answers at once without measuring and takes no device slot. Stages not reached yet run with
 their defaults on a copy, each kernel built in the first configuration of the sweep so that two measurements compare.
 The answer is reused until the program changes, and a kernel's until it does. What `get_performance` reports is in
 [stages.md](docs/stages.md#stage-7-feedback). `finalize` builds the program in the bench C ABI, each kernel linked from its own
