@@ -29,6 +29,7 @@ from dace.sdfg.performance_evaluation import work_depth
 from dace.sdfg.performance_evaluation.helpers import get_uuid
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
 from dace.transformation.passes.analysis import loop_analysis
+from sympy.core.function import AppliedUndef
 
 from tactics.ir.comm import comm_class, comm_line
 from tactics.ir.dace_types import strings
@@ -386,18 +387,47 @@ SYMPY_FAILURES = (TypeError, ValueError, AttributeError, NotImplementedError, Re
 COST_DIGITS = 3
 
 
+#: What a cost reads from the program's data rather than its sizes: an array element (``neighbor_counts[i]``) or a
+#: member. A sum over such terms has one term per element once its bounds are numbers.
+DATA_TERMS: tuple[type, ...] = (sympy.Indexed, dace.symbolic.Subscript, dace.symbolic.Attr, AppliedUndef)
+
+#: Wall-clock seconds evaluating one cost at the sizes may take before it prints as its formula.
+COST_BUDGET_S = 5
+
+
+def data_sums(cost: sympy.Basic) -> list[sympy.Basic]:
+    """The sums and products in ``cost`` whose terms read the program's data, outermost first (``xreplace`` takes
+    an outer one whole, so an inner one never appears in the result)."""
+    return [
+        term
+        for term in sympy.preorder_traversal(cost)
+        if isinstance(term, (sympy.Sum, sympy.Product)) and term.function.atoms(*DATA_TERMS)
+    ]
+
+
 def cost_text(expr: object, facts: dace.symbolic.Facts, sizes: Mapping[str, object]) -> str:
     """``expr`` (a work or depth) simplified under ``facts``, then evaluated at ``sizes`` for the symbols it has
-    values for, to :data:`COST_DIGITS` digits; symbols without a value (an argument such as an iteration count) stay."""
+    values for, to :data:`COST_DIGITS` digits; symbols without a value (an argument such as an iteration count) stay.
+
+    A sum over the program's data (:func:`data_sums`) keeps its formula with the sizes put in: evaluating it would
+    write one term per element, which on lavamd at L took 118 s and 15 GiB and at XL killed the session
+    (spcl/tactics#127). An evaluation that outlasts :data:`COST_BUDGET_S` prints the formula."""
     cost = sympy.sympify(expr)
-    with contextlib.suppress(*SYMPY_FAILURES):
+    with contextlib.suppress(*SYMPY_FAILURES, WorkDepthTimeout), time_budget(COST_BUDGET_S):
         cost = dace.symbolic.simplify(cost, facts)
     values = {sym: sizes[sym.name] for sym in cost.free_symbols if isinstance(sym, sympy.Symbol) and sym.name in sizes}
     if not values:
         return str(cost)
+    held = {term: sympy.Symbol(f"data_sum_{index}") for index, term in enumerate(data_sums(cost))}
     try:
-        value = sympy.N(cost.subs(values).doit(), COST_DIGITS)
-    except SYMPY_FAILURES:
+        with time_budget(COST_BUDGET_S):
+            value = sympy.N(cost.xreplace(held).subs(values).doit(), COST_DIGITS)
+            if held:
+                text = str(value)
+                for term, placeholder in held.items():
+                    text = re.sub(rf"\b{placeholder.name}\b", f"({term.subs(values)})", text)
+                return text
+    except (*SYMPY_FAILURES, WorkDepthTimeout):
         return str(cost)
     if value.is_number and value.is_finite and abs(float(value)) < 10**COST_DIGITS and float(value).is_integer():
         return str(int(value))  # a small whole count prints as one, never as 11.0 beside 2
