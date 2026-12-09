@@ -765,7 +765,7 @@ def serve(connection: Connection, setup: Setup) -> None:
             if data is None and tool in MEASURING:
                 with session.stopper.armed():
                     data = session_data(setup, session)
-            if tool == "apply_moves" and timed:
+            if tool == "apply_moves" and timed and arguments.get("verify", "batch") != "none":
                 if check is None:
                     with session.stopper.armed():
                         check = check_data(setup, session)

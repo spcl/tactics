@@ -1,14 +1,17 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``apply_moves``: several moves in order, all or nothing. After each move the program is built and run at the small
-check sizes against the reference; the first move refused or found wrong takes the whole batch back, and the answer
-names it, the substep and why. Each applied move stays its own change for ``rollback``."""
+"""``apply_moves``: several moves in order, all or nothing. The program is built and run at the small check sizes
+against the reference once for the batch (``verify="batch"``, halving the moves to name the first wrong one only when
+the batch is wrong), after every move (``each``) or not at all (``none``); the first move refused or found wrong takes
+the whole batch back, and the answer names it, the substep and why. Each applied move stays its own change for
+``rollback``."""
 
 from pathlib import Path
 from typing import Any
 
 import dace
 import numpy as np
+import pytest
 from dace.sdfg import nodes
 
 from tactics.session import CheckData, Session
@@ -98,3 +101,67 @@ def test_without_a_reference_the_batch_applies_and_says_it_went_unchecked(tmp_pa
     done = sut.apply_moves(fusions(sut), CheckData(data.inputs, None, data.sizes))
 
     assert done.status == "applied" and "no reference" in done.unchecked
+
+
+def tiles(sut: Session, count: int) -> list[dict[str, Any]]:
+    """Tilings of ``count`` different doalls, each move adding one doall."""
+    labels = list(dict.fromkeys(m.labels[0] for m in sut.list_moves("tile-doall")))[:count]
+    assert len(labels) == count, "the program offers a tiling per doall"
+    return [{"kind": "tile-doall", "labels": [label], "tile_sizes": [4]} for label in labels]
+
+
+def counted_checks(sut: Session, monkeypatch: pytest.MonkeyPatch, wrong_from: int | None = None) -> list[int]:
+    """Count the checks, each recorded as the number of doalls it saw; with ``wrong_from``, a program with at least
+    that many more doalls than now is wrong (the moves before are right, the ones from it on are not)."""
+    before, seen = doalls(sut), []
+
+    def fake(checked: Session, check: CheckData) -> str:
+        seen.append(doalls(checked) - before)
+        return "the outputs ['C'] differ" if wrong_from is not None and seen[-1] >= wrong_from else ""
+
+    monkeypatch.setattr(Session, "check_numerics", fake)  # a slotted session takes no instance attribute
+    return seen
+
+
+def test_a_right_batch_is_checked_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session(tmp_path)
+    seen = counted_checks(sut, monkeypatch)
+
+    done = sut.apply_moves(tiles(sut, 3), check())
+
+    assert done.status == "applied"
+    assert seen == [3], "one check, of the program the batch leaves"
+
+
+def test_a_wrong_batch_names_its_first_wrong_move_in_a_few_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sut = session(tmp_path)
+    tree = sut.describe()
+    seen = counted_checks(sut, monkeypatch, wrong_from=2)
+
+    done = sut.apply_moves(tiles(sut, 3), check())
+
+    assert (done.status, done.failed_at, done.substep) == ("refused", 1, "check")
+    assert seen[0] == 3 and len(seen) <= 3, "the last program, then halving the two before it"
+    assert sut.describe() == tree and sut.applied == []
+
+
+def test_verify_each_checks_after_every_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session(tmp_path)
+    seen = counted_checks(sut, monkeypatch, wrong_from=2)
+
+    done = sut.apply_moves(tiles(sut, 3), check(), verify="each")
+
+    assert (done.status, done.failed_at) == ("refused", 1)
+    assert seen == [1, 2], "a check after each move, up to the first wrong one"
+
+
+def test_verify_none_checks_nothing_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session(tmp_path)
+    seen = counted_checks(sut, monkeypatch, wrong_from=0)
+
+    done = sut.apply_moves(tiles(sut, 2), check(), verify="none")
+
+    assert done.status == "applied" and seen == []
+    assert "verify none" in done.unchecked
