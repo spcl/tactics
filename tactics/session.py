@@ -24,7 +24,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
-from typing import Any, Concatenate, Literal, cast
+from typing import Any, Concatenate, Literal, cast, get_args
 
 import dace
 import numpy as np
@@ -791,7 +791,7 @@ class Restored(Record):
 VerifyMode = Literal["batch", "each", "none"]
 
 #: The exact spellings ``verify`` takes: a value outside these is refused, never silently treated as ``none``.
-VERIFY_MODES: tuple[str, ...] = ("batch", "each", "none")
+VERIFY_MODES: tuple[str, ...] = get_args(VerifyMode)
 
 
 class BatchResult(Record):
@@ -2240,7 +2240,7 @@ class Session:
             return illegal(kind, names, refusal)
         if kind == SET_SCHEDULE_GPU:
             assert scope is not None, "scope_refusal requires one"
-            return self.apply_scoped_schedule(names, scope, tile_sizes, schedule, chunk)
+            return self.set_gpu_schedule(names, scope, tile_sizes, schedule, chunk)
         return self.commit_structured(
             kind,
             names,
@@ -2289,17 +2289,6 @@ class Session:
         if kind == RELAYOUT:
             return self.relayout(operation or {})
         return None
-
-    def apply_scoped_schedule(
-        self,
-        names: tuple[str, ...],
-        scope: str,
-        tile_sizes: Sequence[int],
-        schedule: str | None,
-        chunk: int | None,
-    ) -> MoveResult:
-        """``set-schedule-gpu`` on the doalls ``names`` of the GPU kernel ``scope``."""
-        return self.set_gpu_schedule(names, scope, tile_sizes, schedule, chunk)
 
     def commit_structured(
         self,
