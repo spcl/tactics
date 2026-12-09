@@ -230,7 +230,7 @@ baseline, and its agent chooses LLVM passes, their parameters, and `clang` flags
 **Proposed design.** A packet `llvm-passes` (CPU), modeled on AutoPass (arXiv 2606.20373):
 
 1. The agent cannot edit source. As for the `tactics` packet, the judge takes only a library
-   (`JUDGE_INPUT_MODE=library`), and the native tools are `Read` only.
+   (`HPCAGENT_BENCH_SERVICE_INPUT_MODE=library`), and the native tools are `Read` only.
 2. Tools, served judge-side:
    - `list_passes`: the new pass manager's pass names (`opt -passes=help` of the image's LLVM), their parameters, and
      the allowed flags;

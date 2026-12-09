@@ -37,7 +37,8 @@ import numpy as np
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import external_calls
 
-from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, restrict_cpus
+from tactics.build.grading import ProgramRule
+from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, bind_children_memory, restrict_cpus
 from tactics.build.toolchain import SymbolValue
 from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.records import CRASHES, KernelStatus, MoveStatus, Record
@@ -55,7 +56,7 @@ from tactics.session import (
 )
 from tactics.stages.authored import AUTHORED_FAMILY
 from tactics.stages.canonicalize import Targets
-from tactics.stages.families import switched_off
+from tactics.stages.families import GPU_ONLY, switched_off
 from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.moves import (
     PERSISTENT_KERNEL,
@@ -133,6 +134,17 @@ def authored_kinds(session: Session) -> list[MoveKind]:
     ]
 
 
+def offered_kinds(session: Session) -> list[MoveKind]:
+    """The move kinds ``session`` can run: none of a switched-off family, and none that needs a GPU kernel when the
+    session has no GPU target."""
+    return [
+        kind
+        for kind in move_kinds()
+        if switched_off(kind.kind, session.disabled_families) is None
+        and (session.targets.gpu or kind.kind not in GPU_ONLY)
+    ]
+
+
 def focused(call: Callable[..., object]) -> Callable[..., object]:
     """``call`` on the kernel ``name``, refused unless :func:`Session.focus_kernel` scoped the kernel work to it."""
 
@@ -171,10 +183,7 @@ CALLS: dict[str, Callable[..., object]] = {
     "get_cpf": Session.cpf,
     "view_tree": Session.view,
     "get_work_depth": Session.work_depth,
-    "list_move_kinds": lambda session: (
-        [kind for kind in move_kinds() if switched_off(kind.kind, session.disabled_families) is None]
-        + authored_kinds(session)
-    ),
+    "list_move_kinds": lambda session: offered_kinds(session) + authored_kinds(session),
     "list_moves": Session.list_moves,
     "apply_move": with_tree(Session.apply_move),
     "apply_moves": with_tree(Session.apply_moves),
@@ -311,7 +320,8 @@ def bench_data(setup: Setup) -> tuple[dict[str, np.ndarray], Reference | None]:
     from hpcagent_bench.categories import Preset
     from hpcagent_bench.frameworks.benchmark import Benchmark
     from hpcagent_bench.frameworks.test import kernel_tolerances
-    from hpcagent_bench.harness.grading import ReferenceUnavailable
+    from hpcagent_bench.harness.grading import ReferenceUnavailable, contracted_extents
+    from hpcagent_bench.harness.scoring import grade_eps
     from hpcagent_bench.numerical_oracle import compiled_reference
     from hpcagent_bench.support.bindings.contract import graded_datatype
 
@@ -347,8 +357,18 @@ def bench_data(setup: Setup) -> tuple[dict[str, np.ndarray], Reference | None]:
             file=sys.stderr,
             flush=True,
         )
-    rtol, atol = kernel_tolerances(kernel.spec, graded_datatype(kernel.spec, setup.datatype))
-    return inputs, Reference({renames.get(k, k): v for k, v in expected.items()}, rtol, atol, source)
+    datatype = graded_datatype(kernel.spec, setup.datatype)
+    rtol, atol = kernel_tolerances(kernel.spec, datatype)
+    # the judge's l comes from a write probe of the oracle (contracted_extents(..., written=probe_mask)); without the
+    # probe, l is the declared chain length or the contracted extent, which the probe only changes for partly written
+    # outputs
+    rule = ProgramRule(
+        kernel.spec,
+        contracted_extents(kernel.spec, data),
+        grade_eps(datatype),
+        {renames.get(name, name): name for name in expected},
+    )
+    return inputs, Reference({renames.get(k, k): v for k, v in expected.items()}, rtol, atol, source, rule=rule)
 
 
 def reference_source(kernel_name: str) -> str:
@@ -374,8 +394,8 @@ def numpy_outputs(spec: Any, data: dict[str, Any]) -> dict[str, np.ndarray]:
     module_path = f"hpcagent_bench.benchmarks.{spec.relative_path.replace('/', '.')}.{path.stem}"
     try:
         function = vars(importlib.import_module(module_path))[spec.func_name]
-        names = list(inspect.signature(function).parameters)
         widened = ieee_reference_data(dict(data))
+        names = reference_parameters(function, widened)
         # a function writes its outputs in place: give it copies, so the session's inputs stay as drawn
         args = {name: copy.deepcopy(widened[name]) for name in names}
         result = function(**args)
@@ -391,12 +411,38 @@ def numpy_outputs(spec: Any, data: dict[str, Any]) -> dict[str, np.ndarray]:
         raise ReferenceUnavailable(f"NumPy function of {spec.short_name}: {type(err).__name__}: {err}") from err
 
 
+def reference_parameters(function: Callable[..., Any], data: Mapping[str, Any]) -> list[str]:
+    """The parameters of a NumPy reference to pass from ``data``: every one ``data`` holds, and every one without a
+    default, so a missing required input still fails, by name. A parameter with a default that ``data`` lacks keeps
+    its default, as the bench's own calls do (``numba_call_order``): ``cegterg_numpy``'s configuration flags
+    (``gamma_only=False``, ...) are not inputs."""
+    return [
+        name
+        for name, param in inspect.signature(function).parameters.items()
+        if name in data or param.default is inspect.Parameter.empty
+    ]
+
+
 def size_rung(preset: str) -> str:
     """The rung a session of the judge's ``preset`` token runs on: a fuzzed token (``XL+fuzz``, ``fuzzed``) draws its
     sizes around a rung, and a session measures on that rung."""
     from hpcagent_bench.spec import parse_preset
 
     return str(parse_preset(preset).anchor.text)
+
+
+def session_preset(preset: str) -> str:
+    """The token a session of the judge's resolved ``preset`` starts from: ``resolve_preset`` leaves a fuzzed token
+    as the bare ``fuzzed`` and moves its rung into the ``fuzz.anchor`` override, which a spawned session process does
+    not see, so ``fuzzed`` gets that rung back (``L+fuzz``); every other token is kept. Call it in the judge's
+    process, as the bench reads the rung of a fuzzed run (``hpcagent_bench.harness.service.profile_size``)."""
+    from hpcagent_bench import config
+    from hpcagent_bench.categories import Preset
+    from hpcagent_bench.spec import FUZZ_SUFFIX
+
+    if preset != Preset.FUZZED.text:
+        return preset
+    return f"{config.current().fuzz.anchor.text}+{FUZZ_SUFFIX}"
 
 
 def start(setup: Setup, codegen: Codegen = "sweep") -> tuple[Session, dict[str, np.ndarray], Reference | None]:
@@ -671,11 +717,13 @@ def answer(
 def pin(slot: DeviceSlot | None, gpu: bool, cores: set[int], environment: dict[str, str]) -> None:
     """What this call starts runs as a graded child of device slot ``slot`` does: on the slot's cores and memory, with
     a team of their size, and on its GPU if it is a GPU slot; on all of ``cores`` without a slot. Each call starts from
-    the session's first ``cores`` and ``environment``, as the bench narrows the current mask and device list."""
+    the session's first ``cores`` and ``environment``, as the bench narrows the current mask and device list. The slot's
+    memory binds only the children the call starts, never the session, which holds its data across calls."""
     from hpcagent_bench import flags
     from hpcagent_bench.harness import native_call
 
     restrict_cpus(cores)
+    bind_children_memory(set())
     os.environ.clear()
     os.environ.update(environment)
     if slot is None:
@@ -683,7 +731,7 @@ def pin(slot: DeviceSlot | None, gpu: bool, cores: set[int], environment: dict[s
     cpus = native_call.grading_cpus(slot.index)
     if cpus:
         restrict_cpus(cpus)
-        native_call.bind_memory(native_call.numa_nodes(cpus))
+        bind_children_memory(native_call.numa_nodes(cpus))
         os.environ.update(flags.cpu_env(flags.Mode.MULTI_CORE, threads=native_call.slot_threads(cpus)))
         os.environ.update(native_call.CHILD_BIND_ENV)
     if gpu and slot.kind == "gpu":  # a CPU slot's index is no GPU ordinal
@@ -717,7 +765,7 @@ def serve(connection: Connection, setup: Setup) -> None:
             if data is None and tool in MEASURING:
                 with session.stopper.armed():
                     data = session_data(setup, session)
-            if tool == "apply_moves" and timed:
+            if tool == "apply_moves" and timed and arguments.get("verify", "batch") != "none":
                 if check is None:
                     with session.stopper.armed():
                         check = check_data(setup, session)

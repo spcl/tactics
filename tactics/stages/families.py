@@ -49,6 +49,18 @@ FAMILY_FREE: frozenset[str] = frozenset(
     {"rollback", "run-on-cpu", "run-on-gpu", "run-on-cpu-persistent", "run-on-gpu-persistent"}
 )
 
+#: The move kinds that act only on a kernel placed on the GPU: a session without a GPU target lists none of them.
+GPU_ONLY: frozenset[str] = frozenset(
+    {
+        "run-on-gpu",
+        "run-on-gpu-persistent",
+        "set-schedule-gpu",
+        "stage-loads-shared",
+        "copy-to-tma",
+        "set-pipeline-depth",
+    }
+)
+
 #: The name that stands for every family.
 ALL = "all"
 

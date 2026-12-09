@@ -108,6 +108,19 @@ def test_a_kernel_needing_a_value_the_program_computes_is_unchecked_not_wrong() 
 
     assert (kernel.correct, kernel.time_us) == (None, None) and "jmelt" in kernel.error
     assert "not checked alone" in report([ev]) and "wrong" not in report([ev]) and "failed" not in report([ev])
+    assert not report([ev]).startswith("no kernel ran correctly")
+
+
+def test_a_report_says_no_kernel_ran_correctly_only_when_one_failed() -> None:
+    """Kernels that only cannot run alone are no failure (the whole program checks them): the head says so; one
+    failed kernel among them still heads the report as a failure."""
+    unchecked = Evidence("extcall_1", unchecked_verdict("strict-ieee", "the kernel has no NumPy oracle"), "")
+    failed = evidence("extcall_2", error="build failed")
+
+    assert report([unchecked]).splitlines()[0] == (
+        "no kernel timed alone: none can run standalone, the whole program checks them"
+    )
+    assert report([unchecked, failed]).splitlines()[0] == "no kernel ran correctly"
 
 
 def test_a_healthy_kernel_gets_no_hint() -> None:

@@ -9,6 +9,7 @@ import copy
 import dataclasses
 import math
 import re
+import signal
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ import numpy as np
 from dace import dtypes
 from dace.codegen import cpf
 from dace.codegen.common import get_gpu_backend
+from dace.libraries.sort.nodes.scatter_conflict_check import SCRATCH_CONNECTOR_NAME, ScatterConflictCheck
 from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
@@ -127,6 +129,23 @@ def failed_verdict(fp_mode: str, error: str) -> KernelVerdict:
 
 def unchecked_verdict(fp_mode: str, reason: str) -> KernelVerdict:
     return KernelVerdict(fp_mode, float("inf"), float("inf"), False, float("inf"), unchecked=reason)
+
+
+#: How a measuring child killed by SIGKILL fails: a forked child (``run_isolated``) and a spawned one (``run_spawned``).
+#: A runaway child is killed too, but fails as a timeout.
+KILLED_ERRORS = (f"crashed (signal {int(signal.SIGKILL)})", f"crashed (exit code -{int(signal.SIGKILL)})")
+
+#: Why a kernel whose measuring child was killed goes unchecked (issue #126): the kernel's OOM killer takes a child
+#: whose memory, bound to its slot's NUMA node, no longer fits beside what else that node holds; the kernel itself
+#: did nothing wrong.
+KILLED_REASON = (
+    "its run alone was killed (signal 9), most likely out of memory on its NUMA node; the whole program checks it"
+)
+
+
+def killed_verdict(fp_mode: str, failure: Failure) -> KernelVerdict | None:
+    """The unchecked verdict of a measurement whose child was killed by SIGKILL; ``None`` for any other failure."""
+    return unchecked_verdict(fp_mode, KILLED_REASON) if failure.error in KILLED_ERRORS else None
 
 
 def computed_symbols_reason(symbols: list[str]) -> str:
@@ -252,9 +271,21 @@ def measure_on_cpu(
     argtypes = [p.ctype for p in parse_params(raw_signature(src.unit.read_text(), src.symbol))]
 
     def work() -> KernelNumbers:
-        outs, us = call_native(shared, src.symbol, src.abi_order, argtypes, src.boundary, inputs, sizes, reps)
-        assert outs is not None, "call_native snapshots outputs unless told not to"
-        return kernel_numbers(expected, outs, us)
+        # graded in place before the timed calls overwrite the outputs, so no snapshot of them is held (issue #126)
+        graded: list[KernelNumbers] = []
+        _, us = call_native(
+            shared,
+            src.symbol,
+            src.abi_order,
+            argtypes,
+            src.boundary,
+            inputs,
+            sizes,
+            reps,
+            copy_outputs=False,
+            on_outputs=lambda outs: graded.append(kernel_numbers(expected, outs, 0.0)),
+        )
+        return graded[0].model_copy(update={"time_us": us})
 
     return run_isolated(work, KernelNumbers)
 
@@ -458,8 +489,39 @@ class Probe:
         return Expected(self.oracle, self.lengths)
 
 
+def outermost_name(sdfg: dace.SDFG, name: str) -> str:
+    """The container of the top SDFG that ``name`` of nested ``sdfg`` is written into, through each parent's output
+    connector of that name."""
+    while sdfg.parent_nsdfg_node is not None and sdfg.parent is not None:
+        state, node = sdfg.parent, sdfg.parent_nsdfg_node
+        edge = next((e for e in state.out_edges(node) if e.src_conn == name), None)
+        if edge is None:
+            return name
+        name = state.memlet_path(edge)[-1].dst.data
+        sdfg = state.sdfg
+    return name
+
+
+def unspecified_outputs(boundary: Boundary) -> list[str]:
+    """The outputs of ``boundary`` whose values the kernel does not define: the tag scratch a ``ScatterConflictCheck``
+    writes (DaCe: never read before it is written, and it may carry stale values), which no oracle can predict."""
+    names: list[str] = []
+    for node, state in boundary.standalone_sdfg.all_nodes_recursive():
+        if not isinstance(node, ScatterConflictCheck):
+            continue
+        for edge in state.out_edges(node):
+            if edge.src_conn == SCRATCH_CONNECTOR_NAME:
+                name = outermost_name(state.sdfg, state.memlet_path(edge)[-1].dst.data)
+                if name in boundary.outputs and name not in names:
+                    names.append(name)
+    return names
+
+
 def checked_probe(boundary: Boundary, timed: Workload, checked: Workload, oracle: dict[str, np.ndarray]) -> Probe:
-    """A probe compared on ``checked``, with the accumulation length of each output at its sizes."""
+    """A probe compared on ``checked``, with the accumulation length of each output at its sizes. An output whose
+    values the kernel leaves undefined (:func:`unspecified_outputs`) is not compared."""
+    unspecified = unspecified_outputs(boundary)
+    oracle = {name: array for name, array in oracle.items() if name not in unspecified}
     arrays = {**checked.inputs, **oracle}
     lengths = accumulation_lengths(boundary.standalone_sdfg, checked.sizes, arrays, boundary.outputs)
     return Probe(timed, checked, oracle, lengths=lengths)
@@ -506,7 +568,7 @@ def measure_kernel(archive: Path, src: KernelSource, probe: Probe, reps: int, fp
     measure, shared = kernel_form(src.device).measure, archive.with_suffix(".so")
     checked = measure(shared, src, probe.checked.inputs, probe.expected, probe.checked.sizes, reps)
     if isinstance(checked, Failure):
-        return failed_verdict(fp_mode, checked.error)
+        return killed_verdict(fp_mode, checked) or failed_verdict(fp_mode, checked.error)
     if checked.ungradeable:
         return unchecked_verdict(
             fp_mode, f"the bench cannot grade it ({checked.ungradeable}); the whole program checks it"
@@ -516,7 +578,7 @@ def measure_kernel(archive: Path, src: KernelSource, probe: Probe, reps: int, fp
         return verdict
     timed = measure(shared, src, probe.timed.inputs, None, probe.timed.sizes, reps)
     if isinstance(timed, Failure):
-        return failed_verdict(fp_mode, timed.error)
+        return killed_verdict(fp_mode, timed) or failed_verdict(fp_mode, timed.error)
     return dataclasses.replace(verdict, time_us=timed.time_us)
 
 

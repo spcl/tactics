@@ -7,12 +7,14 @@ from pathlib import Path
 
 import dace
 import numpy as np
+from dace.libraries.tileops.dispatch import widest_function_isa
+from dace.transformation.passes.vectorization.config import VectorizeConfig
 
 from tactics.ir.emit_c import body_c
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.performance import Reference
-from tactics.stages.vectorize import DEFAULT_LANES, VECTORIZE_DOALL, tile_lanes
+from tactics.stages.vectorize import DEFAULT_LANES, VECTORIZE_DOALL, tile_lanes, vectorize_config
 
 N = dace.symbol("N", dace.int64, positive=True)
 SIZE = 37  # not a multiple of the lanes: the masked remainder tile runs too
@@ -153,6 +155,17 @@ def test_a_scalable_isa_takes_its_own_lanes_and_a_fixed_one_the_given_ones() -> 
     assert tile_lanes("sve", [3]) == (DEFAULT_LANES,)
     assert tile_lanes("sve", [3, 5]) == (DEFAULT_LANES, DEFAULT_LANES)
     assert tile_lanes("avx512", [8, 2]) == (8, 2)
+
+
+def test_auto_targets_the_widest_isa_whose_tiles_a_standalone_kernel_renders() -> None:
+    config = vectorize_config("auto", [8])
+    # DaCe's own AUTO picks SVE on an SVE host, whose tiles call the runtime header that CPF refuses
+    assert isinstance(config, VectorizeConfig) and config.target_isa is widest_function_isa(), config
+
+
+def test_sve_is_refused_since_its_tiles_need_the_dace_runtime() -> None:
+    refused = vectorize_config("sve", [8])
+    assert isinstance(refused, str) and "neon" in refused, refused
 
 
 def test_the_c_view_prints_a_scalar_body_with_its_accesses(tmp_path: Path) -> None:

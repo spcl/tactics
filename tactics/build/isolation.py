@@ -6,6 +6,7 @@ taking down the caller. A child's answer is a :class:`Result` model, validated w
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import ctypes
 import faulthandler
 import multiprocessing
@@ -14,7 +15,7 @@ import select
 import signal
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,9 @@ ERROR_CHARS = 4000
 
 #: Wall-clock seconds an isolated child may run before it counts as hung.
 RUN_TIMEOUT_S = 900.0
+
+#: The seconds a child gets when its caller names none: :data:`RUN_TIMEOUT_S`, or less inside :func:`run_limit`.
+RUN_LIMIT: contextvars.ContextVar[float] = contextvars.ContextVar("run_limit", default=RUN_TIMEOUT_S)
 
 #: The shared-memory file LLVM libomp registers per process and removes only at a normal exit; a child that
 #: leaves through ``os._exit``, a signal or a kill leaves it behind.
@@ -82,6 +86,35 @@ def restrict_cpus(cpus: set[int]) -> None:
     """Narrow this process to ``cpus``, and every child :func:`run_isolated` forks from here on."""
     pin_cpus(cpus)
     CHILD_CPUS.cpus = set(cpus)
+
+
+@dataclass
+class ChildMemory:
+    """The NUMA nodes an isolated child binds its memory to; empty for no binding. Only the child is bound: the
+    session that starts it holds its data across calls, and a process bound to one node is killed by the kernel once
+    that node is full, however much the rest of the machine holds (aa3 smoke job 5563823: fv3_dycore's session, about
+    84 GB, on a node of 122 GB)."""
+
+    nodes: set[int]
+
+
+CHILD_MEMORY = ChildMemory(set())
+
+
+def bind_children_memory(nodes: set[int]) -> None:
+    """Bind the memory of every child :func:`run_isolated` or :func:`run_spawned` starts from here on to ``nodes``;
+    an empty set for none."""
+    CHILD_MEMORY.nodes = set(nodes)
+
+
+def bind_memory(nodes: set[int]) -> None:
+    """Place every page this child faults in from now on on ``nodes`` only, as the bench binds a graded child; nothing
+    for an empty set. Pages it inherited stay where they are."""
+    if not nodes:
+        return
+    from hpcagent_bench.harness import native_call
+
+    native_call.bind_memory(nodes)
 
 
 def sealed_argv(argv: list[str]) -> list[str]:
@@ -168,13 +201,27 @@ def parse_result[T: Result](buf: bytes, result: type[T]) -> T | Failure:
     return Failure(error="child produced malformed result (crashed mid-write)")
 
 
-def run_spawned[T: Result](target: Callable[[Any], T], payload: Any, timeout: float = RUN_TIMEOUT_S) -> T | Failure:
+@contextlib.contextmanager
+def run_limit(seconds: float) -> Iterator[None]:
+    """Every child started inside runs at most ``seconds``, never longer than an enclosing limit allows: a caller that
+    knows how long a run should take (``Session.tune_move``) stops a runaway one early."""
+    token = RUN_LIMIT.set(min(seconds, RUN_LIMIT.get()))
+    try:
+        yield
+    finally:
+        RUN_LIMIT.reset(token)
+
+
+def run_spawned[T: Result](target: Callable[[Any], T], payload: Any, timeout: float | None = None) -> T | Failure:
     """:func:`run_isolated` in a freshly spawned interpreter: a CUDA context does not survive a fork. ``target``
-    and ``payload`` must pickle."""
+    and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force."""
+    timeout = RUN_LIMIT.get() if timeout is None else timeout
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
     # a spawned interpreter starts from this process's mask, which an initialized libomp may have narrowed
-    child = context.Process(target=spawned_entry, args=(target, payload, sender, set(CHILD_CPUS.cpus)))
+    child = context.Process(
+        target=spawned_entry, args=(target, payload, sender, set(CHILD_CPUS.cpus), set(CHILD_MEMORY.nodes))
+    )
     child.start()
     assert child.pid is not None, "a started process has a pid"
     sender.close()
@@ -205,11 +252,15 @@ def spawned_result(receiver: Any, child: Any, timeout: float) -> Any:
     return result
 
 
-def spawned_entry(target: Callable[[Any], Result], payload: Any, sender: Any, cpus: set[int]) -> None:
-    """The spawned child's body, on the CPUs Tactics chose (``cpus``); a Python exception comes back as an error."""
+def spawned_entry(
+    target: Callable[[Any], Result], payload: Any, sender: Any, cpus: set[int], nodes: set[int] | None = None
+) -> None:
+    """The spawned child's body, on the CPUs Tactics chose (``cpus``) and with its memory on ``nodes``; a Python
+    exception comes back as an error."""
     faulthandler.disable()  # a child's segfault must not dump the parent's stack
     try:
         pin_cpus(cpus)
+        bind_memory(nodes or set())
         enter_seal()
         result = target(payload)
     except BaseException as e:
@@ -218,10 +269,12 @@ def spawned_entry(target: Callable[[Any], Result], payload: Any, sender: Any, cp
     sender.close()
 
 
-def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: float = RUN_TIMEOUT_S) -> T | Failure:
-    """``work_fn()`` from a forked child, or a :class:`Failure` on an exception, crash, timeout or bad result."""
+def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: float | None = None) -> T | Failure:
+    """``work_fn()`` from a forked child, or a :class:`Failure` on an exception, crash, timeout or bad result.
+    ``timeout`` defaults to the :func:`run_limit` in force."""
+    timeout = RUN_LIMIT.get() if timeout is None else timeout
     pause_openmp_pools()
-    cpus = CHILD_CPUS.cpus
+    cpus, nodes = CHILD_CPUS.cpus, CHILD_MEMORY.nodes
     r, w = os.pipe()
     with warnings.catch_warnings():
         # the fork is the point: the child runs only work_fn, and the OpenMP pools were paused above
@@ -237,6 +290,7 @@ def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: 
                 # an initialized libomp's fork handler widens the child to its own first mask, and its binding of the
                 # caller narrows the caller's: the child takes the mask Tactics chose (CHILD_CPUS), whatever OpenMP did
                 pin_cpus(cpus)
+                bind_memory(nodes)
                 enter_seal()
                 payload = work_fn().model_dump_json()
             except BaseException as e:

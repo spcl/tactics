@@ -4,6 +4,7 @@
 program is kept, and with none the program stays, so the agent never tiles, untiles and tiles again."""
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import dace
@@ -11,8 +12,20 @@ import numpy as np
 import pytest
 from dace.sdfg import nodes
 
-from tactics.session import MAX_TUNED_VALUES, Session, TunedValue, fastest_beating
-from tactics.stages.performance import Performance, Reference
+from tactics.build import isolation
+from tactics.build.arena import TIMED_BUDGET_S
+from tactics.session import (
+    MAX_TUNED_VALUES,
+    TUNE_BUDGET_S,
+    TUNE_SLOWER_STOP,
+    TUNE_START_MARGIN_S,
+    Session,
+    TunedValue,
+    fastest_beating,
+    size_limit,
+)
+from tactics.stages.kernel import failed_verdict
+from tactics.stages.performance import Performance, ProgramReport, Reference
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 64
@@ -139,9 +152,109 @@ def test_lanes_of_vectorize_doall_are_tried_in_the_argument_that_move_takes(
 ) -> None:
     sut = session(tmp_path)
     (move,) = sut.list_moves("vectorize-doall")
-    timed_by_tile_size(monkeypatch, {0: 10.0, 4: 20.0, 8: 20.0})  # a vector body steps by its lanes
+    timed_by_tile_size(monkeypatch, {0: 10.0, 8: 20.0, 16: 20.0})  # lanes: multiples of 8, which every host ISA takes
 
-    result = sut.tune_move("vectorize-doall", move.labels, [[4], [8]], *data())
+    result = sut.tune_move("vectorize-doall", move.labels, [[8], [16]], *data())
 
-    assert [(v.sizes, v.status) for v in result.values] == [((), "now"), ((4,), "measured"), ((8,), "measured")]
+    assert [(v.sizes, v.status) for v in result.values] == [((), "now"), ((8,), "measured"), ((16,), "measured")]
     assert all(v.correct for v in result.values)
+
+
+def faked_by_tile_size(
+    monkeypatch: pytest.MonkeyPatch,
+    times_us: dict[int, float],
+    runaway: frozenset[int] = frozenset(),
+    seconds_each: float = 0.0,
+    now_correct: bool = True,
+) -> list[float]:
+    """``performance`` measured once for real, then answered from ``times_us`` of the tile size the tree shows; a
+    size in ``runaway`` comes back as its child cut at the :func:`run_limit` in force, and each measurement moves
+    the tune clock by ``seconds_each``. Returns the limit in force at each measurement."""
+    measured = Session.performance
+    first: list[Performance] = []
+    limits: list[float] = []
+    clock = [0.0]
+    # only the session's clock: the one real measurement below runs on the real one
+    monkeypatch.setattr("tactics.session.time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def performance(self: Session, *args: Any, **kwargs: Any) -> Performance:
+        if not first:
+            first.append(measured(self, *args, **kwargs))
+        limit = isolation.RUN_LIMIT.get()
+        limits.append(limit)
+        clock[0] += seconds_each
+        size = tile_size(self.sdfg)
+        if size in runaway:
+            program = ProgramReport(error=f"timeout after {limit:.0f}s (runaway kernel)")
+        else:
+            correct = now_correct or size != 0
+            program = first[0].structured.model_copy(update={"time_us": times_us[size], "correct": correct})
+        return first[0].model_copy(update={"structured": program})
+
+    monkeypatch.setattr(Session, "performance", performance)
+    return limits
+
+
+def test_a_size_far_slower_than_the_program_is_stopped_at_its_own_limit_and_the_others_still_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """aa3 smoke 5558633: 2x2x1 tiles of poisson_cg_3d's tile loop ran the program to the 900 s run limit, and the
+    call ran out of its 1500 s. A size now gets five times the program's time plus the timed calls' budget."""
+    sut = session(tmp_path)
+    (move,) = sut.list_moves("tile-doall")
+    now_us = 2.0e6
+    limits = faked_by_tile_size(monkeypatch, {0: now_us, 16: 1.5e6}, runaway=frozenset({4}))
+
+    result = sut.tune_move("tile-doall", move.labels, [[4], [16]], *data())
+
+    own = TUNE_SLOWER_STOP * now_us / 1e6 + TIMED_BUDGET_S + TUNE_START_MARGIN_S
+    assert limits == [isolation.RUN_TIMEOUT_S, own, own], "the program as it stands keeps the full limit"
+    assert [v.status for v in result.values] == ["now", "stopped", "kept"]
+    assert "over 5x the 2 s of the program as it stands" in result.values[1].reason
+    assert isolation.RUN_LIMIT.get() == isolation.RUN_TIMEOUT_S, "the lowered limit ends with the call"
+
+
+def test_sizes_past_the_call_s_budget_are_skipped_and_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session(tmp_path)
+    (move,) = sut.list_moves("tile-doall")
+    limits = faked_by_tile_size(
+        monkeypatch, {0: 200e6, 4: 150e6, 16: 100e6, 64: 50e6}, seconds_each=0.6 * TUNE_BUDGET_S
+    )
+
+    result = sut.tune_move("tile-doall", move.labels, [[4], [16], [64]], *data())
+
+    # a 200 s program: its own limit (1090 s) is past the budget, so what is left of the budget binds. The clock
+    # starts after "now"; each size takes 60% of the budget, so after two the third does not start
+    assert [v.status for v in result.values] == ["now", "measured", "kept", "skipped"]
+    assert "ran out; call it with this size" in result.values[3].reason
+    assert limits[2] == pytest.approx(0.4 * TUNE_BUDGET_S), "a size gets no more than what is left of the budget"
+    assert tile_size(sut.sdfg) == 16
+
+
+def test_without_a_correct_program_to_compare_a_size_gets_only_the_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert size_limit(TunedValue(status="now", correct=False, time_us=10.0)) is None
+    assert size_limit(TunedValue(status="now", correct=True)) is None
+    sut = session(tmp_path)
+    (move,) = sut.list_moves("tile-doall")
+    limits = faked_by_tile_size(monkeypatch, {0: 30.0}, runaway=frozenset({4}), now_correct=False)
+
+    result = sut.tune_move("tile-doall", move.labels, [[4]], *data())
+
+    assert limits[1] == TUNE_BUDGET_S
+    assert result.values[1].status == "stopped"
+    assert "tune_move's 600 s for its sizes ran out" in result.values[1].reason
+
+
+def test_a_kernel_check_the_lowered_limit_cut_is_measured_again_later(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    cut = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 100s (runaway kernel)"))
+    hung = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 900s (runaway kernel)"))
+    fine = SimpleNamespace(verdict=failed_verdict("strict-ieee", "crashed (signal 9)"))
+    sut.builds.update({"a": cut, "b": hung, "c": fine})  # type: ignore[dict-item]
+
+    sut.forget_stopped_verdicts(100.0)
+
+    assert cut.verdict is None, "a check the size limit cut is measured again under the full limit"
+    assert hung.verdict is not None and fine.verdict is not None, "a run that hung at the full limit stays known"

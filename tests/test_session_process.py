@@ -4,6 +4,7 @@
 call stops when asked and leaves its session answering; it starts in the bench's llvm OpenMP context, whose libomp is
 the one runtime Tactics links."""
 
+import itertools
 import json
 import multiprocessing
 import os
@@ -24,6 +25,8 @@ from hpcagent_bench import plugins
 from hpcagent_bench.harness.judge_scheduler import DeviceSlot
 
 from tactics import server
+from tactics.build import isolation
+from tactics.build.isolation import Result
 from tactics.paths import REPO_ROOT
 from tactics.server import STOP_SIGNAL, Reply, SessionProcess, Setup
 from tactics.session import Stopped, Stopper
@@ -275,6 +278,56 @@ def test_a_slot_pins_what_the_call_starts_and_the_next_call_starts_from_the_whol
         assert forked["OMP_NUM_THREADS"] == str(len(forked["cpus"])) and forked["OMP_PLACES"] == "cores"
         assert set(forked["cpus"]) < set(unpinned["cpus"])
     assert not set(first[0]["cpus"]) & set(second[0]["cpus"]), "two slots share no core"
+
+
+class Policy(Result):
+    policy: str
+
+
+def memory_policy(payload: object = None) -> Policy:
+    """This process's NUMA memory policy as ``/proc/self/numa_maps`` names it: ``default``, ``bind:0``, ``prefer
+    (many):0``, ...: the text between a mapping's address and its first ``key=value`` field."""
+    first = pathlib.Path("/proc/self/numa_maps").read_text().split("\n", 1)[0]
+    words = first.split()[1:]
+    return Policy(policy=" ".join(itertools.takewhile(lambda word: "=" not in word, words)))
+
+
+def report_memory(connection: Connection, setup: Setup) -> None:
+    """A session answering, per call, the memory policy it runs under after :func:`server.pin`, and that of a child
+    :func:`isolation.run_isolated` forks and one :func:`isolation.run_spawned` starts."""
+    connection.send(Reply())
+    cores, environment = os.sched_getaffinity(0), dict(os.environ)
+    while True:
+        try:
+            _, _, slot, _ = connection.recv()
+        except EOFError:
+            return
+        server.pin(slot, setup.gpu, cores, environment)
+        children = (isolation.run_isolated(memory_policy, Policy), isolation.run_spawned(memory_policy, None))
+        connection.send(
+            Reply(result=(memory_policy().policy, *(c.policy if isinstance(c, Policy) else str(c) for c in children)))
+        )
+
+
+@pytest.mark.skipif(not pathlib.Path("/proc/self/numa_maps").exists(), reason="this kernel has no NUMA policies")
+def test_a_slot_binds_the_memory_of_the_children_a_call_starts_and_never_the_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """aa3 smoke job 5563823: fv3_dycore's session, bound to its slot's NUMA node of 122 GB, held about 84 GB across
+    calls and was killed by the kernel during finalize with most of the machine free."""
+    monkeypatch.setenv("OMP_NUM_THREADS", "96")
+    monkeypatch.setenv("HPCAGENT_BENCH_JUDGE_GPUS_PER_NODE", "0")
+    monkeypatch.setenv("HPCAGENT_BENCH_JUDGE_CPU_SLOTS_PER_NODE", "2")
+    session = SessionProcess(SETUP, target=report_memory)
+
+    slotted = session.call("get_performance", {}, slot=DeviceSlot("cpu", 0)).result
+    unslotted = session.call("view_tree", {}).result
+    session.close()
+
+    own, forked, spawned = slotted
+    assert own == "default", "the session itself is never bound"
+    assert forked != "default" and forked == spawned, (forked, spawned)
+    assert list(unslotted) == ["default"] * 3, "a call without a slot binds no child"
 
 
 def test_a_call_that_does_not_answer_in_time_ends_the_session(monkeypatch: pytest.MonkeyPatch) -> None:

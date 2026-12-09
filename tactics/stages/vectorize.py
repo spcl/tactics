@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from typing import cast
 
 from dace import symbolic
+from dace.libraries.tileops.dispatch import widest_function_isa
 from dace.sdfg import nodes
 from dace.sdfg.state import SDFGState
 from dace.transformation.passes.vectorization.config import VectorizeConfig
@@ -23,6 +24,7 @@ __all__ = [
     "ISAS",
     "MAX_TILE_DIMS",
     "SCALABLE",
+    "UNRENDERED",
     "tile_lanes",
     "vectorize_config",
     "vectorize_refusal",
@@ -41,6 +43,9 @@ ISAS: dict[str, ISA] = {
 }
 #: The ISAs whose vector length is the hardware's: their tiles take :data:`DEFAULT_LANES`, never ``tile_sizes``.
 SCALABLE = frozenset({"sve"})
+#: The ISAs whose tiles the standalone C++ (CPF) cannot render: they have no inline tile functions, so their tiles
+#: would call DaCe's runtime header (``dace::tileops``), which a self-contained kernel may not.
+UNRENDERED = frozenset({"sve"})
 #: The lanes of a tile listed by default, and of every tile of a scalable ISA.
 DEFAULT_LANES = 8
 #: The most dimensions DaCe's vectorizer tiles at once (the innermost ones).
@@ -64,11 +69,18 @@ def vectorize_config(isa: str, tile_sizes: Sequence[int]) -> VectorizeConfig | s
     """The vectorizer configuration for ``isa`` and ``tile_sizes``, or why there is none."""
     if isa not in ISAS:
         return Refused(f"isa takes one of {list(ISAS)}; not {isa!r}.", Refusal.ARGUMENT)
+    if isa in UNRENDERED:
+        return Refused(
+            f"isa {isa!r} has no tile functions a standalone kernel can carry (its tiles would call DaCe's runtime); "
+            "use 'neon' or 'auto' on this host.",
+            Refusal.ARGUMENT,
+        )
     lanes = tile_lanes(isa, tile_sizes)
+    # auto is the widest ISA with tile functions the host runs (DaCe's own AUTO would pick SVE on an SVE host,
+    # which renders through the runtime header), so the kernel stays self-contained
+    target = widest_function_isa() if ISAS[isa] is ISA.AUTO else ISAS[isa]
     # the tiles are expanded: the body is the ISA's tile functions over its intrinsics, as the C view prints it
-    return (
-        lanes if isinstance(lanes, str) else VectorizeConfig(widths=lanes, target_isa=ISAS[isa], expand_tile_nodes=True)
-    )
+    return lanes if isinstance(lanes, str) else VectorizeConfig(widths=lanes, target_isa=target, expand_tile_nodes=True)
 
 
 def shorter_than_lanes(entry: nodes.MapEntry, lanes: int) -> int | None:

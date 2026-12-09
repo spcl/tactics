@@ -159,6 +159,14 @@ def hints(ev: Evidence, share: float) -> list[tuple[int, str]]:
     return out
 
 
+def no_times_head(evidence: list[Evidence]) -> str:
+    """The first line of a report with no kernel timed: a failure only when some kernel failed or computed wrong; when
+    every kernel was only not checkable alone, the whole program checks them, which is not a failure."""
+    if evidence and all(ev.verdict.unchecked and not ev.verdict.error for ev in evidence):
+        return "no kernel timed alone: none can run standalone, the whole program checks them"
+    return "no kernel ran correctly"
+
+
 def failure_attributed(text: str, kernel: str, origin: Origin | None, last: str) -> str:
     """A failed kernel's hint with the row it was cut from and the change that came last (issue #88 item 2), so the
     agent knows which move to take back and which row to look at."""
@@ -192,5 +200,5 @@ def report(
     # within a rank the larger share first, so the hottest rows lead
     lines = [text for _, _, text in sorted(ranked, key=lambda hint: hint[:2])[:limit]]
     times = ", ".join(f"{ev.kernel} {ev.verdict.time_us:.1f} us" for ev in evidence if ev.verdict.ok)
-    head = f"kernel times: {times}" if times else "no kernel ran correctly"
+    head = f"kernel times: {times}" if times else no_times_head(evidence)
     return "\n".join([head, *lines]) if lines else f"{head}\nno hints: every kernel is correct and nothing stands out."

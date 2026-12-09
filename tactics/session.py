@@ -10,12 +10,14 @@ names the same row or is refused as unknown, never acting on a moved graph. Ever
 from __future__ import annotations
 
 import atexit
+import concurrent.futures
 import contextlib
 import copy
 import dataclasses
 import re
 import shutil
 import tempfile
+import time
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -34,7 +36,8 @@ from dace.sdfg.state import ControlFlowBlock, ControlFlowRegion, LoopRegion, SDF
 from dace.transformation.passes.megakernel.discovery import linear_chain
 from relayout.ops import Operation
 
-from tactics.build.arena import TIMED_REPS
+from tactics.build.arena import TIMED_BUDGET_S, TIMED_REPS
+from tactics.build.isolation import run_limit
 from tactics.build.pass_moves import (
     KINDS,
     PassProgram,
@@ -232,7 +235,7 @@ from tactics.stages.scopes import (
     lower_group_to_external_call,
     node_boundary,
 )
-from tactics.stages.variants import Variant, VariantCell, device_variants, select_variant
+from tactics.stages.variants import Variant, VariantCell, build_workers, device_variants, select_variant
 from tactics.stages.vectorize import VECTORIZE_DOALL
 
 #: Characters of a failed build's error text a caller gets back.
@@ -460,6 +463,18 @@ TUNABLE = frozenset({"tile-doall", "tile-for", VECTORIZE_DOALL, SET_SCHEDULE_GPU
 #: The most values one :meth:`Session.tune_move` call tries.
 MAX_TUNED_VALUES = 4
 
+#: A size of :meth:`Session.tune_move` whose run is this many times slower than the program as it stands is stopped:
+#: it cannot be kept, and a runaway one (2x2x1 tiles of poisson_cg_3d's tile loop at XL, aa3 smoke 5558633) otherwise
+#: runs to :data:`~tactics.build.isolation.RUN_TIMEOUT_S`.
+TUNE_SLOWER_STOP = 5.0
+
+#: Seconds over its run a measured child gets for its init, its checked call and process start.
+TUNE_START_MARGIN_S = 30.0
+
+#: Seconds the sizes of one :meth:`Session.tune_move` call may take together; a size that would start later is skipped
+#: and named, so the call answers with what it measured instead of running into the tool's own timeout.
+TUNE_BUDGET_S = 600.0
+
 
 class TunedValue(Record):
     """One value :meth:`Session.tune_move` tried: the program's time with the move at it, or why it did not apply.
@@ -470,6 +485,24 @@ class TunedValue(Record):
     time_us: float | None = None
     correct: bool | None = None
     reason: str = ""
+
+
+def size_limit(now: TunedValue) -> float | None:
+    """Seconds one measured child of a tuned size may run: its first call at :data:`TUNE_SLOWER_STOP` times the program
+    as it stands, then the timed calls (at most :data:`~tactics.build.arena.TIMED_BUDGET_S`) and a margin; ``None``
+    (no limit of its own) when the program as it stands has no time to compare with."""
+    if now.time_us is None or now.correct is not True:
+        return None
+    return TUNE_SLOWER_STOP * now.time_us / 1e6 + TIMED_BUDGET_S + TUNE_START_MARGIN_S
+
+
+def stopped_reason(limit: float, now: TunedValue, budget_bound: bool) -> str:
+    """Why a tuned size was stopped, in the words of its two limits."""
+    if budget_bound:
+        return f"stopped after {limit:.0f} s: tune_move's {TUNE_BUDGET_S:.0f} s for its sizes ran out"
+    assert now.time_us is not None, "a size limit comes from a timed program"
+    seconds = now.time_us / 1e6
+    return f"stopped after {limit:.0f} s: over {TUNE_SLOWER_STOP:g}x the {seconds:.3g} s of the program as it stands"
 
 
 def fastest_beating(tried: Sequence[TunedValue]) -> int | None:
@@ -751,6 +784,10 @@ class Restored(Record):
     rolled_back: int
 
 
+#: How often ``apply_moves`` checks the program: once for the batch, after every move, or not at all.
+VerifyMode = Literal["batch", "each", "none"]
+
+
 class BatchResult(Record):
     """What ``apply_moves`` did: every move ``applied``, each checked; or ``refused``, the program as before the batch.
     A refusal names the move (``failed_at``, from 0), the substep that failed (``apply``: the move was refused or
@@ -1002,9 +1039,16 @@ class Session:
     @contextmanager
     def atomic(self) -> Iterator[None]:
         """A failure or a stop inside the block leaves the session as it was: a rewrite in place cannot be undone, so the
-        block runs on the program while a copy waits to replace it. Calls nest; the outermost restores."""
+        block runs on the program while a copy waits to replace it. Calls nest; the outermost restores. A nested
+        block still keeps its own program from before it as the checkpoint :meth:`remember` keeps for :meth:`undo`: the
+        outer one's is the program before the whole call, and a change made after an undo would rewrite it in place
+        (``tune_move`` and ``apply_moves`` run their moves nested under the server's block)."""
         if self.in_atomic:
-            yield
+            outer, self.checkpoint = self.checkpoint, self.saved()
+            try:
+                yield
+            finally:
+                self.checkpoint = outer
             return
         saved = self.saved()
         kept = len(self.history)
@@ -1369,7 +1413,7 @@ class Session:
         trial = self.trial()
         trial.sizes, trial.codegen = dict(check.sizes), "first"
         try:
-            report = trial.measure(check.inputs, check.reference, 1).structured
+            report = trial.check_program(check.inputs, check.reference)
         finally:
             shutil.rmtree(trial.work_dir, ignore_errors=True)
         if report.error:
@@ -1378,14 +1422,30 @@ class Session:
             return f"the outputs {report.mismatched} differ from the reference"
         return ""
 
-    def apply_moves(self, moves: Sequence[Mapping[str, Any]], check: CheckData | None = None) -> BatchResult:
-        """Apply ``moves`` (each the arguments of :meth:`apply_move`) in order, checking the program numerically after
-        each at the check sizes (``check``; none: no check). All or nothing: the first move refused, crashed or found
-        wrong takes the whole batch back, and the answer names it. Each applied move stays its own change, so
-        ``rollback`` takes back the last."""
+    def apply_moves(
+        self,
+        moves: Sequence[Mapping[str, Any]],
+        check: CheckData | None = None,
+        verify: VerifyMode = "batch",
+    ) -> BatchResult:
+        """Apply ``moves`` (each the arguments of :meth:`apply_move`) in order and check the program numerically at the
+        check sizes (``check``; none: no check). All or nothing: the first move refused, crashed or found wrong takes
+        the whole batch back, and the answer names it. Each applied move stays its own change, so ``rollback`` takes
+        back the last.
+
+        ``verify`` says how often the program is checked (spcl/tactics#128): ``batch`` checks the program the batch
+        leaves once, and only when that is wrong checks the programs after each move, halving the moves, to name the
+        first one that is wrong; ``each`` checks after every move; ``none`` checks nothing (the answer says so)."""
         saved, kept = self.saved(), len(self.history)
         results: list[MoveResult] = []
-        unchecked = "" if check is not None and check.reference is not None else "the bench has no reference here"
+        checking = verify != "none" and check is not None and check.reference is not None
+        if verify == "none":
+            unchecked = "not checked (verify none): get_performance checks the program"
+        elif check is None or check.reference is None:
+            unchecked = "the bench has no reference here"
+        else:
+            unchecked = ""
+        after: list[Checkpoint] = []
 
         def refused(index: int, substep: Literal["apply", "check"], reason: str) -> BatchResult:
             self.restore(saved)
@@ -1400,11 +1460,36 @@ class Session:
             if result.status is not MoveStatus.APPLIED:
                 return refused(index, "apply", str(result.reason) or result.status.name.lower())
             results.append(result)
-            if check is not None and check.reference is not None:
+            if checking and verify == "each":
+                assert check is not None, "checking needs the check data"
                 wrong = self.check_numerics(check)
                 if wrong:
                     return refused(index, "check", wrong)
+            elif checking and index < len(moves) - 1:
+                after.append(self.saved())
+        if checking and verify == "batch":
+            assert check is not None, "checking needs the check data"
+            wrong = self.check_numerics(check)
+            if wrong:
+                first, reason = self.first_wrong(after, check, wrong)
+                return refused(first, "check", reason)
         return BatchResult(status="applied", results=tuple(results), unchecked=unchecked)
+
+    def first_wrong(self, after: Sequence[Checkpoint], check: CheckData, last_wrong: str) -> tuple[int, str]:
+        """The first move of a batch whose program is wrong, and why, when the program after the last move is
+        (``last_wrong``): ``after[i]`` is the program after move ``i`` of the others. Halves the moves, so a batch of
+        ``n`` takes about log2(n) checks; it assumes a move after a wrong one does not make the program right again,
+        and leaves the session at one of ``after`` (the caller restores it)."""
+        low, high, reason = 0, len(after), last_wrong
+        while low < high:
+            middle = (low + high) // 2
+            self.restore(after[middle])
+            wrong = self.check_numerics(check)
+            if wrong:
+                high, reason = middle, wrong
+            else:
+                low = middle + 1
+        return low, reason
 
     # Phases (``tactics.stages.phases``)
 
@@ -2296,30 +2381,55 @@ class Session:
             return TuneResult(kind=kind, labels=names, values=[TunedValue(status="illegal", reason=reason)])
         now = self.performance(inputs, reference, codegen=codegen).structured
         tried = [TunedValue(status="now", time_us=now.time_us, correct=now.correct, reason=now.error)]
+        own_limit = size_limit(tried[0])
+        started = time.monotonic()
         for sizes in values:
+            left = TUNE_BUDGET_S - (time.monotonic() - started)
+            if left <= 0:
+                reason = (
+                    f"not measured: tune_move's {TUNE_BUDGET_S:.0f} s for its sizes ran out; call it with this size"
+                )
+                tried.append(TunedValue(sizes=tuple(sizes), status="skipped", reason=reason))
+                continue
             result = self.apply_move(kind, names, scope=scope, **size_arguments(kind, sizes))
             if result.status is not MoveStatus.APPLIED:
                 tried.append(TunedValue(sizes=tuple(sizes), status=result.status.name.lower(), reason=result.reason))
                 continue
+            limit = left if own_limit is None else min(own_limit, left)
             try:
-                report = self.performance(inputs, reference, codegen=codegen).structured
+                with run_limit(limit):
+                    report = self.performance(inputs, reference, codegen=codegen).structured
             finally:
                 self.undo()
-            tried.append(
-                TunedValue(
-                    sizes=tuple(sizes),
-                    status="measured" if not report.error else "failed",
-                    time_us=report.time_us,
-                    correct=report.correct,
-                    reason=report.error,
-                )
-            )
+                self.forget_stopped_verdicts(limit)
+            tried.append(self.tuned_value(sizes, report, limit, tried[0], budget_bound=limit == left))
         best = fastest_beating(tried)
         if best is not None:
             result = self.apply_move(kind, names, scope=scope, **size_arguments(kind, tried[best].sizes))
             assert result.status is MoveStatus.APPLIED, "a size that applied and was rolled back applies again"
             tried[best] = tried[best].model_copy(update={"status": "kept"})
         return TuneResult(kind=kind, labels=names, values=tried)
+
+    def tuned_value(
+        self, sizes: Sequence[int], report: ProgramReport, limit: float, now: TunedValue, *, budget_bound: bool
+    ) -> TunedValue:
+        """What one tuned size measured; a run its :func:`run_limit` cut is ``stopped``, not ``failed``."""
+        stopped = report.error.startswith(f"timeout after {limit:.0f}s")
+        return TunedValue(
+            sizes=tuple(sizes),
+            status="stopped" if stopped else "measured" if not report.error else "failed",
+            time_us=report.time_us,
+            correct=report.correct,
+            reason=stopped_reason(limit, now, budget_bound) if stopped else report.error,
+        )
+
+    def forget_stopped_verdicts(self, limit: float) -> None:
+        """Drop the kernel verdicts the :func:`run_limit` of ``limit`` seconds cut short: the builds are shared with every
+        trial, and a later measurement under the full limit must check those kernels again, not read the timeout."""
+        cut = f"timeout after {limit:.0f}s"
+        for build in [*self.builds.values(), *self.first_builds.values()]:
+            if build.verdict is not None and build.verdict.error.startswith(cut):
+                build.verdict = None
 
     def labels_in(self, scope: str | None, target: dace.SDFG) -> set[str]:
         """The row labels of the program, or of the kernel body ``target`` a scope move rewrites."""
@@ -3108,21 +3218,69 @@ class Session:
     def first_build(self, name: str) -> None:
         """Stage 5's default build, or the one made before for the same kernel body and sizes: a move changes few
         kernels, and rendering is most of a kernel's cost, so the key needs no rendering."""
-        ext = self.kernel(name)
-        body = (kernel_device(ext), ext.standalone_sdfg.hash_sdfg(), *strings(ext.abi_order))
-        key: FirstBuildKey = (
-            name,
-            body,
-            tuple(sorted(self.kernel_sizes(name).items())),
-            self.mode_of(name),
-            self.pipeline,
-        )
+        key = self.first_build_key(name)
         known = self.first_builds.get(key)
         if known is None:
             self.optimize_kernel(name)
-            known = kept(self.builds[name], self.swept_dir / f"{name}_first_{len(self.first_builds)}")
-            self.first_builds[key] = known
+            known = self.remember_first_build(name, key)
         self.bind(name, known)
+
+    def first_build_key(self, name: str) -> FirstBuildKey:
+        ext = self.kernel(name)
+        body = (kernel_device(ext), ext.standalone_sdfg.hash_sdfg(), *strings(ext.abi_order))
+        return name, body, tuple(sorted(self.kernel_sizes(name).items())), self.mode_of(name), self.pipeline
+
+    def remember_first_build(self, name: str, key: FirstBuildKey) -> KernelBuild:
+        """The kernel's bound build, copied out of its work folder and kept as the first build of ``key``."""
+        known = kept(self.builds[name], self.swept_dir / f"{name}_first_{len(self.first_builds)}")
+        self.first_builds[key] = known
+        return known
+
+    def default_builds(self, names: Iterable[str]) -> None:
+        """:meth:`default_build` of every kernel in ``names`` without a build, the compilers running at once.
+
+        Under ``codegen="first"`` without a pass pipeline, each kernel is looked up in :attr:`first_builds` and
+        rendered one after another (Python), then every kernel not built before is compiled in a thread pool of
+        :func:`build_workers` (the compiler runs outside the interpreter), then each is linked in the order of
+        ``names``. The result is the serial one's: the same units, variants and archives, bound in the same order; a
+        failed build raises once the kernels before it are linked. Any other codegen builds one after another."""
+        todo = [name for name in dict.fromkeys(names) if name not in self.builds]
+        if self.codegen != "first" or self.pipeline is not None:
+            for name in todo:
+                self.default_build(name)
+            return
+        keys = {name: self.first_build_key(name) for name in todo}
+        known = {name: self.first_builds[key] for name, key in keys.items() if key in self.first_builds}
+        jobs = {
+            name: (src, self.first_variant(src.device, name), self.work_dir / name / "library")
+            for name in todo
+            if name not in known
+            for src in [self.default_kernel(name)]
+        }
+        archives = self.compile_at_once(jobs)
+        for name in todo:
+            if name not in known:
+                src, variant, _ = jobs[name]
+                self.bind(name, KernelBuild(src, variant, archives[name].result()))
+                known[name] = self.remember_first_build(name, keys[name])
+            self.bind(name, known[name])
+
+    def compile_at_once(
+        self, jobs: Mapping[str, tuple[KernelSource, Variant, Path]]
+    ) -> dict[str, concurrent.futures.Future[Path]]:
+        """Every job's :func:`build_kernel_library`, at most :func:`build_workers` at once, all finished on return. A
+        stop leaves the running compilers to finish in the background and starts no other, as a sweep does."""
+        pool = concurrent.futures.ThreadPoolExecutor(max(1, min(build_workers(), len(jobs))))
+        try:
+            with self.stopper.armed():
+                futures = {
+                    name: pool.submit(build_kernel_library, src, variant.compiler, list(variant.flags), folder)
+                    for name, (src, variant, folder) in jobs.items()
+                }
+                concurrent.futures.wait(futures.values())
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return futures
 
     # Stage 7: feedback
 
@@ -3152,9 +3310,8 @@ class Session:
     def kernel_evidence(self, reps: int = TIMED_REPS) -> list[Evidence]:
         """Every kernel's validation, time and compiler remarks, building the default library where none is bound."""
         evidence: list[Evidence] = []
+        self.default_builds(ext.name for ext in external_calls(self.sdfg))
         for ext in external_calls(self.sdfg):
-            if ext.name not in self.builds:
-                self.default_build(ext.name)
             build = self.builds[ext.name]
             if build.verdict is None:
                 with self.stopper.armed():
@@ -3191,9 +3348,7 @@ class Session:
                     trial.default_scopes()
                 if trial.targets.gpu:
                     trial.default_placement()  # a GPU program is assembled as placed, its copies inserted
-                for ext in external_calls(trial.sdfg):
-                    if ext.name not in trial.builds:
-                        trial.default_build(ext.name)
+                trial.default_builds(ext.name for ext in external_calls(trial.sdfg))
                 variants = {name: build.variant.label for name, build in trial.builds.items()}
                 final_dir = out_dir or self.work_dir / "final"
                 return assemble(trial.sdfg, self.bench, variants, final_dir, requests_of(self.layout))
@@ -3257,6 +3412,39 @@ class Session:
         self.measured = inputs, reference, reps, codegen, measured
         return measured
 
+    def whole_program_run(
+        self, inputs: dict[str, np.ndarray], reference: Reference | None
+    ) -> tuple[dict[str, str], tuple[Transfer, ...] | None, dict[str, np.ndarray], Reference | None]:
+        """What a run of the whole program needs on this session, a self: the default scopes (a program without
+        kernels) and placement (a GPU target), then each kernel's device, the transfers, and ``inputs`` and
+        ``reference`` as the program's laid-out arguments."""
+        if not external_calls(self.sdfg):
+            self.default_scopes()
+        # as finalize: placing a CPU program changes nothing but drops its kernels' builds
+        if self.targets.gpu:
+            self.default_placement()
+        devices = self.devices()
+        moves = self.transfers(devices)
+        if self.layout:
+            # the program works on its arguments laid out: they go in laid out and its outputs come back read
+            assert self.unlaid is not None, "a laid-out program keeps the program before its layout"
+            layouts = argument_layouts(self.unlaid, self.layout)
+            sizes = {name: int(value) for name, value in self.sizes.items()}
+            inputs = physical_inputs(inputs, layouts, sizes)
+            if reference is not None:
+                reference = dataclasses.replace(reference, layouts=layouts, sizes=sizes)
+        return devices, moves, inputs, reference
+
+    def check_program(self, inputs: dict[str, np.ndarray], reference: Reference | None) -> ProgramReport:
+        """The whole program built and run once against ``reference``, on this session, a self: :meth:`measure` without
+        what only feedback needs (each kernel's own verdict and compiler remarks, the offloading report), which on a GPU
+        starts one device process per kernel (spcl/tactics#128)."""
+        devices, _, inputs, reference = self.whole_program_run(inputs, reference)
+        self.default_builds(ext.name for ext in external_calls(self.sdfg))
+        return time_program(
+            self.sdfg, self.work_dir / "program", inputs, reference, self.sizes, 1, "gpu" in devices.values()
+        )
+
     def measure(
         self,
         inputs: dict[str, np.ndarray],
@@ -3267,22 +3455,8 @@ class Session:
     ) -> Performance:
         """The feedback of :meth:`performance` on this session, a self; ``origins`` are the rows the hints name
         (:meth:`origins` of the session this is a trial of)."""
-        if not external_calls(self.sdfg):
-            self.default_scopes()
-        # as finalize: placing a CPU program changes nothing but drops its kernels' builds
-        if self.targets.gpu:
-            self.default_placement()
-        devices = self.devices()
-        moves = self.transfers(devices)
+        devices, moves, inputs, reference = self.whole_program_run(inputs, reference)
         evidence = self.kernel_evidence(reps)
-        if self.layout:
-            # the program works on its arguments laid out: they go in laid out and its outputs come back read
-            assert self.unlaid is not None, "a laid-out program keeps the program before its layout"
-            layouts = argument_layouts(self.unlaid, self.layout)
-            sizes = {name: int(value) for name, value in self.sizes.items()}
-            inputs = physical_inputs(inputs, layouts, sizes)
-            if reference is not None:
-                reference = dataclasses.replace(reference, layouts=layouts, sizes=sizes)
         program = time_program(
             self.sdfg, self.work_dir / "program", inputs, reference, self.sizes, reps, "gpu" in devices.values()
         )

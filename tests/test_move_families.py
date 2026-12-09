@@ -13,7 +13,8 @@ from dace.sdfg import nodes
 from tactics.records import MoveStatus, Refusal
 from tactics.server import CALLS
 from tactics.session import Session
-from tactics.stages.families import ALL, FAMILIES, FAMILY_FREE, checked_families, family_of
+from tactics.stages.canonicalize import Targets
+from tactics.stages.families import ALL, FAMILIES, FAMILY_FREE, GPU_ONLY, checked_families, family_of
 from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, MoveKind, move_kinds
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -87,5 +88,31 @@ def test_with_every_family_off_only_the_family_free_kinds_stay_listed() -> None:
     sut = canonical((ALL,))
 
     assert {move.kind for move in sut.list_moves()} <= FAMILY_FREE
-    assert {kind.kind for kind in cast(list[MoveKind], CALLS["list_move_kinds"](sut))} == FAMILY_FREE
+    # a session without a GPU target lists no GPU-only kind, the placement on the GPU included
+    assert {kind.kind for kind in cast(list[MoveKind], CALLS["list_move_kinds"](sut))} == FAMILY_FREE - GPU_ONLY
     assert {kind.kind for kind in move_kinds() if family_of(kind.kind) is None} == FAMILY_FREE
+
+
+def listed(sut: Session) -> set[str]:
+    return {kind.kind for kind in cast(list[MoveKind], CALLS["list_move_kinds"](sut))}
+
+
+def test_a_cpu_session_lists_no_gpu_only_kind_and_a_gpu_session_lists_them_all() -> None:
+    """A CPU-only run is told no move it cannot use: placing on the GPU and the GPU kernel schedules stay off the
+    list (aa3 smoke run 5553620 listed them); with a GPU target every one of them is offered."""
+    cpu = canonical()
+    gpu = Session(vertical_pair.to_sdfg(simplify=True), targets=Targets(gpu=True))
+    gpu.canonicalize()
+
+    assert GPU_ONLY <= set(MOVE_SHAPES)
+    assert listed(cpu).isdisjoint(GPU_ONLY) and listed(cpu) == set(MOVE_SHAPES) - GPU_ONLY
+    assert GPU_ONLY <= listed(gpu)
+
+
+def test_an_unknown_kind_is_refused_without_naming_kinds_the_run_may_not_offer() -> None:
+    sut = canonical()
+
+    with pytest.raises(ValueError, match="unknown move kind") as refused:
+        sut.apply_move("no-such-move", [])
+
+    assert "run-on-gpu" not in str(refused.value) and "list_move_kinds" in str(refused.value)

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import TypeAlias, cast
 
 import dace
+import sympy
 from dace import dtypes
 from dace.frontend.operations import detect_reduction_type
 from dace.libraries.standard.nodes.external_call import one_element
@@ -18,7 +19,11 @@ from dace.sdfg import nodes
 from dace.sdfg.graph import SubgraphView
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, LoopRegion, SDFGState
 from dace.sdfg.type_inference import infer_expr_type
+from dace.symbolic_facts import Relation, RelationKind
 from dace.transformation import helpers
+from dace.transformation.passes.analysis import loop_analysis
+
+from tactics.ir.loops import enclosing_loops
 
 # TypeAlias, not ``type``: isinstance needs the runtime union
 CfgNest: TypeAlias = LoopRegion | ConditionalBlock  # noqa: UP040
@@ -139,6 +144,39 @@ def inherit_symbol_predicates(standalone: dace.SDFG, nsdfg_node: nodes.NestedSDF
         outer = outer.parent_sdfg
 
 
+def iterator_range(loop: LoopRegion) -> tuple[sympy.Expr, sympy.Expr] | None:
+    """``(low, high)`` with ``low <= iterator <= high`` in every iteration of ``loop``, or ``None`` for a loop that is
+    not a counted range with a constant, nonzero step."""
+    start = loop_analysis.get_init_assignment(loop)
+    end = loop_analysis.get_loop_end(loop)
+    stride = loop_analysis.get_loop_stride(loop)
+    if start is None or end is None or stride is None:
+        return None
+    step = sympy.sympify(stride)
+    if not step.is_number or step == 0:
+        return None
+    low, high = sympy.sympify(start), sympy.sympify(end)
+    return (low, high) if step > 0 else (high, low)
+
+
+def inherit_loop_ranges(standalone: dace.SDFG, nsdfg_node: nodes.NestedSDFG, state: SDFGState) -> None:
+    """Assume on ``standalone`` the range of every counted loop around the nest whose iterator the nest receives under
+    its own name (``0 <= _loop_it_0 <= K - 1``). Cut from the loop, the iterator is a plain argument, and DaCe can no
+    longer prove an exponent such as ``K - _loop_it_0 - 1`` nonnegative: ``R**e`` then stays a libm ``pow``, which an
+    index truncates to one less than the power when the device's ``pow`` rounds down."""
+    names = {name for name, value in nsdfg_node.symbol_mapping.items() if str(value) == name}
+    declared = set(standalone.symbols.keys())
+    for loop in enclosing_loops(state):
+        bounds = iterator_range(loop)
+        if loop.loop_variable not in names & declared or bounds is None:
+            continue
+        iterator = dace.symbolic.symbol(loop.loop_variable)
+        low, high = bounds
+        for relation in (Relation(RelationKind.LE, low, iterator), Relation(RelationKind.LE, iterator, high)):
+            if {str(s) for s in relation.lhs.free_symbols | relation.rhs.free_symbols} <= declared:
+                standalone.add_symbol_relation(relation)
+
+
 def boundary_from_nsdfg(nsdfg_node: nodes.NestedSDFG, state: SDFGState) -> Boundary:
     start_reductions(nsdfg_node, state)
     inputs = sorted(nsdfg_node.in_connectors.keys())
@@ -146,6 +184,7 @@ def boundary_from_nsdfg(nsdfg_node: nodes.NestedSDFG, state: SDFGState) -> Bound
     symbols = sorted(str(s) for s in nsdfg_node.symbol_mapping.keys())
     standalone = detach(nsdfg_node.sdfg)
     inherit_symbol_predicates(standalone, nsdfg_node, state)
+    inherit_loop_ranges(standalone, nsdfg_node, state)
     return Boundary(
         inputs=inputs,
         outputs=outputs,
