@@ -168,6 +168,14 @@ class ApplyMoves(Args):
     moves: list["ApplyMove"] = pydantic.Field(
         min_length=1, description="The moves in order, each as apply_move takes it (labels as the tree has them then)."
     )
+    verify: Literal["batch", "each", "none"] = pydantic.Field(
+        default="batch",
+        description=(
+            "How often the program is built and run against the reference at the small check sizes: batch (once, "
+            "after the last move; only if that is wrong, a few more checks find the first wrong move), each (after "
+            "every move), none (no check; get_performance checks later)."
+        ),
+    )
 
 
 class ApplyMove(Labeled):
@@ -407,10 +415,13 @@ TOOLS: dict[str, ToolDef] = {
     "apply_moves": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
         ApplyMoves,
-        "Apply several moves in order, all or nothing: after each move the program is built and run at the small "
-        "check sizes against the reference. The first move refused or found wrong takes the whole batch back; the "
-        "answer names it (failed_at), the substep (apply or check) and why. Labels change as moves apply: name each "
-        "move's rows as the tree has them when it runs.",
+        "Apply several moves in order, all or nothing. The program is checked by building and running it at the small "
+        "check sizes against the reference: once for the batch by default (verify batch), after every move with "
+        "verify each, or not at all with verify none. A check builds the whole program, which takes seconds on a CPU "
+        "and a minute or more on a GPU, and holds the device. The first move refused or found wrong takes the whole "
+        "batch back; the answer names it (failed_at), the substep (apply or check) and why. Labels change as moves "
+        "apply: name each move's rows as the tree has them when it runs. To explore, use apply_move and check once "
+        "with get_performance.",
     ),
     "apply_move": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
@@ -426,8 +437,9 @@ TOOLS: dict[str, ToolDef] = {
         TuneMove,
         "Try a tiling, vectorize-doall or set-schedule-gpu move at several sizes in one call, each measured as "
         "get_performance measures. The fastest "
-        "size that beats the program now is kept (status kept); if none does, the program stays as it was. Use it "
-        "instead of tiling, untiling and tiling again.",
+        "size that beats the program now is kept (status kept); if none does, the program stays as it was. A size "
+        "far slower than the program now is stopped (status stopped), and sizes past the call's time budget are not "
+        "measured (status skipped): call it again with those. Use it instead of tiling, untiling and tiling again.",
     ),
     "set_llvm_passes": ToolDef(
         phases(Phase.ANY),
