@@ -153,11 +153,11 @@ def test_lanes_of_vectorize_doall_are_tried_in_the_argument_that_move_takes(
 ) -> None:
     sut = session(tmp_path)
     (move,) = sut.list_moves("vectorize-doall")
-    timed_by_tile_size(monkeypatch, {0: 10.0, 4: 20.0, 8: 20.0})  # a vector body steps by its lanes
+    timed_by_tile_size(monkeypatch, {0: 10.0, 8: 20.0, 16: 20.0})  # lanes: multiples of 8, which every host ISA takes
 
-    result = sut.tune_move("vectorize-doall", move.labels, [[4], [8]], *data())
+    result = sut.tune_move("vectorize-doall", move.labels, [[8], [16]], *data())
 
-    assert [(v.sizes, v.status) for v in result.values] == [((), "now"), ((4,), "measured"), ((8,), "measured")]
+    assert [(v.sizes, v.status) for v in result.values] == [((), "now"), ((8,), "measured"), ((16,), "measured")]
     assert all(v.correct for v in result.values)
 
 

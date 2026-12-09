@@ -317,8 +317,7 @@ def test_a_child_runs_on_the_session_cores_when_openmp_bound_the_caller_to_one()
     with multiprocessing.get_context("spawn").Pool(1) as pool:
         full, bound, child = pool.apply(child_mask_after_openmp_bound_the_caller)
 
-    if len(full) < 2:
-        pytest.skip("one CPU: nothing for OpenMP to narrow")
+    assert len(full) >= 2, "one CPU: nothing for OpenMP to narrow"
     assert bound == full[:1]
     assert child == full
 
@@ -354,8 +353,7 @@ def test_a_spawned_child_runs_on_the_session_cores_when_openmp_bound_the_caller_
     session's program would run its CPU parts there (spcl/tactics#99)."""
     full, child = in_fresh_process(spawned_child_mask_after_openmp_bound_the_caller)
 
-    if len(full) < 2:
-        pytest.skip("one CPU: nothing for OpenMP to narrow")
+    assert len(full) >= 2, "one CPU: nothing for OpenMP to narrow"
     assert child == Mask(cpus=full)
 
 

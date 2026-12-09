@@ -3,6 +3,7 @@
 """Work and depth are not in the tree by default; ``get_work_depth`` gives them for the rows asked, at the session's
 sizes or as formulas."""
 
+import time
 from pathlib import Path
 
 import dace
@@ -78,9 +79,11 @@ def test_a_sum_over_the_programs_data_keeps_its_formula_at_the_sizes() -> None:
         "2*p + (p - 1)*Sum(25*p + (25*p + 26)*neighbor_counts[i] + 26, (i, 0, n_boxes - 1))"
     )
     facts = dace.SDFG("costs").facts()
+    started = time.perf_counter()
 
-    text = introspect.cost_text(work, facts, {"p": 100, "n_boxes": 1000})
+    text = introspect.cost_text(work, facts, {"p": 100, "n_boxes": 10**7})
 
+    assert time.perf_counter() - started < 5
     assert "neighbor_counts[i]" in text and "Sum(" in text and "n_boxes" not in text, text
     assert len(text) < 200, "one formula, not a term per element"
 

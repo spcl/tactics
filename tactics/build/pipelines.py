@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A kernel built through the agent's own LLVM or MLIR pass pipeline: the baselines that choose compiler passes
 instead of Tactics' moves (the paper's LLVM and MLIR agents). They start from the same kernel unit, keep the
@@ -23,6 +23,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from tactics.build.toolchain import (
+    COMPILE_TIMEOUT_S,
     CXX_STD,
     PROBE_TIMEOUT_S,
     archive_commands,
@@ -64,7 +65,7 @@ class PipelineError(RuntimeError):
     """A step of the pipeline failed; the message names the step and ends with the tool's output."""
 
 
-def run_step(step: str, command: Sequence[str], timeout: float | None = None) -> None:
+def run_step(step: str, command: Sequence[str], timeout: float | None = COMPILE_TIMEOUT_S) -> None:
     """Run a compiler step under the seal and the timeout of :func:`tactics.build.toolchain.run`.
 
     :raises PipelineError: The step failed or timed out, with the tool's output."""

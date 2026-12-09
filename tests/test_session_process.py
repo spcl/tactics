@@ -304,7 +304,9 @@ def report_memory(connection: Connection, setup: Setup) -> None:
             return
         server.pin(slot, setup.gpu, cores, environment)
         children = (isolation.run_isolated(memory_policy, Policy), isolation.run_spawned(memory_policy, None))
-        connection.send(Reply(result=(memory_policy().policy, *(str(getattr(c, "policy", c)) for c in children))))
+        connection.send(
+            Reply(result=(memory_policy().policy, *(c.policy if isinstance(c, Policy) else str(c) for c in children)))
+        )
 
 
 @pytest.mark.skipif(not pathlib.Path("/proc/self/numa_maps").exists(), reason="this kernel has no NUMA policies")

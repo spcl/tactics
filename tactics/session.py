@@ -24,7 +24,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
-from typing import Any, Concatenate, Literal, cast
+from typing import Any, Concatenate, Literal, cast, get_args
 
 import dace
 import numpy as np
@@ -815,7 +815,7 @@ class Restored(Record):
 VerifyMode = Literal["batch", "each", "none"]
 
 #: The exact spellings ``verify`` takes: a value outside these is refused, never silently treated as ``none``.
-VERIFY_MODES: tuple[str, ...] = ("batch", "each", "none")
+VERIFY_MODES: tuple[str, ...] = get_args(VerifyMode)
 
 
 class BatchResult(Record):

@@ -64,18 +64,8 @@ class ChildCpus:
     cpus: set[int]
 
 
-def affinity_available() -> bool:
-    """Whether the OS lets a process set its CPU mask (Linux does; macOS has no such call)."""
-    try:
-        os.sched_getaffinity
-        os.sched_setaffinity
-    except AttributeError:
-        return False
-    return True
-
-
 #: Whether the OS lets a process set its CPU mask (Linux does; macOS has no such call).
-HAS_AFFINITY = affinity_available()
+HAS_AFFINITY = "sched_getaffinity" in vars(os) and "sched_setaffinity" in vars(os)
 
 
 def process_cpus() -> set[int]:
