@@ -124,7 +124,9 @@ def test_gpu_timing_without_comparison_downloads_nothing(tmp_path: Path, monkeyp
     monkeypatch.setattr(kernel_stage, "raw_signature", lambda text, symbol: "void k(void)")
     captured: list[DeviceCall] = []
 
-    def fake_spawned(target: object, payload: DeviceCall, timeout: float | None = None) -> DeviceResult | Failure:
+    def fake_spawned(
+        target: object, payload: DeviceCall, timeout: float | None = None, result: object = None
+    ) -> DeviceResult | Failure:
         captured.append(payload)
         return DeviceResult(outputs={}, time_us=1.0)
 
@@ -139,7 +141,9 @@ def test_gpu_comparison_still_downloads_outputs(tmp_path: Path, monkeypatch: pyt
     monkeypatch.setattr(kernel_stage, "raw_signature", lambda text, symbol: "void k(void)")
     captured: list[DeviceCall] = []
 
-    def fake_spawned(target: object, payload: DeviceCall, timeout: float | None = None) -> DeviceResult | Failure:
+    def fake_spawned(
+        target: object, payload: DeviceCall, timeout: float | None = None, result: object = None
+    ) -> DeviceResult | Failure:
         captured.append(payload)
         return DeviceResult(outputs={"a": np.zeros(4)}, time_us=1.0)
 
