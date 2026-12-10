@@ -46,9 +46,10 @@ Arguments, each meaning one thing: `tile_sizes` (tile extents), `lanes` (vector 
 `max_iterations`, `implementation`, `config_values`, `operation`, `container`, `isa`, `schedule`, `chunk`,
 `threads`, `force`, `fp_mode`, `dtype`, `scope`, `at` (where `split-doall` cuts), `depth` (a pipeline's stages).
 
-`get_performance` checks correctness and times each kernel in one fixed build at the small check sizes, so two
-measurements compare; `timing=full` times this run's sizes instead, as `score` grades it (`finalize`'s sweep, what
-`score` grades, is faster than either). Every move keeps the program's results: it changes how loops run, never what
+`get_performance` checks correctness at the small check sizes, answering only whether the program is right;
+`timing=fast` adds each kernel's time and share at half this run's sizes in one fixed build, so two measurements
+compare; `timing=full` times this run's sizes instead, as `score` grades it (`finalize`'s sweep, what `score`
+grades, is faster than any of them). Every move keeps the program's results: it changes how loops run, never what
 they compute.
 
 Answers come as lines: the verdict first (`speedup=… correct=…`), the other fields as `name=value`, lists of
@@ -56,10 +57,12 @@ records as tables under a `cells:`, `kernels:` or `transfers:` line. The answer 
 
 ## How to work
 
-1. `get_performance`; work on the kernel with the largest share (a move on a 2% kernel cannot pay).
+1. `get_performance timing=fast`; work on the kernel with the largest share (a move on a 2% kernel cannot pay). Ask for
+   `timing=full` before a score; the 3% guard is per timing that times (see its help). The default check answers only
+   whether the program is right, with no kernel times, shares or hints.
 2. Open its rows and, if you need to rank loops, `get_work_depth` them.
 3. Pick a move below, `list_moves kind=...` for its labels, `apply_move`, then `get_performance`. `get_performance`
-   keeps the 3% guard per timing (see its help), so measure only after the moves that should pay together. To pick a tile size, `tune_move` instead of tiling, measuring and
+   keeps the 3% guard per timing that times (see its help), so measure only when you want to keep the result. To pick a tile size, `tune_move` instead of tiling, measuring and
    untiling.
 4. Undo with `rollback`, and prefer it over an inverse move: the exact inverse on rows the last move made is also
    answered as `rollback` (`UNDONE_BY` in `tactics/session.py`). After a move, open only the rows you need; do not reprint the whole tree.

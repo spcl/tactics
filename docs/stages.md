@@ -241,8 +241,10 @@ Failures rank first, and within a rule the larger share comes first; the report 
 `performance(inputs, reference, sizes=None)` gives every phase's feedback in one record, on a copy completed with the default
 scopes and placement; kernels keep the libraries already linked, the rest get the default build. A served session
 measures with `codegen="first"`, one configuration, so two measurements with the same sizes compare and a kernel a move left unchanged
-keeps its build and verdict; `sizes` sets the sizes the copy measures at (`get_performance` passes the small check
-sizes for its default fast timing, the session's sizes for a full one). `finalize` keeps the sweep:
+keeps its build and verdict; `sizes` sets the sizes the copy measures at (`get_performance` passes the check sizes
+for `check`, half the session's sizes for `fast`, the session's sizes for `full`). `Session.correctness` instead
+builds the program and runs it once, answering only whether it is right: the structured report carries no time, and
+there are no kernel times or hints. `finalize` keeps the sweep:
 
 - `structured`: the whole program's time, and whether its outputs match `reference` (the bench's own reference,
   graded by the bench's own `grade_outputs` as the judge grades it: the kernel's `rtol`/`atol` with the accumulation
@@ -251,20 +253,21 @@ sizes for its default fast timing, the session's sizes for a full one). `finaliz
 - `offloading`: each kernel's device and every transfer between memories, with bytes;
 - `kernels`: each kernel's correctness, time and share, and the hints above.
 
-It is cached until the program or a kernel library changes. `get_performance` keeps one fastest version per timing
-(the 3% guard, see its help): a fast measurement never rolls back a full one, and a full score grades the run's sizes
-either way.
+It is cached until the program or a kernel library changes. `get_performance` keeps one fastest version per
+timing that times (the 3% guard, see its help): a check keeps nothing, and a full score grades the run's sizes
+either way. Either timing's guard restores the program to its own fastest version, so a fast rollback changes
+what the next full measurement times.
 
 | | |
 |---|---|
-| default | `feedback()`, `performance(inputs, reference)` |
+| default | `feedback()`, `performance(inputs, reference, sizes=None)`, `correctness(inputs, reference, sizes)` |
 | code | `tactics/stages/feedback.py`, `tactics/stages/performance.py` |
 
 ## Pass moves (baseline)
 
 The `tactics-passes` packet offers compiler passes as moves instead of Tactics moves (MLIR then LLVM, CPU kernels
 only); see `docs/design/mlir-llvm-agent.md` for the full narrative. Moves answer `applied`, `illegal` (no change),
-or `failed`; `get_performance` checks and times the result (3% guard, see its help).
+or `failed`; `get_performance` checks the result, and times it with timing `fast` or `full` (3% guard, see its help).
 
 | | |
 |---|---|
