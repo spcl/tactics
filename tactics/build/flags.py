@@ -96,7 +96,7 @@ def cuda_base_flags(build_flags: Sequence[str]) -> list[str]:
     return [*build_flags, "-O3", "-arch=native", "-Xcompiler=-fPIC", "-shared"]
 
 
-def _gpu_flag_matrix(base_flags: Sequence[str], table: Mapping[str, list[str]]) -> list[tuple[str, list[str]]]:
+def gpu_flag_matrix(base_flags: Sequence[str], table: Mapping[str, list[str]]) -> list[tuple[str, list[str]]]:
     """``(fp_level, flags)`` per GPU cell: ``base_flags`` with each row of ``table`` (CUDA and HIP share the shape,
     only the base and the table differ)."""
     return [(level, [*base_flags, *fp]) for level, fp in table.items()]
@@ -104,7 +104,7 @@ def _gpu_flag_matrix(base_flags: Sequence[str], table: Mapping[str, list[str]]) 
 
 def cuda_flag_matrix(build_flags: Sequence[str]) -> list[tuple[str, list[str]]]:
     """``(fp_level, flags)`` per GPU cell."""
-    return _gpu_flag_matrix(cuda_base_flags(build_flags), CUDA_FP)
+    return gpu_flag_matrix(cuda_base_flags(build_flags), CUDA_FP)
 
 
 #: What a CPF HIP unit needs (CPF names no build flags for its HIP dialect).
@@ -124,4 +124,4 @@ def hip_base_flags(build_flags: Sequence[str] = HIP_BUILD_FLAGS) -> list[str]:
 
 def hip_flag_matrix(build_flags: Sequence[str] = HIP_BUILD_FLAGS) -> list[tuple[str, list[str]]]:
     """``(fp_level, flags)`` per HIP cell."""
-    return _gpu_flag_matrix(hip_base_flags(build_flags), HIP_FP)
+    return gpu_flag_matrix(hip_base_flags(build_flags), HIP_FP)

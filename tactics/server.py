@@ -685,27 +685,22 @@ def half_preset_sizes(kernel: CorpusKernel, preset: str) -> dict[str, int]:
 
 
 def halving_refusal(kernel: CorpusKernel, rung: str) -> str | None:
-    """Why the fast timing must not measure at half the ``rung`` sizes, or ``None`` when halving is sound: no integer
-    size to halve, a bench-declared unscalable kernel, a manifest constraint halving breaks, or a fixed symbol halving
-    would corrupt. A rung-table trip count (``mg_vcycle``'s ``ncycles``) still halves: nothing tells it from a size, so
-    such kernels rely on the bench's ``NO_SCALE`` list or a constraint pinning them."""
+    """Why the fast timing must not measure at half the ``rung`` sizes, or ``None`` when halving is sound. Refuses a
+    kernel with no integer size, one on the bench's ``NO_SCALE`` list, one whose manifest constraint the half sizes
+    break, and one whose half sizes fix a symbol outside the size table. A rung-table trip count still halves."""
+    # hpcagent_bench is the optional 'bench' extra: importing tactics must not load it
+    from hpcagent_bench.numerical_oracle import NO_SCALE
+    from hpcagent_bench.spec import constraint_holds
+
     half = half_preset_sizes(kernel, rung)
     if not half:
         return "names no integer size to halve"
-    from hpcagent_bench.numerical_oracle import NO_SCALE
-
     short = kernel.short_name.rsplit("/", 1)[-1]
     if short in NO_SCALE or kernel.short_name in NO_SCALE:
         return f"{short} is in the bench NO_SCALE list"
-    try:
-        constraints: tuple[str, ...] = tuple(kernel.spec.constraints)
-    except AttributeError:
-        constraints = ()
-    if constraints:
-        from hpcagent_bench.spec import constraint_holds
-
+    if kernel.spec.constraints:
         row = {**kernel.spec.parameters.get(rung, {}), **half}
-        broken = [expr for expr in constraints if not constraint_holds(expr, row)]
+        broken = [expr for expr in kernel.spec.constraints if not constraint_holds(expr, row)]
         if broken:
             return f"halving breaks the manifest constraint {broken[0]!r}"
     fixed = sorted(sym for sym in half if sym not in kernel.spec.parameters.get(rung, {}))
@@ -1050,13 +1045,10 @@ def serve(connection: Connection, setup: Setup) -> None:
             continue
         tool, arguments, slot, timed = received
         session.stopper.clear()
-        # the seal only for this call's children: the session holds agent code from here on, but a later call
-        # starts from the session's first environment again
-        call_environment = (
-            {**environment, SEAL_KEEP_ENV: tempfile.gettempdir()} if tool == "write_kernel" else environment
-        )
+        if tool == "write_kernel":
+            environment[SEAL_KEEP_ENV] = tempfile.gettempdir()  # the session holds agent code from here on
         try:
-            pin(slot, setup.gpu, cores, call_environment)
+            pin(slot, setup.gpu, cores, environment)
             if data is None and needs_data(tool, arguments, timed) and full_timing(tool, arguments, timed):
                 with session.stopper.armed():
                     data = session_data(setup, session)
