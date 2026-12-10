@@ -887,13 +887,10 @@ def serve(connection: Connection, setup: Setup) -> None:
             continue
         tool, arguments, slot, timed = received
         session.stopper.clear()
-        # the seal only for this call's children: the session holds agent code from here on, but a later call
-        # starts from the session's first environment again
-        call_environment = (
-            {**environment, SEAL_KEEP_ENV: tempfile.gettempdir()} if tool == "write_kernel" else environment
-        )
+        if tool == "write_kernel":
+            environment[SEAL_KEEP_ENV] = tempfile.gettempdir()  # the session holds agent code from here on
         try:
-            pin(slot, setup.gpu, cores, call_environment)
+            pin(slot, setup.gpu, cores, environment)
             if data is None and needs_data(tool, arguments, timed):
                 with session.stopper.armed():
                     data = session_data(setup, session)
