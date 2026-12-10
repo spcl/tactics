@@ -3589,17 +3589,18 @@ class Session:
             agent_phases=self.agent_phases,
             disabled_families=self.disabled_families,
         )
-        # copies: a winner the trial sweeps stays its own, so a check leaves the session untouched
-        copied.swept, copied.swept_dir = dict(self.swept), self.swept_dir
-        copied.first_builds = dict(self.first_builds)
-        copied.sweep_cells = {key: dict(cells) for key, cells in self.sweep_cells.items()}
-        copied.check_sizes, copied.oracles_out_of_time = self.check_sizes, set(self.oracles_out_of_time)
+        # shared: a winner the trial sweeps serves this session's finalize too, kept in this session's folder
+        copied.swept, copied.swept_dir = self.swept, self.swept_dir
+        copied.first_builds, copied.sweep_cells = self.first_builds, self.sweep_cells
+        copied.check_sizes = self.check_sizes
+        # copied: a check that times out an oracle leaves the session's set alone
+        copied.oracles_out_of_time = set(self.oracles_out_of_time)
         copied.stopper = self.stopper
         copied.unplaced = copy.deepcopy(self.unplaced)
         copied.unlaid, copied.layout = self.unlaid, self.layout
         copied.kernel_modes, copied.pipeline, copied.persistent = self.kernel_modes, self.pipeline, self.persistent
-        # deep copies: the trial measures these libraries instead of rebuilding defaults, without sharing verdicts
-        copied.sources, copied.builds = copy.deepcopy(self.sources), copy.deepcopy(self.builds)
+        # the copied kernels link this session's libraries, so the trial measures them instead of rebuilding defaults
+        copied.sources, copied.builds = dict(self.sources), dict(self.builds)
         return copied
 
     def performance(

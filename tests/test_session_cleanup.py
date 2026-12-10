@@ -169,7 +169,7 @@ def test_a_saved_checkpoint_keeps_its_own_build_verdicts(tmp_path: Path) -> None
     assert saved.builds["a"].verdict is not None
 
 
-# Reproducer: trial() shared the build and oracle caches so a check touched the session
+# Reproducer: trial() shared the oracle cache so a check touched the session (spcl/tactics#131).
 def test_a_trial_leaves_the_session_caches_alone(tmp_path: Path) -> None:
     sut = session(tmp_path)
     sut.oracles_out_of_time.add("kernel_source")
@@ -178,8 +178,10 @@ def test_a_trial_leaves_the_session_caches_alone(tmp_path: Path) -> None:
 
     assert trial.oracles_out_of_time == {"kernel_source"}
     assert trial.oracles_out_of_time is not sut.oracles_out_of_time
-    assert trial.swept == sut.swept and trial.swept is not sut.swept
-    assert trial.first_builds == sut.first_builds and trial.first_builds is not sut.first_builds
+    # deterministic caches are shared by design: a winner the trial sweeps serves the session's finalize, and a
+    # first build serves every later trial (see the relink and keep-build tests); only oracle timeouts stay local
+    assert trial.swept == sut.swept and trial.swept is sut.swept
+    assert trial.first_builds == sut.first_builds and trial.first_builds is sut.first_builds
     assert trial.builds == sut.builds and trial.builds is not sut.builds
     trial.oracles_out_of_time.clear()
     assert sut.oracles_out_of_time == {"kernel_source"}
