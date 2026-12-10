@@ -1,5 +1,9 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations take sizes (dace.float64[N, 2]), which are not classes.
+# pyright: reportGeneralTypeIssues=false
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """``lib-before`` / ``lib-after`` / ``lib-into``: a library call whose memlets are its whole effect (a ``lib_copy``
 above all, which every copy between two arrays becomes), or a host ``Sync``, moves into a state of its own before or
 after a block of an enclosing region, or joins a state there, judged by the read and write sets of what it crosses."""

@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """The scopes phase places kernels with moves: ``run-on-cpu`` and ``run-on-gpu`` name the kernels, each one change
 ``rollback`` takes back; ``run-on-cpu-persistent`` merges consecutive kernels into one and runs it as one persistent
 kernel, which computes what the separate kernels did."""

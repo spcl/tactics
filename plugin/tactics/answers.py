@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What the agent reads back from a tool: the judge's answer as short lines, the same facts without the JSON layout.
 The judge, its journal and every other caller keep the records; only the agent's copy is rendered. Standard library

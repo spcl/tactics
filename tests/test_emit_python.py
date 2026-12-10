@@ -1,5 +1,9 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations take sizes (dace.float64[N, 2]), which are not classes.
+# pyright: reportGeneralTypeIssues=false
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """The Python emitter, one construct per test: the emitted text has the expected shape and the function computes
 what a hand-written NumPy reference computes. Every buffer is allocated by the caller, as the C kernels do."""
 
@@ -74,7 +78,7 @@ def conjugate(a: dace.complex128[N], b: dace.complex128[N]) -> None:
         with dace.tasklet:
             value << a[i]  # type: ignore[name-defined]  # tasklet code: DaCe's connector syntax
             conjugated = conj(value)  # type: ignore[name-defined]  # noqa: F821 -- tasklet code, the intrinsic an expanded Cholesky calls
-            conjugated >> b[i]
+            conjugated >> b[i]  # pyright: ignore[reportUnusedExpression]  # tasklet code: DaCe's connector syntax
 
 
 def test_a_tasklet_conjugate_is_numpys() -> None:

@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """A kernel whose temporary is sized by a value it reads while it runs (``lavamd``'s ``neighbor_counts[l]``): stage 3
 flags it instead of refusing the program, it has no NumPy oracle, and placement keeps it on the CPU."""
 

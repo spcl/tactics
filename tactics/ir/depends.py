@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The kernel DAG: for every ``ExternalCall`` argument, the producers whose value can reach it (the program, a
 kernel output, or a host state) and the loops it is carried around. Whole containers only: a read reads all of
@@ -197,7 +197,7 @@ def apply_access(
     tracker: Tracker,
 ) -> None:
     """Fold ``node``'s writes into ``env`` and ``facts``, recording the container as written."""
-    container = roots.get(id(node), node.data)
+    container = roots.get(id(node), str(node.data))
     writes = [e for e in state.in_edges(node) if not e.data.is_empty() and id(e) not in bindings]
     facts[id(node)] = (
         merge(*(edge_source(state, facts, edge) for edge in writes)) if writes else env.get(container, Fact())

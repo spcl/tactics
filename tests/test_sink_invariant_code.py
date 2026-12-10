@@ -1,5 +1,9 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations take sizes (dace.float64[N, 2]), which are not classes.
+# pyright: reportGeneralTypeIssues=false
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Tests for ``sink_into_loop`` and ``sink_into_map``: the statements that compute a named temporary before a loop or
 map move into it, and run once per iteration."""
 

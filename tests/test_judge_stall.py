@@ -1,5 +1,9 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations take sizes (dace.float64[N, 2]), which are not classes.
+# pyright: reportGeneralTypeIssues=false
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """What keeps a dozen agents moving on one judge: a library call keeps its implementation from the first call to the
 oracle, the oracle's cost is bounded, a long call's work survives its stop, and feedback rebuilds only what changed."""
 
@@ -28,7 +32,7 @@ from tactics.build.toolchain import SymbolValue
 from tactics.corpus.translate import Prepared, prepare
 from tactics.ir.emit_python import oracle_sdfg
 from tactics.ir.extract import Boundary
-from tactics.records import KernelOutcomeStatus, KernelStatus, MoveStatus
+from tactics.records import KernelStatus, MoveStatus
 from tactics.session import Session, Stopped, Stopper
 from tactics.stages import kernel, variants
 from tactics.stages.finalize import BenchTarget
@@ -158,7 +162,7 @@ def test_a_wrong_kernel_of_a_library_call_is_caught_by_its_oracle(tmp_path: Path
 
     written = sut.set_kernel_source(name, wrong, "cpp")
 
-    assert written.status is KernelOutcomeStatus.WRONG, written
+    assert written.status is KernelStatus.WRONG, written
 
 
 def test_a_reduction_and_a_product_stay_library_calls_and_match_their_library_results(tmp_path: Path) -> None:

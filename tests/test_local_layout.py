@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """``relayout`` on arrays the program makes itself: laid out in place, at any point, without a bench request; ``zip``
 and ``unzip`` (array of structs, struct of arrays) too, since no argument list changes."""
 

@@ -1,5 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """The Tactics bench plugin: loaded through HPCAgent-Bench's own plugin loader, every tool registered, the
 structured and kernel phases served with performance feedback, and ``finalize``'s library graded by the judge."""
 

@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """tactics.mcp_server: the tools of tactics.wire as MCP tools, their schemas from the pydantic models, calls checked
 before they reach the session."""
@@ -47,6 +47,8 @@ def test_an_unknown_tool_is_refused_with_the_served_ones() -> None:
 
 async def over_mcp(setup: Setup) -> tuple[list[str], types.CallToolResult, types.CallToolResult]:
     session = SessionProcess(setup)
+    names: list[str] = []
+    answers: list[types.CallToolResult] = []
     try:
         mcp = server(session)
         async with create_client_server_memory_streams() as (client_streams, server_streams):
@@ -54,13 +56,13 @@ async def over_mcp(setup: Setup) -> tuple[list[str], types.CallToolResult, types
                 tasks.start_soon(mcp.run, *server_streams, mcp.create_initialization_options())
                 async with ClientSession(*client_streams) as client:
                     await client.initialize()
-                    names = [t.name for t in (await client.list_tools()).tools]
-                    moves = await client.call_tool("list_moves", {"kind": "interchange-for-doall"})
-                    wrong = await client.call_tool("apply_move", {"kind": "interchange-for-doall"})
+                    names.extend(t.name for t in (await client.list_tools()).tools)
+                    answers.append(await client.call_tool("list_moves", {"kind": "interchange-for-doall"}))
+                    answers.append(await client.call_tool("apply_move", {"kind": "interchange-for-doall"}))
                 tasks.cancel_scope.cancel()
     finally:
         session.close()
-    assert isinstance(moves, types.CallToolResult) and isinstance(wrong, types.CallToolResult)
+    moves, wrong = answers
     return names, moves, wrong
 
 

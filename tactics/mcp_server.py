@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The tactics tools as an MCP server over one kernel's session.
 
@@ -96,7 +96,8 @@ async def serve_stdio(setup: Setup) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="tactics-mcp", description=__doc__.splitlines()[0])
+    summary = __doc__.splitlines()[0] if __doc__ else None
+    parser = argparse.ArgumentParser(prog="tactics-mcp", description=summary)
     parser.add_argument("kernel", help="a HPCAgent-Bench kernel, e.g. jacobi_2d")
     parser.add_argument("--preset", default="S", help="the size preset (S, M, L, ...)")
     parser.add_argument("--datatype", default="float64", help="the graded datatype")

@@ -24,6 +24,7 @@ __all__ = [
     "Effect",
     "NoArgs",
     "Phase",
+    "Timing",
     "ToolDef",
     "mcp_tools",
 ]
@@ -358,8 +359,12 @@ class TuneKernel(KernelName):
     )
 
 
+#: How ``get_performance`` measures (the one spelling every layer reads): ``check``, ``fast`` or ``full``.
+Timing = Literal["check", "fast", "full"]
+
+
 class GetPerformance(Args):
-    timing: Literal["check", "fast", "full"] = pydantic.Field(
+    timing: Timing = pydantic.Field(
         default="check",
         description=(
             "check (default): build and run the program once at the small check sizes, answering only whether it "

@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Run generated code in a child process, so a crash or a runaway loop becomes a :class:`Failure` instead of
 taking down the caller. A child's answer is a :class:`Result` model, validated when it crosses back."""
@@ -327,7 +327,7 @@ def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: 
         with contextlib.suppress(ProcessLookupError, ChildProcessError):
             # re-check first: the child may already be reaped (by forked_result), and a blind SIGKILL could hit
             # a recycled pid
-            exited, _status = os.waitpid(pid, os.WNOHANG)
+            exited, status = os.waitpid(pid, os.WNOHANG)
             if exited == 0:  # still running: kill it, then reap it
                 os.kill(pid, signal.SIGKILL)
                 os.waitpid(pid, 0)
@@ -361,7 +361,7 @@ def forked_result(pid: int, r: int, timeout: float) -> bytes | Failure:
     finally:
         os.close(r)
     if oversized:
-        reaped, _status = os.waitpid(pid, os.WNOHANG)
+        reaped, status = os.waitpid(pid, os.WNOHANG)
         if reaped == 0:
             os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)

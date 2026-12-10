@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 2: fusion, fission and interchange moves on the tree rows labels name, judged and applied by DaCe's own
 transformations, and the symbolic work and depth of a scope."""
@@ -348,7 +348,7 @@ def chosen_sizes(
     kind: str, tile_sizes: Sequence[int], lanes: Sequence[int], block: Sequence[int]
 ) -> tuple[int, ...] | Refused:
     """The sizes ``kind`` was given, from the one argument it takes; refused when another one carries sizes."""
-    _, sizes = sizes_for(kind, tile_sizes, lanes, block)
+    kind_name, sizes = sizes_for(kind, tile_sizes, lanes, block)
     return sizes
 
 
@@ -691,7 +691,7 @@ def nests_scalar_output(body: dace.SDFG) -> bool:
             for node in group:
                 for edge in state.out_edges(node):
                     written = edge.dst.desc(body) if isinstance(edge.dst, nodes.AccessNode) else None
-                    if isinstance(written, Scalar) and not written.transient:
+                    if written is not None and isinstance(written, Scalar) and not written.transient:
                         return True
     return False
 
@@ -880,7 +880,7 @@ def pin_single_step(entry: nodes.MapEntry) -> None:
     entry.map.range = Range(
         [
             (begin, begin, 1, tile)
-            for (begin, _, _), tile in zip(entry.map.range.ranges, entry.map.range.tile_sizes, strict=True)
+            for (begin, end, step), tile in zip(entry.map.range.ranges, entry.map.range.tile_sizes, strict=True)
         ]
     )
 
@@ -935,7 +935,7 @@ def plan_body_map_map(state: SDFGState, outer: nodes.MapEntry, inner_row: Row) -
             "then the map directly inside it.",
             Refusal.WRONG_ROW_KIND,
         )
-    _, twin_state, twin_entry = detached_twin(state.sdfg, state, outer)
+    twin_sdfg, twin_state, twin_entry = detached_twin(state.sdfg, state, outer)
     reason = body_swap_blocker(twin_state, twin_entry)
     if reason is not None:
         return reason
@@ -959,7 +959,7 @@ def plan_map_map(outer_row: Row, inner_row: Row) -> Rewrite | str:
             f"{inner.map.label} is not directly inside {outer.map.label}; name a map, then the map directly inside it.",
             Refusal.WRONG_ROW_KIND,
         )
-    if any(begin == end for begin, end, _ in inner.map.range):
+    if any(begin == end for begin, end, step in inner.map.range):
         return plan_trimmed_map_map(state, outer, inner)
     where = {"outer_map_entry": outer, "inner_map_entry": inner}
     return pattern(MapInterchange, state.sdfg, where) or MAP_INTERCHANGE_REFUSED
@@ -1379,7 +1379,7 @@ def holds_a_doall(state: SDFGState, entry: nodes.MapEntry) -> bool:
         if isinstance(node, nodes.MapEntry) and node is not entry:
             return True
         if isinstance(node, nodes.NestedSDFG) and any(
-            isinstance(inner, nodes.MapEntry) for inner, _ in node.sdfg.all_nodes_recursive()
+            isinstance(inner, nodes.MapEntry) for inner, owner in node.sdfg.all_nodes_recursive()
         ):
             return True
     return False
@@ -1462,12 +1462,11 @@ def plan_untile_for(row: Row) -> Rewrite | str:
         )
 
     def commit() -> object:
-        # the copy has no parent, so it can untile what the program, with its parent's symbols, refuses; a second
-        # commit raises instead of reporting a change it did not make (dace 1.0.5's untile_loop returns False)
+        # the copy has no parent, so it can untile what the program, with its parent's symbols, refuses
         if not UntileLoops().untile_loop(loop, loop.sdfg):
-            raise ValueError(
-                f"UntileLoops refused {loop.label}: untiled on a copy but not in place; the program changed "
-                "since the move was listed."
+            return Refused(
+                f"{loop.label} untiled on a copy but not in place; the program changed since the move was listed.",
+                Refusal.UNKNOWN_LABEL,
             )
         propagate_memlets_sdfg(loop.sdfg.root_sdfg)
         root = loop.sdfg.root_sdfg
@@ -1762,7 +1761,7 @@ def early_exits(loop: LoopRegion) -> list[str]:
             if isinstance(block, (BreakBlock, ContinueBlock, ReturnBlock)):
                 found.append(type(block).__name__)
             elif isinstance(block, ConditionalBlock):
-                pending.extend(branch for _, branch in block.branches)
+                pending.extend(branch for condition, branch in block.branches)
             elif isinstance(block, LoopRegion):
                 found += [
                     type(inner).__name__
@@ -2075,7 +2074,7 @@ def set_gpu_choices(sdfg: dace.SDFG, choices: Mapping[str, Mapping[str, GpuChoic
         held = choices.get(ext.name)
         if not held or ext.schedule not in dtypes.GPU_SCHEDULES or ext.standalone_sdfg is None:
             continue
-        for node, _ in ext.standalone_sdfg.all_nodes_recursive():
+        for node, owner in ext.standalone_sdfg.all_nodes_recursive():
             if isinstance(node, nodes.MapEntry) and node.map.label in held:
                 choice = held[node.map.label]
                 if choice.block:
@@ -2232,8 +2231,8 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     "doall-fission": (
         "MapFission",
         (
-            "split per computation: one map per independent output group. The pieces often want doall-fusion "
-            "afterwards: fuse back the ones that share data."
+            "split per computation: one map per independent output group. The pieces often want doall-fusion afterwards: "
+            "fuse back the ones that share data."
         ),
     ),
     SPLIT_DOALL: (
@@ -2823,7 +2822,7 @@ def legal_moves(sdfg: dace.SDFG, kind: str | None = None, target: str = "cpu") -
         if name not in CANDIDATES:
             continue
         for rows in CANDIDATES[name](sdfg):
-            labels = tuple(tree_label(obj) for obj, _ in rows)
+            labels = tuple(tree_label(obj) for obj, scope in rows)
             if name in (
                 PROPAGATE_CONFIG,
                 VECTORIZE_DOALL,
@@ -2871,7 +2870,7 @@ def scope_metrics(sdfg: dace.SDFG, node: nodes.MapEntry | LoopRegion) -> ScopeMe
         state = find_state_of_node(sdfg, node)
         if state.entry_node(node) is not None:
             raise TypeError(f"map {node} is nested in another map; metrics are per top-level map")
-        twin_sdfg, _, twin = detached_twin(sdfg, state, node)
+        twin_sdfg, twin_state, twin = detached_twin(sdfg, state, node)
         return sdfg_metrics(extract_map_nest(twin_sdfg, twin).standalone_sdfg)
     if isinstance(node, LoopRegion) and node.parent_graph is sdfg:
         twin_sdfg = detach(sdfg)

@@ -1,5 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Serving-loop and review-cleanup regressions: one reproducer per fix of the batched review pass."""
 
 from __future__ import annotations
@@ -7,7 +9,7 @@ from __future__ import annotations
 import json
 from http import HTTPStatus
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -35,7 +37,7 @@ from tactics.server import (
     Reply,
     applied,
     apply_moves_refusal,
-    is_applied,
+    may_have_changed,
     needs_data,
     phase_refusal,
     run_defaults_refusal,
@@ -67,24 +69,24 @@ def applied_move() -> MoveResult:
 
 # Reproducer: applied() defaulted unknown result types to APPLIED (tactics/server.py applied).
 def test_applied_ignores_results_that_changed_nothing() -> None:
-    assert is_applied(applied_move())
-    assert is_applied(PlaceResult(status=MoveStatus.APPLIED))
-    assert is_applied(KernelOutcome(kernel="k0", status=KernelStatus.OK))
-    assert is_applied(KernelOutcome(kernel="k0", status=KernelStatus.UNCHECKED))
-    assert is_applied(PhaseStep(status="moved", phase="structured"))
-    assert is_applied(BatchResult(status="applied", results=()))
-    assert not is_applied(
+    assert may_have_changed(applied_move())
+    assert may_have_changed(PlaceResult(status=MoveStatus.APPLIED))
+    assert may_have_changed(KernelOutcome(kernel="k0", status=KernelStatus.OK))
+    assert may_have_changed(KernelOutcome(kernel="k0", status=KernelStatus.UNCHECKED))
+    assert may_have_changed(PhaseStep(status="moved", phase="structured"))
+    assert may_have_changed(BatchResult(status="applied", results=()))
+    assert not may_have_changed(
         MoveResult(status=MoveStatus.ILLEGAL, kind="fuse", labels=(), reason="no", refusal=Refusal.DEPENDENCE)
     )
-    assert not is_applied(KernelOutcome(kernel="k0", status=KernelStatus.REFUSED, reason="no"))
-    assert not is_applied(PhaseStep(status="refused", phase="structured", reason="no"))
-    assert not is_applied(BatchResult(status="refused", reason="no"))
-    assert not is_applied("a tree")
-    assert not is_applied(None)
-    assert not is_applied([applied_move()])
-    assert is_applied(Sweep(kernel="k0", cells=1, winner=None, config=None))
-    assert is_applied(TuneResult(kind="tile-doall", labels=(), values=[]))
-    assert is_applied(Restored(fastest_us=1.0, now_us=2.0, rolled_back=0))
+    assert not may_have_changed(KernelOutcome(kernel="k0", status=KernelStatus.REFUSED, reason="no"))
+    assert not may_have_changed(PhaseStep(status="refused", phase="structured", reason="no"))
+    assert not may_have_changed(BatchResult(status="refused", reason="no"))
+    assert not may_have_changed("a tree")
+    assert not may_have_changed(None)
+    assert not may_have_changed([applied_move()])
+    assert may_have_changed(Sweep(kernel="k0", cells=1, winner=None, config=None))
+    assert may_have_changed(TuneResult(kind="tile-doall", labels=(), values=[]))
+    assert may_have_changed(Restored(fastest_us=1.0, now_us=2.0, rolled_back=0))
     assert applied(Reply(result=applied_move()))
     assert not applied(Reply(result=applied_move(), error="ValueError: gone"))
     assert not applied(Reply(result="a tree"))
@@ -138,7 +140,7 @@ def test_tool_traits_derive_the_measuring_sets() -> None:
     }
 
 
-class _Program:
+class ProgramStub(Session):
     """The least a check bundle keys on: the session's program clock."""
 
     def __init__(self, version: int) -> None:
@@ -148,29 +150,25 @@ class _Program:
 # Reproducer: a verify-batch after a retreat reused the check sizes of the program before it
 # (tactics/server.py serve).
 def test_stale_check_rebuilds_once_the_program_changed() -> None:
-    staying = cast("Session", _Program(7))
+    staying = ProgramStub(7)
     assert stale_check(None, staying, None)
     assert stale_check(None, staying, 7)
     assert not stale_check(cast("Any", object()), staying, 7)
     assert stale_check(cast("Any", object()), staying, 8)
-    assert stale_check(cast("Any", object()), cast("Session", _Program(0)), 8)
+    assert stale_check(cast("Any", object()), ProgramStub(0), 8)
 
 
 # Reproducer: two batches naming the same kind and labels shared one check bundle although the
 # program changed between them (tactics/server.py stale_check keyed on the change's name).
 def test_stale_check_rebuilds_when_only_the_parameters_changed() -> None:
-    before = cast("Session", _Program(3))
-    after = cast("Session", _Program(4))
+    before = ProgramStub(3)
+    after = ProgramStub(4)
     assert stale_check(cast("Any", object()), after, 3)
 
 
 # Reproducer: a checkpoint restored a timeout verdict forget_stopped_verdicts had dropped, so the
 # next measurement read the timeout instead of re-measuring (tactics/session.py forget/restore).
 def test_forget_clears_timeout_verdicts_in_checkpoints_too() -> None:
-    from types import SimpleNamespace
-
-    from tactics.session import Session
-
     def timed_out() -> Any:
         return SimpleNamespace(verdict=SimpleNamespace(error="timeout after 10s (runaway kernel)"))
 
@@ -221,7 +219,7 @@ def test_tool_phases_come_from_the_wire_table() -> None:
     }
 
 
-def _structured_session() -> Session:
+def structured_session() -> Session:
     import dace
     from dace.sdfg import nodes
 
@@ -245,7 +243,7 @@ def _structured_session() -> Session:
 # Reproducer: phase_refusal grew past review shape with its batch and stage branches inline
 # (tactics/server.py apply_moves_refusal/run_defaults_refusal).
 def test_the_phase_helpers_refuse_batches_stages_and_scopes() -> None:
-    session = _structured_session()
+    session = structured_session()
     assert "phase scopes" in str(phase_refusal(session, "set_scope", {"labels": ["doall0"]}))
     assert "scoped" in str(phase_refusal(session, "list_moves", {"scope": "anything"}))
     assert "a stage of the phase scopes" in str(run_defaults_refusal(session, "placement"))
@@ -281,12 +279,15 @@ def test_short_strips_the_dirty_suffix_before_cutting() -> None:
 def test_a_trial_that_fails_to_copy_is_the_variants_record() -> None:
     from tactics.replay import run_variant
 
-    class _Uncopyable:
+    class UncopyableStub(Session):
+        def __init__(self) -> None:
+            pass
+
         def trial(self) -> Session:
             raise RuntimeError("no copy")
 
     record = run_variant(
-        cast("Session", _Uncopyable()),
+        UncopyableStub(),
         Context("cpu", 1, "S"),
         "reference",
         lambda script, ctx: None,
@@ -296,16 +297,16 @@ def test_a_trial_that_fails_to_copy_is_the_variants_record() -> None:
     assert record.error == "RuntimeError: no copy" and record.moves == ()
 
 
-def _variant(time_ms: float | None) -> VariantRecord:
+def make_variant(time_ms: float | None) -> VariantRecord:
     return VariantRecord(name="reference", time_ms=time_ms)
 
 
 # Reproducer: with_speedups divided by a possibly-None time (tactics/replay.py with_speedups).
 def test_with_speedups_leaves_unmeasured_variants_alone() -> None:
-    assert with_speedups([_variant(2.0), _variant(1.0)])[1].speedup == pytest.approx(2.0)
-    assert with_speedups([_variant(None), _variant(1.0)])[1].speedup is None
-    assert with_speedups([_variant(2.0), _variant(None)])[1].speedup is None
-    assert with_speedups([_variant(None), _variant(None)])[0].speedup is None
+    assert with_speedups([make_variant(2.0), make_variant(1.0)])[1].speedup == pytest.approx(2.0)
+    assert with_speedups([make_variant(None), make_variant(1.0)])[1].speedup is None
+    assert with_speedups([make_variant(2.0), make_variant(None)])[1].speedup is None
+    assert with_speedups([make_variant(None), make_variant(None)])[0].speedup is None
 
 
 # Reproducer: max() over an empty config list failed with a bare ValueError (tactics/replay.py main).
@@ -368,7 +369,7 @@ def test_an_agent_sent_checked_false_is_stripped_before_the_session() -> None:
     assert "checked" not in arguments
 
 
-def _routes(tactics_plugin: tuple[Plugin, ...]) -> ModuleType:
+def load_routes(tactics_plugin: tuple[Plugin, ...]) -> ModuleType:
     from hpcagent_bench_plugins.tactics.routes import tactics as routes
 
     return cast("ModuleType", routes)
@@ -381,7 +382,7 @@ def test_an_unserved_wire_tool_answers_not_implemented(
 ) -> None:
     from hpcagent_bench.plugin_api import Judge
 
-    routes = _routes(tactics_plugin)
+    routes = load_routes(tactics_plugin)
     judge = cast("Judge", None)
     monkeypatch.setattr(routes, "CALLS", {})
     done = routes.outcome(judge, "advance_phase", {}, "episode-serving", False)
@@ -394,7 +395,7 @@ def test_an_unserved_wire_tool_answers_not_implemented(
 # Reproducer: family_of coerced a non-string kind before classifying it
 # (plugin/tactics/routes/tactics.py call_entry).
 def test_a_non_string_kind_has_no_family(tactics_plugin: tuple[Plugin, ...]) -> None:
-    routes = _routes(tactics_plugin)
+    routes = load_routes(tactics_plugin)
     entry = routes.call_entry("apply_move", {"kind": 5}, Reply(error="ValueError: no"), None)
     assert entry["family"] is None
     assert entry["status"] == "failed"
@@ -403,7 +404,7 @@ def test_a_non_string_kind_has_no_family(tactics_plugin: tuple[Plugin, ...]) -> 
 # Reproducer: a tune_move that kept nothing was journaled as applied
 # (plugin/tactics/routes/tactics.py call_entry).
 def test_a_tune_move_without_a_kept_size_is_no_change(tactics_plugin: tuple[Plugin, ...]) -> None:
-    routes = _routes(tactics_plugin)
+    routes = load_routes(tactics_plugin)
     measured = TuneResult(
         kind="tile-doall",
         labels=("doall0",),
@@ -422,7 +423,7 @@ def test_a_tune_move_without_a_kept_size_is_no_change(tactics_plugin: tuple[Plug
 def test_repeating_a_sweep_or_measurement_without_its_answer_is_a_lookup_error(
     tactics_plugin: tuple[Plugin, ...],
 ) -> None:
-    routes = _routes(tactics_plugin)
+    routes = load_routes(tactics_plugin)
     with pytest.raises(LookupError, match="needs its sweep"):
         routes.repeats_of(("tune_kernel", {}), Reply(result="no sweep"))
     with pytest.raises(LookupError, match="needs what it measured"):
@@ -434,7 +435,7 @@ def test_repeating_a_sweep_or_measurement_without_its_answer_is_a_lookup_error(
 def test_an_unreadable_journal_holds_a_slot(
     tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    routes = _routes(tactics_plugin)
+    routes = load_routes(tactics_plugin)
     episode = routes.Episode()
 
     def unreadable(episode_id: str, kernel: str) -> list[Any]:
@@ -448,7 +449,7 @@ def test_an_unreadable_journal_holds_a_slot(
 def test_unwritable_calls_and_records_are_counted(
     tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    routes = _routes(tactics_plugin)
+    routes = load_routes(tactics_plugin)
 
     def broken(episode_id: str, kernel: str, log: str = "journal") -> Path:
         raise OSError("disk full")

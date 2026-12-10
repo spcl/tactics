@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """The LLVM and MLIR baselines: every kernel built through the agent's own pass pipeline, with Tactics' entry,
 library and oracle check; the pipeline's syntax is checked when it is set, and rollback takes it back."""
 

@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Count the non-reasoning tokens of a fixed sequence of Tactics calls: deterministic, no model.
 
@@ -74,7 +74,7 @@ MCP_PREFIX = "mcp__"
 
 
 def rendered_v1(tool: str, reply: Reply) -> str:
-    """The answer as agents read it today: the route's JSON, indented and key-sorted by the bench's MCP server."""
+    """The answer as the route's JSON, indented and key-sorted by the bench's MCP server."""
     if reply.error:
         response: dict[str, Any] = {"ok": False, "error": f"{tool}: {reply.error}"}
     else:
@@ -108,7 +108,7 @@ def invalid_arguments(tool: str, arguments: dict[str, Any]) -> Reply | None:
 
 
 def rendered_current(tool: str, reply: Reply) -> str:
-    """The answer as agents read it since #102: the route's JSON through the plugin's renderer for ``tool``
+    """The answer as the route's JSON through the plugin's renderer for ``tool``
     (``answers.RENDERED``, with the move defaults the agent side passes), indented and key-sorted by the MCP server.
     A phase tool's guide is not added: it is the same text in every format."""
     if reply.error:
@@ -121,7 +121,7 @@ def rendered_current(tool: str, reply: Reply) -> str:
 
 
 #: Every format the script can render; a new answer format adds its renderer here, and all are counted side by side.
-#: ``v1`` is the JSON agents read up to #102, ``current`` what they read now.
+#: ``v1`` renders the answer as indented JSON with sorted keys, ``current`` as the plugin's line format.
 RENDERERS: dict[str, Renderer] = {"v1": rendered_v1, "current": rendered_current}
 
 #: Tokenizer names tiktoken knows: OpenAI's, a common reference when the run's own model is not the point.

@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """A fusion must be refused when loop1 writes a loop-invariant location that loop2 reads.
 
 Unfused, loop2 sees the final value loop1 left in that location; fused, it sees the running value of the

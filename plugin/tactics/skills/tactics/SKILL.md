@@ -47,8 +47,8 @@ Arguments, each meaning one thing: `tile_sizes` (tile extents), `lanes` (vector 
 `threads`, `force`, `fp_mode`, `dtype`, `scope`, `at` (where `split-doall` cuts), `depth` (a pipeline's stages).
 
 `get_performance` checks correctness at the small check sizes, answering only whether the program is right;
-`timing=fast` adds each kernel's time and share at half this run's sizes in one fixed build, so two measurements
-compare; `timing=full` times this run's sizes instead, as `score` grades it (`finalize`'s sweep, what `score`
+`timing=fast` adds each kernel's time and share at half this run's sizes (the check sizes, with a `warning`, when halving is unsound for the kernel) in one fixed
+build, so two measurements compare; `timing=full` times this run's sizes instead, as `score` grades it (`finalize`'s sweep, what `score`
 grades, is faster than any of them). Every move keeps the program's results: it changes how loops run, never what
 they compute.
 

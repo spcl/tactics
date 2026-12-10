@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``rollback`` after any move gives back the program before it: the same SDFG, the same row labels and the same tree
 text. The skill page tells the agent to undo a move with ``rollback``, never with its inverse move, so this must hold
@@ -268,10 +268,8 @@ def test_rollback_after_vectorizing_a_doall(tmp_path: Path) -> None:
 def test_the_inverse_of_the_last_move_on_the_rows_it_made_is_answered_by_rollback(tmp_path: Path) -> None:
     session = make_session(chain, tmp_path)
     before = state_of(session)
-    move = session.list_moves("tile-doall")[0]
-    assert (
-        session.apply_move(move.kind, list(move.labels), tile_sizes=list(move.tile_sizes)).status is MoveStatus.APPLIED
-    )
+    first = session.list_moves("tile-doall")[0]
+    assert session.apply_move("tile-doall", first.labels, tile_sizes=[8]).status is MoveStatus.APPLIED
 
     undone = apply_listed(session, "untile-doall")
 

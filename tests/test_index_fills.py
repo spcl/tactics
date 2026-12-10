@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Integer and bool inputs of the arena: an index array filled with zeros turns a gather into one repeated read, and
 a kernel that indexes wrongly then matches its oracle. ``make_inputs`` fills an integer array as the bench does,
 with subscripts its manifests keep in bounds, and a bool array with both truth values."""

@@ -1,5 +1,11 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe's MPI frontend spells a call as the C API does (buffer, peer, tag, request).
+# pyright: reportCallIssue=false
+# DaCe annotations take sizes (dace.float64[N, 2]), which are not classes.
+# pyright: reportGeneralTypeIssues=false
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Programs that communicate and compute, run on MPI ranks by ``tests/test_comm_ranks.py``: each has compute that a
 communication row may cross and compute it may not, so the legal moves have somewhere to go. Every fixture gives its
 inputs for a rank of a communicator of a size, and the outputs every rank compares."""

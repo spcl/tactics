@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Tactics' own phases: ``next_phase`` runs the defaults of the phases between, ``prev_phase`` takes the current
 phase back completely, ``goto_phase`` returns to an earlier one, and every tool works only in its phases."""
 

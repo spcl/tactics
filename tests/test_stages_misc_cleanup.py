@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Reproducers for a review of the stages: owner checks of authored moves, label-paired twin implementations,
 empty-memlet blindness of the host-touch check, multi-suffix kernel labels, shared runnable comparison, the named
 fuse-stage error, the oracle's loop detector and scale gate, timed-error verdicts, cross-space copy detection,
@@ -24,6 +26,7 @@ from tactics.ir.extract import Boundary
 from tactics.stages import canonicalize as canonicalize_module
 from tactics.stages import expand as expand_module
 from tactics.stages import kernel as kernel_module
+from tactics.stages import moves as moves_module
 from tactics.stages import requests as requests_module
 from tactics.stages import scopes as scopes_module
 from tactics.stages import vectorize as vectorize_module
@@ -316,8 +319,6 @@ def test_with_megakernel_blocks_leaves_a_dimensionless_map_without_a_block() -> 
 
 # Reproducer: MAX_BLOCK_DIMS was defined twice (stages review, kernel.py).
 def test_gpu_block_dimensions_come_from_the_one_definition() -> None:
-    from tactics.stages import moves as moves_module
-
     assert moves_module.MAX_BLOCK_DIMS == 3
 
 

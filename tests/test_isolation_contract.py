@@ -1,5 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """``run_isolated`` turns a crash, a hang or a malformed result of fresh generated code into a result the sweep can
 record, and the parent survives each one. The assertions read the returned model, since a dying child takes its
 coverage with it.

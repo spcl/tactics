@@ -1,5 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """``apply_moves``: several moves in order, all or nothing. The program is built and run at the small check sizes
 against the reference once for the batch (``verify="batch"``), after every move (``each``) or not at all (``none``).
 A failed batch checks prefixes from the first to name the first wrong move. The first refusal or wrong program takes

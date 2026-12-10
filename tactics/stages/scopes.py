@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 3: lower each offloading scope into an ``ExternalCall`` kernel. An agent may name several maps of one state, or
 a straight run of blocks of one region, as one scope. The default (:func:`default_units`), over the program's
@@ -53,7 +53,7 @@ from tactics.stages.canonicalize import Targets
 from tactics.stages.moves import map_body, plan_subgraph_fission, tree_label
 
 
-def is_parallel_nest(node: object) -> bool:
+def is_parallel_nest(node: nodes.Node) -> bool:
     """Whether ``node`` is a doall: a map not scheduled sequentially, or a library call (a black-box doall; a kernel
     Tactics built is not one)."""
     if isinstance(node, nodes.MapEntry):
@@ -170,7 +170,7 @@ def row_kernel_names(sdfg: dace.SDFG, rows: Sequence[Row]) -> list[str]:
     leaves this one's name, and with it its build. Split pieces can share a label."""
     taken = {ext.name for ext in external_calls(sdfg)}
     names: list[str] = []
-    for obj, _ in rows:
+    for obj, scope in rows:
         names.append(find_new_name(kernel_name(tree_label(obj)), taken))
         taken.add(names[-1])
     return names
@@ -221,11 +221,11 @@ def group_members(state: SDFGState, entries: Sequence[nodes.Node]) -> dict[nodes
 def map_group(sdfg: dace.SDFG, rows: Sequence[Row]) -> Extract | str:
     """Top-level maps of one state of ``sdfg``, with the access nodes one writes and another reads."""
     state = rows[0][1]
-    if state is None or any(other is not state for _, other in rows):
+    if state is None or any(other is not state for row_obj, other in rows):
         return "the named maps are in different states; name the blocks that hold them instead."
     if state.sdfg is not sdfg:
         return "the named maps sit inside a nested SDFG; kernels live at the top level."
-    entries = [obj for obj, _ in rows]
+    entries = [obj for obj, scope in rows]
     nested = [tree_label(entry) for entry in entries if state.entry_node(entry) is not None]
     if nested:
         return f"{', '.join(nested)} sits inside another map; name top-level maps."
@@ -258,7 +258,7 @@ def block_group(sdfg: dace.SDFG, blocks: Sequence[ControlFlowBlock]) -> Extract 
 def comm_rows_in(obj: nodes.Node | ControlFlowBlock) -> list[str]:
     """The communication rows ``obj`` is or holds, queries included: none of them may join a kernel."""
     if isinstance(obj, ControlFlowBlock):
-        return [str(n.label) for n, _ in obj.all_nodes_recursive() if comm_class(n) is not None]
+        return [str(n.label) for n, owner in obj.all_nodes_recursive() if comm_class(n) is not None]
     return [str(obj.label)] if comm_class(obj) is not None else []
 
 
@@ -266,7 +266,7 @@ def plan_scope(sdfg: dace.SDFG, rows: Sequence[Row]) -> Extract | str:
     """How to outline the regions ``rows`` name into one kernel, or why they cannot form one; changes nothing."""
     if not rows:
         return "name at least one map or block."
-    held = [label for obj, _ in rows for label in comm_rows_in(obj)]
+    held = [label for obj, scope in rows for label in comm_rows_in(obj)]
     if held:
         return Refused(
             f"communication stays outside kernels; scope the rows before and after {held[0]} apart.",
@@ -274,11 +274,11 @@ def plan_scope(sdfg: dace.SDFG, rows: Sequence[Row]) -> Extract | str:
         )
     if all(isinstance(obj, nodes.MapEntry) or (state is not None and is_call(state, obj)) for obj, state in rows):
         extract = map_group(sdfg, rows)
-    elif all(isinstance(obj, ControlFlowBlock) for obj, _ in rows):
-        if all(isinstance(obj, SDFGState) and obj.number_of_nodes() == 0 for obj, _ in rows):
+    elif all(isinstance(obj, ControlFlowBlock) for obj, scope in rows):
+        if all(isinstance(obj, SDFGState) and obj.number_of_nodes() == 0 for obj, scope in rows):
             # an inlined kernel leaves its state behind empty; DaCe cannot nest an empty subgraph
             return "the blocks named are empty states: there is no work to make a kernel of."
-        extract = block_group(sdfg, [obj for obj, _ in rows])
+        extract = block_group(sdfg, [obj for obj, scope in rows])
     else:
         return "name only top-level doalls (maps, library calls) or only control-flow blocks."
     return extract
@@ -314,7 +314,7 @@ def parallel_maps(state: SDFGState) -> list[Row] | None:
 
 def holds(block: ControlFlowBlock, pred: Callable[[nodes.Node], bool]) -> bool:
     """Whether any node ``block`` holds satisfies ``pred``."""
-    return any(pred(node) for node, _ in block.all_nodes_recursive())
+    return any(pred(node) for node, owner in block.all_nodes_recursive())
 
 
 def holds_parallel_map(block: ControlFlowBlock) -> bool:
@@ -357,7 +357,7 @@ def open_block(block: ControlFlowBlock) -> list[Row]:
         inner = opened(block, OPEN_DEPTH)
         return inner if inner is not None else [(block, None)]
     if isinstance(block, ConditionalBlock):
-        branches = [opened(branch, OPEN_DEPTH) for _, branch in block.branches]
+        branches = [opened(branch, OPEN_DEPTH) for condition, branch in block.branches]
         if any(rows is None for rows in branches):
             return [(block, None)]
         return [row for rows in branches for row in rows or ()]
@@ -375,7 +375,7 @@ def default_units(sdfg: dace.SDFG | ControlFlowRegion) -> list[Row]:
         elif not comm_rows_in(block):
             units += block_units(block)
         elif isinstance(block, ConditionalBlock):
-            for _, branch in block.branches:
+            for condition, branch in block.branches:
                 units += default_units(branch)
         elif isinstance(block, ControlFlowRegion):
             units += default_units(block)
@@ -384,7 +384,7 @@ def default_units(sdfg: dace.SDFG | ControlFlowRegion) -> list[Row]:
 
 def statements(graph: dace.SDFG | ControlFlowBlock) -> int:
     """The tasklets of ``graph``, nested SDFGs included."""
-    return sum(isinstance(node, nodes.Tasklet) for node, _ in graph.all_nodes_recursive())
+    return sum(isinstance(node, nodes.Tasklet) for node, owner in graph.all_nodes_recursive())
 
 
 def map_statements(state: SDFGState, entry: nodes.MapEntry) -> int:

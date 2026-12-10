@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """A change made inside another atomic block keeps its own program for rollback. The server runs every changing tool
 under one block, and ``tune_move`` and ``apply_moves`` change the program nested in it: before, every nested change
 kept the outer block's program, and the change after an undo rewrote it in place."""

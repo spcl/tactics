@@ -237,6 +237,7 @@ from tactics.stages.scopes import (
 )
 from tactics.stages.variants import Variant, VariantCell, build_workers, device_variants, select_variant
 from tactics.stages.vectorize import VECTORIZE_DOALL
+from tactics.wire import Timing
 
 #: Characters of a failed build's error text a caller gets back.
 ERROR_TAIL = 1500
@@ -755,12 +756,8 @@ REPEATED = "checked when the agent made it; repeated after the session restarted
 Codegen = Literal["first", "sweep"]
 #: What :meth:`Session.run_defaults` finishes.
 Stage = Literal["moves", "finish", "scopes", "placement", "round"]
-#: How ``get_performance`` measures: ``check`` builds the program and runs it once at the small check sizes,
-#: answering only whether it is correct; ``fast`` adds the whole-program, offloading and per-kernel times at half
-#: the session's sizes; ``full`` times them at the session's sizes, as ``score`` grades it.
-Timing = Literal["check", "fast", "full"]
 #: The exact spellings ``timing`` takes: a value outside these is refused, never silently treated as ``check``.
-TIMING_MODES: tuple[str, ...] = get_args(Timing)
+TIMING_MODES: tuple[Timing, ...] = get_args(Timing)
 #: The timing that checks correctness at the check sizes without timing the program.
 TIMING_CHECK: Timing = "check"
 #: The timing that checks correctness and times the program at half the session's sizes.
@@ -932,6 +929,21 @@ class Checkpoint:
     made_by_last: tuple[int, frozenset[str]]
 
 
+class PublishingCache[K, V](dict[K, V]):
+    """A trial's copy of a session's build cache: it starts with the session's entries, and each entry it adds goes to
+    the session's cache too, so a kernel swept or built on a trial is not swept or built again after the trial."""
+
+    __slots__ = ("parent",)
+
+    def __init__(self, parent: dict[K, V]) -> None:
+        super().__init__(parent)
+        self.parent = parent
+
+    def __setitem__(self, key: K, value: V) -> None:
+        super().__setitem__(key, value)
+        self.parent[key] = value
+
+
 class Session:
     """Owner of one program SDFG, driven stage by stage."""
 
@@ -1032,7 +1044,7 @@ class Session:
         self.authored: Mapping[str, AuthoredMove] = (
             catalogue if catalogue is not None else load_catalogue(catalogue_dir())
         )
-        self.sdfg = sdfg
+        self.sdfg: dace.SDFG = sdfg
         self.targets = targets if targets is not None else Targets()
         self.name = name or sdfg.label
         self.sizes: dict[str, SymbolValue] = dict(sizes) if sizes is not None else {}
@@ -1073,7 +1085,7 @@ class Session:
         self.sources: dict[str, KernelSource] = {}
         self.builds: dict[str, KernelBuild] = {}
         self.prepared: dict[str, Prepared] = {}
-        self.codegen = codegen
+        self.codegen: Codegen = codegen
         # sweep winners by kernel source and sizes, shared with every trial so a kernel is swept once
         self.swept: dict[SweepKey, KernelBuild] = {}
         # where a cached winner's units and archive are kept, so they outlive the trial that swept them
@@ -1116,8 +1128,8 @@ class Session:
         self.focus: str | None = None
         #: The fastest correct program the full timing measured: its time and the changes that made it.
         self.fastest: tuple[float, list[MoveResult]] | None = None
-        #: The fastest correct program the fast timing measured, under the same rule at the check sizes: fast and
-        #: full times never compare, so each timing keeps its own version.
+        #: The fastest correct program the fast timing measured, under the same rule at half the session's sizes: fast
+        #: and full times never compare, so each timing keeps its own version.
         self.fastest_fast: tuple[float, list[MoveResult]] | None = None
         #: The transformations the agent asked for (:meth:`request_transformation`), recorded in order.
         self.requests: list[Request] = []
@@ -1238,8 +1250,13 @@ class Session:
             return MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=(), reason=reason)
         saved, counters = self.history.pop(), self.namer.counters
         undone = self.applied[min(len(saved.applied), len(self.applied) - 1)]
+        viewed, languages = self.expanded, self.languages
         # the marker comes back with the checkpoint in restore, which holds the previous move's rows
         self.restore(saved)
+        # what the agent opened or set a language for since stays, where its row is still there
+        live = tree_rows(self.sdfg).keys()
+        self.expanded |= {label: shown for label, shown in viewed.items() if label in live}
+        self.languages |= {label: lang for label, lang in languages.items() if label in live}
         self.namer.counters = {kind: max(n, saved.namer.counters.get(kind, 0)) for kind, n in counters.items()}
         return MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=undone.labels, reason=f"undid {undone.kind}")
 
@@ -1269,8 +1286,6 @@ class Session:
         becomes the fastest version; one slower by more than :data:`GUARD_MARGIN` is rolled back to it, when rollbacks
         reach it. One rule per timing, no argument besides it: fast times never compare with full ones, so no measured
         program is ever lost to a slower one measured the same way. A check carries no time and keeps nothing."""
-        if timing not in TIMING_MODES:
-            raise ValueError(f"timing takes {', '.join(TIMING_MODES)}, not {timing!r}")
         if timing == TIMING_CHECK or report.correct is not True or report.time_us is None:
             return None
         quickest = self.fastest if timing == TIMING_FULL else self.fastest_fast
@@ -1317,7 +1332,7 @@ class Session:
         force_register_arrays(self.sdfg, kernels=not self.targets.gpu)
         self.rows = None
         opened = any(self.expanded.get(label) for label in consumed)
-        spoken = {self.languages[label] for label in consumed if label in self.languages}
+        spoken: set[Language] = {self.languages[label] for label in consumed if label in self.languages}
         self.expanded = {label: is_open for label, is_open in self.expanded.items() if label in self.row_index()}
         self.languages = {label: lang for label, lang in self.languages.items() if label in self.row_index()}
         self.inherit_view(issued, opened, spoken.pop() if len(spoken) == 1 else None)
@@ -1483,7 +1498,8 @@ class Session:
         notes = [self.expand(expand)] if expand else []
         if collapse:
             notes.append(self.collapse(collapse))
-        notes += [self.set_language(labels, lang) for labels, lang in ((c, C), (python, PYTHON)) if labels]
+        requested: tuple[tuple[Sequence[str], Language], ...] = ((c, C), (python, PYTHON))
+        notes += [self.set_language(labels, lang) for labels, lang in requested if labels]
         tree = self.describe()
         if root is None:
             self.shown, self.shown_options = tree, (False, False)
@@ -1987,13 +2003,13 @@ class Session:
             self.unplaced, self.sources, self.builds, self.measured = None, {}, {}, None
             return self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=move.kind, labels=names, reason=move.text))
 
-    def in_persistent_run(self, scope: str | None, state: object, body: dace.SDFG) -> bool:
+    def in_persistent_run(self, scope: str | None, state: ControlFlowBlock | None, body: dace.SDFG) -> bool:
         """Whether ``state`` of kernel ``scope``'s ``body`` lies in a block that runs as the kernel's persistent run."""
         blocks = {block for kernel, block in self.persistent if kernel == scope}
         block = state
-        while isinstance(block, ControlFlowBlock) and block.parent_graph is not body:
+        while block is not None and block.parent_graph is not body:
             block = block.parent_graph
-        return isinstance(block, ControlFlowBlock) and block.label in blocks
+        return block is not None and block.label in blocks
 
     def make_persistent(self, names: tuple[str, ...], scope: str | None) -> MoveResult:
         """Run the rows ``names`` of kernel ``scope`` (for loops, states, doalls for their states; consecutive in one
@@ -2062,7 +2078,7 @@ class Session:
         several, and on one kernel it needs a run of blocks to make persistent."""
         if kind not in (RUN_ON_CPU_PERSISTENT, RUN_ON_GPU_PERSISTENT):
             return len(group) == 1
-        return len(group) > 1 or bool(self.runs_of(group[0]))
+        return len(group) > 1 or any(self.runs_of(name) for name in group)
 
     def runs_of(self, name: str) -> list[tuple[str, ...]]:
         """What kernel ``name`` could run as one persistent kernel: none once it does."""
@@ -2134,7 +2150,7 @@ class Session:
         persistent kernel on ``device``: its name, or why not."""
         if self.unplaced is not None:
             self.sdfg, self.unplaced = copy.deepcopy(self.unplaced), None
-        merged = self.merge_kernels(names) if len(names) > 1 else names[0]
+        merged = self.merge_kernels(names) if len(names) > 1 else next(iter(names))
         if isinstance(merged, Refused):
             return merged
         if any(k == merged for k, _ in self.persistent):
@@ -2642,26 +2658,15 @@ class Session:
 
     def inverse_of_last(self, kind: str, names: tuple[str, ...], scope: str | None, force: bool) -> MoveResult | None:
         """``kind`` on ``names`` answered by :meth:`undo`, when it exactly takes back the last change: the inverse
-        (:data:`UNDONE_BY`) of the last applied move, in its scope, on the rows of its kind that move made; else
-        ``None``. Scaffolding around those rows (a converted loop's guard states) does not count, but naming only
-        some of several same-kind rows refuses, as before."""
+        (:data:`UNDONE_BY`) of the last applied move, in its scope, on rows that move made, and on all the rows the
+        inverse takes (a part of a listed inverse's rows is not the inverse); else ``None``."""
         index, made = self.made_by_last
-        if force or not self.history or index != len(self.applied) - 1:
-            return None
-        rows = self.move_rows(kind, scope)
-        kinds: list[type] = []
-        for entry in MOVE_SHAPES.get(kind, ()):
-            kinds.extend(entry if isinstance(entry, tuple) else [entry])
-        if kinds:
-            primary = frozenset(
-                label for label in made if (row := rows.get(label)) is not None and isinstance(row[0], tuple(kinds))
-            )
-            if not primary or set(names) != primary:
-                return None
-        elif set(names) != made:
+        if force or not self.history or index != len(self.applied) - 1 or not set(names) <= made:
             return None
         last = self.applied[index]
         if UNDONE_BY.get(last.kind) != kind or last.scope != scope:
+            return None
+        if not any(set(listed.labels) == set(names) for listed in self.list_moves(kind, scope=scope)):
             return None
         self.undo()
         self.made_by_last = (-1, frozenset())
@@ -3086,8 +3091,9 @@ class Session:
 
     def focus_kernel(self, name: str) -> str:
         """Scope the kernel work to the kernel ``name``; returns it."""
-        self.focus = self.kernel(name).name
-        return self.focus
+        focus: str = self.kernel(name).name
+        self.focus = focus
+        return focus
 
     def kernel_source(self, name: str) -> str:
         """The source of the kernel's current library, or of its default CPF unit before one is built."""
@@ -3589,12 +3595,11 @@ class Session:
             agent_phases=self.agent_phases,
             disabled_families=self.disabled_families,
         )
-        # shared: a winner the trial sweeps serves this session's finalize too, kept in this session's folder
-        copied.swept, copied.swept_dir = self.swept, self.swept_dir
-        copied.first_builds, copied.sweep_cells = self.first_builds, self.sweep_cells
-        copied.check_sizes = self.check_sizes
-        # copied: a check that times out an oracle leaves the session's set alone
-        copied.oracles_out_of_time = set(self.oracles_out_of_time)
+        # a winner or first build the trial makes is keyed by its source and sizes, so it also serves the session
+        copied.swept, copied.swept_dir = PublishingCache(self.swept), self.swept_dir
+        copied.first_builds = PublishingCache(self.first_builds)
+        copied.sweep_cells = {key: dict(cells) for key, cells in self.sweep_cells.items()}
+        copied.check_sizes, copied.oracles_out_of_time = self.check_sizes, set(self.oracles_out_of_time)
         copied.stopper = self.stopper
         copied.unplaced = copy.deepcopy(self.unplaced)
         copied.unlaid, copied.layout = self.unlaid, self.layout
@@ -3622,7 +3627,8 @@ class Session:
             them)."""
         codegen = codegen if codegen is not None else self.codegen
         cached = self.measured
-        # reps isolate the timings' caches: a fast timing's one rep never reuses a full one's TIMED_REPS, and back
+        # a cached measurement is reused only for the same inputs, reps and codegen: reps differ between timings, so a
+        # fast timing never reuses a full one's measurement, nor the reverse
         if (
             cached is not None
             and cached[2:4] == (reps, codegen)

@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Stage 2 deterministic default (:mod:`tactics.stages.canonicalize`): ``fuse_and_finish`` on a ``canonicalize``d SDFG
 reaches the same fixed point as draining the listed fusion moves -- so the deterministic default and the
 agent's move-by-move policy agree.
