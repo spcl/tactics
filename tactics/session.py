@@ -2706,6 +2706,7 @@ class Session:
             sdfg, kept, applied = copy.deepcopy(self.unscoped)
             self.namer = self.namer_back(kept, tree_rows(sdfg).keys())
             self.sdfg, self.applied = sdfg, applied
+            self.program_version += 1  # stale_check rebuilds the check bundle on the clock, not the change's name
             self.unscoped, self.unplaced, self.focus = None, None, None
             # the kernels are gone; a kernel's name comes from its row's label, which is back
             self.gpu_choices, self.device_moves = {}, {}
