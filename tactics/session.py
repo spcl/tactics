@@ -929,6 +929,21 @@ class Checkpoint:
     made_by_last: tuple[int, frozenset[str]]
 
 
+class PublishingCache[K, V](dict[K, V]):
+    """A trial's copy of a session's build cache: it starts with the session's entries, and each entry it adds goes to
+    the session's cache too, so a kernel swept or built on a trial is not swept or built again after the trial."""
+
+    __slots__ = ("parent",)
+
+    def __init__(self, parent: dict[K, V]) -> None:
+        super().__init__(parent)
+        self.parent = parent
+
+    def __setitem__(self, key: K, value: V) -> None:
+        super().__setitem__(key, value)
+        self.parent[key] = value
+
+
 class Session:
     """Owner of one program SDFG, driven stage by stage."""
 
@@ -1234,8 +1249,13 @@ class Session:
             return MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=(), reason=reason)
         saved, counters = self.history.pop(), self.namer.counters
         undone = self.applied[min(len(saved.applied), len(self.applied) - 1)]
+        viewed, languages = self.expanded, self.languages
         # the marker comes back with the checkpoint in restore, which holds the previous move's rows
         self.restore(saved)
+        # what the agent opened or set a language for since stays, where its row is still there
+        live = tree_rows(self.sdfg).keys()
+        self.expanded |= {label: shown for label, shown in viewed.items() if label in live}
+        self.languages |= {label: lang for label, lang in languages.items() if label in live}
         self.namer.counters = {kind: max(n, saved.namer.counters.get(kind, 0)) for kind, n in counters.items()}
         return MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=undone.labels, reason=f"undid {undone.kind}")
 
@@ -2628,12 +2648,15 @@ class Session:
 
     def inverse_of_last(self, kind: str, names: tuple[str, ...], scope: str | None, force: bool) -> MoveResult | None:
         """``kind`` on ``names`` answered by :meth:`undo`, when it exactly takes back the last change: the inverse
-        (:data:`UNDONE_BY`) of the last applied move, in its scope, on rows that move made; else ``None``."""
+        (:data:`UNDONE_BY`) of the last applied move, in its scope, on rows that move made, and on all the rows the
+        inverse takes (a part of a listed inverse's rows is not the inverse); else ``None``."""
         index, made = self.made_by_last
-        if force or not self.history or index != len(self.applied) - 1 or set(names) != made:
+        if force or not self.history or index != len(self.applied) - 1 or not set(names) <= made:
             return None
         last = self.applied[index]
         if UNDONE_BY.get(last.kind) != kind or last.scope != scope:
+            return None
+        if not any(set(listed.labels) == set(names) for listed in self.list_moves(kind, scope=scope)):
             return None
         self.undo()
         self.made_by_last = (-1, frozenset())
@@ -2969,7 +2992,7 @@ class Session:
         result = done if done is not None else PlaceResult(status=MoveStatus.APPLIED, devices=self.devices())
         if result.status is not MoveStatus.APPLIED:
             return result
-        reason = "every kernel is placed and its copies are in the program: performance now measures what you built"
+        reason = "every kernel is placed and its copies are in the program: get_performance now measures what you built"
         return result.model_copy(update={"reason": reason})
 
     def default_placement(self) -> PlaceResult | None:
@@ -3562,9 +3585,9 @@ class Session:
             agent_phases=self.agent_phases,
             disabled_families=self.disabled_families,
         )
-        # copies: a winner the trial sweeps stays its own, so a check leaves the session untouched
-        copied.swept, copied.swept_dir = dict(self.swept), self.swept_dir
-        copied.first_builds = dict(self.first_builds)
+        # a winner or first build the trial makes is keyed by its source and sizes, so it also serves the session
+        copied.swept, copied.swept_dir = PublishingCache(self.swept), self.swept_dir
+        copied.first_builds = PublishingCache(self.first_builds)
         copied.sweep_cells = {key: dict(cells) for key, cells in self.sweep_cells.items()}
         copied.check_sizes, copied.oracles_out_of_time = self.check_sizes, set(self.oracles_out_of_time)
         copied.stopper = self.stopper

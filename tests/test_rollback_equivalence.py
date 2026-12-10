@@ -268,7 +268,8 @@ def test_rollback_after_vectorizing_a_doall(tmp_path: Path) -> None:
 def test_the_inverse_of_the_last_move_on_the_rows_it_made_is_answered_by_rollback(tmp_path: Path) -> None:
     session = make_session(chain, tmp_path)
     before = state_of(session)
-    assert apply_listed(session, "tile-doall").status is MoveStatus.APPLIED
+    first = session.list_moves("tile-doall")[0]
+    assert session.apply_move("tile-doall", first.labels, tile_sizes=[8]).status is MoveStatus.APPLIED
 
     undone = apply_listed(session, "untile-doall")
 

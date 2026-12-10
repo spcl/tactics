@@ -2230,7 +2230,10 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     "doall-fission": (
         "MapFission",
-        "split per computation: one map per independent output group.",
+        (
+            "split per computation: one map per independent output group. The pieces often want doall-fusion afterwards: "
+            "fuse back the ones that share data."
+        ),
     ),
     SPLIT_DOALL: (
         "split-doall",

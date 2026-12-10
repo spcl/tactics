@@ -21,7 +21,7 @@ from dace.memlet import Memlet
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion, SDFGState
 
-from tactics.records import MoveStatus
+from tactics.records import MoveStatus, Refused
 from tactics.session import Session
 from tactics.stages import feedback, performance, snapshot
 from tactics.stages.kernel import KernelSource
@@ -99,7 +99,7 @@ def running_sum(a: dace.float64[N], b: dace.float64[N]) -> None:
         a[i] = a[i - 1] + b[i]
 
 
-def test_untile_for_raises_rather_than_report_a_change_it_did_not_make(tmp_path: Path) -> None:
+def test_untile_for_refuses_rather_than_report_a_change_it_did_not_make(tmp_path: Path) -> None:
     sut = Session(running_sum.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
     (tile,) = sut.list_moves("tile-for")
     assert sut.apply_move("tile-for", tile.labels, tile_sizes=[8]).status is MoveStatus.APPLIED
@@ -112,8 +112,9 @@ def test_untile_for_raises_rather_than_report_a_change_it_did_not_make(tmp_path:
     assert isinstance(move, Rewrite), move
     move.commit()
 
-    with pytest.raises(ValueError, match="UntileLoops refused"):
-        move.commit()
+    refused = move.commit()
+
+    assert isinstance(refused, Refused) and "untiled on a copy but not in place" in refused, refused
 
 
 class DoublingProgram:

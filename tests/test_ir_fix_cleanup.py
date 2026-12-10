@@ -35,17 +35,18 @@ def test_corners_stay_exact_past_float_precision() -> None:
     assert corners("N + 3", {"N": (big, big)}) == (big + 3, big + 3)
 
 
-# Reproducer: emit_c emitted guarded interstate assignments, emit_python refused them;
-# the guard matches DaCe codegen but the pinned oracle refusal wins, so both refuse (tactics/ir/emit_c.py)
-def test_edge_assignment_lines_refuses_a_conditional_edge_like_the_python_side() -> None:
+# Reproducer: the C view assigns on a conditional edge only under its condition, as DaCe codegen does; the Python
+# emitter refuses such an edge, because its oracle cannot guard (tactics/ir/emit_c.py edge_assignment_lines)
+def test_edge_assignment_lines_guards_a_conditional_edge() -> None:
     sdfg = dace.SDFG("guarded_assign")
     sdfg.add_symbol("sel", dace.int64)
     first = sdfg.add_state("first", is_start_block=True)
     second = sdfg.add_state("second")
     sdfg.add_edge(first, second, dace.InterstateEdge(condition="sel > 0", assignments={"k": "1"}))
 
-    with pytest.raises(ValueError, match="conditional interstate edge"):
-        edge_assignment_lines(sdfg, first)
+    lines = [line.strip() for line in edge_assignment_lines(sdfg, first)]
+
+    assert lines == ["if ((sel > 0)) {", "k = 1;", "}"], lines
 
 
 # Reproducer: an edgeless transient View aborted the whole run (tactics/ir/depends.py)
