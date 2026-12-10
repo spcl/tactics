@@ -139,7 +139,7 @@ def test_a_fast_call_times_once_at_half_the_sizes_with_its_own_guard(monkeypatch
     calls: dict[str, Any] = {}
     inputs = {"a": np.zeros(50)}
     half = {"N": 50}
-    monkeypatch.setattr(server, "fast_data", lambda setup, session: (inputs, None, half, ""))
+    monkeypatch.setattr(server, "fast_data", lambda setup, session: (inputs, None, half))
 
     reply = timed_call(
         recording_stub(calls), "get_performance", {"timing": "fast"}, None, setup=Setup("k", "L", "float64", False)
@@ -147,13 +147,13 @@ def test_a_fast_call_times_once_at_half_the_sizes_with_its_own_guard(monkeypatch
 
     assert calls["performance"] == ((inputs, None, FAST_REPS, FEEDBACK_CODEGEN), {"sizes": half})
     assert calls["keep_fastest"][1] == TIMING_FAST, "fast times never compare with full ones"
-    assert reply.performance is not None and reply.performance.warning == ""
+    assert reply.performance is not None
 
 
 # Reproducer: a second fast call remeasured on fresh data (tactics/server.py timed_performance, spcl/tactics#131).
 def test_a_fast_call_reuses_its_bundle_instead_of_reloading(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: dict[str, Any] = {}
-    bundle: FastBundle = ({"a": np.zeros(50)}, None, {"N": 50}, "")
+    bundle: FastBundle = ({"a": np.zeros(50)}, None, {"N": 50})
 
     def no_load(setup: Setup, session: Session) -> FastBundle:
         raise AssertionError("a cached fast bundle is measured on, not reloaded")
@@ -173,19 +173,15 @@ def test_a_fast_call_reuses_its_bundle_instead_of_reloading(monkeypatch: pytest.
     assert reply.performance is not None
 
 
-# Reproducer: a fallback to the check sizes read as a fast time (tactics/server.py fast_data, spcl/tactics#131).
-def test_a_fast_call_without_a_size_to_halve_warns_that_it_ran_at_the_check_sizes(
+# Reproducer: a fast timing at unhalvable sizes silently read as a fast time (tactics/server.py fast_data).
+def test_a_fast_call_without_a_size_to_halve_is_refused_not_retimed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: dict[str, Any] = {}
-    warning = "k names no integer size to halve, so the fast timing runs at the S sizes"
-    monkeypatch.setattr(server, "fast_data", lambda setup, session: ({"a": np.zeros(4)}, None, {"N": 4}, warning))
+    monkeypatch.setattr(server, "corpus_kernel", lambda name: fake_kernel({"L": {"nsteps": 40}}))
+    monkeypatch.setattr(server, "size_rung", lambda preset: "L")
 
-    reply = timed_call(
-        recording_stub(calls), "get_performance", {"timing": "fast"}, None, setup=Setup("k", "L", "float64", False)
-    )
-
-    assert reply.performance is not None and reply.performance.warning == warning
+    with pytest.raises(ValueError, match="counts loop trips"):
+        server.fast_data(Setup("k", "L", "float64", False), cast("Session", None))
 
 
 # Reproducer: the full timing stopped measuring at the session's sizes (tactics/server.py timed_performance,

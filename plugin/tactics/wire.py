@@ -364,7 +364,8 @@ class GetPerformance(Args):
         description=(
             "check (default): build and run the program once at the small check sizes, answering only whether it "
             "is correct; fast: correctness plus the whole-program, offloading and per-kernel times at half this "
-            "run's sizes; full: the same at this run's sizes, as score grades it."
+            "run's sizes, refused when halving is unsound for the kernel; full: the same at this run's sizes, as "
+            "score grades it."
         ),
     )
 
@@ -582,8 +583,9 @@ TOOLS: dict[str, ToolDef] = {
         GetPerformance,
         "Check the program as it stands, or time it: by default (timing check) it is built and run once at the "
         "small check sizes, answering only whether it is correct; timing fast adds the whole-program time, "
-        "offloading and per-kernel times at half this run's sizes; timing full times them at this run's sizes, as "
-        "score grades it. Kernels are built with one fixed configuration, so two measurements with the same timing "
+        "offloading and per-kernel times at half this run's sizes, refused when halving is unsound for the "
+        "kernel; timing full times them at this run's sizes, as score grades it. Kernels are built with one fixed "
+        "configuration, so two measurements with the same timing "
         "and sizes compare; finalize's compiler sweep makes the graded library faster than any of them. A fast call "
         "waits for a device slot but stays fast; a full call takes minutes on the first one. Kernels a move left "
         "unchanged are not measured again, and an unchanged timed program answers at once. A "
