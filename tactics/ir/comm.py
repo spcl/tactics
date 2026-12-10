@@ -393,7 +393,7 @@ def collect_between(
 ) -> list[tuple[SDFGState, bool]]:
     """The states on ``on_path`` between ``start`` and ``wait``, in deterministic label order."""
     between: dict[int, tuple[SDFGState, bool]] = {}
-    ordered = sorted(on_path, key=lambda key: (str(nodes_of[key].label), key[1], key[0]))
+    ordered = sorted(on_path, key=lambda key: (str(nodes_of[key].label), key[1], sorted(key[2])))
     for key in ordered:
         node = nodes_of[key]
         if isinstance(node, SDFGState) and node is not start and node is not wait:

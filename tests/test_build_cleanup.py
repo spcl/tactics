@@ -63,7 +63,7 @@ def test_run_spawned_with_expected_type_rejects_the_wrong_result() -> None:
 # Reproducer: pipelines.run shared toolchain.run's name while skipping its sealing and timeout (pipelines.py)
 def test_run_step_replaces_run() -> None:
     assert callable(pipelines.run_step)
-    assert not hasattr(pipelines, "run")
+    assert "run" not in vars(pipelines)
 
 
 # Reproducer: pipeline compiles ran unsealed and without timeout (pipelines.py)

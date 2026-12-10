@@ -205,7 +205,7 @@ def after_fusion(targets: Targets) -> list[str]:
     return list(labels[labels.index(FUSE_STAGE) + 1 :])
 
 
-def _finish_with(sdfg: dace.SDFG, targets: Targets, stages: list[str], lifts: bool) -> dace.SDFG:
+def finish_with(sdfg: dace.SDFG, targets: Targets, stages: list[str], lifts: bool) -> dace.SDFG:
     """The lifts (when ``lifts``) and cleanup closing each fusion round, then ``stages`` of canonicalization."""
     implicit_copies(sdfg)
     if lifts:
@@ -220,10 +220,10 @@ def fuse_and_finish(sdfg: dace.SDFG, targets: Targets) -> dace.SDFG:
     """Stage 2 default: canonicalization's own fusion stage, then the stages after it."""
     # map fusion never descends into a nested SDFG, and a re-inlined kernel arrives nested
     inline_top_level_nsdfgs(sdfg)
-    return _finish_with(sdfg, targets, [FUSE_STAGE, *after_fusion(targets)], lifts=False)
+    return finish_with(sdfg, targets, [FUSE_STAGE, *after_fusion(targets)], lifts=False)
 
 
 def finish(sdfg: dace.SDFG, targets: Targets) -> dace.SDFG:
     """The lifts and cleanup that close each fusion round, then the stages after fusion, once moves chose the
     granularity by hand."""
-    return _finish_with(sdfg, targets, after_fusion(targets), lifts=True)
+    return finish_with(sdfg, targets, after_fusion(targets), lifts=True)

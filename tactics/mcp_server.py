@@ -42,6 +42,8 @@ def tool_result(reply: Reply) -> types.CallToolResult:
     """``reply`` as the client reads it: the result (and performance) as JSON, or the error."""
     if reply.error:
         return failed(reply.error)
+    if reply.stopped or reply.ended:
+        return failed(reply.error or ("stopped" if reply.stopped else "the session ended"))
     payload = reply.model_dump(mode="json", include={"result", "performance"}, exclude_none=True)
     return types.CallToolResult(content=[types.TextContent(text=json.dumps(payload))], structured_content=payload)
 

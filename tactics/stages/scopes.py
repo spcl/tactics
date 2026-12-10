@@ -50,7 +50,7 @@ from tactics.ir.introspect import Row
 from tactics.ir.names import in_order, is_call, top_level_doalls, top_level_map_entries
 from tactics.records import Refusal, Refused
 from tactics.stages.canonicalize import Targets
-from tactics.stages.moves import map_body, plan_subgraph_fission
+from tactics.stages.moves import map_body, plan_subgraph_fission, tree_label
 
 
 def is_parallel_nest(node: object) -> bool:
@@ -171,7 +171,7 @@ def row_kernel_names(sdfg: dace.SDFG, rows: Sequence[Row]) -> list[str]:
     taken = {ext.name for ext in external_calls(sdfg)}
     names: list[str] = []
     for obj, _ in rows:
-        names.append(find_new_name(kernel_name(tree_name(obj)), taken))
+        names.append(find_new_name(kernel_name(tree_label(obj)), taken))
         taken.add(names[-1])
     return names
 
@@ -226,7 +226,7 @@ def map_group(sdfg: dace.SDFG, rows: Sequence[Row]) -> Extract | str:
     if state.sdfg is not sdfg:
         return "the named maps sit inside a nested SDFG; kernels live at the top level."
     entries = [obj for obj, _ in rows]
-    nested = [tree_name(entry) for entry in entries if state.entry_node(entry) is not None]
+    nested = [tree_label(entry) for entry in entries if state.entry_node(entry) is not None]
     if nested:
         return f"{', '.join(nested)} sits inside another map; name top-level maps."
     members = group_members(state, entries)
@@ -312,17 +312,17 @@ def parallel_maps(state: SDFGState) -> list[Row] | None:
     return None
 
 
-def _holds(block: ControlFlowBlock, pred: Callable[[nodes.Node], bool]) -> bool:
+def holds(block: ControlFlowBlock, pred: Callable[[nodes.Node], bool]) -> bool:
     """Whether any node ``block`` holds satisfies ``pred``."""
     return any(pred(node) for node, _ in block.all_nodes_recursive())
 
 
 def holds_parallel_map(block: ControlFlowBlock) -> bool:
-    return _holds(block, is_parallel_nest)
+    return holds(block, is_parallel_nest)
 
 
 def holds_kernel(block: ControlFlowBlock) -> bool:
-    return _holds(block, lambda node: isinstance(node, ExternalCall))
+    return holds(block, lambda node: isinstance(node, ExternalCall))
 
 
 def opened(region: AbstractControlFlowRegion, depth: int) -> list[Row] | None:
@@ -456,10 +456,6 @@ def lower_default_scopes(sdfg: dace.SDFG, targets: Targets) -> list[tuple[Extern
             boundary = extract_blocks(obj.sdfg, [obj], name)
         out.append((replace_nsdfg_with_external(boundary, name), boundary))
     return out
-
-
-def tree_name(obj: nodes.Node | ControlFlowBlock) -> str:
-    return str(obj.map.label if isinstance(obj, nodes.MapEntry) else obj.label)
 
 
 def doall_nodes(state: SDFGState, doall: nodes.MapEntry | nodes.LibraryNode) -> list[nodes.Node]:

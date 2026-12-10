@@ -1218,8 +1218,8 @@ class Session:
             reason = f"nothing to roll back: no change was made, or the last {UNDO_DEPTH} are taken back; unchanged."
             return MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=(), reason=reason)
         saved, counters = self.history.pop(), self.namer.counters
-        self.made_by_last = (-1, frozenset())
         undone = self.applied[min(len(saved.applied), len(self.applied) - 1)]
+        # the marker comes back with the checkpoint in restore, which holds the previous move's rows
         self.restore(saved)
         self.namer.counters = {kind: max(n, saved.namer.counters.get(kind, 0)) for kind, n in counters.items()}
         return MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=undone.labels, reason=f"undid {undone.kind}")
@@ -1265,9 +1265,11 @@ class Session:
             ),
             0,
         )
-        for rollback_step in range(depth):
+        rolled = depth
+        while depth:
             self.undo()
-        return Restored(fastest_us=fastest_us, now_us=report.time_us, rolled_back=depth)
+            depth -= 1
+        return Restored(fastest_us=fastest_us, now_us=report.time_us, rolled_back=rolled)
 
     def bump(self, consumed: Sequence[str] = ()) -> None:
         """After a change to the program: retire the labels of the rows it ``consumed`` and name its new rows."""
@@ -1995,7 +1997,10 @@ class Session:
 
     def list_scope_moves(self, kind: str | None = None, scope: str | None = None) -> list[Move]:
         """The moves of the scopes phase legal now, of ``kind`` or every kind: where kernels run (``run-on-*``, every
-        kernel and every run of consecutive kernels), and with ``scope`` the schedules and persistent runs inside it."""
+        kernel and every run of consecutive kernels), and with ``scope`` the schedules and persistent runs inside it;
+        none when ``scope`` names no kernel."""
+        if scope is not None and scope not in self.kernels():
+            return []
         inside = (
             [m for m in self.list_moves(kind, scope) if m.kind in {*SCOPE_KINDS, PERSISTENT_KERNEL}] if scope else []
         )
@@ -2274,14 +2279,17 @@ class Session:
         :raises ValueError: ``kind`` is unknown or ``labels`` has the wrong count.
         """
         names = tuple(labels)
-        missing = self.unknown_scope(kind, names, scope)
-        if missing is not None:
-            return missing
         if kind in self.authored:
+            missing = self.unknown_scope(kind, names, scope)
+            if missing is not None:
+                return missing
             return self.apply_authored_move(self.authored[kind], names, scope)
         family_off = self.call_refusal(kind, names)
         if family_off is not None:
             return illegal(kind, names, family_off)
+        missing = self.unknown_scope(kind, names, scope)
+        if missing is not None:
+            return missing
         if kind == ROLLBACK:
             return self.undo()
         if kind in RUN_ON_KINDS:
@@ -2456,7 +2464,7 @@ class Session:
                 warning=FORCED_WARNING if forced else None,
             )
             self.recorded(done)
-        self.made_by_last = (len(self.applied) - 1, frozenset(self.labels_in(scope, target) - labels_now))
+            self.made_by_last = (len(self.applied) - 1, frozenset(self.labels_in(scope, target) - labels_now))
         return done
 
     def comm_refusal(self, before: Skeleton | None) -> str | None:
@@ -2592,9 +2600,9 @@ class Session:
                 if build.verdict is not None and build.verdict.error.startswith(cut):
                     build.verdict = None
 
-    def labels_in(self, scope: str | None, target: dace.SDFG) -> set[str]:
+    def labels_in(self, scope: str | None, target: dace.SDFG) -> frozenset[str]:
         """The row labels of the program, or of the kernel body ``target`` a scope move rewrites."""
-        return set(self.row_index()) if scope is None else set(tree_rows(target))
+        return frozenset(self.row_index()) if scope is None else frozenset(tree_rows(target))
 
     def inverse_of_last(self, kind: str, names: tuple[str, ...], scope: str | None, force: bool) -> MoveResult | None:
         """``kind`` on ``names`` answered by :meth:`undo`, when it exactly takes back the last change: the inverse

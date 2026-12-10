@@ -27,13 +27,18 @@ HINTS = {
 DISABLED_FAMILIES_ENV = "TACTICS_DISABLED_FAMILIES"
 
 
+def csv_env(var: str) -> list[str]:
+    """Comma-separated ``var`` as names, without blanks."""
+    return [name.strip() for name in os.environ.get(var, "").split(",") if name.strip()]
+
+
 def disabled_families() -> list[str]:
-    return [name.strip() for name in os.environ.get(DISABLED_FAMILIES_ENV, "").split(",") if name.strip()]
+    return csv_env(DISABLED_FAMILIES_ENV)
 
 
 def agent_phases() -> list[str]:
     """The packet's phases for the agent (``TACTICS_AGENT_PHASES``), which every call carries like the families."""
-    return [name.strip() for name in os.environ.get(AGENT_PHASES_ENV, "").split(",") if name.strip()]
+    return csv_env(AGENT_PHASES_ENV)
 
 
 def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, Any]]:
@@ -63,13 +68,13 @@ def rendered(
 
 
 def delivering(
-    deliver: Callable[[dict[str, Any]], dict[str, Any]], finalize: str = "finalize", query: str = ""
+    deliver: Callable[[dict[str, Any]], dict[str, Any]], final_tool: str = "finalize", query: str = ""
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    """``deliver`` of the library ``finalize`` builds from the session: the program is what the moves made of it."""
+    """``deliver`` of the library ``final_tool`` builds from the session: the program is what the moves made of it."""
 
     def run(payload: dict[str, Any]) -> dict[str, Any]:
         # finalize takes no arguments: what the call adds (an instrument, say) is for ``deliver`` alone
-        built = poster(finalize, query)({"kernel": http_json.assigned_kernel(payload)})
+        built = poster(final_tool, query)({"kernel": http_json.assigned_kernel(payload)})
         if "error" in built:
             failed: dict[str, Any] = {"ok": False, "error": built["error"]}
             if built.get("cause"):

@@ -67,7 +67,7 @@ from tactics.corpus.translate import Prepared
 from tactics.ir.accumulation import accumulation_lengths
 from tactics.ir.extract import INT64, Boundary
 from tactics.stages.expand import pin_pure_without_library
-from tactics.stages.moves import MAX_BLOCK_DIMS as MAX_BLOCK_DIMS
+from tactics.stages.moves import MAX_BLOCK_DIMS
 from tactics.stages.placement import kernel_device
 
 # Suffix of a GPU kernel's device unit: ``<kernel>_device.cu`` (``.hip``) beside the host unit ``<kernel>.cu``.
@@ -197,7 +197,7 @@ def build_cpu_library(
     build_archive(units, None, archive, archive.with_suffix(".so"), opts)
 
 
-def _build_gpu_archive(
+def build_gpu_archive(
     archive_fn: Callable[..., Any],
     default_flags: Callable[[], list[str]],
     units: Sequence[Path],
@@ -221,7 +221,7 @@ def build_cuda_library(
     link: Sequence[str],
     includes: Sequence[str] = (),
 ) -> None:
-    _build_gpu_archive(
+    build_gpu_archive(
         build_cuda_archive,
         lambda: cuda_base_flags(cpf.CUDA_BUILD_FLAGS),
         units,
@@ -241,7 +241,7 @@ def build_hip_library(
     link: Sequence[str],
     includes: Sequence[str] = (),
 ) -> None:
-    _build_gpu_archive(build_hip_archive, hip_base_flags, units, compiler, flags, archive, link, includes)
+    build_gpu_archive(build_hip_archive, hip_base_flags, units, compiler, flags, archive, link, includes)
 
 
 def process_runtime_libraries() -> list[str]:

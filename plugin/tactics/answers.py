@@ -13,8 +13,12 @@ from typing import Any
 
 __all__ = [
     "RENDERED",
+    "agent_answer",
     "batch_answer",
+    "guide_text",
     "kinds_answer",
+    "lines",
+    "move_answer",
     "move_line",
     "moves_answer",
     "performance_answer",
@@ -24,6 +28,8 @@ __all__ = [
     "results_answer",
     "score_answer",
     "tune_answer",
+    "with_guide",
+    "wrapper",
 ]
 
 #: What a list with nothing in it reads as.
@@ -142,24 +148,21 @@ def wrapper(answer: Mapping[str, Any], rendered: Collection[str]) -> dict[str, A
     }
 
 
-def render_list_answer(answer: dict[str, Any], line: Callable[[Mapping[str, Any]], str]) -> dict[str, Any]:
-    """``answer`` with its list of records as one ``line`` each; an error, or any other shape, as it came."""
-    return lines(answer, line)
-
-
 def moves_answer(answer: dict[str, Any], defaults: Mapping[str, object]) -> dict[str, Any]:
     """``list_moves``' answer as one move per line."""
-    return render_list_answer(answer, lambda move: move_line(move, defaults))
+    return lines(answer, lambda move: move_line(move, defaults))
 
 
-def results_answer(answer: dict[str, Any]) -> dict[str, Any]:
+def results_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``applied_moves``' answer as one move result per line."""
-    return render_list_answer(answer, result_line)
+    del defaults
+    return lines(answer, result_line)
 
 
-def kinds_answer(answer: dict[str, Any]) -> dict[str, Any]:
+def kinds_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``list_move_kinds``' answer as one kind per line."""
-    return render_list_answer(answer, kind_line)
+    del defaults
+    return lines(answer, kind_line)
 
 
 def number(value: float) -> str:
@@ -298,9 +301,10 @@ def offloading_lines(offloading: Mapping[str, Any]) -> list[str]:
     return text + table("transfers", transfers, ("arg", "direction")) if transfers else text
 
 
-def performance_answer(answer: dict[str, Any]) -> dict[str, Any]:
+def performance_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``get_performance``'s report as lines: the ranked hints, the kernels as a table, the whole program, and where
     data moves when anything runs off the CPU."""
+    del defaults
     performance = answer.get("performance")
     if failed(answer) or not isinstance(performance, dict):
         return answer
@@ -343,9 +347,10 @@ def status_line(record: Mapping[str, Any], head: Collection[str]) -> str:
     return shaped_line(record, said)
 
 
-def batch_answer(answer: dict[str, Any]) -> dict[str, Any]:
+def batch_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``apply_moves``' answer: its status (with the move that failed, from 0, the substep and why), why no check ran
     if none did, then one result line per move it applied."""
+    del defaults
     batch = record_of(answer, "results")
     if batch is None:
         return answer
@@ -358,8 +363,9 @@ def batch_answer(answer: dict[str, Any]) -> dict[str, Any]:
     return {**wrapper(answer, ("result",)), "text": "\n".join(text)}
 
 
-def move_answer(answer: dict[str, Any]) -> dict[str, Any]:
+def move_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``apply_move``'s answer: its result line, then the subtree the move rewrote (or the whole tree)."""
+    del defaults
     result = record_of(answer, "kind")
     if result is None:
         return answer
@@ -367,9 +373,10 @@ def move_answer(answer: dict[str, Any]) -> dict[str, Any]:
     return {**wrapper(answer, ("result",)), "text": "\n".join(text)}
 
 
-def tune_answer(answer: dict[str, Any]) -> dict[str, Any]:
+def tune_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``tune_move``'s answer: the move's kind and labels, then the values it tried as a table (the program as it
     stands at the sizes ``now``)."""
+    del defaults
     tuned = record_of(answer, "values")
     if tuned is None:
         return answer
@@ -398,12 +405,12 @@ def phase_answer(answer: dict[str, Any]) -> dict[str, Any]:
 RENDERED: dict[str, Callable[[dict[str, Any], Mapping[str, object]], dict[str, Any]]] = {
     "list_moves": moves_answer,
     "list_scope_moves": moves_answer,
-    "applied_moves": lambda answer, defaults: results_answer(answer),
-    "apply_moves": lambda answer, defaults: batch_answer(answer),
-    "apply_move": lambda answer, defaults: move_answer(answer),
-    "tune_move": lambda answer, defaults: tune_answer(answer),
-    "list_move_kinds": lambda answer, defaults: kinds_answer(answer),
-    "get_performance": lambda answer, defaults: performance_answer(answer),
+    "applied_moves": results_answer,
+    "apply_moves": batch_answer,
+    "apply_move": move_answer,
+    "tune_move": tune_answer,
+    "list_move_kinds": kinds_answer,
+    "get_performance": performance_answer,
 }
 
 

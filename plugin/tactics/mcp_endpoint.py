@@ -75,7 +75,15 @@ def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
     """The answer to the JSON-RPC message in ``request.body``; tool calls go through ``call``, the route's own."""
     body = request.body
     method, message_id = body.get("method"), body.get("id")
-    answer_id: int | str | None = message_id if isinstance(message_id, (int, str)) else None
+    if (
+        "id" in body
+        and message_id is not None
+        and (isinstance(message_id, bool) or not isinstance(message_id, (int, str)))
+    ):
+        return invalid_params(None, "id must be a string, a number or null")
+    answer_id: int | str | None = (
+        message_id if isinstance(message_id, (int, str)) and not isinstance(message_id, bool) else None
+    )
     raw_params = body.get("params")
     if "params" in body and not isinstance(raw_params, dict):
         return invalid_params(answer_id, "params must be an object")

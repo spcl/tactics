@@ -165,7 +165,8 @@ def focused(call: Callable[..., object]) -> Callable[..., object]:
     return run
 
 
-#: A serialized record's statuses that changed the program, as :func:`is_applied` reads the records themselves.
+#: Statuses of serialized records that changed the program. Live results go through :func:`is_applied`; dicts
+#: from older journals go through this set in :func:`applied`.
 APPLIED_STATUSES = frozenset({"applied", "moved", "ok", "unchecked", "kept"})
 
 
@@ -808,15 +809,14 @@ def answer(
     refused = phase_refusal(session, tool, arguments) if timed else None
     if refused is not None:
         return Reply(error=refused)
-    if tool not in CHANGING:
-        try:
-            return timed_call(session, tool, arguments, data, timed)
-        except CRASHES as err:  # the caller reads it as the tool's error
-            return failure(err)
     try:
+        if tool not in CHANGING:
+            return timed_call(session, tool, arguments, data, timed)
         with session.atomic():
             return timed_call(session, tool, arguments, data, timed)
     except CRASHES as err:  # the caller reads it as the tool's error
+        if tool not in CHANGING:
+            return failure(err)
         if tool == "apply_move":
             error = f"transformation {move_text(arguments)} crashed: {failure(err).error}"
             return Reply(error=f"{error}. It was rolled back; the session is intact, try another move.")

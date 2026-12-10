@@ -144,7 +144,7 @@ class AppliedMove(Record):
 
 #: The fields of a listed move a script passes on to ``apply_move``: every :class:`Move` field but ``current``,
 #: which names what the call had, not what it should apply, plus the run's own ``reason`` on :class:`AppliedMove`.
-REPLAYED: set[str] = set(Move.model_fields) - {"current"}
+REPLAYED: frozenset[str] = frozenset(Move.model_fields) - {"current"}
 
 
 def row_containers(row: Row) -> tuple[set[str], set[str]]:
@@ -298,11 +298,14 @@ def load_solution(path: Path) -> Solution:
     kernel = names["KERNEL"]
     if not isinstance(kernel, str) or not kernel or "/" in kernel or "\\" in kernel or ".." in kernel:
         raise ImportError(f"{path} names no corpus kernel: KERNEL is {kernel!r}, not a kernel name")
+    configs_raw = names["CONFIGS"]
+    if not isinstance(configs_raw, (list, tuple)) or not all(isinstance(item, Context) for item in configs_raw):
+        raise ImportError(f"{path} CONFIGS holds only Context entries, got {configs_raw!r}")
     return Solution(
         path=path.resolve(),
         kernel=kernel,
         solve=names["solve"],
-        configs=tuple(names["CONFIGS"]),
+        configs=tuple(configs_raw),
         ci_skip=str(names.get("CI_SKIP", "")),
     )
 

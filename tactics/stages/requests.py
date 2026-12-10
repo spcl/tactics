@@ -173,7 +173,7 @@ def outputs_match(
     return ""
 
 
-def _render(program: DaceProgram, targets: Targets) -> dace.SDFG:
+def render(program: DaceProgram, targets: Targets) -> dace.SDFG:
     """``program`` after canonicalization, under one fixed name, so two programs that canonicalize alike compare
     equal."""
     sdfg = program.to_sdfg(simplify=True)
@@ -182,7 +182,7 @@ def _render(program: DaceProgram, targets: Targets) -> dace.SDFG:
     return sdfg
 
 
-def _generated(sdfg: dace.SDFG) -> str:
+def generated(sdfg: dace.SDFG) -> str:
     """The C++ DaCe generates for the canonicalized ``sdfg``, blank lines dropped."""
     return "\n".join(line.strip() for line in sdfg.generate_code()[0].clean_code.splitlines() if line.strip())
 
@@ -190,7 +190,7 @@ def _generated(sdfg: dace.SDFG) -> str:
 def canonical_code(program: DaceProgram, targets: Targets) -> str:
     """The C++ DaCe generates for ``program`` after canonicalization, under one fixed name, so two programs that
     canonicalize alike compare equal."""
-    return _generated(_render(program, targets))
+    return generated(render(program, targets))
 
 
 #: A floating-point literal of the generated code: the values of a pattern, which clustering ignores. Integer literals
@@ -200,9 +200,9 @@ FLOAT_LITERAL = re.compile(r"(?<![\w.])(?:\d+\.\d*|\.\d+|\d+(?=[eE]))(?:[eE][+-]
 
 def named_code(program: DaceProgram, targets: Targets) -> tuple[str, list[str]]:
     """:func:`canonical_code` of ``program``, and the names of its data and symbols."""
-    sdfg = _render(program, targets)
+    sdfg = render(program, targets)
     names = [name for nested in sdfg.all_sdfgs_recursive() for name in (*nested.arrays, *nested.symbols)]
-    return _generated(sdfg), names
+    return generated(sdfg), names
 
 
 def normalized(source: str) -> str:
@@ -272,12 +272,12 @@ class Cluster:
     failed: list[tuple[str, str, str, str]] = field(default_factory=list)
 
     @property
-    def kernels(self) -> set[str]:
-        return {asked.kernel for asked in self.asked}
+    def kernels(self) -> frozenset[str]:
+        return frozenset(asked.kernel for asked in self.asked)
 
     @property
-    def episodes(self) -> set[str]:
-        return {asked.episode for asked in self.asked}
+    def episodes(self) -> frozenset[str]:
+        return frozenset(asked.episode for asked in self.asked)
 
 
 def cluster_requests(requests: Iterable[Asked], targets: Targets) -> list[Cluster]:

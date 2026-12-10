@@ -70,7 +70,7 @@ class VariantResult:
         return self.winner.archive if self.winner is not None else None
 
 
-def _enumerate[Tc](
+def enumerate_cells[Tc](
     toolchains: Sequence[Tc], matrix: Callable[[Tc], Iterable[tuple[str, str, str, Sequence[str], str]]]
 ) -> list[Variant]:
     """Every sweep cell of ``toolchains``, one per distinct flag set: ``matrix(tc)`` yields each cell's compiler,
@@ -88,7 +88,7 @@ def _enumerate[Tc](
 def enumerate_variants(toolchains: Sequence[Toolchain]) -> list[Variant]:
     """Every compiler x FP mode x cost model cell the toolchains support, one per distinct flag set."""
     # flag_matrix already dedups a cost model the family has no knob for onto its default flags
-    return _enumerate(
+    return enumerate_cells(
         toolchains,
         lambda tc: (
             (tc.cxx, fp_mode, cost_model, composed, Path(tc.cxx).name)
@@ -99,7 +99,7 @@ def enumerate_variants(toolchains: Sequence[Toolchain]) -> list[Variant]:
 
 def enumerate_cuda_variants(toolchains: Sequence[CudaToolchain]) -> list[Variant]:
     """Every nvcc x GPU FP rung cell; a GPU cell has no cost model to sweep."""
-    return _enumerate(
+    return enumerate_cells(
         toolchains,
         lambda tc: (
             (tc.nvcc, fp_mode, flags.NO_COST_MODEL, composed, tc.name)
@@ -110,7 +110,7 @@ def enumerate_cuda_variants(toolchains: Sequence[CudaToolchain]) -> list[Variant
 
 def enumerate_hip_variants(toolchains: Sequence[HipToolchain]) -> list[Variant]:
     """Every hipcc x GPU FP rung cell; a GPU cell has no cost model to sweep."""
-    return _enumerate(
+    return enumerate_cells(
         toolchains,
         lambda tc: (
             (tc.hipcc, fp_mode, flags.NO_COST_MODEL, composed, tc.name) for fp_mode, composed in flags.hip_flag_matrix()

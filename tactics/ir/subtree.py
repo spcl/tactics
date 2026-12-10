@@ -71,7 +71,7 @@ def ancestors(found: dict[str, Span], label: str) -> list[str]:
         for name, other in found.items()
         if other.start < span.start and other.end >= span.end and other.depth < span.depth
     ]
-    return [name for depth, name in sorted(around)]
+    return [pair[1] for pair in sorted(around)]
 
 
 def changed_lines(old: list[str], new: list[str]) -> tuple[set[int], set[int]]:

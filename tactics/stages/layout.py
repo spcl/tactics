@@ -65,7 +65,7 @@ LOCAL_ACTIONS: tuple[Action, ...] = (
 )
 
 
-def _arrays(program: dace.SDFG, transient: bool) -> dict[str, data.Array]:
+def arrays(program: dace.SDFG, transient: bool) -> dict[str, data.Array]:
     """The array containers ``program`` holds (never views), by name: the ones it makes itself when ``transient``,
     its arguments otherwise."""
     return {
@@ -77,7 +77,7 @@ def _arrays(program: dace.SDFG, transient: bool) -> dict[str, data.Array]:
 
 def locals_of(program: dace.SDFG) -> dict[str, data.Array]:
     """The arrays the program makes itself (transients, not views), by name."""
-    return _arrays(program, True)
+    return arrays(program, True)
 
 
 def names_locals(raw: Mapping[str, object], program: dace.SDFG) -> bool:
@@ -90,7 +90,7 @@ def names_locals(raw: Mapping[str, object], program: dace.SDFG) -> bool:
     return bool(existing) and existing <= set(locals_of(program))
 
 
-def _checked_operation(raw: Mapping[str, object], allowed: tuple[Action, ...], scope: str, reason: str) -> Operation:
+def checked_operation(raw: Mapping[str, object], allowed: tuple[Action, ...], scope: str, reason: str) -> Operation:
     """``raw`` as an operation in ``allowed``: one relayout rewrites the program for.
 
     :raises ValueError: ``raw`` is no such operation, with the reason."""
@@ -104,12 +104,12 @@ def local_operation(raw: Mapping[str, object], program: dace.SDFG) -> Operation:
     """``raw`` as an operation on arrays ``program`` makes itself.
 
     :raises ValueError: ``raw`` is no such operation, with the reason."""
-    return _checked_operation(
+    return checked_operation(
         raw, LOCAL_ACTIONS, " on an internal array", " (an internal array's type changes with change-precision)."
     )
 
 
-def _apply(program: dace.SDFG, operations: Sequence[Operation]) -> dace.SDFG:
+def apply(program: dace.SDFG, operations: Sequence[Operation]) -> dace.SDFG:
     """A copy of ``program`` working on its arrays as ``operations`` lay them out: nothing is converted, since no
     caller sees the laid-out containers.
 
@@ -128,12 +128,12 @@ def locally_laid_out(program: dace.SDFG, op: Operation) -> dace.SDFG:
     caller sees them.
 
     :raises ValueError: relayout refuses ``op`` on ``program``, with the reason."""
-    return _apply(program, (op,))
+    return apply(program, (op,))
 
 
 def arguments(program: dace.SDFG) -> dict[str, data.Array]:
     """The program's array arguments, by name."""
-    return _arrays(program, False)
+    return arrays(program, False)
 
 
 def layout_operation(
@@ -144,7 +144,7 @@ def layout_operation(
     permute its split too (``docs/design/comm-nodes.md``, section 6).
 
     :raises ValueError: ``raw`` is no such operation, with the reason."""
-    op = _checked_operation(raw, LAYOUT_ACTIONS, "", ".")
+    op = checked_operation(raw, LAYOUT_ACTIONS, "", ".")
     names = set(arguments(program))
     named = Requests(operations=(op,)).named()
     if not named <= names:
@@ -174,7 +174,7 @@ def laid_out(program: dace.SDFG, operations: Sequence[Operation]) -> dace.SDFG:
     """A copy of ``program`` working on its arguments as ``operations`` lay them out.
 
     :raises ValueError: relayout refuses ``operations`` on ``program``, with the reason."""
-    return _apply(program, operations)
+    return apply(program, operations)
 
 
 def argument_layouts(program: dace.SDFG, operations: Sequence[Operation]) -> dict[str, tuple[IndexMap, np.dtype]]:

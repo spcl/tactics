@@ -35,7 +35,8 @@ from tactics.build.toolchain import (
 from tactics.build.toolchain import run as toolchain_run
 
 #: The front end's flags for IR that passes may still change: no optimization, and no ``optnone`` on functions.
-EMIT_FLAGS: tuple[str, ...] = ("-O0", "-Xclang", "-disable-O0-optnone", "-fopenmp", "-fPIC", "-march=native")
+#: OpenMP comes from the compiler's own flags in :func:`emit_flags`, not from this constant.
+EMIT_FLAGS: tuple[str, ...] = ("-O0", "-Xclang", "-disable-O0-optnone", "-fPIC", "-march=native")
 #: The back end's flags: code generation at -O3, with no IR pass of clang's own.
 BACKEND_FLAGS: tuple[str, ...] = ("-O3", "-Xclang", "-disable-llvm-optzns", "-fPIC", "-march=native", "-c")
 #: cgeist's flags: affine MLIR from the unit (the bench's Polygeist column uses the same).
@@ -93,12 +94,12 @@ def missing(tools: Sequence[str], compiler: str) -> list[str]:
 def emit_flags(compiler: str) -> list[str]:
     """The front end's flags for ``compiler``: :data:`EMIT_FLAGS` with its own OpenMP compile flags, so a clang
     build selects libomp instead of its default runtime."""
-    return [*(flag for flag in EMIT_FLAGS if flag != "-fopenmp"), *openmp_compile_flags(compiler)]
+    return [*EMIT_FLAGS, *openmp_compile_flags(compiler)]
 
 
 def backend_flags(compiler: str) -> list[str]:
     """The back end's flags for ``compiler``: :data:`BACKEND_FLAGS` with its own OpenMP compile flags."""
-    return [*(flag for flag in BACKEND_FLAGS if flag != "-fopenmp"), *openmp_compile_flags(compiler)]
+    return [*BACKEND_FLAGS, *openmp_compile_flags(compiler)]
 
 
 def archived(compiler: str, objects: Sequence[Path], archive: Path, link: Sequence[str]) -> None:

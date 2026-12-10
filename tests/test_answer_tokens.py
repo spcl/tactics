@@ -3,7 +3,6 @@
 """``scripts/answer_tokens.py``: the answers of a fixed call sequence, rendered as the agent reads them and counted."""
 
 import json
-import sys
 from collections.abc import Iterator
 from types import ModuleType
 from typing import Any
@@ -108,9 +107,9 @@ def test_counting_skips_timed_tools_unless_measured_and_counts_each_format() -> 
 
 def test_the_scripts_answer_record_has_the_routes_fields(tactics_plugin: tuple[Plugin, ...]) -> None:
     sut = script()
-    (route,) = [m for name, m in sys.modules.items() if name.endswith("routes.tactics") and "ToolAnswer" in vars(m)]
+    from hpcagent_bench_plugins.tactics.routes import tactics as route
 
-    assert sut.ToolAnswer.model_fields.keys() == vars(route)["ToolAnswer"].model_fields.keys()
+    assert sut.ToolAnswer.model_fields.keys() == route.ToolAnswer.model_fields.keys()
 
 
 def user(*blocks: dict[str, Any]) -> str:

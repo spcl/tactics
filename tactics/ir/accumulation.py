@@ -38,7 +38,7 @@ def corners(expr: object, env: Mapping[str, Interval]) -> Interval | None:
     """The least and greatest value of ``expr`` over the ends of the intervals of its free symbols; exact for a bound
     linear in each symbol. ``None`` when a symbol has no interval or the value is not a number."""
     symbolic = dace.symbolic.pystr_to_symbolic(expr) if isinstance(expr, str) else sympy.sympify(expr)
-    names = sorted({str(sym) for sym in symbolic.free_symbols}) if isinstance(symbolic, sympy.Basic) else set()
+    names = sorted({str(sym) for sym in symbolic.free_symbols}) if isinstance(symbolic, sympy.Basic) else []
     if any(name not in env for name in names) or len(names) > MAX_CORNER_SYMBOLS:
         return None
     values: list[int] = []

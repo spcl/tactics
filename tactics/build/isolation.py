@@ -265,15 +265,13 @@ def spawned_result(receiver: Any, child: Any, timeout: float) -> Any:
     return result
 
 
-def spawned_entry(
-    target: Callable[[Any], Result], payload: Any, sender: Any, cpus: set[int], nodes: set[int] | None = None
-) -> None:
+def spawned_entry(target: Callable[[Any], Result], payload: Any, sender: Any, cpus: set[int], nodes: set[int]) -> None:
     """The spawned child's body, on the CPUs Tactics chose (``cpus``) and with its memory on ``nodes``; a Python
     exception comes back as an error."""
     faulthandler.disable()  # a child's segfault must not dump the parent's stack
     try:
         pin_cpus(cpus)
-        bind_memory(nodes or set())
+        bind_memory(nodes)
         enter_seal()
         result = target(payload)
     except BaseException as e:
@@ -349,7 +347,7 @@ def forked_result(pid: int, r: int, timeout: float) -> bytes | Failure:
             if remaining <= 0:
                 timed_out = True
                 break
-            ready, writable, exceptional = select.select([r], [], [], remaining)
+            ready = select.select([r], [], [], remaining)[0]
             if not ready:
                 timed_out = True
                 break

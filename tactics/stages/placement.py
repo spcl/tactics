@@ -128,7 +128,7 @@ def on_device(state: dace.SDFGState, node: nodes.AccessNode) -> bool:
     return node.desc(state.sdfg).storage in GPU_RESIDENT_STORAGES
 
 
-def _crosses(state: dace.SDFGState, src: nodes.AccessNode, dst: nodes.AccessNode) -> bool:
+def crosses(state: dace.SDFGState, src: nodes.AccessNode, dst: nodes.AccessNode) -> bool:
     """Whether ``src`` and ``dst`` live in different memory spaces: one in device memory, the other not."""
     return on_device(state, src) != on_device(state, dst)
 
@@ -142,7 +142,7 @@ def edge_copies(state: dace.SDFGState) -> list[tuple[str, str]]:
         if isinstance(edge.src, nodes.AccessNode)
         and isinstance(edge.dst, nodes.AccessNode)
         and not edge.data.is_empty()
-        and _crosses(state, edge.src, edge.dst)
+        and crosses(state, edge.src, edge.dst)
     ]
 
 
@@ -163,7 +163,7 @@ def library_copies(state: dace.SDFGState) -> list[tuple[str, str]]:
     """The ``CopyLibraryNode`` copies of ``state`` between the two memory spaces."""
     ends = [copy_node_ends(state, n) for n in state.nodes() if isinstance(n, CopyLibraryNode)]
     return [
-        (src.data, dst.data) for src, dst in (pair for pair in ends if pair is not None) if _crosses(state, src, dst)
+        (src.data, dst.data) for src, dst in (pair for pair in ends if pair is not None) if crosses(state, src, dst)
     ]
 
 

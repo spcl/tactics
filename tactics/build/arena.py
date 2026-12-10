@@ -107,7 +107,7 @@ def emitted_function(module: ModuleType, name: str) -> Callable[..., float]:
         raise AttributeError(f"emitted module has no function {name!r}") from None
     if not callable(func):
         raise TypeError(f"emitted module entry {name!r} is not callable")
-    return cast("Callable[..., float]", func)
+    return cast(Callable[..., float], func)
 
 
 def call_oracle(
@@ -342,6 +342,9 @@ def time_device_reps(
     missing = [name for name in output_names if name not in memory.pointers]
     if missing:
         raise KeyError(f"outputs {missing} have no device buffer (only pointer arguments live on the device)")
+    missing_restore = [name for name in restore if name not in memory.pointers]
+    if missing_restore:
+        raise KeyError(f"restores {missing_restore} have no device buffer (only pointer arguments live on the device)")
 
     def restore_outputs() -> None:
         for name in restore:

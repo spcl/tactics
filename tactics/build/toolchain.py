@@ -258,7 +258,7 @@ def _cdll_key(so: str | Path) -> tuple[str, int]:
     return (str(resolved), resolved.stat().st_mtime_ns)
 
 
-@functools.cache
+@functools.lru_cache(maxsize=128)
 def _cached_cdll(key: tuple[str, int]) -> ctypes.CDLL:
     """One ``CDLL`` per library file, so repeated measurements stop paying a ``dlopen`` per call."""
     return ctypes.CDLL(key[0])
@@ -319,8 +319,8 @@ def split_params(param_str: str) -> list[str]:
     return out
 
 
-def _params(text: str, symbol: str, pattern: str, missing: str) -> str:
-    """The parameter text ``pattern`` (anchored on ``symbol``) captures in ``text``; :class:`LookupError` with
+def _params(text: str, pattern: str, missing: str) -> str:
+    """The parameter text ``pattern`` captures in ``text``; :class:`LookupError` with
     ``missing`` when it matches nothing. ``[^)]*`` (not ``.*?``): non-greedy backtracks across a preceding
     prototype, capturing a bogus span."""
     m = re.search(pattern, text, re.DOTALL)
@@ -334,7 +334,6 @@ def raw_signature(text: str, symbol: str) -> str:
     ``void`` and the opening brace, since the bare name also matches a comment naming it."""
     return _params(
         text,
-        symbol,
         rf"void\s+{re.escape(symbol)}\s*\(([^)]*)\)\s*\{{",
         f"entry {symbol} not found in the emitted source",
     )
@@ -345,9 +344,7 @@ def signature(code: str, symbol: str) -> str:
 
     The first occurrence is the match, which is safe here: DaCe emits the declaration
     before the definition with the same parameters."""
-    return _params(
-        code, symbol, rf"{re.escape(symbol)}\s*\(([^)]*)\)", f"entry point {symbol} not found in generated code"
-    )
+    return _params(code, rf"{re.escape(symbol)}\s*\(([^)]*)\)", f"entry point {symbol} not found in generated code")
 
 
 @dataclass(slots=True)

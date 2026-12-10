@@ -12,7 +12,7 @@ import contextlib
 import json
 import sys
 import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from http import HTTPMethod, HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -58,6 +58,10 @@ from tactics.stages.requests import RequestResult
 
 #: What a tool that needs no device holds instead of a slot.
 NO_SLOT = contextlib.nullcontext(object())
+
+#: Body fields stripped before a tool's arguments are validated: the transport's identity plus the bench's call
+#: report; never a tool argument. A module constant, so no call builds the union anew.
+STRIPPED = IDENTITY | CALL_REPORT
 
 #: Seconds an unused episode keeps its processes and data; its journal stays. Above any one call's time (client
 #: timeout, or budget and stop grace), or a running call's episode could get a second session beside it.
@@ -189,12 +193,12 @@ def fix_families(episode: Episode, sent: object) -> str | None:
         fixed: tuple[str, ...] = tuple(sorted(checked_families(str(name) for name in first_call(sent))))
     except ValueError as err:
         return str(err)
-    return _fix_first_call(
-        episode,
-        "families",
-        fixed,
-        lambda kept: f"this episode switched off {kept} at its first call; a call cannot change that",
-    )
+    if episode.families is None:
+        episode.families = fixed
+        return None
+    if episode.families != fixed:
+        return f"this episode switched off {list(episode.families)} at its first call; a call cannot change that"
+    return None
 
 
 def fix_phases(episode: Episode, sent: object) -> str | None:
@@ -204,31 +208,17 @@ def fix_phases(episode: Episode, sent: object) -> str | None:
         fixed = tuple(p.value for p in checked_phases(str(name) for name in first_call(sent)))
     except ValueError as err:
         return str(err)
-    return _fix_first_call(
-        episode,
-        "phases",
-        fixed,
-        lambda kept: f"this episode's agent runs the phases {kept}, fixed at its first call",
-    )
+    if episode.phases is None:
+        episode.phases = fixed
+        return None
+    if episode.phases != fixed:
+        return f"this episode's agent runs the phases {list(episode.phases)}, fixed at its first call"
+    return None
 
 
 def first_call(sent: object) -> list[object]:
     """The families or phases a call says it runs (``sent``): a list as sent, else none."""
     return sent if isinstance(sent, list) else []
-
-
-def _fix_first_call(
-    episode: Episode, field: str, fixed: tuple[str, ...], refused: Callable[[list[str]], str]
-) -> str | None:
-    """Fix ``episode``'s ``field`` (``families`` or ``phases``) at its first call to ``fixed``; ``refused`` of what it
-    holds says why a later call naming others is refused, or ``None``. A run holds its first call's for its length."""
-    current: tuple[str, ...] | None = getattr(episode, field)
-    if current is None:
-        setattr(episode, field, fixed)
-        return None
-    if current != fixed:
-        return refused(list(current))
-    return None
 
 
 def record(episode_id: str, kernel: str, call: Call) -> None:
@@ -426,7 +416,7 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
     kernel = str(body.get("kernel") or "")
     tokens = body.get("tokens")
     try:
-        args = entry.args.model_validate({k: v for k, v in body.items() if k not in IDENTITY | CALL_REPORT})
+        args = entry.args.model_validate({k: v for k, v in body.items() if k not in STRIPPED})
     except pydantic.ValidationError as err:
         log_call(episode_id, kernel, call_entry(name, dict(body), Reply(error=str(err)), tokens))
         return HTTPStatus.BAD_REQUEST, JudgeError(error=f"{name}: {err}")
