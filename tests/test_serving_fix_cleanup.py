@@ -7,12 +7,18 @@ from __future__ import annotations
 import json
 from http import HTTPStatus
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any, cast
 
+import dace
 import pytest
+from dace.sdfg import nodes
 from hpcagent_agent.plugins import Plugin
+from hpcagent_agent.tools import http_json
+from hpcagent_bench.plugin_api import Judge, JudgeError
+from pydantic import ValidationError
 
+from tactics.mcp_server import checked_call
 from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal
 from tactics.replay import (
@@ -23,6 +29,7 @@ from tactics.replay import (
     VariantRecord,
     load_solution,
     main,
+    run_variant,
     short,
     with_speedups,
 )
@@ -58,7 +65,7 @@ from tactics.session import (
     TuneResult,
 )
 from tactics.stages.phases import PhaseName
-from tactics.wire import GotoPhase, WriteKernel
+from tactics.wire import TOOLS, GotoPhase, Phase, WriteKernel
 
 
 def applied_move() -> MoveResult:
@@ -167,9 +174,6 @@ def test_stale_check_rebuilds_when_only_the_parameters_changed() -> None:
 # Reproducer: a checkpoint restored a timeout verdict forget_stopped_verdicts had dropped, so the
 # next measurement read the timeout instead of re-measuring (tactics/session.py forget/restore).
 def test_forget_clears_timeout_verdicts_in_checkpoints_too() -> None:
-    from types import SimpleNamespace
-
-    from tactics.session import Session
 
     def timed_out() -> Any:
         return SimpleNamespace(verdict=SimpleNamespace(error="timeout after 10s (runaway kernel)"))
@@ -195,7 +199,6 @@ def test_a_timed_call_without_its_data_is_a_lookup_error() -> None:
 
 # Reproducer: TOOL_PHASES restated the wire table's phases (tactics/server.py TOOL_PHASES).
 def test_tool_phases_come_from_the_wire_table() -> None:
-    from tactics.wire import TOOLS, Phase
 
     assert TOOL_PHASES == {
         name: frozenset(PhaseName(phase.value) for phase in tool.phases if phase is not Phase.ANY)
@@ -222,8 +225,6 @@ def test_tool_phases_come_from_the_wire_table() -> None:
 
 
 def _structured_session() -> Session:
-    import dace
-    from dace.sdfg import nodes
 
     N = dace.symbol("N", dtype=dace.int64)
 
@@ -279,7 +280,6 @@ def test_short_strips_the_dirty_suffix_before_cutting() -> None:
 # Reproducer: a trial that fails to copy escaped run_variant instead of becoming its record
 # (tactics/replay.py run_variant).
 def test_a_trial_that_fails_to_copy_is_the_variants_record() -> None:
-    from tactics.replay import run_variant
 
     class _Uncopyable:
         def trial(self) -> Session:
@@ -335,7 +335,6 @@ def test_the_plugin_reads_the_same_wire_table() -> None:
 # Reproducer: GotoPhase took any string and refused it at the session (tactics/wire.py GotoPhase).
 def test_goto_phase_validates_its_phase(tactics_plugin: tuple[Plugin, ...]) -> None:
     from hpcagent_bench_plugins.tactics.wire import GotoPhase as PluginGotoPhase
-    from pydantic import ValidationError
 
     assert GotoPhase.model_validate({"phase": "scopes"}).phase == "scopes"
     assert PluginGotoPhase.model_validate({"phase": "kernels"}).phase == "kernels"
@@ -358,7 +357,6 @@ def test_write_kernel_spells_the_repeats_unchecked_build(tactics_plugin: tuple[P
 # Reproducer: an agent-sent checked:False reached set_kernel_source unchecked, skipping the oracle
 # (tactics/mcp_server.py checked_call must strip it like the validated dump does).
 def test_an_agent_sent_checked_false_is_stripped_before_the_session() -> None:
-    from tactics.mcp_server import checked_call
 
     call = {"name": "k0", "source": "void k0() {}", "language": "cpp", "checked": False}
     answered = checked_call("write_kernel", call)
@@ -379,7 +377,6 @@ def _routes(tactics_plugin: tuple[Plugin, ...]) -> ModuleType:
 def test_an_unserved_wire_tool_answers_not_implemented(
     tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hpcagent_bench.plugin_api import Judge
 
     routes = _routes(tactics_plugin)
     judge = cast("Judge", None)
@@ -466,7 +463,6 @@ def test_unwritable_calls_and_records_are_counted(
 
 # Reproducer: the error's cause never reached the agent over MCP (plugin/tactics/mcp_endpoint.py call_result).
 def test_an_mcp_error_keeps_its_cause(tactics_plugin: tuple[Plugin, ...]) -> None:
-    from hpcagent_bench.plugin_api import JudgeError
     from hpcagent_bench_plugins.tactics.mcp_endpoint import call_result
 
     result = call_result("apply_move", (HTTPStatus.BAD_REQUEST, JudgeError(error="boom", cause="arg")))
@@ -499,7 +495,6 @@ def test_an_mcp_finalize_answer_is_json_text_and_a_structured_copy(
 def test_submit_posts_its_terminal_query_beside_the_tool_name(
     tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hpcagent_agent.tools import http_json
     from hpcagent_bench_plugins.tactics.tools import tactics as agent_tools
 
     posted: dict[str, str] = {}
@@ -519,7 +514,6 @@ def test_submit_posts_its_terminal_query_beside_the_tool_name(
 def test_a_failed_finalize_keeps_its_cause_for_deliver(
     tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hpcagent_agent.tools import http_json
     from hpcagent_bench_plugins.tactics.tools import tactics as agent_tools
 
     def fake_post_judge(route: str, body: dict[str, Any]) -> dict[str, Any]:

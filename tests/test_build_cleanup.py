@@ -10,8 +10,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
+import dace
 import numpy as np
 import pytest
+from dace.transformation.passes.persistent_transients import MakeTransientsPersistent
+from hpcagent_bench.precision import Precision
 
 from tactics.build import arena, isolation, pipelines, toolchain
 from tactics.build.grading import output_precision
@@ -118,8 +121,6 @@ def test_llvm_front_end_pins_the_toolchain_cxx_std(monkeypatch: pytest.MonkeyPat
 
 # Reproducer: sdfg.py used the private DaCe API _promote_in inline (sdfg.py)
 def test_promoted_names_delegates_to_the_private_api() -> None:
-    import dace
-    from dace.transformation.passes.persistent_transients import MakeTransientsPersistent
 
     sdfg = dace.SDFG("promote_probe")
     promotable = MakeTransientsPersistent(toplevel_only=True)
@@ -214,7 +215,6 @@ def test_made_move_refuses_non_integral_float_arguments() -> None:
 
 
 def test_output_precision_grades_integer_outputs_at_fp64() -> None:
-    from hpcagent_bench.precision import Precision
 
     assert output_precision(np.zeros(3, dtype=np.int32)) == Precision.FP64
 
