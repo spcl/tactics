@@ -11,6 +11,7 @@ import ctypes
 import faulthandler
 import multiprocessing
 import os
+import re
 import select
 import signal
 import time
@@ -39,6 +40,12 @@ RUN_TIMEOUT_S = 900.0
 
 #: The seconds a child gets when its caller names none: :data:`RUN_TIMEOUT_S`, or less inside :func:`run_limit`.
 RUN_LIMIT: contextvars.ContextVar[float] = contextvars.ContextVar("run_limit", default=RUN_TIMEOUT_S)
+
+#: The monotonic deadline of the innermost active :func:`run_limit`; a child started later gets only the time left.
+RUN_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar("run_deadline", default=None)
+
+#: The rounded seconds an isolation timeout names (see :func:`timeout_failure`).
+TIMEOUT_ERROR = re.compile(r"timeout after ([0-9]+)s")
 
 #: The shared-memory file LLVM libomp registers per process and removes only at a normal exit; a child that
 #: leaves through ``os._exit``, a signal or a kill leaves it behind.
@@ -207,17 +214,38 @@ def parse_result[T: Result](buf: bytes, result: type[T]) -> T | Failure:
 @contextlib.contextmanager
 def run_limit(seconds: float) -> Iterator[None]:
     """Every child started inside runs at most ``seconds``, never longer than an enclosing limit allows: a caller that
-    knows how long a run should take (``Session.tune_move``) stops a runaway one early."""
-    token = RUN_LIMIT.set(min(seconds, RUN_LIMIT.get()))
+    knows how long a run should take (``Session.tune_move``) stops a runaway one early. The children together get
+    ``seconds`` too: one started later gets only what remains of the one deadline."""
+    deadline = time.monotonic() + seconds
+    enclosing = RUN_DEADLINE.get()
+    limit_token = RUN_LIMIT.set(min(seconds, RUN_LIMIT.get()))
+    deadline_token = RUN_DEADLINE.set(deadline if enclosing is None else min(deadline, enclosing))
     try:
         yield
     finally:
-        RUN_LIMIT.reset(token)
+        RUN_DEADLINE.reset(deadline_token)
+        RUN_LIMIT.reset(limit_token)
+
+
+def child_timeout(timeout: float | None) -> float:
+    """A child's timeout: ``timeout`` or the :func:`run_limit` in force, never past the limit's deadline."""
+    seconds = RUN_LIMIT.get() if timeout is None else min(timeout, RUN_LIMIT.get())
+    deadline = RUN_DEADLINE.get()
+    return seconds if deadline is None else min(seconds, max(0.0, deadline - time.monotonic()))
 
 
 def timeout_failure(timeout: float) -> Failure:
     """A child that runs past ``timeout`` becomes this; the spawn and fork awaits share the wording."""
     return Failure(error=f"timeout after {timeout:.0f}s (runaway kernel)")
+
+
+def timeout_reached(error: str, limit: float) -> bool:
+    """Whether ``error`` is a timeout no longer than ``limit``; both round to whole seconds."""
+    match = TIMEOUT_ERROR.match(error)
+    if match is None:
+        return False
+    seconds = float(match[1])
+    return seconds <= limit or seconds == round(limit)
 
 
 def run_spawned[T: Result](
@@ -226,7 +254,7 @@ def run_spawned[T: Result](
     """:func:`run_isolated` in a freshly spawned interpreter: a CUDA context does not survive a fork. ``target``
     and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force. ``result`` checks the
     child's answer is that :class:`Result` (as :func:`run_isolated` parses it); ``None`` trusts it, as before."""
-    timeout = RUN_LIMIT.get() if timeout is None else timeout
+    timeout = child_timeout(timeout)
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
     # a spawned interpreter starts from this process's mask, which an initialized libomp may have narrowed
@@ -293,7 +321,7 @@ def write_all(fd: int, data: bytes) -> None:
 def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: float | None = None) -> T | Failure:
     """``work_fn()`` from a forked child, or a :class:`Failure` on an exception, crash, timeout or bad result.
     ``timeout`` defaults to the :func:`run_limit` in force."""
-    timeout = RUN_LIMIT.get() if timeout is None else timeout
+    timeout = child_timeout(timeout)
     pause_openmp_pools()
     cpus, nodes = CHILD_CPUS.cpus, CHILD_MEMORY.nodes
     r, w = os.pipe()
