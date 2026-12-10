@@ -755,6 +755,20 @@ REPEATED = "checked when the agent made it; repeated after the session restarted
 Codegen = Literal["first", "sweep"]
 #: What :meth:`Session.run_defaults` finishes.
 Stage = Literal["moves", "finish", "scopes", "placement", "round"]
+#: How ``get_performance`` measures: ``check`` builds the program and runs it once at the small check sizes,
+#: answering only whether it is correct; ``fast`` adds the whole-program, offloading and per-kernel times at half
+#: the session's sizes; ``full`` times them at the session's sizes, as ``score`` grades it.
+Timing = Literal["check", "fast", "full"]
+#: The exact spellings ``timing`` takes: a value outside these is refused, never silently treated as ``check``.
+TIMING_MODES: tuple[str, ...] = get_args(Timing)
+#: The timing that checks correctness at the check sizes without timing the program.
+TIMING_CHECK: Timing = "check"
+#: The timing that checks correctness and times the program at half the session's sizes.
+TIMING_FAST: Timing = "fast"
+#: The timing that measures at the session's sizes.
+TIMING_FULL: Timing = "full"
+#: The timing ``get_performance`` measures with when not asked.
+TIMING_DEFAULT: Timing = TIMING_CHECK
 #: A measurement and what it was of: the inputs, the reference, the repetitions and the codegen.
 Measured = tuple[dict[str, np.ndarray], Reference | None, int, Codegen, Performance]
 #: A sweep winner's identity: the kernel, the text of its units, the sizes it was timed at, and the FP mode.
@@ -975,6 +989,7 @@ class Session:
         "phase_exits",
         "phase_starts",
         "fastest",
+        "fastest_fast",
         "requests",
     )
 
@@ -1099,8 +1114,11 @@ class Session:
         self.made_by_last: tuple[int, frozenset[str]] = (-1, frozenset())
         #: The kernel the agent's kernel work is scoped to (:meth:`focus_kernel`); ``None`` before the first.
         self.focus: str | None = None
-        #: The fastest correct program ``performance`` measured: its time and the changes that made it.
+        #: The fastest correct program the full timing measured: its time and the changes that made it.
         self.fastest: tuple[float, list[MoveResult]] | None = None
+        #: The fastest correct program the fast timing measured, under the same rule at the check sizes: fast and
+        #: full times never compare, so each timing keeps its own version.
+        self.fastest_fast: tuple[float, list[MoveResult]] | None = None
         #: The transformations the agent asked for (:meth:`request_transformation`), recorded in order.
         self.requests: list[Request] = []
 
@@ -1245,16 +1263,24 @@ class Session:
         self.requests.append(Request(name=name, description=description, rows=tuple(rows), examples=pairs))
         return RequestResult(status="recorded", name=name, rows=tuple(rows))
 
-    def keep_fastest(self, report: ProgramReport) -> Restored | None:
-        """After ``performance`` measured ``report``: a correct program faster than every one before becomes the
-        fastest version; one slower by more than :data:`GUARD_MARGIN` is rolled back to it, when rollbacks reach it.
-        One rule, no argument: no measured program is ever lost to a slower one."""
-        if report.correct is not True or report.time_us is None:
+    def keep_fastest(self, report: ProgramReport, timing: Timing = TIMING_FULL) -> Restored | None:
+        """After ``performance`` measured ``report`` with ``timing``: a correct program faster than every one before
+        becomes the fastest version; one slower by more than :data:`GUARD_MARGIN` is rolled back to it, when rollbacks
+        reach it. One rule per timing, no argument besides it: fast times never compare with full ones, so no measured
+        program is ever lost to a slower one measured the same way. A check carries no time and keeps nothing."""
+        if timing not in TIMING_MODES:
+            raise ValueError(f"timing takes {', '.join(TIMING_MODES)}, not {timing!r}")
+        if timing == TIMING_CHECK or report.correct is not True or report.time_us is None:
             return None
-        if self.fastest is None or report.time_us < self.fastest[0]:
-            self.fastest = (report.time_us, list(self.applied))
+        quickest = self.fastest if timing == TIMING_FULL else self.fastest_fast
+        if quickest is None or report.time_us < quickest[0]:
+            quickest = (report.time_us, list(self.applied))
+            if timing == TIMING_FULL:
+                self.fastest = quickest
+            else:
+                self.fastest_fast = quickest
             return None
-        fastest_us, made = self.fastest
+        fastest_us, made = quickest
         if report.time_us <= fastest_us * GUARD_MARGIN or self.applied == made:
             return None
         depth = next(
@@ -3557,6 +3583,7 @@ class Session:
         reference: Reference | None = None,
         reps: int = TIMED_REPS,
         codegen: Codegen | None = None,
+        sizes: Mapping[str, SymbolValue] | None = None,
     ) -> Performance:
         """Every phase's feedback at once (:mod:`~tactics.stages.performance`): on a :meth:`trial`, the default
         scopes when none is defined, the default placement when none is chosen and the default kernel builds, then
@@ -3564,7 +3591,9 @@ class Session:
         for the same arguments until the program changes.
 
         :param codegen: How the kernels without a build of their own are built for this measurement; the session's
-            own ``codegen`` when ``None``."""
+            own ``codegen`` when ``None``.
+        :param sizes: The sizes to measure at; the session's own when ``None`` (a fast timing passes half of
+            them)."""
         codegen = codegen if codegen is not None else self.codegen
         cached = self.measured
         if (
@@ -3578,6 +3607,8 @@ class Session:
             origins = self.origins()  # the rows as the agent sees them, before the trial cuts them into kernels
             trial = self.trial()
             trial.codegen = codegen
+            if sizes is not None:
+                trial.sizes = dict(sizes)
             try:
                 measured = trial.measure(inputs, reference, reps, origins, self.last_change())
             finally:
@@ -3617,6 +3648,41 @@ class Session:
         self.default_builds(ext.name for ext in external_calls(self.sdfg))
         return time_program(
             self.sdfg, self.work_dir / "program", inputs, reference, self.sizes, 1, "gpu" in devices.values()
+        )
+
+    def correctness(
+        self,
+        inputs: dict[str, np.ndarray],
+        reference: Reference | None,
+        sizes: Mapping[str, SymbolValue],
+    ) -> Performance:
+        """Whether the whole program is correct at ``sizes``, without timing it: on a :meth:`trial`, the default
+        scopes when none is defined, the default placement when none is chosen and the default kernel builds, then the
+        program built and run once against ``reference``. The structured report carries the verdict but no time, and
+        there are no kernel times or hints: a check says whether the program is right, not how fast it is."""
+        with self.stopper.armed():
+            trial = self.trial()
+            trial.sizes = dict(sizes)
+            try:
+                devices, moves, run_inputs, run_reference = trial.whole_program_run(inputs, reference)
+                trial.default_builds(ext.name for ext in external_calls(trial.sdfg))
+                report = time_program(
+                    trial.sdfg,
+                    trial.work_dir / "program",
+                    run_inputs,
+                    run_reference,
+                    trial.sizes,
+                    1,
+                    "gpu" in devices.values(),
+                )
+            finally:
+                # the trial's builds are checked; a long session would otherwise keep every one until it exits
+                shutil.rmtree(trial.work_dir, ignore_errors=True)
+        return Performance(
+            structured=report.model_copy(update={"time_us": None}),
+            offloading=offload_report(trial.sdfg, devices, moves, trial.sizes),
+            kernels=[],
+            hints="",
         )
 
     def measure(

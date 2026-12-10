@@ -997,7 +997,7 @@ def test_the_structured_phase_returns_the_tree_and_get_performance_measures_a_mo
     first = moves.answer["result"][0]
 
     moved = post("apply_move", **first)
-    performance = post("get_performance").answer["performance"]
+    performance = post("get_performance", timing="fast").answer["performance"]
 
     assert tree.code == HTTPStatus.OK and "doall" in str(tree.answer["result"])
     assert moved.code == HTTPStatus.OK and moved.answer["result"]["status"] == "applied"
@@ -1007,7 +1007,9 @@ def test_the_structured_phase_returns_the_tree_and_get_performance_measures_a_mo
     assert structured["correct"] is True, structured
     assert set(performance["offloading"]["devices"].values()) == {"cpu"}
     assert performance["kernels"] and all(kernel["correct"] for kernel in performance["kernels"])
-    assert post("get_performance").answer["performance"] == performance, "the unchanged program is measured once"
+    assert post("get_performance", timing="fast").answer["performance"] == performance, (
+        "the unchanged program is measured once"
+    )
 
 
 def to_phase(episode: str, phase: str, kernel: str = KERNEL) -> None:

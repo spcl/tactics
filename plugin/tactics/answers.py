@@ -302,13 +302,14 @@ def offloading_lines(offloading: Mapping[str, Any]) -> list[str]:
 
 
 def performance_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
-    """``get_performance``'s report as lines: the ranked hints, the kernels as a table, the whole program, and where
-    data moves when anything runs off the CPU."""
+    """``get_performance``'s report as lines: a warning when it ran somewhere else than asked, the ranked hints, the
+    kernels as a table, the whole program, and where data moves when anything runs off the CPU."""
     del defaults
     performance = answer.get("performance")
     if failed(answer) or not isinstance(performance, dict):
         return answer
-    text = [str(performance["hints"])] if performance.get("hints") else []
+    text = [f"warning: {performance['warning']}"] if performance.get("warning") else []
+    text += [str(performance["hints"])] if performance.get("hints") else []
     kernels = performance.get("kernels") or []
     if kernels:
         text += table("kernels", kernels, ("name", "device"))

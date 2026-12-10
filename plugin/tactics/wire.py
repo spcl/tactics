@@ -358,6 +358,17 @@ class TuneKernel(KernelName):
     )
 
 
+class GetPerformance(Args):
+    timing: Literal["check", "fast", "full"] = pydantic.Field(
+        default="check",
+        description=(
+            "check (default): build and run the program once at the small check sizes, answering only whether it "
+            "is correct; fast: correctness plus the whole-program, offloading and per-kernel times at half this "
+            "run's sizes; full: the same at this run's sizes, as score grades it."
+        ),
+    )
+
+
 class Effect(enum.StrEnum):
     """What a call does to the session, which the agent side lists as MCP annotations."""
 
@@ -568,14 +579,17 @@ TOOLS: dict[str, ToolDef] = {
     "tune_kernel": ToolDef(phases(Phase.KERNELS), TuneKernel, "Sweep compilers and flags for one kernel."),
     "get_performance": ToolDef(
         phases(Phase.ANY),
-        NoArgs,
-        "Measure the program as it stands: whole-program time, offloading (devices, transfers) and per-kernel times, "
-        "with hints. Kernels are built with one fixed configuration, so two measurements compare; finalize's compiler "
-        "sweep makes the graded library faster than this. It waits for a device slot and takes minutes on the first "
-        "call; kernels a move left unchanged are not measured again, and an unchanged program answers at once. A "
-        f"correct program more than {ROLLBACK_SLOWDOWN}% slower than the fastest one measured is rolled back to that one (the answer "
+        GetPerformance,
+        "Check the program as it stands, or time it: by default (timing check) it is built and run once at the "
+        "small check sizes, answering only whether it is correct; timing fast adds the whole-program time, "
+        "offloading and per-kernel times at half this run's sizes; timing full times them at this run's sizes, as "
+        "score grades it. Kernels are built with one fixed configuration, so two measurements with the same timing "
+        "and sizes compare; finalize's compiler sweep makes the graded library faster than any of them. A fast call "
+        "waits for a device slot but stays fast; a full call takes minutes on the first one. Kernels a move left "
+        "unchanged are not measured again, and an unchanged timed program answers at once. A "
+        f"correct program more than {ROLLBACK_SLOWDOWN}% slower than the fastest one measured with the same timing is rolled back to that one (the answer "
         "says how many changes), so no measured program is lost to a slower one; measure only when you want to keep "
-        "the result.",
+        "the result, and score grades full.",
     ),
     "applied_moves": ToolDef(
         phases(Phase.ANY),

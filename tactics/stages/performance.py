@@ -90,6 +90,9 @@ class Performance(Record):
     offloading: OffloadReport
     kernels: list[KernelReport]
     hints: str
+    #: Why the program ran somewhere else than asked: a fast timing that fell back to the check sizes says so here;
+    #: empty when it ran where asked.
+    warning: str = ""
 
 
 class ProgramTime(Result):
