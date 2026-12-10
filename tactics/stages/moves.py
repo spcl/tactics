@@ -1462,11 +1462,12 @@ def plan_untile_for(row: Row) -> Rewrite | str:
         )
 
     def commit() -> object:
-        # the copy has no parent, so it can untile what the program, with its parent's symbols, refuses
+        # the copy has no parent, so it can untile what the program, with its parent's symbols, refuses; a second
+        # commit raises instead of reporting a change it did not make (dace 1.0.5's untile_loop returns False)
         if not UntileLoops().untile_loop(loop, loop.sdfg):
-            return Refused(
-                f"{loop.label} untiled on a copy but not in place; the program changed since the move was listed.",
-                Refusal.UNKNOWN_LABEL,
+            raise ValueError(
+                f"UntileLoops refused {loop.label}: untiled on a copy but not in place; the program changed "
+                "since the move was listed."
             )
         propagate_memlets_sdfg(loop.sdfg.root_sdfg)
         root = loop.sdfg.root_sdfg
@@ -2230,7 +2231,10 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     "doall-fission": (
         "MapFission",
-        "split per computation: one map per independent output group.",
+        (
+            "split per computation: one map per independent output group. The pieces often want doall-fusion "
+            "afterwards: fuse back the ones that share data."
+        ),
     ),
     SPLIT_DOALL: (
         "split-doall",

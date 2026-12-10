@@ -2982,7 +2982,7 @@ class Session:
         result = done if done is not None else PlaceResult(status=MoveStatus.APPLIED, devices=self.devices())
         if result.status is not MoveStatus.APPLIED:
             return result
-        reason = "every kernel is placed and its copies are in the program: performance now measures what you built"
+        reason = "every kernel is placed and its copies are in the program: get_performance now measures what you built"
         return result.model_copy(update={"reason": reason})
 
     def default_placement(self) -> PlaceResult | None:
