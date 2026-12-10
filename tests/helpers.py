@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Helpers several test modules share."""
 
 from __future__ import annotations
@@ -479,10 +481,10 @@ def state_of(session: Session) -> tuple[str, list[str], str, list[tuple[str, str
 def random_block_run(session: Session, rng: np.random.Generator) -> list[str]:
     """Labels of a random straight run of one to three top-level blocks, following single unconditional edges."""
     session.describe()
-    labels = {id(obj): label for label, (obj, _) in session.row_index().items()}
+    labels = {id(obj): label for label, (obj, parent) in session.row_index().items()}
     blocks = [block for block in in_order(session.sdfg) if id(block) in labels]
     run = [blocks[int(rng.integers(len(blocks)))]]
-    for _ in range(int(rng.integers(3))):
+    for step in range(int(rng.integers(3))):
         out = session.sdfg.out_edges(run[-1])
         if len(out) != 1 or not out[0].data.is_unconditional() or session.sdfg.in_degree(out[0].dst) != 1:
             break

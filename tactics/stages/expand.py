@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The ``inline-library`` move: a library node becomes the maps and tasklets of DaCe's vendor-free expansion, in
 canonical parallel form, so the other moves reach inside it."""
@@ -133,7 +133,7 @@ def pin_pure_without_library(sdfg: dace.SDFG) -> list[str]:
     must still build. Returns the labels pinned."""
     fast_available = set(canonicalize_fast_library_priority(dace.DeviceType.CPU))
     pinned = []
-    for node, _ in sdfg.all_nodes_recursive():
+    for node, owner in sdfg.all_nodes_recursive():
         if not isinstance(node, nodes.LibraryNode) or not node.auto_select_implementation:
             continue
         fast = set(CPU_FAST_IMPLEMENTATIONS) & set(node.implementations)
@@ -150,7 +150,7 @@ def set_default_implementations(sdfg: dace.SDFG, targets: Targets) -> None:
     finalization also rewrites schedules, and only when a call has none yet, so a move on a large program pays no copy.
     A call with a fast lowering this host lacks is pinned to ``pure``; a call whose only implementation is ``pure`` has
     it by default."""
-    if not any(selectable(node) and node.implementation is None for node, _ in sdfg.all_nodes_recursive()):
+    if not any(selectable(node) and node.implementation is None for node, owner in sdfg.all_nodes_recursive()):
         return
     if not targets.gpu:
         pin_pure_without_library(sdfg)
@@ -159,10 +159,10 @@ def set_default_implementations(sdfg: dace.SDFG, targets: Targets) -> None:
     # the pass above rewrites the twin (specializations add calls, dead ones drop), so its nodes no longer line
     # up with the original's in order: pair each call with its twin by label, in order among same-labeled calls
     twins: dict[str, list[nodes.LibraryNode]] = {}
-    for node, _ in twin.all_nodes_recursive():
+    for node, owner in twin.all_nodes_recursive():
         if selectable(node):
             twins.setdefault(node.label, []).append(node)
-    for node, _ in sdfg.all_nodes_recursive():
+    for node, owner in sdfg.all_nodes_recursive():
         if selectable(node) and node.auto_select_implementation:
             choices = twins.get(node.label)
             if choices:

@@ -4,7 +4,7 @@ through. `set_mlir_passes pipeline="..."` takes `polygeist-opt --pass-pipeline=`
 (`builtin.module(func.func(affine-loop-tile{tile-size=32},affine-parallelize),canonicalize)`): each kernel's C++ is lowered
 by cgeist to affine MLIR, your pipeline runs, then a fixed lowering to LLVM. Tactics applies no move of its own.
 
-1. `get_cpf` and `view_tree` show the program; `get_performance` times it with Tactics' default build.
+1. `get_cpf` and `view_tree` show the program; `get_performance timing=fast` times it with Tactics' default build.
 2. `score` the program as it is.
 3. `set_mlir_passes`, then `get_performance`: a wrong result or a failed pass names itself. Calling it again replaces the
    pipeline. 3% guard, see `get_performance` help.

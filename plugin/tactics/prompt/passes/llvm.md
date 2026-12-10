@@ -4,7 +4,7 @@ through. `set_llvm_passes passes="..."` takes `opt -passes=` syntax (`default<O3
 `function(loop-mssa(licm),loop-unroll<O3>),loop-vectorize`): each kernel's C++ is lowered to IR without
 optimization, your pipeline runs, and only the back end runs after it. Tactics applies no move of its own.
 
-1. `get_cpf` and `view_tree` show the program; `get_performance` times it with Tactics' default build.
+1. `get_cpf` and `view_tree` show the program; `get_performance timing=fast` times it with Tactics' default build.
 2. `score` the program as it is.
 3. `set_llvm_passes`, then `get_performance`: a wrong result or a failed pass names itself. Calling it again replaces the
    pipeline. 3% guard, see `get_performance` help.
