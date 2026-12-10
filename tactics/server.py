@@ -392,13 +392,16 @@ FEEDBACK_CODEGEN: Codegen = "first"
 FAST_REPS = 1
 
 #: What a fast ``get_performance`` measures on: the bench's inputs at half the session's sizes, the reference over
-#: them, the sizes it binds, and why it fell back to the check sizes instead (``""`` at half).
-FastBundle = tuple[dict[str, np.ndarray], Reference | None, dict[str, SymbolValue], str]
+#: them, and the sizes it binds.
+FastBundle = tuple[dict[str, np.ndarray], Reference | None, dict[str, SymbolValue]]
 
 #: The smallest value halving leaves: a size of 1 stays 1, never 0.
 HALVED_MIN = 1
 #: Halving divides a size by two.
 HALF_DIVISOR = 2
+#: Size-table symbols that count loop trips, not problem sizes: halving them times a different algorithm
+#: (``kmeans``' ``niter``, ``minife``/``warpx_boris_push``' ``nsteps``, ``mg_vcycle``'s ``ncycles``).
+TRIP_COUNTS = frozenset({"niter", "nsteps", "ncycles"})
 
 #: Seconds a closing session process gets before it is terminated.
 CLOSE_TIMEOUT_S = 5.0
@@ -695,20 +698,24 @@ def half_preset_sizes(kernel: CorpusKernel, preset: str) -> dict[str, int]:
 
 
 def halving_refusal(kernel: CorpusKernel, rung: str) -> str | None:
-    """Why the fast timing must not measure at half the ``rung`` sizes, or ``None`` when halving is sound. Refuses a
-    kernel with no integer size, one on the bench's ``NO_SCALE`` list, one whose manifest constraint the half sizes
-    break, and one whose half sizes fix a symbol outside the size table. A rung-table trip count still halves."""
-    # hpcagent_bench is the optional 'bench' extra: importing tactics must not load it
-    from hpcagent_bench.numerical_oracle import NO_SCALE
-    from hpcagent_bench.spec import constraint_holds
-
+    """Why the fast timing must not measure at half the ``rung`` sizes, or ``None`` when halving is sound: no integer
+    size to halve, a trip count halving would change the algorithm of, a bench-declared unscalable kernel, a manifest
+    constraint halving breaks, or a fixed symbol halving would corrupt."""
     half = half_preset_sizes(kernel, rung)
     if not half:
         return "names no integer size to halve"
+    trips = sorted(sym for sym in half if sym.lower() in TRIP_COUNTS)
+    if trips:
+        return f"counts loop trips ({', '.join(trips)}), not problem sizes, which halving would change"
+    # hpcagent_bench is the optional 'bench' extra: importing tactics must never load it, hence deferred
+    from hpcagent_bench.numerical_oracle import NO_SCALE
+
     short = kernel.short_name.rsplit("/", 1)[-1]
     if short in NO_SCALE or kernel.short_name in NO_SCALE:
         return f"{short} is in the bench NO_SCALE list"
     if kernel.spec.constraints:
+        from hpcagent_bench.spec import constraint_holds
+
         row = {**kernel.spec.parameters.get(rung, {}), **half}
         broken = [expr for expr in kernel.spec.constraints if not constraint_holds(expr, row)]
         if broken:
@@ -721,28 +728,25 @@ def halving_refusal(kernel: CorpusKernel, rung: str) -> str | None:
 
 def fast_data(setup: Setup, session: Session) -> FastBundle:
     """What a fast ``get_performance`` measures: the bench's data at half the session's preset sizes, the reference
-    over it, and the sizes it binds. When halving is unsound (:func:`halving_refusal`), the check sizes instead, with
-    why: measuring at the session's sizes would silently time the full program."""
+    over it, and the sizes it binds.
+
+    :raises ValueError: Halving is unsound for this kernel (:func:`halving_refusal`); a fast timing at other sizes
+        would silently compare with half-size timings, so the call is refused instead. Measure correctness only
+        (the default check) or time this run's sizes (``timing="full"``)."""
     kernel = corpus_kernel(setup.kernel)
     if kernel is None:
         raise LookupError(f"{setup.kernel!r} has no corpus kernel to load fast data from")
     rung = size_rung(setup.preset)
     reason = halving_refusal(kernel, rung)
-    if reason is None:
-        half = half_preset_sizes(kernel, rung)
-        inputs, reference = session_inputs(
-            setup, session, setup.preset, {**kernel.spec.parameters.get(rung, {}), **half}
+    if reason is not None:
+        raise ValueError(
+            f"fast timing needs halved sizes: {reason}; measure correctness only (the default check) "
+            'or time this run\'s sizes (timing="full")'
         )
-        sizes = session.sizes | half | symbol_inputs(session.sdfg, inputs)
-        return inputs, reference, sizes, ""
-    inputs, reference = session_inputs(setup, session, CHECK_RUNG)
-    sizes = session.sizes | preset_sizes(kernel, CHECK_RUNG) | symbol_inputs(session.sdfg, inputs)
-    return (
-        inputs,
-        reference,
-        sizes,
-        f"{setup.kernel} {reason}, so the fast timing runs at the {CHECK_RUNG} sizes",
-    )
+    half = half_preset_sizes(kernel, rung)
+    inputs, reference = session_inputs(setup, session, setup.preset, {**kernel.spec.parameters.get(rung, {}), **half})
+    sizes = session.sizes | half | symbol_inputs(session.sdfg, inputs)
+    return inputs, reference, sizes
 
 
 def symbol_inputs(sdfg: dace.SDFG, inputs: dict[str, np.ndarray]) -> dict[str, SymbolValue]:
@@ -851,8 +855,8 @@ def timed_performance(
 ) -> Reply:
     """``get_performance``'s answer on ``session``: a stop during it stops the call, leaving no result. A ``check``
     timing (the default) builds the program and runs it once at the small check sizes, answering only whether it is
-    correct; a ``fast`` one adds the whole-program, offloading and per-kernel times at half the session's sizes; a
-    ``full`` one times them at the session's sizes, as ``score`` grades it.
+    correct; a ``fast`` one adds the whole-program, offloading and per-kernel times at half the session's sizes, and
+    is refused when halving is unsound; a ``full`` one times them at the session's sizes, as ``score`` grades it.
 
     :param fast: What the fast timing measures on; loaded through ``setup`` when ``None``."""
     timing = parse_timing(arguments)
@@ -866,10 +870,8 @@ def timed_performance(
             if setup is None:
                 raise LookupError("get_performance is timed, so its data must be loaded first")
             fast = fast_data(setup, session)
-        inputs, reference, sizes, warning = fast
+        inputs, reference, sizes = fast
         performance = session.performance(inputs, reference, FAST_REPS, FEEDBACK_CODEGEN, sizes=sizes)
-        if warning:
-            performance = performance.model_copy(update={"warning": warning})
         return Reply(result=session.keep_fastest(performance.structured, TIMING_FAST), performance=performance)
     if setup is None:
         raise LookupError("get_performance is timed, so its data must be loaded first")

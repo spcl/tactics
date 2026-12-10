@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Performance feedback for every phase: the whole program's time, where each kernel runs with the transfers that
 implies, and each kernel's own time. Stages not reached yet run with their defaults on a copy (:meth:`Session.trial`),
@@ -90,9 +90,6 @@ class Performance(Record):
     offloading: OffloadReport
     kernels: list[KernelReport]
     hints: str
-    #: Why the program ran somewhere else than asked: a fast timing that fell back to the check sizes says so here;
-    #: empty when it ran where asked.
-    warning: str = ""
 
 
 class ProgramTime(Result):

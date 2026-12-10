@@ -45,7 +45,7 @@ RUN_LIMIT: contextvars.ContextVar[float] = contextvars.ContextVar("run_limit", d
 RUN_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar("run_deadline", default=None)
 
 #: The rounded seconds an isolation timeout names (see :func:`timeout_failure`).
-TIMEOUT_ERROR = re.compile(r"timeout after ([0-9]+)s \(")
+TIMEOUT_ERROR = re.compile(r"timeout after ([0-9]+)s \(runaway kernel\)")
 
 #: The shared-memory file LLVM libomp registers per process and removes only at a normal exit; a child that
 #: leaves through ``os._exit``, a signal or a kill leaves it behind.

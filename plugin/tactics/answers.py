@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What the agent reads back from a tool: the judge's answer as short lines, the same facts without the JSON layout.
 The judge, its journal and every other caller keep the records; only the agent's copy is rendered. Standard library
@@ -302,14 +302,13 @@ def offloading_lines(offloading: Mapping[str, Any]) -> list[str]:
 
 
 def performance_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
-    """``get_performance``'s report as lines: a warning when it ran somewhere else than asked, the ranked hints, the
-    kernels as a table, the whole program, and where data moves when anything runs off the CPU."""
+    """``get_performance``'s report as lines: the ranked hints, the kernels as a table, the whole program, and where
+    data moves when anything runs off the CPU."""
     del defaults
     performance = answer.get("performance")
     if failed(answer) or not isinstance(performance, dict):
         return answer
-    text = [f"warning: {performance['warning']}"] if performance.get("warning") else []
-    text += [str(performance["hints"])] if performance.get("hints") else []
+    text = [str(performance["hints"])] if performance.get("hints") else []
     kernels = performance.get("kernels") or []
     if kernels:
         text += table("kernels", kernels, ("name", "device"))

@@ -1190,8 +1190,9 @@ class Session:
     def restore(self, saved: Checkpoint) -> None:
         """Make ``saved`` the session's program again, its namer as it was: a crashed move or a refused batch is not
         journaled and the agent never read what it named, so a session rebuilt from the journal names the next rows
-        as this one does (:meth:`undo` and :meth:`rewind` keep labels growing). The view back is the saved view,
-        kept only where its row is still there."""
+        as this one does (:meth:`undo` and :meth:`rewind` keep labels growing). What the agent opened or set a
+        language for stays where its row is still there."""
+        viewed, languages = self.expanded, self.languages
         live = tree_rows(saved.sdfg).keys()
         self.program_version += 1
         self.namer = saved.namer
@@ -1199,8 +1200,8 @@ class Session:
         self.unscoped = saved.unscoped
         self.unlaid, self.layout = saved.unlaid, saved.layout
         self.applied = saved.applied
-        self.expanded = {label: shown for label, shown in saved.expanded.items() if label in live}
-        self.languages = {label: lang for label, lang in saved.languages.items() if label in live}
+        self.expanded = {**saved.expanded, **{label: shown for label, shown in viewed.items() if label in live}}
+        self.languages = {**saved.languages, **{label: lang for label, lang in languages.items() if label in live}}
         self.costs, self.costs_skipped = saved.costs, saved.costs_skipped
         # the rows and the kernel graph hold nodes of the program just dropped
         self.rows, self.kernel_deps = None, None
@@ -1310,6 +1311,15 @@ class Session:
         while depth:
             self.undo()
             depth -= 1
+        if rolled == 0:
+            # the bucket's version is gone from history (a rollback of the other timing undid past it): adopt what
+            # stands, which is measured and correct, instead of guarding an unrestorable ghost
+            adopted = (report.time_us, list(self.applied))
+            if timing == TIMING_FULL:
+                self.fastest = adopted
+            else:
+                self.fastest_fast = adopted
+            return None
         return Restored(fastest_us=fastest_us, now_us=report.time_us, rolled_back=rolled)
 
     def bump(self, consumed: Sequence[str] = ()) -> None:
@@ -3594,8 +3604,8 @@ class Session:
         copied.unplaced = copy.deepcopy(self.unplaced)
         copied.unlaid, copied.layout = self.unlaid, self.layout
         copied.kernel_modes, copied.pipeline, copied.persistent = self.kernel_modes, self.pipeline, self.persistent
-        # deep copies: the trial measures these libraries instead of rebuilding defaults, without sharing verdicts
-        copied.sources, copied.builds = copy.deepcopy(self.sources), copy.deepcopy(self.builds)
+        # the copied kernels link this session's libraries, so the trial measures them instead of rebuilding defaults
+        copied.sources, copied.builds = dict(self.sources), dict(self.builds)
         return copied
 
     def performance(
