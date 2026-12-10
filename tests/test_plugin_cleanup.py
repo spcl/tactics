@@ -86,6 +86,21 @@ def test_non_object_meta_is_invalid_params(tactics_plugin: tuple[Plugin, ...]) -
     assert answer["error"]["code"] == INVALID_PARAMS
 
 
+# Reproducer: -32602 answers went to notifications, which take no answer (red-team review of PR #131).
+def test_a_notification_with_bad_params_gets_no_answer(tactics_plugin: tuple[Plugin, ...]) -> None:
+    """A notification (no ``id``) with non-object ``params`` gets no answer, per JSON-RPC."""
+    from hpcagent_bench.plugin_api import Judge
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import Outcome, mcp_answer
+
+    def unreachable(judge: Judge, name: str, body: Mapping[str, object], episode_id: str, terminal: bool) -> Outcome:
+        raise AssertionError("invalid params must never reach the tool")
+
+    judge = cast("Judge", None)
+    body: dict[str, object] = {"jsonrpc": "2.0", "method": "tools/list", "params": ["not", "an", "object"]}
+    request = RouteRequest(HTTPMethod.POST, ["tactics", "mcp"], {}, body, "episode-cleanup")
+    assert mcp_answer(judge, request, unreachable) is None
+
+
 def test_missing_params_still_default_to_empty(tactics_plugin: tuple[Plugin, ...]) -> None:
     """Omitted ``params``, ``arguments`` and ``_meta`` still mean empty: the guards only reject non-objects."""
     from hpcagent_bench.plugin_api import Judge
