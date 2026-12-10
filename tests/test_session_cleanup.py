@@ -281,8 +281,8 @@ def test_unknown_kernel_answers_agree(tmp_path: Path) -> None:
     assert "kernels are ." in scoped.reason and "kernels are ." in placed.reason
 
 
-# Reproducer: restore() overlaid live view entries onto the checkpoint
-def test_restore_drops_view_entries_made_after_the_checkpoint(tmp_path: Path) -> None:
+# Reproducer: restore() dropped the agent's view, so reopening after a rollback showed a closed tree
+def test_restore_keeps_view_entries_made_after_the_checkpoint(tmp_path: Path) -> None:
     sut = session(tmp_path)
     first, second, *_ = sut.row_index()
     sut.expanded[first] = True
@@ -294,7 +294,7 @@ def test_restore_drops_view_entries_made_after_the_checkpoint(tmp_path: Path) ->
     sut.languages[second] = C
     sut.restore(saved)
 
-    assert sut.expanded == {first: True} and sut.languages == {first: C}
+    assert sut.expanded == {first: True, second: True} and sut.languages == {first: C, second: C}
 
 
 # Reproducer: forget_stopped_verdicts prefix-matched "timeout after 10s" past its stamp
