@@ -43,7 +43,6 @@ from tactics.build.toolchain import SymbolValue
 from tactics.corpus.bench import CorpusKernel, corpus_kernel, preset_sizes
 from tactics.records import CRASHES, KernelStatus, MoveStatus, Record
 from tactics.session import (
-    TIMING_CHECK,
     TIMING_DEFAULT,
     TIMING_FAST,
     TIMING_FULL,
@@ -60,7 +59,6 @@ from tactics.session import (
     Stage,
     Stopped,
     Sweep,
-    Timing,
     TuneResult,
     VerifyMode,
 )
@@ -80,7 +78,7 @@ from tactics.stages.moves import (
 from tactics.stages.performance import BENCH_REFERENCE, NUMPY_REFERENCE, Performance, Reference
 from tactics.stages.phases import PhaseName
 from tactics.stages.requests import RequestResult
-from tactics.wire import TOOLS, Phase
+from tactics.wire import TOOLS, Phase, Timing
 
 if TYPE_CHECKING:
     from hpcagent_bench.harness.judge_scheduler import DeviceSlot
@@ -171,15 +169,15 @@ def focused(call: Callable[..., object]) -> Callable[..., object]:
     return run
 
 
-#: Statuses of serialized records that changed the program. Live results go through :func:`is_applied`; dicts
+#: Statuses of serialized records that changed the program. Live results go through :func:`may_have_changed`; dicts
 #: from older journals go through this set in :func:`applied`.
 APPLIED_STATUSES = frozenset({"applied", "moved", "ok", "unchecked", "kept"})
 
 
-def is_applied(result: object) -> bool:
-    """Whether a call's result changed the program: only an applied move, scope, kernel source, sweep, tuning or
-    phase step does. A sweep or tuning without a winner changed nothing, but answers no status of its own, so
-    :func:`repeats_of` filters those; any other shape (a tree, a listing, an error's payload) did not."""
+def may_have_changed(result: object) -> bool:
+    """Whether a call's result may have changed the program: an applied move, scope, kernel source or phase step did,
+    and a sweep, tuning or restore may have (its record does not say, so :func:`repeats_of` filters the ones without
+    a winner). Any other shape (a tree, a listing, an error's payload) did not."""
     if isinstance(result, MoveResult):
         return result.status is MoveStatus.APPLIED
     if isinstance(result, PlaceResult):
@@ -190,9 +188,7 @@ def is_applied(result: object) -> bool:
         return result.status == "moved"
     if isinstance(result, BatchResult):
         return result.status == "applied"
-    if isinstance(result, (Sweep, TuneResult, Restored)):
-        return True
-    return False
+    return isinstance(result, (Sweep, TuneResult, Restored))
 
 
 def with_tree(call: Callable[..., MoveResult | BatchResult]) -> Callable[..., MoveResult | BatchResult]:
@@ -202,7 +198,7 @@ def with_tree(call: Callable[..., MoveResult | BatchResult]) -> Callable[..., Mo
     @functools.wraps(call)
     def answered(session: Session, **arguments: object) -> MoveResult | BatchResult:
         result = call(session, **arguments)
-        return result.model_copy(update={"tree": session.changed_tree()}) if is_applied(result) else result
+        return result.model_copy(update={"tree": session.changed_tree()}) if may_have_changed(result) else result
 
     return answered
 
@@ -301,10 +297,20 @@ def wants_check(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
     return tool == "apply_moves" and timed and arguments.get("verify", VERIFY_DEFAULT) != VERIFY_NONE
 
 
+def parse_timing(arguments: Mapping[str, Any]) -> Timing:
+    """The ``timing`` a call asks for (:data:`TIMING_DEFAULT` when absent); any other spelling is refused."""
+    timing = arguments.get("timing", TIMING_DEFAULT)
+    for mode in TIMING_MODES:
+        if timing == mode:
+            return mode
+    raise ValueError(f"timing takes {', '.join(TIMING_MODES)}, not {timing!r}")
+
+
 def wants_fast(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
-    """Whether the call measures at half the session's sizes: a timed ``get_performance`` with ``timing`` fast, which
-    loads that bundle itself; a rebuild's repeat (``timed`` false) measures nothing."""
-    return tool == "get_performance" and timed and arguments.get("timing", TIMING_DEFAULT) == TIMING_FAST
+    """Whether the call measures at half the session's sizes: a timed ``get_performance`` with ``timing`` fast, for
+    which ``serve`` builds the fast bundle (:func:`fast_data`) itself; a rebuild's repeat (``timed`` false) measures
+    nothing."""
+    return tool == "get_performance" and timed and parse_timing(arguments) == TIMING_FAST
 
 
 #: What each measuring-adjacent tool does: ``timed`` answers carry :meth:`Session.performance`, ``measuring`` calls
@@ -339,13 +345,13 @@ def needs_data(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
     return wants_check(tool, arguments, timed)
 
 
-def full_timing(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
-    """Whether the call runs on the bench's data at the session's sizes: everything but a ``get_performance`` whose
-    ``timing`` is not ``full`` (it measures smaller, and loads that itself); a rebuild's repeat (``timed`` false)
-    runs on nothing."""
+def loads_session_data(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
+    """Whether the call runs on the bench's data at the session's sizes, which ``serve`` loads for it: every tool but
+    ``get_performance``, which loads that only at ``timing`` full (``check`` and ``fast`` load their own smaller
+    bundles); a rebuild's repeat (``timed`` false) runs on nothing."""
     if tool != "get_performance":
         return True
-    return timed and arguments.get("timing", TIMING_DEFAULT) == TIMING_FULL
+    return timed and parse_timing(arguments) == TIMING_FULL
 
 
 #: Tools whose calls change the session's program; one that fails, its timed answer included, leaves it as it was.
@@ -445,7 +451,7 @@ class Reply(Record):
 
 
 def bench_data(
-    setup: Setup, params_override: dict[str, Any] | None = None
+    setup: Setup, params_override: Mapping[str, SymbolValue] | None = None
 ) -> tuple[dict[str, np.ndarray], Reference | None]:
     """The bench's inputs at ``setup``'s preset, and its reference outputs with the grading tolerance (``None`` when
     the bench has none for this kernel).
@@ -463,7 +469,7 @@ def bench_data(
     kernel = corpus_kernel(setup.kernel)
     if kernel is None:
         raise LookupError(f"{setup.kernel!r} has no corpus kernel to load bench data from")
-    data = Benchmark(kernel.short_name).get_data(
+    data: dict[str, Any] = Benchmark(kernel.short_name).get_data(
         preset=Preset.parse(size_rung(setup.preset)), params_override=params_override
     )
     # the program names an argument the generator renamed by its new name; unmapped, it would run on zeros
@@ -621,7 +627,7 @@ def distributed_arguments(short_name: str) -> frozenset[str]:
 
 
 def session_inputs(
-    setup: Setup, session: Session, preset: str, params_override: dict[str, Any] | None = None
+    setup: Setup, session: Session, preset: str, params_override: Mapping[str, SymbolValue] | None = None
 ) -> tuple[dict[str, np.ndarray], Reference | None]:
     """The bench's inputs at ``preset`` and its reference outputs, with the program's closure arrays filled in. The
     thin callers bind sizes from them: :func:`session_data` at the session's preset, :func:`check_data` at
@@ -665,10 +671,14 @@ def check_rung_sizes(setup: Setup, session: Session) -> dict[str, SymbolValue]:
     kernel = corpus_kernel(setup.kernel)
     if kernel is None:
         raise LookupError(f"{setup.kernel!r} has no corpus kernel to load check sizes from")
-    data = Benchmark(kernel.short_name).get_data(preset=Preset.parse(CHECK_RUNG))
+    data: dict[str, Any] = Benchmark(kernel.short_name).get_data(preset=Preset.parse(CHECK_RUNG))
     renames = kernel.renames()
     # a scalar argument comes back as an array in the program; a rung that names no value keeps the graded one
-    scalars = {renames.get(k, k): np.asarray(v) for k, v in data.items() if isinstance(v, (np.generic, int, float))}
+    scalars: dict[str, np.ndarray] = {
+        renames.get(k, k): np.asarray(v)
+        for k, v in data.items()
+        if k is not None and isinstance(v, (np.generic, int, float))
+    }
     return session.sizes | symbol_inputs(session.sdfg, scalars) | preset_sizes(kernel, CHECK_RUNG)
 
 
@@ -789,7 +799,7 @@ def applied(reply: Reply, tool: str = "") -> bool:
     neither is any other shape but a serialized record whose status says it changed."""
     if reply.error:
         return False
-    if is_applied(reply.result):
+    if may_have_changed(reply.result):
         return True
     if isinstance(reply.result, str):
         return tool == "focus_kernel"
@@ -845,7 +855,7 @@ def timed_performance(
     ``full`` one times them at the session's sizes, as ``score`` grades it.
 
     :param fast: What the fast timing measures on; loaded through ``setup`` when ``None``."""
-    timing: Timing = arguments.get("timing", TIMING_DEFAULT)
+    timing = parse_timing(arguments)
     if timing == TIMING_FULL:
         if data is None:
             raise LookupError("get_performance is timed, so its data must be loaded first")
@@ -861,8 +871,6 @@ def timed_performance(
         if warning:
             performance = performance.model_copy(update={"warning": warning})
         return Reply(result=session.keep_fastest(performance.structured, TIMING_FAST), performance=performance)
-    if timing != TIMING_CHECK:
-        raise ValueError(f"timing takes {', '.join(TIMING_MODES)}, not {timing!r}")
     if setup is None:
         raise LookupError("get_performance is timed, so its data must be loaded first")
     check = check_data(setup, session)
@@ -1049,7 +1057,7 @@ def serve(connection: Connection, setup: Setup) -> None:
             environment[SEAL_KEEP_ENV] = tempfile.gettempdir()  # the session holds agent code from here on
         try:
             pin(slot, setup.gpu, cores, environment)
-            if data is None and needs_data(tool, arguments, timed) and full_timing(tool, arguments, timed):
+            if data is None and needs_data(tool, arguments, timed) and loads_session_data(tool, arguments, timed):
                 with session.stopper.armed():
                     data = session_data(setup, session)
             if wants_check(tool, arguments, timed):

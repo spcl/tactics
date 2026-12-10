@@ -1,5 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """The performance defaults: a plain ``get_performance`` only checks correctness at the small check sizes, and
 timing is asked for explicitly (``fast`` at half the run's preset, ``full`` at it, as ``score`` grades)."""
 
@@ -26,10 +28,9 @@ from tactics.session import (
     CheckData,
     Session,
     Sweep,
-    Timing,
 )
 from tactics.stages.performance import OffloadReport, Performance, ProgramReport, Reference
-from tactics.wire import TOOLS, GetPerformance
+from tactics.wire import TOOLS, GetPerformance, Timing
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -87,25 +88,44 @@ def untimed_report() -> Performance:
     )
 
 
+class RecordingSession(Session):
+    """A session recording its measurements in ``calls``; the reports it returns are correct and timed. It builds no
+    program, so nothing but the three measuring methods works."""
+
+    def __init__(self, calls: dict[str, Any]) -> None:
+        self.calls = calls
+
+    def performance(self, *args: Any, **kwargs: Any) -> Performance:
+        self.calls["performance"] = (args, kwargs)
+        return untimed_report()
+
+    def keep_fastest(self, report: ProgramReport, timing: Timing = TIMING_FULL) -> None:
+        self.calls["keep_fastest"] = (report, timing)
+
+    def correctness(self, *args: Any, **kwargs: Any) -> Performance:
+        self.calls["correctness"] = (args, kwargs)
+        return untimed_report()
+
+
 def recording_stub(calls: dict[str, Any]) -> Session:
-    """A session recording its measurements; the reports it returns are correct and timed."""
+    return RecordingSession(calls)
 
-    def performance(*args: Any, **kwargs: Any) -> Any:
-        calls["performance"] = (args, kwargs)
-        return untimed_report()
 
-    def keep_fastest(report: ProgramReport, timing: Timing = TIMING_FULL) -> None:
-        calls["keep_fastest"] = (report, timing)
-        return None
+# Reproducer: every layer re-checked the timing its own way (tactics/server.py parse_timing).
+def test_parse_timing_takes_the_three_spellings_and_defaults_to_check() -> None:
+    assert server.parse_timing({}) == TIMING_CHECK
+    assert [server.parse_timing({"timing": mode}) for mode in TIMING_MODES] == list(TIMING_MODES)
+    with pytest.raises(ValueError, match="timing takes"):
+        server.parse_timing({"timing": "Full"})
 
-    def correctness(*args: Any, **kwargs: Any) -> Any:
-        calls["correctness"] = (args, kwargs)
-        return untimed_report()
 
-    return cast(
-        "Session",
-        SimpleNamespace(performance=performance, keep_fastest=keep_fastest, correctness=correctness),
-    )
+# Reproducer: only a get_performance at full timing runs on the session-size data (tactics/server.py loads_session_data).
+def test_only_a_full_timing_loads_the_session_sizes() -> None:
+    assert server.loads_session_data("apply_moves", {}, True)
+    assert server.loads_session_data("get_performance", {"timing": "full"}, True)
+    assert not server.loads_session_data("get_performance", {"timing": "full"}, False)
+    assert not server.loads_session_data("get_performance", {"timing": "fast"}, True)
+    assert not server.loads_session_data("get_performance", {}, True)
 
 
 # Reproducer: an unknown timing silently timed the full program (tactics/server.py timed_performance, spcl/tactics#131).

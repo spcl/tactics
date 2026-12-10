@@ -174,7 +174,7 @@ def test_driver_lib_path_normalises_the_answer_without_following_the_symlink(tmp
     fake_cc.chmod(0o755)
 
     got = driver_lib_path("split", str(fake_cc))
-    assert got == link_dir / "libsplit.so", f"expected the symlink itself, got {got}"
+    assert got is not None and got == link_dir / "libsplit.so", f"expected the symlink itself, got {got}"
     assert got.parent == link_dir, "the -L must be the symlink's own dir, never its target's"
 
 

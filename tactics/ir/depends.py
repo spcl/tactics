@@ -197,7 +197,7 @@ def apply_access(
     tracker: Tracker,
 ) -> None:
     """Fold ``node``'s writes into ``env`` and ``facts``, recording the container as written."""
-    container = roots.get(id(node), node.data)
+    container = roots.get(id(node), str(node.data))
     writes = [e for e in state.in_edges(node) if not e.data.is_empty() and id(e) not in bindings]
     facts[id(node)] = (
         merge(*(edge_source(state, facts, edge) for edge in writes)) if writes else env.get(container, Fact())

@@ -459,7 +459,7 @@ def plan_lib_motion(row: Row, target_row: Row, place: str) -> Callable[[], objec
     or ``into`` that state, or why it is illegal; nothing is mutated."""
     node, state = row
     target = target_row[0]
-    assert isinstance(state, SDFGState) and is_call(state, node), "a library call row"
+    assert state is not None and isinstance(state, SDFGState) and is_call(state, node), "a library call row"
     why = effect_refusal(state, node) or motion_refusal(node, state, target, place)
     if why is not None:
         return why
@@ -792,7 +792,7 @@ def plan_split_blocking(row: Row) -> Callable[[], object] | str:
     request that a ``Wait`` in a new state right after reads. Nothing runs between the two, so the program is the same
     until motion separates them."""
     node, state = row
-    assert isinstance(state, SDFGState), "a communication row"
+    assert state is not None and isinstance(state, SDFGState), "a communication row"
     why = split_blocking_refusal(state, node)
     if why is not None:
         return why

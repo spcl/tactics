@@ -160,7 +160,7 @@ def plus(value: ast.expr, offset: object) -> ast.expr:
 
 def shifted(index: ast.expr, desc: dt.Data | None) -> ast.expr:
     """``index`` into ``desc`` moved by its offset, which DaCe adds to every index."""
-    if not isinstance(desc, dt.Array) or all(o == 0 for o in desc.offset):
+    if desc is None or not isinstance(desc, dt.Array) or all(o == 0 for o in desc.offset):
         return index
     parts = index.elts if isinstance(index, ast.Tuple) else [index]
     moved: list[ast.expr] = []
@@ -334,7 +334,7 @@ def memlet_parts(memlet: dace.Memlet) -> tuple[str, subsets.Subset | None, subse
 def expand_unspelled(sdfg: dace.SDFG) -> None:
     """Expand every library node with no :func:`spelling`, choosing its ``pure`` implementation where it has one; every
     other node stays the library call it is."""
-    for attempt in range(EXPANSION_ROUNDS):
+    for round_number in range(EXPANSION_ROUNDS):
         libraries = [(node, state) for node, state in placed(sdfg, nodes.LibraryNode) if spelling(node) is None]
         if not libraries:
             return
@@ -343,7 +343,7 @@ def expand_unspelled(sdfg: dace.SDFG) -> None:
             if "pure" in node.implementations:  # pyright: ignore[reportAttributeAccessIssue]
                 node.implementation = "pure"
             node.expand(state, *([node.implementation] if node.implementation else []))
-    raise UnsupportedNest(f"library nodes of {sdfg.name} still expand to library nodes after {attempt + 1} rounds")
+    raise UnsupportedNest(f"library nodes of {sdfg.name} still expand to library nodes after {EXPANSION_ROUNDS} rounds")
 
 
 def view_nest_edge(
@@ -763,7 +763,7 @@ def output_lines(scope: Scope, edge: MultiConnectorEdge[dace.Memlet]) -> tuple[l
     """What a tasklet's output ``edge`` adds before its body (the connector's start value) and after it (the store)."""
     data, subset, other = memlet_parts(edge.data)
     target = access(scope, data, subset)
-    single = not isinstance(subset, subsets.Range) or subset.num_elements() == 1
+    single = subset is None or not isinstance(subset, subsets.Range) or subset.num_elements() == 1
     seed: list[str] = []
     # the body writes some elements of a range, or may skip a dynamic write: start from what is there, or from the
     # identity of a write-conflict resolution, which combines with what is there after
@@ -927,7 +927,7 @@ def fold_of(scope: Scope, state: SDFGState, node: nodes.NestedSDFG, edge: MultiC
             f"nested SDFG {node.label} writes {connector!r} through {wcr!r}: only a sum or product folds"
         )
     data, subset, other_subset = memlet_parts(memlet)
-    single = not isinstance(subset, subsets.Range) or subset.num_elements() == 1
+    single = subset is None or not isinstance(subset, subsets.Range) or subset.num_elements() == 1
     fresh = unwritten_local(scope, state, edge)
     return Fold(access(scope, data, subset), wcr, FOLD_IDENTITY[kind], not single, fresh)
 

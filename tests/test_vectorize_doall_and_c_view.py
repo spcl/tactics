@@ -1,5 +1,9 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations take sizes (dace.float64[N, 2]), which are not classes.
+# pyright: reportGeneralTypeIssues=false
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """``vectorize-doall`` vectorizes the one doall it names; ``view_tree`` prints bodies as Python or as C, which
 shows a vectorized body's tile functions. Printing never changes the program."""
 
@@ -8,7 +12,6 @@ from pathlib import Path
 import dace
 import numpy as np
 from dace.libraries.tileops.dispatch import widest_function_isa
-from dace.transformation.passes.vectorization.config import VectorizeConfig
 
 from tactics.ir.emit_c import body_c
 from tactics.records import MoveStatus
@@ -160,7 +163,8 @@ def test_a_scalable_isa_takes_its_own_lanes_and_a_fixed_one_the_given_ones() -> 
 def test_auto_targets_the_widest_isa_whose_tiles_a_standalone_kernel_renders() -> None:
     config = vectorize_config("auto", [8])
     # DaCe's own AUTO picks SVE on an SVE host, whose tiles call the runtime header that CPF refuses
-    assert isinstance(config, VectorizeConfig) and config.target_isa is widest_function_isa(), config
+    assert not isinstance(config, str), config
+    assert config.target_isa is widest_function_isa(), config
 
 
 def test_sve_is_refused_since_its_tiles_need_the_dace_runtime() -> None:

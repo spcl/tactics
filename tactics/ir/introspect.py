@@ -255,7 +255,9 @@ def kernel_reductions(state: SDFGState, entry: nodes.MapEntry) -> list[str]:
     return out
 
 
-def nest_reads_writes(container: SDFGState | dace.SDFG, node: object) -> tuple[list[str], list[str]]:
+def nest_reads_writes(
+    container: SDFGState | dace.SDFG, node: nodes.Node | ControlFlowBlock
+) -> tuple[list[str], list[str]]:
     """Arrays a nest or library node reads and writes, without outlining it; ``container`` is the state of a
     ``MapEntry``, ``LibraryNode`` or one-element copy's tasklet."""
     if isinstance(node, (nodes.MapEntry, nodes.LibraryNode)) or is_copy_tasklet(node):
@@ -304,13 +306,13 @@ def render_range(rng: tuple[Any, Any, Any]) -> str:
 Row = tuple[Any, SDFGState | None]
 
 
-def enclosing_rows(obj: object, state: SDFGState | None) -> list[str]:
+def enclosing_rows(obj: nodes.Node | ControlFlowBlock, state: SDFGState | None) -> list[str]:
     """The labels of the states and maps around a tree row, nearest first, across nested SDFGs."""
     found: list[str] = []
     while True:
         if state is not None:
             entry = state.entry_node(obj) if isinstance(obj, nodes.Node) else None
-            while isinstance(entry, nodes.MapEntry):
+            while entry is not None and isinstance(entry, nodes.MapEntry):
                 found.append(entry.map.label)
                 entry = state.entry_node(entry)
             found.append(state.label)
@@ -576,6 +578,7 @@ def walk_state(tree: Tree, state: SDFGState, prefix: str, language: Language) ->
             last = index == len(kernels) - 1
             below = pad + (BLANK if last else PIPE)
             text = kernel_line(state, node)
+            nested: list[nodes.NestedSDFG] = []
             if isinstance(node, nodes.MapEntry):
                 # the nests directly in this map: one inside a map in it is printed under that map
                 nested = [child for child in children[node] if isinstance(child, nodes.NestedSDFG)]

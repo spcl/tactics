@@ -237,6 +237,7 @@ from tactics.stages.scopes import (
 )
 from tactics.stages.variants import Variant, VariantCell, build_workers, device_variants, select_variant
 from tactics.stages.vectorize import VECTORIZE_DOALL
+from tactics.wire import Timing
 
 #: Characters of a failed build's error text a caller gets back.
 ERROR_TAIL = 1500
@@ -755,12 +756,8 @@ REPEATED = "checked when the agent made it; repeated after the session restarted
 Codegen = Literal["first", "sweep"]
 #: What :meth:`Session.run_defaults` finishes.
 Stage = Literal["moves", "finish", "scopes", "placement", "round"]
-#: How ``get_performance`` measures: ``check`` builds the program and runs it once at the small check sizes,
-#: answering only whether it is correct; ``fast`` adds the whole-program, offloading and per-kernel times at half
-#: the session's sizes; ``full`` times them at the session's sizes, as ``score`` grades it.
-Timing = Literal["check", "fast", "full"]
 #: The exact spellings ``timing`` takes: a value outside these is refused, never silently treated as ``check``.
-TIMING_MODES: tuple[str, ...] = get_args(Timing)
+TIMING_MODES: tuple[Timing, ...] = get_args(Timing)
 #: The timing that checks correctness at the check sizes without timing the program.
 TIMING_CHECK: Timing = "check"
 #: The timing that checks correctness and times the program at half the session's sizes.
@@ -1032,7 +1029,7 @@ class Session:
         self.authored: Mapping[str, AuthoredMove] = (
             catalogue if catalogue is not None else load_catalogue(catalogue_dir())
         )
-        self.sdfg = sdfg
+        self.sdfg: dace.SDFG = sdfg
         self.targets = targets if targets is not None else Targets()
         self.name = name or sdfg.label
         self.sizes: dict[str, SymbolValue] = dict(sizes) if sizes is not None else {}
@@ -1073,7 +1070,7 @@ class Session:
         self.sources: dict[str, KernelSource] = {}
         self.builds: dict[str, KernelBuild] = {}
         self.prepared: dict[str, Prepared] = {}
-        self.codegen = codegen
+        self.codegen: Codegen = codegen
         # sweep winners by kernel source and sizes, shared with every trial so a kernel is swept once
         self.swept: dict[SweepKey, KernelBuild] = {}
         # where a cached winner's units and archive are kept, so they outlive the trial that swept them
@@ -1116,8 +1113,8 @@ class Session:
         self.focus: str | None = None
         #: The fastest correct program the full timing measured: its time and the changes that made it.
         self.fastest: tuple[float, list[MoveResult]] | None = None
-        #: The fastest correct program the fast timing measured, under the same rule at the check sizes: fast and
-        #: full times never compare, so each timing keeps its own version.
+        #: The fastest correct program the fast timing measured, under the same rule at half the session's sizes: fast
+        #: and full times never compare, so each timing keeps its own version.
         self.fastest_fast: tuple[float, list[MoveResult]] | None = None
         #: The transformations the agent asked for (:meth:`request_transformation`), recorded in order.
         self.requests: list[Request] = []
@@ -1268,8 +1265,6 @@ class Session:
         becomes the fastest version; one slower by more than :data:`GUARD_MARGIN` is rolled back to it, when rollbacks
         reach it. One rule per timing, no argument besides it: fast times never compare with full ones, so no measured
         program is ever lost to a slower one measured the same way. A check carries no time and keeps nothing."""
-        if timing not in TIMING_MODES:
-            raise ValueError(f"timing takes {', '.join(TIMING_MODES)}, not {timing!r}")
         if timing == TIMING_CHECK or report.correct is not True or report.time_us is None:
             return None
         quickest = self.fastest if timing == TIMING_FULL else self.fastest_fast
@@ -1307,7 +1302,7 @@ class Session:
         force_register_arrays(self.sdfg, kernels=not self.targets.gpu)
         self.rows = None
         opened = any(self.expanded.get(label) for label in consumed)
-        spoken = {self.languages[label] for label in consumed if label in self.languages}
+        spoken: set[Language] = {self.languages[label] for label in consumed if label in self.languages}
         self.expanded = {label: is_open for label, is_open in self.expanded.items() if label in self.row_index()}
         self.languages = {label: lang for label, lang in self.languages.items() if label in self.row_index()}
         self.inherit_view(issued, opened, spoken.pop() if len(spoken) == 1 else None)
@@ -1473,7 +1468,8 @@ class Session:
         notes = [self.expand(expand)] if expand else []
         if collapse:
             notes.append(self.collapse(collapse))
-        notes += [self.set_language(labels, lang) for labels, lang in ((c, C), (python, PYTHON)) if labels]
+        requested: tuple[tuple[Sequence[str], Language], ...] = ((c, C), (python, PYTHON))
+        notes += [self.set_language(labels, lang) for labels, lang in requested if labels]
         tree = self.describe()
         if root is None:
             self.shown, self.shown_options = tree, (False, False)
@@ -1977,13 +1973,13 @@ class Session:
             self.unplaced, self.sources, self.builds, self.measured = None, {}, {}, None
             return self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=move.kind, labels=names, reason=move.text))
 
-    def in_persistent_run(self, scope: str | None, state: object, body: dace.SDFG) -> bool:
+    def in_persistent_run(self, scope: str | None, state: ControlFlowBlock | None, body: dace.SDFG) -> bool:
         """Whether ``state`` of kernel ``scope``'s ``body`` lies in a block that runs as the kernel's persistent run."""
         blocks = {block for kernel, block in self.persistent if kernel == scope}
         block = state
-        while isinstance(block, ControlFlowBlock) and block.parent_graph is not body:
+        while block is not None and block.parent_graph is not body:
             block = block.parent_graph
-        return isinstance(block, ControlFlowBlock) and block.label in blocks
+        return block is not None and block.label in blocks
 
     def make_persistent(self, names: tuple[str, ...], scope: str | None) -> MoveResult:
         """Run the rows ``names`` of kernel ``scope`` (for loops, states, doalls for their states; consecutive in one
@@ -2052,7 +2048,7 @@ class Session:
         several, and on one kernel it needs a run of blocks to make persistent."""
         if kind not in (RUN_ON_CPU_PERSISTENT, RUN_ON_GPU_PERSISTENT):
             return len(group) == 1
-        return len(group) > 1 or bool(self.runs_of(group[0]))
+        return len(group) > 1 or any(self.runs_of(name) for name in group)
 
     def runs_of(self, name: str) -> list[tuple[str, ...]]:
         """What kernel ``name`` could run as one persistent kernel: none once it does."""
@@ -2124,7 +2120,7 @@ class Session:
         persistent kernel on ``device``: its name, or why not."""
         if self.unplaced is not None:
             self.sdfg, self.unplaced = copy.deepcopy(self.unplaced), None
-        merged = self.merge_kernels(names) if len(names) > 1 else names[0]
+        merged = self.merge_kernels(names) if len(names) > 1 else next(iter(names))
         if isinstance(merged, Refused):
             return merged
         if any(k == merged for k, _ in self.persistent):
@@ -3062,8 +3058,9 @@ class Session:
 
     def focus_kernel(self, name: str) -> str:
         """Scope the kernel work to the kernel ``name``; returns it."""
-        self.focus = self.kernel(name).name
-        return self.focus
+        focus: str = self.kernel(name).name
+        self.focus = focus
+        return focus
 
     def kernel_source(self, name: str) -> str:
         """The source of the kernel's current library, or of its default CPF unit before one is built."""
@@ -3597,7 +3594,8 @@ class Session:
             them)."""
         codegen = codegen if codegen is not None else self.codegen
         cached = self.measured
-        # reps isolate the timings' caches: a fast timing's one rep never reuses a full one's TIMED_REPS, and back
+        # a cached measurement is reused only for the same inputs, reps and codegen: reps differ between timings, so a
+        # fast timing never reuses a full one's measurement, nor the reverse
         if (
             cached is not None
             and cached[2:4] == (reps, codegen)
