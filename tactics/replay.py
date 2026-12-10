@@ -144,7 +144,9 @@ class AppliedMove(Record):
 
 #: The fields of a listed move a script passes on to ``apply_move``: every :class:`Move` field but ``current``,
 #: which names what the call had, not what it should apply, plus the run's own ``reason`` on :class:`AppliedMove`.
-REPLAYED: frozenset[str] = frozenset(Move.model_fields) - {"current"}
+#: A ``set`` (not ``frozenset``): pydantic's ``model_dump(include=...)`` takes a ``set``; order is irrelevant here,
+#: it only filters fields.
+REPLAYED: set[str] = set(Move.model_fields) - {"current"}
 
 
 def row_containers(row: Row) -> tuple[set[str], set[str]]:
