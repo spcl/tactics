@@ -21,6 +21,7 @@ from tactics.build.arena import US_PER_S, reps_within_budget, rewind
 from tactics.build.grading import ProgramRule, grade_program
 from tactics.build.isolation import Failure, Result, run_isolated, run_spawned
 from tactics.build.sdfg import BuiltSDFG, build_linked_program
+from tactics.build.sdfg import array_bytes as built_array_bytes
 from tactics.build.toolchain import SymbolValue, parse_params, signature
 from tactics.records import Record
 from tactics.stages.feedback import Evidence
@@ -89,6 +90,9 @@ class Performance(Record):
     offloading: OffloadReport
     kernels: list[KernelReport]
     hints: str
+    #: Why the program ran somewhere else than asked: a fast timing that fell back to the check sizes says so here;
+    #: empty when it ran where asked.
+    warning: str = ""
 
 
 class ProgramTime(Result):
@@ -168,7 +172,7 @@ def run_program(call: ProgramCall) -> ProgramTime:
         mismatched, detail = call.reference.graded(call.buffers) if call.reference is not None else (None, "")
         call_once = built.bind(call.buffers, call.sizes)  # rewind restores in place, so the bound pointers stay valid
         total = 0.0
-        for _ in range(reps):
+        for rep in range(reps):
             rewind(pristine)
             start = time.perf_counter()
             call_once()
@@ -230,7 +234,11 @@ def time_program(
     call = ProgramCall(
         so_path, frame.read_text(), program.name, program_buffers(sdfg, inputs, sizes), symbols, reps, reference
     )
-    timed = run_spawned(run_program, call) if gpu else run_isolated(lambda: run_program(call), ProgramTime)
+    timed = (
+        run_spawned(run_program, call, result=ProgramTime)
+        if gpu
+        else run_isolated(lambda: run_program(call), ProgramTime)
+    )
     if isinstance(timed, Failure):
         return ProgramReport(error=timed.error)
     return timed_report(timed, reference)
@@ -266,16 +274,18 @@ def offload_report(
             for move in moves
         ]
     counts = [move.bytes for move in transfers or ()]
-    total = None if None in counts else sum(count for count in counts if count is not None)
+    total = None if transfers is None or None in counts else sum(count for count in counts if count is not None)
     return OffloadReport(devices=devices, transfers=transfers, transfer_bytes=total)
 
 
 def array_bytes(sdfg: dace.SDFG, name: str, sizes: Mapping[str, SymbolValue]) -> int | None:
     """The bytes of container ``name`` at ``sizes``; ``None`` for no container, or one the running program sizes
-    (gmres' ``m*(m + 1)``, ``m`` computed at run time)."""
+    (gmres' ``m*(m + 1)``, ``m`` computed at run time). Sized by :func:`tactics.build.sdfg.array_bytes`."""
     desc = sdfg.arrays.get(name)
     if desc is None:
         return None
+    if isinstance(desc, dace.data.Array):
+        return built_array_bytes(desc, sizes)
     total = dace.symbolic.pystr_to_symbolic(desc.total_size)
     if any(str(symbol) not in sizes for symbol in total.free_symbols):
         return None
@@ -289,7 +299,7 @@ def kernel_reports(evidence: list[Evidence], devices: dict[str, str]) -> list[Ke
         KernelReport(
             name=ev.kernel,
             device=devices.get(ev.kernel, "cpu"),
-            correct=None if ev.verdict.unchecked else ev.verdict.ok,
+            correct=None if ev.verdict.unchecked or ev.verdict.error else ev.verdict.ok,
             time_us=ev.verdict.time_us if ev.verdict.ok else None,
             share=ev.verdict.time_us / total if ev.verdict.ok and total > 0 else None,
             error=ev.verdict.error or ev.verdict.unchecked,

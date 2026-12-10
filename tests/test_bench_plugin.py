@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The Tactics bench plugin: loaded through HPCAgent-Bench's own plugin loader, every tool registered, the
 structured and kernel phases served with performance feedback, and ``finalize``'s library graded by the judge."""
@@ -56,7 +56,7 @@ from tactics import plugin_record
 from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal, Refused
 from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply, Setup, size_rung
-from tactics.session import KernelOutcome, Move, MoveResult, Restored, Session, TunedValue, TuneResult
+from tactics.session import KernelOutcome, Move, MoveResult, Restored, Session, TunedValue, TunedValueStatus, TuneResult
 from tactics.stages.families import FAMILIES
 from tactics_bench import DefaultOptimizer, NoWaveOptimizer, ReferenceOptimizer
 
@@ -281,6 +281,40 @@ def test_profile_takes_no_code_and_sends_the_library_finalize_built_with_its_scr
     assert "tool" not in calls[0][1]
     assert calls[1][1]["library"] == "/shared/lib.so" and calls[1][1]["workspace_bytes"] == "16*K + 128"
     assert (calls[1][1]["tool"], calls[1][1]["threads"], calls[1][1]["size"]) == ("none", 24, "S")
+
+
+# Reproducer: library-mode Tactics offered none/linuxperf on a GPU (spcl/tactics#129, fv3_dycore, run 5575801)
+@pytest.mark.parametrize(
+    ("language", "instruments"), [("cuda", ("nsys", "ncu")), ("hip", ("rocprofv3", "rocprof-compute"))]
+)
+def test_profile_offers_only_the_gpu_tracks_instruments_in_library_mode(
+    over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, language: str, instruments: tuple[str, str]
+) -> None:
+    calls: list[str] = []
+
+    def judge(route: str, body: dict[str, object]) -> dict[str, object]:
+        calls.append(route)
+        return {}
+
+    monkeypatch.setattr(http_json, "post_judge", judge)
+    setup = registry.Setup.read(
+        {
+            "LANGUAGE": language,
+            "HPCAGENT_BENCH_SERVICE_INPUT_MODE": "library",
+            registry.PACKET_TOOLS_ENV: ",".join(PACKETS["tactics"].tools),
+            registry.SKILL_DIR_ENV: str(tmp_path),
+        }
+    )
+    sut = registry.served(setup)["profile"]
+
+    tool_schema = sut.input_schema["properties"]["tool"]
+    variants = tool_schema.get("anyOf", [tool_schema])
+    offered = {choice for variant in variants for choice in variant.get("enum", [])}
+    refused = sut.run({"tool": "none"})
+
+    assert offered == set(instruments)
+    assert all(instrument in sut.prompt for instrument in instruments)
+    assert refused["ok"] is False and calls == [], "an invalid instrument is refused before finalize or /profile"
 
 
 def test_profile_offers_ranks_on_a_distributed_task_only_and_sends_them_to_the_judge(
@@ -724,18 +758,20 @@ def test_a_written_kernel_and_a_sweep_are_journaled_as_their_unchecked_untimed_r
 def test_a_tune_move_is_journaled_as_the_move_at_the_size_it_kept_or_not_at_all(loaded: None) -> None:
     route = sys.modules[ROUTES["tactics"].handler.__module__]
     call = ("tune_move", {"kind": "tile-doall", "labels": ["doall8"], "values": [[32, 32], [64, 64]]})
-    now = TunedValue(status="now", time_us=30.0, correct=True)
+    now = TunedValue(status=TunedValueStatus.NOW, time_us=30.0, correct=True)
     kept = TuneResult(
         kind="tile-doall",
         labels=("doall8",),
         values=[
             now,
-            TunedValue(sizes=(32, 32), status="measured"),
-            TunedValue(sizes=(64, 64), status="kept"),
+            TunedValue(sizes=(32, 32), status=TunedValueStatus.MEASURED),
+            TunedValue(sizes=(64, 64), status=TunedValueStatus.KEPT),
         ],
     )
     none = TuneResult(
-        kind="tile-doall", labels=("doall8",), values=[now, TunedValue(sizes=(32, 32), status="measured")]
+        kind="tile-doall",
+        labels=("doall8",),
+        values=[now, TunedValue(sizes=(32, 32), status=TunedValueStatus.MEASURED)],
     )
 
     assert route.repeats_of(call, Reply(result=kept)) == [
@@ -955,13 +991,14 @@ def test_an_unknown_argument_is_refused(loaded: None) -> None:
 
 
 @pytest.mark.integration
-def test_the_structured_phase_returns_the_tree_and_get_performance_measures_a_move(loaded: None) -> None:
+@pytest.mark.parametrize("timing", ["fast", "full"])
+def test_the_structured_phase_returns_the_tree_and_get_performance_measures_a_move(loaded: None, timing: str) -> None:
     tree = post("get_cpf")
     moves = post("list_moves")
     first = moves.answer["result"][0]
 
     moved = post("apply_move", **first)
-    performance = post("get_performance").answer["performance"]
+    performance = post("get_performance", timing=timing).answer["performance"]
 
     assert tree.code == HTTPStatus.OK and "doall" in str(tree.answer["result"])
     assert moved.code == HTTPStatus.OK and moved.answer["result"]["status"] == "applied"
@@ -971,7 +1008,9 @@ def test_the_structured_phase_returns_the_tree_and_get_performance_measures_a_mo
     assert structured["correct"] is True, structured
     assert set(performance["offloading"]["devices"].values()) == {"cpu"}
     assert performance["kernels"] and all(kernel["correct"] for kernel in performance["kernels"])
-    assert post("get_performance").answer["performance"] == performance, "the unchanged program is measured once"
+    assert post("get_performance", timing=timing).answer["performance"] == performance, (
+        "the unchanged program is measured once"
+    )
 
 
 def to_phase(episode: str, phase: str, kernel: str = KERNEL) -> None:

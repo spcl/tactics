@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 #: FP modes, strictest first.
 FP_LEVELS: tuple[str, ...] = ("strict-ieee", "contract-fma", "fast-math")
@@ -32,6 +32,19 @@ FP: dict[str, dict[str, list[str]]] = {
 #: Vectorizer cost models: the compiler's own, fewer vectorizations (gcc only), and none.
 COST_MODELS: tuple[str, ...] = ("default", "cheap", "no-vec")
 
+#: The per-family flags of the ``no-vec`` cost model, hoisted out of :func:`cost_flags` so the matrix builds no dict
+#: per cell.
+NO_VEC_FLAGS: dict[str, list[str]] = {
+    "gnu": ["-fno-tree-vectorize"],
+    "llvm": ["-fno-vectorize", "-fno-slp-vectorize"],
+    "intel": ["-fno-vectorize", "-fno-slp-vectorize"],
+}
+
+#: The per-family flags of the ``cheap`` cost model (only gcc has the knob).
+CHEAP_FLAGS: dict[str, list[str]] = {
+    "gnu": ["-fvect-cost-model=cheap"],
+}
+
 
 #: The prefix every cell shares.
 BASE_FLAGS: tuple[str, ...] = ("-O3", "-march=native", "-fPIC", "-shared")
@@ -45,13 +58,9 @@ def fp_flags(family: str, level: str) -> list[str]:
 def cost_flags(family: str, model: str) -> list[str]:
     """Vectorizer cost-model flags for ``family``; empty where it has no such knob."""
     if model == "no-vec":
-        return {
-            "gnu": ["-fno-tree-vectorize"],
-            "llvm": ["-fno-vectorize", "-fno-slp-vectorize"],
-            "intel": ["-fno-vectorize", "-fno-slp-vectorize"],
-        }.get(family, [])
+        return list(NO_VEC_FLAGS.get(family, []))
     if model == "cheap":
-        return {"gnu": ["-fvect-cost-model=cheap"]}.get(family, [])
+        return list(CHEAP_FLAGS.get(family, []))
     return []
 
 
@@ -87,10 +96,15 @@ def cuda_base_flags(build_flags: Sequence[str]) -> list[str]:
     return [*build_flags, "-O3", "-arch=native", "-Xcompiler=-fPIC", "-shared"]
 
 
+def gpu_flag_matrix(base_flags: Sequence[str], table: Mapping[str, list[str]]) -> list[tuple[str, list[str]]]:
+    """``(fp_level, flags)`` per GPU cell: ``base_flags`` with each row of ``table`` (CUDA and HIP share the shape,
+    only the base and the table differ)."""
+    return [(level, [*base_flags, *fp]) for level, fp in table.items()]
+
+
 def cuda_flag_matrix(build_flags: Sequence[str]) -> list[tuple[str, list[str]]]:
     """``(fp_level, flags)`` per GPU cell."""
-    base = cuda_base_flags(build_flags)
-    return [(level, base + fp) for level, fp in CUDA_FP.items()]
+    return gpu_flag_matrix(cuda_base_flags(build_flags), CUDA_FP)
 
 
 #: What a CPF HIP unit needs (CPF names no build flags for its HIP dialect).
@@ -110,5 +124,4 @@ def hip_base_flags(build_flags: Sequence[str] = HIP_BUILD_FLAGS) -> list[str]:
 
 def hip_flag_matrix(build_flags: Sequence[str] = HIP_BUILD_FLAGS) -> list[tuple[str, list[str]]]:
     """``(fp_level, flags)`` per HIP cell."""
-    base = hip_base_flags(build_flags)
-    return [(level, base + fp) for level, fp in HIP_FP.items()]
+    return gpu_flag_matrix(hip_base_flags(build_flags), HIP_FP)

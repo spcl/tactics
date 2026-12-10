@@ -28,6 +28,7 @@ from dace import data
 from dace import memlet as mm
 from dace import sdfg as sd
 from dace.memlet import Memlet
+from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, LoopRegion, SDFGState
 from dace.transformation.interstate.move_if_into_map import (
@@ -112,7 +113,7 @@ class SinkPlan:
     containers they compute, and those they read from outside (which stay where they are)."""
 
     source: SDFGState
-    statements: set[nodes.Node]
+    statements: OrderedSet[nodes.Node]
     computed: set[str]
     inputs: set[str]
 
@@ -164,7 +165,7 @@ def used_elsewhere(sdfg: sd.SDFG, name: str, source: SDFGState, readers: set[SDF
     return control_flow_reads(sdfg, name)
 
 
-def statements_writing(state: SDFGState, name: str) -> set[nodes.Node] | str:
+def statements_writing(state: SDFGState, name: str) -> OrderedSet[nodes.Node] | str:
     """The tasklets and access nodes of ``state`` that compute ``name``: everything upstream of its writes, up to
     the containers read from outside. A transient between two statements belongs to them when no other state and
     no control flow uses it."""
@@ -172,7 +173,7 @@ def statements_writing(state: SDFGState, name: str) -> set[nodes.Node] | str:
     writes = [n for n in state.data_nodes() if n.data == name and state.in_degree(n) > 0]
     if not writes:
         return f"{state.label} does not compute {name}."
-    found: set[nodes.Node] = set()
+    found: OrderedSet[nodes.Node] = OrderedSet()
     stack: list[nodes.Node] = list(writes)
     while stack:
         node = stack.pop()
@@ -207,23 +208,27 @@ def container_refusal(sdfg: sd.SDFG, name: str) -> str | None:
     return None
 
 
-def plan(
+def plan_statements(source: SDFGState, name: str) -> OrderedSet[nodes.Node] | str:
+    """The statements of ``source`` that compute ``name``: plain tasklets and the transients between them.
+
+    A string names why there are none: ``name`` is no plain temporary, or no plain statements compute it."""
+    why = container_refusal(source.sdfg, name)
+    if why is not None:
+        return why
+    return statements_writing(source, name)
+
+
+def plan_conflicts(
     source: SDFGState,
     name: str,
+    statements: OrderedSet[nodes.Node],
     readers: set[SDFGState],
     written: set[str],
     consumers: set[nodes.Node],
 ) -> SinkPlan | str:
-    """The statements of ``source`` that compute ``name``, for a loop or map whose states ``readers`` read it, which
-    writes the containers ``written``, and whose nodes in ``source`` are ``consumers``."""
-    sdfg = source.sdfg
-    why = container_refusal(sdfg, name)
-    if why is not None:
-        return why
-    statements = statements_writing(source, name)
-    if isinstance(statements, str):
-        return statements
-    reason = used_elsewhere(sdfg, name, source, readers)
+    """Whether ``statements`` computing ``name`` may sink into the loop or map whose states ``readers`` read it,
+    which writes the containers ``written`` and whose nodes in ``source`` are ``consumers``."""
+    reason = used_elsewhere(source.sdfg, name, source, readers)
     if reason is not None:
         return reason
     for node in statements:
@@ -243,6 +248,21 @@ def plan(
     if computed & written:
         return f"the loop writes {', '.join(sorted(computed & written))}, which the statements compute."
     return SinkPlan(source, statements, computed, inputs)
+
+
+def plan(
+    source: SDFGState,
+    name: str,
+    readers: set[SDFGState],
+    written: set[str],
+    consumers: set[nodes.Node],
+) -> SinkPlan | str:
+    """The statements of ``source`` that compute ``name``, for a loop or map whose states ``readers`` read it, which
+    writes the containers ``written``, and whose nodes in ``source`` are ``consumers``."""
+    statements = plan_statements(source, name)
+    if isinstance(statements, str):
+        return statements
+    return plan_conflicts(source, name, statements, readers, written, consumers)
 
 
 def predecessor_state(block: ControlFlowBlock) -> SDFGState | None:
@@ -281,8 +301,9 @@ def sink_into_loop(loop: LoopRegion, name: str) -> str | None:
 
 
 def map_read_refusal(state: SDFGState, entry: nodes.MapEntry, name: str) -> str | None:
-    """Why the map ``entry`` takes no statements computing ``name``: it is nested, or it does not read all of
-    ``name``."""
+    """Why the map ``entry`` takes no statements computing ``name``: it is nested, it does not read all of
+    ``name``, or it reads only a part of it. Whether ``name`` is a plain temporary at all is what :func:`plan`
+    checks."""
     if state.entry_node(entry) is not None:
         return f"{entry.map.label} is inside another map; only a top-level map takes statements."
     reads = [e for e in state.in_edges(entry) if e.data.data == name]
@@ -290,7 +311,7 @@ def map_read_refusal(state: SDFGState, entry: nodes.MapEntry, name: str) -> str 
         return f"{entry.map.label} does not read {name}."
     desc = state.sdfg.arrays.get(name)
     if desc is None:
-        return f"{name} is no container of {state.sdfg.label}."
+        return None
     whole = Memlet.from_array(name, desc).subset
     if any(e.data.subset != whole or e.data.wcr is not None for e in reads):
         return f"{entry.map.label} reads only a part of {name}; only a container it reads whole sinks."

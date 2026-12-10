@@ -29,7 +29,12 @@ from tactics.session import Session
 from tactics.stages.authored import AuthoredMove
 from tactics.stages.canonicalize import move_cleanup
 from tactics.stages.performance import Reference, time_program
-from tactics.stages.requests import ATOL, EXAMPLE_SIZE, RTOL, Example, ExampleError, drawn, program_of, runnable
+from tactics.stages.requests import EXAMPLE_SIZE, Example, ExampleError, compare_runnables, drawn, program_of, runnable
+
+#: How many times the gate times a trial program when it replays a corpus kernel's inputs.
+GATE_REPS = 1
+#: The seed of the random inputs a trial program and an example's after-program run on.
+GATE_SEED = 0
 
 
 @dataclass(slots=True)
@@ -79,16 +84,19 @@ def computes_like(session: Session, after: tuple[DaceProgram, dict[str, Any]], w
     inputs at :data:`~tactics.stages.requests.EXAMPLE_SIZE`; else why not."""
     parameters = inspect.signature(after[0].f).parameters
     symbols = {str(v): EXAMPLE_SIZE for v in after[1].values() if isinstance(v, dace.symbolic.symbol)}
-    rng = np.random.default_rng(0)
+    rng = np.random.default_rng(GATE_SEED)
     args = {name: drawn(p.annotation, symbols, rng) for name, p in parameters.items()}
-    want, got = copy.deepcopy(args), copy.deepcopy(args)
-    runnable(*after)(**want)
     sdfg = copy.deepcopy(session.sdfg)
     sdfg.name = "gate_" + re.sub(r"\W+", "_", where)
-    sdfg(**got, **{name: value for name, value in symbols.items() if name in sdfg.symbols})
-    for name in args:
-        if not np.allclose(want[name], got[name], rtol=RTOL, atol=ATOL, equal_nan=True):
-            return f"{where}: the move leaves values in {name} that after does not"
+
+    def trial_call(**buffers: Any) -> None:
+        sdfg(**buffers, **{name: value for name, value in symbols.items() if name in sdfg.symbols})
+
+    compared = compare_runnables(runnable(*after), trial_call, args)
+    if compared.mismatched is not None:
+        return f"{where}: the move leaves values in {compared.mismatched} that after does not"
+    if compared.returns_differ:
+        return f"{where}: the move and after return different values"
     return ""
 
 
@@ -122,7 +130,7 @@ def site_failures(
     sites, failures, trials = applied_everywhere(session, kind, where)
     for index, trial in enumerate(trials):
         out = Path(tempfile.mkdtemp(dir=trial.work_dir)) / "program"
-        report = time_program(trial.sdfg, out, inputs, reference, trial.sizes, 1, False)
+        report = time_program(trial.sdfg, out, inputs, reference, trial.sizes, reps=GATE_REPS, gpu=trial.targets.gpu)
         if report.error or not report.correct:
             failures.append(f"{where} site {index}: {report.error or f'mismatched {report.mismatched}'}")
     return sites, failures

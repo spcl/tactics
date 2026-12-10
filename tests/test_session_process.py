@@ -401,7 +401,3 @@ def test_the_session_starts_in_the_llvm_openmp_context_and_the_caller_keeps_its_
 
     assert reply.result.split(os.pathsep)[0] == str(lib)
     assert os.environ.get("LD_LIBRARY_PATH") == before
-
-
-if __name__ == "__main__":
-    test_a_session_that_died_reports_its_exit_and_is_not_alive()

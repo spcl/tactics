@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import copy
 import functools
-from typing import Any, cast
+from typing import Any
 
 import dace
 from dace import cpf_lowering
@@ -28,6 +28,12 @@ from tactics.stages.canonicalize import Targets, canonicalize
 #: The expansions free of a vendor call, in the order tried: maps and tasklets, else a specialization into other
 #: library nodes (a matmul into a gemm), which are expanded in turn.
 EXPANSIONS = ("pure", "specialize")
+
+
+#: Where :func:`implementation_target` says a device library call runs.
+DEVICE_TARGET = "device"
+#: Where :func:`implementation_target` says a host library call runs.
+HOST_TARGET = "host"
 
 
 def expansion(node: nodes.LibraryNode) -> str | None:
@@ -69,7 +75,7 @@ def implementations(node: nodes.LibraryNode, gpu: bool, inside_doall: bool = Fal
             if i in node.implementations
             and i != node.implementation
             and installed(node.implementations[i])
-            and not (inside_doall and is_device_implementation(i))
+            and not (inside_doall and implementation_target(i) == DEVICE_TARGET)
         )
     )
 
@@ -95,14 +101,24 @@ def device_implementations(name: str) -> tuple[str, ...]:
     return (*cpf.VENDOR_IMPLEMENTATIONS_DEVICE[dialect], *cpf.RENDERABLE_BY_NODE_DEVICE.get(name, ()))
 
 
+def implementation_target(implementation: str) -> str | None:
+    """Where a library call pinned to ``implementation`` runs: a device library call on the GPU, a host library
+    call on the CPU, ``None`` for any other implementation (``pure``, ``MPI``, ...)."""
+    if any(implementation in names for names in cpf.VENDOR_IMPLEMENTATIONS_DEVICE.values()):
+        return DEVICE_TARGET
+    if implementation in cpf.VENDOR_IMPLEMENTATIONS_HOST:
+        return HOST_TARGET
+    return None
+
+
 def is_device_implementation(implementation: str) -> bool:
     """Whether ``implementation`` is a device library call, so its kernel runs on the GPU."""
-    return any(implementation in names for names in cpf.VENDOR_IMPLEMENTATIONS_DEVICE.values())
+    return implementation_target(implementation) == DEVICE_TARGET
 
 
 def is_host_implementation(implementation: str) -> bool:
     """Whether ``implementation`` is a host library call, so its kernel runs on the CPU."""
-    return implementation in cpf.VENDOR_IMPLEMENTATIONS_HOST
+    return implementation_target(implementation) == HOST_TARGET
 
 
 def set_implementation(node: nodes.LibraryNode, implementation: str) -> None:
@@ -115,13 +131,13 @@ def pin_pure_without_library(sdfg: dace.SDFG) -> list[str]:
     """Pin to ``pure`` every automatically selected library node with a fast CPU lowering none of which this host
     has (no ``HPTT_ROOT`` for a transpose): finalization refuses to lower it to ``pure`` on its own, but a kernel
     must still build. Returns the labels pinned."""
-    installed = set(canonicalize_fast_library_priority(dace.DeviceType.CPU))
+    fast_available = set(canonicalize_fast_library_priority(dace.DeviceType.CPU))
     pinned = []
     for node, _ in sdfg.all_nodes_recursive():
         if not isinstance(node, nodes.LibraryNode) or not node.auto_select_implementation:
             continue
         fast = set(CPU_FAST_IMPLEMENTATIONS) & set(node.implementations)
-        if fast and not fast & installed and "pure" in node.implementations:
+        if fast and not fast & fast_available and "pure" in node.implementations:
             set_implementation(node, "pure")
             pinned.append(node.label)
     return pinned
@@ -139,11 +155,18 @@ def set_default_implementations(sdfg: dace.SDFG, targets: Targets) -> None:
     if not targets.gpu:
         pin_pure_without_library(sdfg)
     twin = copy.deepcopy(sdfg)
-    pairs = list(zip(sdfg.all_nodes_recursive(), twin.all_nodes_recursive()))
     canonicalize_set_fast_implementations(twin, dace.DeviceType.GPU if targets.gpu else dace.DeviceType.CPU)
-    for (node, _), (chosen, _) in pairs:
+    # the pass above rewrites the twin (specializations add calls, dead ones drop), so its nodes no longer line
+    # up with the original's in order: pair each call with its twin by label, in order among same-labeled calls
+    twins: dict[str, list[nodes.LibraryNode]] = {}
+    for node, _ in twin.all_nodes_recursive():
+        if selectable(node):
+            twins.setdefault(node.label, []).append(node)
+    for node, _ in sdfg.all_nodes_recursive():
         if selectable(node) and node.auto_select_implementation:
-            node.implementation = cast(nodes.LibraryNode, chosen).implementation
+            choices = twins.get(node.label)
+            if choices:
+                node.implementation = choices.pop(0).implementation
 
 
 def selectable(node: object) -> bool:

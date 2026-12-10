@@ -11,7 +11,6 @@ LLVM moves run on that IR before the back end. Tactics applies no move of its ow
 4. `apply_pass_move kind=... arguments={...}` appends one move. A move that leaves every kernel's IR as it was, or
    whose tool fails, is refused and records nothing. `view_ir` shows the loops after it; `apply_pass_move
    kind=rollback` takes the last move back.
-5. `get_performance` checks and times the program: a wrong result names itself, and a correct program more than 3%
-   slower than the fastest one measured is rolled back to it.
+5. `get_performance` checks and times the program: a wrong result names itself (3% guard, see `get_performance` help).
 6. `advance_pass_phase` when the MLIR moves are done; the MLIR moves are closed after it.
 7. `finalize`, `score` and `submit` the fastest correct program.

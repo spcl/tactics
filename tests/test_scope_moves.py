@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.sdfg.nodes import MapEntry
+from helpers import chain, only_move, two_kernels
 
 from tactics.records import MoveStatus, Refusal
 from tactics.session import Session
@@ -19,15 +20,6 @@ from tactics.stages.performance import Reference
 from tactics.stages.placement import has_device_memory
 
 N = dace.symbol("N", dtype=dace.int64)
-
-
-@dace.program
-def chain(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
-    t = np.empty_like(a)
-    for i in dace.map[1 : N - 1]:
-        t[i] = a[i - 1] + a[i] + a[i + 1] + b[i]
-    for i in dace.map[2 : N - 2]:
-        c[i] = (t[i - 1] + t[i + 1]) * 2.0
 
 
 @dace.program
@@ -42,12 +34,6 @@ def chain_reference(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return doubled
 
 
-def two_kernels(tmp_path: Path, gpu: bool) -> tuple[Session, str, str]:
-    session = Session(chain.to_sdfg(simplify=True), targets=Targets(gpu=gpu), work_dir=str(tmp_path))
-    first, second = (kernel.name for kernel in session.default_scopes())
-    return session, first, second
-
-
 def placed_on_gpu(tmp_path: Path) -> tuple[Session, str, str]:
     session, first, second = two_kernels(tmp_path, gpu=True)
     session.place({first: "gpu", second: "gpu"})
@@ -58,12 +44,6 @@ def placed_on_gpu(tmp_path: Path) -> tuple[Session, str, str]:
 def body_map_schedules(session: Session, name: str) -> list[dace.ScheduleType]:
     body = session.kernel(name).standalone_sdfg
     return [node.map.schedule for node, _ in body.all_nodes_recursive() if isinstance(node, MapEntry)]
-
-
-def only_move(session: Session, kind: str, scope: str) -> tuple[str, ...]:
-    (move,) = session.list_moves(kind, scope=scope)
-    assert move.scope == scope
-    return move.labels
 
 
 def test_a_tile_inside_a_scope_rewrites_that_kernels_body_and_nothing_around_it(tmp_path: Path) -> None:

@@ -17,6 +17,7 @@ from dace.sdfg import nodes
 from dace.sdfg.state import SDFGState
 
 from tactics.records import Record
+from tactics.stages.canonicalize import carrying_edges
 
 __all__ = ["BenchTarget", "Final", "assemble"]
 
@@ -47,14 +48,14 @@ class Final(Record):
 
 def host_touched(sdfg: dace.SDFG, name: str) -> bool:
     """Whether code that runs on the host reads or writes argument ``name``: a transition, or a node other than a copy
-    to or from device memory (a CPU kernel, a host statement)."""
+    to or from device memory (a CPU kernel, a host statement). An ordering-only empty memlet copies nothing."""
     if any(name in edge.data.free_symbols for edge in sdfg.all_interstate_edges()):
         return True
     for state in sdfg.states():
         for node in state.data_nodes():
             if node.data != name:
                 continue
-            for edge in state.all_edges(node):
+            for edge in carrying_edges(state, node):
                 other = edge.dst if edge.src is node else edge.src
                 if not (
                     isinstance(other, nodes.AccessNode) and other.desc(state.sdfg).storage in GPU_RESIDENT_STORAGES

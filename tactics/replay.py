@@ -29,8 +29,8 @@ import sys
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import numpy as np
 from dace.sdfg.state import ControlFlowBlock
 
 from tactics.ir.introspect import Row, nest_reads_writes
@@ -38,8 +38,11 @@ from tactics.paths import REPO_ROOT
 from tactics.records import MoveStatus, Record
 from tactics.server import Setup, start
 from tactics.session import Move, Session
-from tactics.stages.moves import DEFAULT_ISA, PROBE_UNROLL
+from tactics.stages.moves import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL
 from tactics.stages.performance import Reference
+
+if TYPE_CHECKING:
+    import numpy as np
 
 #: The command line's one-line help.
 DESCRIPTION = "Replay a benchmark's reference solution: a Python script of stage 2 calls, run next to the default."
@@ -65,8 +68,12 @@ ERROR_CELL = 80
 SHORT_SHA = 9
 #: Hex digits of a full git commit SHA.
 FULL_SHA = 40
+#: The suffix :func:`tactics_commit` appends when the tree has uncommitted changes.
+DIRTY_SUFFIX = "+dirty"
 #: The characters of a git SHA.
 HEX_DIGITS = frozenset("0123456789abcdef")
+#: Variants the report checks: the baseline and the reference, in run order.
+CHECKED_VARIANTS = 2
 
 
 class ReplayError(RuntimeError):
@@ -95,7 +102,11 @@ class Context:
         parts = text.split(":")
         if len(parts) != CONFIG_FIELDS or parts[0] not in ("cpu", "gpu"):
             raise ValueError(f"a config is device:threads:preset, e.g. cpu:72:M; got {text!r}")
-        return cls(parts[0], int(parts[1]), parts[2])
+        try:
+            threads = int(parts[1])
+        except ValueError:
+            raise ValueError(f"a config's threads are an integer, e.g. cpu:72:M; got {text!r}") from None
+        return cls(parts[0], threads, parts[2])
 
 
 class AppliedMove(Record):
@@ -105,22 +116,37 @@ class AppliedMove(Record):
     labels: tuple[str, ...]
     reason: str
     tile_sizes: tuple[int, ...] = ()
+    #: For ``vectorize-doall``, the lanes per vectorized dimension it was checked at.
+    lanes: tuple[int, ...] = ()
+    #: For ``stage-loads-shared`` and ``set-schedule-gpu``, the thread block.
+    block: tuple[int, ...] = ()
     implementation: str | None = None
     max_iterations: int = PROBE_UNROLL
+    #: For ``set-pipeline-depth``, the stages it was checked at; the agent may pass its own.
+    depth: int = PROBE_PIPELINE_DEPTH
     config_values: dict[str, int | float] = {}
     operation: dict[str, object] = {}
+    #: For ``split-doall``, the parameter it cuts and where (``{"i": "N - 1"}``); listed without one.
+    at: dict[str, str] = {}
     isa: str = DEFAULT_ISA
     force: bool = False
     schedule: str | None = None
     chunk: int | None = None
     threads: int | None = None
     container: str | None = None
+    #: For ``set-fp-mode``, the floating-point mode every kernel is built in.
+    fp_mode: str | None = None
+    #: For ``change-precision``, the element type the array takes.
+    dtype: str | None = None
     #: The kernel whose body the move rewrites (``set-schedule-*`` take one); ``None`` for the program.
     scope: str | None = None
 
 
-#: The fields of a listed move a script passes on to ``apply_move``: every :class:`AppliedMove` argument.
-REPLAYED: set[str] = set(AppliedMove.model_fields) - {"reason"}
+#: The fields of a listed move a script passes on to ``apply_move``: every :class:`Move` field but ``current``,
+#: which names what the call had, not what it should apply, plus the run's own ``reason`` on :class:`AppliedMove`.
+#: A ``set`` (not ``frozenset``): pydantic's ``model_dump(include=...)`` takes a ``set``; order is irrelevant here,
+#: it only filters fields.
+REPLAYED: set[str] = set(Move.model_fields) - {"current"}
 
 
 def row_containers(row: Row) -> tuple[set[str], set[str]]:
@@ -150,8 +176,8 @@ def move_matches(
 def offer_text(rows: Sequence[Row], labels: Sequence[str]) -> str:
     """A move's labels with what its rows read and write, as a failed pick lists it."""
     containers = [row_containers(row) for row in rows]
-    reads = sorted(set().union(*(r for r, _ in containers)))
-    writes = sorted(set().union(*(w for _, w in containers)))
+    reads = sorted(set().union(*(pair[0] for pair in containers)))
+    writes = sorted(set().union(*(pair[1] for pair in containers)))
     return f"{list(labels)} reads {reads} writes {writes}"
 
 
@@ -271,11 +297,17 @@ def load_solution(path: Path) -> Solution:
     missing = [name for name in ("KERNEL", "CONFIGS", "solve") if name not in names]
     if missing:
         raise ImportError(f"{path} defines no {', '.join(missing)}")
+    kernel = names["KERNEL"]
+    if not isinstance(kernel, str) or not kernel or "/" in kernel or "\\" in kernel or ".." in kernel:
+        raise ImportError(f"{path} names no corpus kernel: KERNEL is {kernel!r}, not a kernel name")
+    configs_raw = names["CONFIGS"]
+    if not isinstance(configs_raw, (list, tuple)) or not all(isinstance(item, Context) for item in configs_raw):
+        raise ImportError(f"{path} CONFIGS holds only Context entries, got {configs_raw!r}")
     return Solution(
         path=path.resolve(),
-        kernel=names["KERNEL"],
+        kernel=kernel,
         solve=names["solve"],
-        configs=tuple(names["CONFIGS"]),
+        configs=tuple(configs_raw),
         ci_skip=str(names.get("CI_SKIP", "")),
     )
 
@@ -324,15 +356,19 @@ def run_variant(
     data: tuple[dict[str, np.ndarray], Reference | None],
     reps: int,
 ) -> VariantRecord:
-    """``steps`` on a copy of the canonicalized session, then stages 3 to 5 by default, timed and checked."""
-    trial = session.trial()
-    script = Script(trial)
+    """``steps`` on a copy of the canonicalized session, then timed and checked: ``finish`` closes stage 2 unless the
+    script did, and :meth:`Session.performance` takes the program through the default scopes, placement and builds on
+    its own trial. The recorded tree is the stage 2 program, before those defaults."""
+    try:
+        script = Script(session.trial())
+    except Exception as err:  # noqa: BLE001 -- one variant failing is its record, the others still run
+        return VariantRecord(name=name, error=f"{type(err).__name__}: {err}")
     try:
         steps(script, ctx)
         if not script.finished:
             script.finish()
-        tree = trial.describe()
-        perf = trial.performance(data[0], data[1], reps).structured
+        tree = script.session.describe()
+        perf = script.session.performance(data[0], data[1], reps).structured
     except ReplayError as err:
         return VariantRecord(name=name, moves=tuple(script.applied), error=str(err))
     except Exception as err:  # noqa: BLE001 -- one variant failing is its record, the others still run
@@ -354,7 +390,10 @@ def with_speedups(variants: list[VariantRecord]) -> tuple[VariantRecord, ...]:
     """Each variant with the baseline's time over its own."""
     base = variants[0].time_ms
     return tuple(
-        v.model_copy(update={"speedup": base / v.time_ms}) if base is not None and v.time_ms else v for v in variants
+        v.model_copy(update={"speedup": base / v.time_ms})
+        if base is not None and v.time_ms is not None and v.time_ms != 0
+        else v
+        for v in variants
     )
 
 
@@ -379,7 +418,7 @@ def tactics_commit() -> str:
         dirty = subprocess.run(["git", "status", "--porcelain"], cwd=REPO_ROOT, capture_output=True, text=True).stdout
     except (OSError, subprocess.CalledProcessError):
         return "unknown"
-    return head + ("+dirty" if dirty.strip() else "")
+    return head + (DIRTY_SUFFIX if dirty.strip() else "")
 
 
 def pins() -> dict[str, str]:
@@ -441,7 +480,8 @@ def read_reports(folder: Path) -> list[ReplayReport]:
 
 def short(commit: str) -> str:
     """A full commit SHA cut to :data:`SHORT_SHA` digits; any other spelling (a version, a label) kept whole."""
-    return commit[:SHORT_SHA] if len(commit) == FULL_SHA and all(c in HEX_DIGITS for c in commit) else commit
+    core = commit.removesuffix(DIRTY_SUFFIX)
+    return core[:SHORT_SHA] if len(core) == FULL_SHA and all(c in HEX_DIGITS for c in core) else commit
 
 
 def cell(value: float | None, fmt: str) -> str:
@@ -486,8 +526,8 @@ def splice(document: str, kernel: str, section: str) -> str:
     begin, end = markers(kernel)
     block = f"{begin}\n{section}{end}"
     if begin in document and end in document:
-        head, _, rest = document.partition(begin)
-        _, _, tail = rest.partition(end)
+        head, begin_mark, rest = document.partition(begin)
+        before_end, end_mark, tail = rest.partition(end)
         return head + block + tail
     return document.rstrip("\n") + "\n\n" + block + "\n"
 
@@ -526,7 +566,7 @@ def run_config(solution: Solution, ctx: Context, reps: int) -> int:
     report = replay(solution, ctx, reps)
     write_report(report, report_path(solution, ctx))
     print(markdown([report]))
-    checked = all(v.correct is True and not v.error for v in report.variants[:2])  # baseline and reference
+    checked = all(v.correct is True and not v.error for v in report.variants[:CHECKED_VARIANTS])
     return 0 if checked else 1
 
 
@@ -545,6 +585,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse(argv)
     solution = load_solution(args.solution)
     configs: list[Context] = args.config or list(solution.configs)
+    if not configs:
+        print(f"error: {solution.path} defines no CONFIGS and --config was not given", file=sys.stderr)
+        return 2
     status = max(run_config(solution, ctx, args.reps) for ctx in configs)
     if args.md is not None:
         table = markdown(read_reports(REPLAY_DIR / solution.kernel))

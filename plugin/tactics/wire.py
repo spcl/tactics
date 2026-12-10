@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Every Tactics tool: its phase, its arguments and what the model is told. Pure pydantic, so the agent image
 (no DaCe, no Tactics) and the judge route read the same table."""
@@ -10,12 +10,16 @@ from typing import Any, Literal, NamedTuple
 import pydantic
 
 __all__ = [
+    "AGENT_PHASES_ENV",
     "CALL_REPORT",
+    "EXAMPLES_MIN",
     "IDENTITY",
     "MCP_PATH",
     "MOVE_DEFAULTS",
     "ROUTE",
     "TOOLS",
+    "TUNE_SIZES_MAX",
+    "TUNE_SIZES_MIN",
     "Args",
     "Effect",
     "NoArgs",
@@ -31,8 +35,8 @@ MCP_PATH = "mcp"
 
 #: Body fields the transport adds to every request; never a tool argument.
 IDENTITY = frozenset({"kernel", "rank", "episode_id", "optimizer", "tokens", "disabled_families", "agent_phases"})
-#: What ``http_json.post_judge`` adds to every body beside the identity (``call_report``: the token split, the model
-#: calls, the episode's clock and start source); a route records it, never validates it as a tool's argument.
+#: What ``http_json.post_judge`` adds to every body beside the identity; a route strips it before validation, never
+#: validating it as a tool's argument.
 CALL_REPORT = frozenset(
     {
         "fresh_input_tokens",
@@ -47,6 +51,20 @@ CALL_REPORT = frozenset(
 #: The packet setting naming the phases its agent runs, comma-separated; unset, every phase. Like the families, a
 #: packet's ``env`` reaches only the agent's side, so every call carries it to the judge, which fixes it at the first.
 AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
+
+#: The pipeline stages ``set-pipeline-depth`` applies when ``depth`` is not given; mirrors ``PROBE_PIPELINE_DEPTH``.
+DEFAULT_PIPELINE_DEPTH = 2
+#: The largest trip count an unroll applies with when ``max_iterations`` is not given; mirrors ``PROBE_UNROLL``.
+DEFAULT_UNROLL_CAP = 16
+#: How many of the last changes ``rollback`` can take back.
+ROLLBACK_WINDOW = 8
+#: How many percent slower than the fastest measured program a program must be before ``get_performance`` rolls it back.
+ROLLBACK_SLOWDOWN = 3
+#: The fewest and most sizes one ``tune_move`` call tries; the most mirrors :data:`tactics.session.MAX_TUNED_VALUES`.
+TUNE_SIZES_MIN = 1
+TUNE_SIZES_MAX = 4
+#: The fewest before/after program pairs a transformation request shows; mirrors :data:`tactics.stages.requests.MIN_EXAMPLES`.
+EXAMPLES_MIN = 5
 
 
 class Phase(enum.StrEnum):
@@ -112,8 +130,8 @@ class TuneMove(Labeled):
         description="The move to try sizes of: tile sizes (tiling), lanes (vectorize-doall), block (set-schedule-gpu)."
     )
     values: list[list[int]] = pydantic.Field(
-        min_length=1,
-        max_length=4,
+        min_length=TUNE_SIZES_MIN,
+        max_length=TUNE_SIZES_MAX,
         description="1 to 4 values of the kind's sizes, each as apply_move takes them, e.g. [[64], [128], [256]].",
     )
     scope: str | None = pydantic.Field(
@@ -136,7 +154,8 @@ class RequestTransformation(Args):
     description: str = pydantic.Field(description="What it does and when it is legal, in a few sentences.")
     rows: list[str] = pydantic.Field(description="The rows of the current tree it would apply to.")
     examples: list[ExamplePair] = pydantic.Field(
-        min_length=5, description="At least 5 pairs of small programs of your own, before and after; not the task."
+        min_length=EXAMPLES_MIN,
+        description="At least 5 pairs of small programs of your own, before and after; not the task.",
     )
 
 
@@ -172,7 +191,8 @@ class ApplyMoves(Args):
         default="batch",
         description=(
             "How often the program is built and run against the reference at the small check sizes: batch (once, "
-            "after the last move; only if that is wrong, a few more checks find the first wrong move), each (after "
+            "after the last move; only if that is wrong, checks from the first prefix find the first wrong move), "
+            "each (after "
             "every move), none (no check; get_performance checks later)."
         ),
     )
@@ -202,11 +222,18 @@ class ApplyMove(Labeled):
         None, description="set-library-implementation: one implementation list_moves offered for the row."
     )
     depth: int = pydantic.Field(
-        2,
-        description="set-pipeline-depth: the stages of the loop's pipeline, the buffers its tiles rotate through (2+).",
+        DEFAULT_PIPELINE_DEPTH,
+        description=(
+            "set-pipeline-depth: the stages of the loop's pipeline, the buffers its tiles rotate through "
+            f"({DEFAULT_PIPELINE_DEPTH}+)."
+        ),
     )
     max_iterations: int = pydantic.Field(
-        16, description="unroll-for, unroll-doall: the largest trip count you accept to unroll; list_moves checks 16."
+        DEFAULT_UNROLL_CAP,
+        description=(
+            "unroll-for, unroll-doall: the largest trip count you accept to unroll; "
+            f"list_moves checks {DEFAULT_UNROLL_CAP}."
+        ),
     )
     config_values: dict[str, int | float] = pydantic.Field(
         default_factory=dict,
@@ -288,7 +315,7 @@ class ListScopeMoves(ListMoves, InScope):
 MOVE_DEFAULTS: dict[str, object] = {
     name: field.get_default(call_default_factory=True)
     for name, field in ApplyMove.model_fields.items()
-    if not field.is_required()
+    if not field.is_required() and not field.exclude
 }
 
 
@@ -297,11 +324,10 @@ class ApplyScopeMove(ApplyMove, InScope):
 
 
 class RunDefaults(Args):
-    stage: Literal["moves", "finish", "scopes", "placement", "round"] = pydantic.Field(
+    stage: Literal["moves", "finish", "scopes", "placement"] = pydantic.Field(
         description="moves: default fusion and the stages after it; finish: the stages after your own moves; "
         "scopes: the default kernels (parallel maps; sequential and mixed loops whole); placement: fixes the kernels "
-        "(what no scope covers gets its default scope) and puts parallel kernels on the GPU when it is a target; "
-        "round: back to the program as the moves left it, dropping scopes and kernel code."
+        "(what no scope covers gets its default scope) and puts parallel kernels on the GPU when it is a target."
     )
 
 
@@ -321,11 +347,25 @@ class WriteKernel(KernelName):
     language: Literal["cpp", "cuda", "hip"] = pydantic.Field(
         description="cpp for a CPU kernel; for a GPU kernel the dialect read_kernel showed (cuda or hip)."
     )
+    # What a rebuild's repeat passes: the source matched its oracle when written, so it builds unchecked.
+    # Excluded, so only the journal's repeats carry it; an agent sending it is answered as if it had not.
+    checked: bool = pydantic.Field(default=True, exclude=True)
 
 
 class TuneKernel(KernelName):
     compilers: list[str] | None = pydantic.Field(
         None, description="Toolchains to try (gcc, clang, nvcc, hipcc, ...); every one found for the device if omitted."
+    )
+
+
+class GetPerformance(Args):
+    timing: Literal["check", "fast", "full"] = pydantic.Field(
+        default="check",
+        description=(
+            "check (default): build and run the program once at the small check sizes, answering only whether it "
+            "is correct; fast: correctness plus the whole-program, offloading and per-kernel times at half this "
+            "run's sizes; full: the same at this run's sizes, as score grades it."
+        ),
     )
 
 
@@ -338,7 +378,7 @@ class Effect(enum.StrEnum):
 
 
 class GotoPhase(Args):
-    phase: str = pydantic.Field(
+    phase: Literal["structured", "scopes", "scoped", "kernels"] = pydantic.Field(
         description="An earlier phase to return to: structured, scopes, scoped or kernels (one the run gives the agent)."
     )
 
@@ -430,7 +470,7 @@ TOOLS: dict[str, ToolDef] = {
         "at once with the outcome, not with a time: call get_performance after the moves you want to compare. It "
         "retires the labels of the rows it took; its tree field is the subtree it rewrote under the rows around it (the "
         "rest of the tree you read is unchanged), or the whole tree when the change reaches the top. kind rollback, labels [], "
-        "takes the last change back (the last 8 can be).",
+        f"takes the last change back (the last {ROLLBACK_WINDOW} can be).",
     ),
     "tune_move": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
@@ -539,14 +579,18 @@ TOOLS: dict[str, ToolDef] = {
     "tune_kernel": ToolDef(phases(Phase.KERNELS), TuneKernel, "Sweep compilers and flags for one kernel."),
     "get_performance": ToolDef(
         phases(Phase.ANY),
-        NoArgs,
-        "Measure the program as it stands: whole-program time, offloading (devices, transfers) and per-kernel times, "
-        "with hints. Kernels are built with one fixed configuration, so two measurements compare; finalize's compiler "
-        "sweep makes the graded library faster than this. It waits for a device slot and takes minutes on the first "
-        "call; kernels a move left unchanged are not measured again, and an unchanged program answers at once. A "
-        "correct program more than 3% slower than the fastest one measured is rolled back to that one (the answer "
-        "says how many changes), so no measured program is lost to a slower one; measure only when you want to keep "
-        "the result.",
+        GetPerformance,
+        "Check the program as it stands, or time it: by default (timing check) it is built and run once at the "
+        "small check sizes, answering only whether it is correct; timing fast adds the whole-program time, "
+        "offloading and per-kernel times at half this run's sizes; timing full times them at this run's sizes, as "
+        "score grades it. Kernels are built with one fixed configuration, so two measurements with the same timing "
+        "and sizes compare; finalize's compiler sweep makes the graded library faster than any of them. A fast call "
+        "waits for a device slot but stays fast; a full call takes minutes on the first one. Kernels a move left "
+        "unchanged are not measured again, and an unchanged timed program answers at once. A "
+        f"correct program more than {ROLLBACK_SLOWDOWN}% slower than the fastest one measured with the same timing is rolled back to that one (the answer "
+        "says how many changes): either timing's guard restores the program to its own fastest version, so no measured "
+        "program is lost to a slower one measured the same way; measure only when you want to keep "
+        "the result, and score grades full.",
     ),
     "applied_moves": ToolDef(
         phases(Phase.ANY),
@@ -554,7 +598,12 @@ TOOLS: dict[str, ToolDef] = {
         "Every change this program holds, in order: moves, defaults, scopes, kernels.",
         Effect.READ,
     ),
-    "finalize": ToolDef(phases(Phase.ANY), NoArgs, "Build the program as one library in the bench C ABI."),
+    "finalize": ToolDef(
+        phases(Phase.ANY),
+        NoArgs,
+        "Build the program as one library in the bench C ABI.",
+        # ADD, not READ: the library is written into the folder the judge and the agent share.
+    ),
 }
 
 ApplyMoves.model_rebuild()

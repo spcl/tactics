@@ -4,8 +4,7 @@
 
 from __future__ import annotations
 
-import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +13,7 @@ from dace.codegen import cpf
 from dace.codegen.common import get_gpu_backend
 
 from tactics.build import flags
+from tactics.build.isolation import process_cpus
 from tactics.build.toolchain import (
     CudaToolchain,
     HipToolchain,
@@ -70,35 +70,52 @@ class VariantResult:
         return self.winner.archive if self.winner is not None else None
 
 
-def enumerate_variants(toolchains: Sequence[Toolchain]) -> list[Variant]:
-    """Every compiler x FP mode x cost model cell the toolchains support, one per distinct flag set."""
+def enumerate_cells[Tc](
+    toolchains: Sequence[Tc], matrix: Callable[[Tc], Iterable[tuple[str, str, str, Sequence[str], str]]]
+) -> list[Variant]:
+    """Every sweep cell of ``toolchains``, one per distinct flag set: ``matrix(tc)`` yields each cell's compiler,
+    FP mode, cost model, flags and toolchain name."""
     variants: dict[tuple[str, str, tuple[str, ...]], Variant] = {}
     for tc in toolchains:
-        # flag_matrix already dedups a cost model the family has no knob for onto its default flags
-        for fp_mode, cost_model, composed in flags.flag_matrix(tc.fp_family):
+        for compiler, fp_mode, cost_model, flags_, name in matrix(tc):
+            # a cost model the family has no knob for composes its default flags: no second build of them
             variants.setdefault(
-                (tc.cxx, fp_mode, tuple(composed)),
-                Variant(tc.cxx, fp_mode, cost_model, tuple(composed), Path(tc.cxx).name),
+                (compiler, fp_mode, tuple(flags_)), Variant(compiler, fp_mode, cost_model, tuple(flags_), name)
             )
     return list(variants.values())
 
 
+def enumerate_variants(toolchains: Sequence[Toolchain]) -> list[Variant]:
+    """Every compiler x FP mode x cost model cell the toolchains support, one per distinct flag set."""
+    # flag_matrix already dedups a cost model the family has no knob for onto its default flags
+    return enumerate_cells(
+        toolchains,
+        lambda tc: (
+            (tc.cxx, fp_mode, cost_model, composed, Path(tc.cxx).name)
+            for fp_mode, cost_model, composed in flags.flag_matrix(tc.fp_family)
+        ),
+    )
+
+
 def enumerate_cuda_variants(toolchains: Sequence[CudaToolchain]) -> list[Variant]:
     """Every nvcc x GPU FP rung cell; a GPU cell has no cost model to sweep."""
-    return [
-        Variant(tc.nvcc, fp_mode, flags.NO_COST_MODEL, tuple(composed), tc.name)
-        for tc in toolchains
-        for fp_mode, composed in flags.cuda_flag_matrix(cpf.CUDA_BUILD_FLAGS)
-    ]
+    return enumerate_cells(
+        toolchains,
+        lambda tc: (
+            (tc.nvcc, fp_mode, flags.NO_COST_MODEL, composed, tc.name)
+            for fp_mode, composed in flags.cuda_flag_matrix(cpf.CUDA_BUILD_FLAGS)
+        ),
+    )
 
 
 def enumerate_hip_variants(toolchains: Sequence[HipToolchain]) -> list[Variant]:
     """Every hipcc x GPU FP rung cell; a GPU cell has no cost model to sweep."""
-    return [
-        Variant(tc.hipcc, fp_mode, flags.NO_COST_MODEL, tuple(composed), tc.name)
-        for tc in toolchains
-        for fp_mode, composed in flags.hip_flag_matrix()
-    ]
+    return enumerate_cells(
+        toolchains,
+        lambda tc: (
+            (tc.hipcc, fp_mode, flags.NO_COST_MODEL, composed, tc.name) for fp_mode, composed in flags.hip_flag_matrix()
+        ),
+    )
 
 
 def cpu_variants(compilers: Sequence[str] | None) -> list[Variant]:
@@ -149,8 +166,8 @@ def measure_variant(
 
 
 def build_workers() -> int:
-    """Compilers a sweep runs at once: one per core this process may use."""
-    return len(os.sched_getaffinity(0))
+    """Compilers a sweep runs at once: one per core this process may use (every core where the OS has no mask)."""
+    return len(process_cpus())
 
 
 def select_variant(

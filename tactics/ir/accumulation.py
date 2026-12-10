@@ -38,22 +38,17 @@ def corners(expr: object, env: Mapping[str, Interval]) -> Interval | None:
     """The least and greatest value of ``expr`` over the ends of the intervals of its free symbols; exact for a bound
     linear in each symbol. ``None`` when a symbol has no interval or the value is not a number."""
     symbolic = dace.symbolic.pystr_to_symbolic(expr) if isinstance(expr, str) else sympy.sympify(expr)
-    names = sorted({str(sym) for sym in free_symbols(symbolic)})
+    names = sorted({str(sym) for sym in symbolic.free_symbols}) if isinstance(symbolic, sympy.Basic) else []
     if any(name not in env for name in names) or len(names) > MAX_CORNER_SYMBOLS:
         return None
     values: list[int] = []
     for choice in itertools.product(*(env[name] for name in names)):
         try:
             value = dace.symbolic.evaluate(symbolic, dict(zip(names, choice, strict=True)))
-            values.append(math.ceil(float(value)))
+            values.append(int(sympy.ceiling(value)))
         except (TypeError, ValueError, OverflowError):
             return None
     return min(values), max(values)
-
-
-def free_symbols(expr: object) -> set[sympy.Basic]:
-    """The free symbols of a sympy expression; none for a plain number."""
-    return set(expr.free_symbols) if isinstance(expr, sympy.Basic) else set()
 
 
 def largest(expr: object, env: Mapping[str, Interval]) -> int | None:
@@ -259,7 +254,7 @@ def count_region(region: ControlFlowRegion, frame: Frame, ledger: Ledger) -> Non
         elif isinstance(block, LoopRegion):
             count_region(block, loop_frame(block, frame), ledger)
         elif isinstance(block, ConditionalBlock):
-            for _, body in block.branches:
+            for condition_branch, body in block.branches:
                 count_region(body, frame, ledger)
         elif isinstance(block, ControlFlowRegion):
             count_region(block, frame, ledger)
@@ -304,7 +299,7 @@ def accumulation_lengths(
     fallback = max((int(array.size) for array in arrays.values()), default=1)
     lengths = {key: own_length(ledger, key, fallback) for key in ledger.writes}
     # a container inherits the length of the scratch it is computed from; each round reaches one step further
-    for _ in range(len(lengths)):
+    for propagation_round in range(len(lengths)):
         changed = False
         for key in lengths:
             read = ledger.reads(key)

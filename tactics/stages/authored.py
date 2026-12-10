@@ -119,15 +119,58 @@ def bound_node(match: xf.PatternTransformation, move: AuthoredMove, field: str) 
 def matches(sdfg: dace.SDFG, move: AuthoredMove) -> Iterator[tuple[nodes.Node | ControlFlowBlock, ...]]:
     """The rows of every place in ``sdfg`` the move's pattern matches and ``can_be_applied`` accepts."""
     for match in match_patterns(sdfg, move.transformation):
-        yield tuple(bound_node(match, move, field) for field in move.rows)
+        rows = tuple(bound_node(match, move, field) for field in move.rows)
+        owner = match_owner(sdfg, rows)
+        # match_patterns gates on can_be_applied already; the check against the owner the application runs on
+        # keeps what is offered to what apply_to (verify=True) accepts
+        if isinstance(owner, str):
+            continue
+        try:
+            accepted = move.transformation.can_be_applied_to(owner, **dict(zip(move.rows, rows, strict=True)))
+        except Exception:  # noqa: BLE001 -- a site no check can judge is not offered, like DaCe's own matcher
+            continue
+        if accepted:
+            yield rows
+
+
+def row_owner(sdfg: dace.SDFG, row: nodes.Node | ControlFlowBlock) -> dace.SDFG | None:
+    """The (nested) SDFG of ``sdfg`` holding ``row``; ``None`` when none holds it."""
+    if isinstance(row, ControlFlowBlock):
+        return row.sdfg
+    return next(
+        (
+            nested
+            for nested in sdfg.all_sdfgs_recursive()
+            if any(node is row for state in nested.states() for node in state.nodes())
+        ),
+        None,
+    )
+
+
+def match_owner(sdfg: dace.SDFG, rows: Sequence[nodes.Node | ControlFlowBlock]) -> dace.SDFG | str:
+    """The one SDFG of ``sdfg`` holding every row of one match; a string names why there is none: no rows, a
+    row in no SDFG, or rows of different SDFGs (one match lives in one)."""
+    if not rows:
+        return "the move binds no rows, so there is no program to apply it to."
+    owners: list[dace.SDFG | None] = [row_owner(sdfg, row) for row in rows]
+    if any(owner is None for owner in owners):
+        missing = rows[owners.index(None)]
+        return f"{missing} is in no SDFG of {sdfg.name}."
+    if any(owner is not owners[0] for owner in owners[1:]):
+        return "the rows sit in different SDFGs; one move applies in one."
+    return owners[0]
 
 
 def apply_authored(sdfg: dace.SDFG, move: AuthoredMove, rows: Sequence[nodes.Node | ControlFlowBlock]) -> str | None:
     """Apply the move on ``rows`` of ``sdfg``; ``None`` when applied, else why it is refused (nothing changed)."""
+    if len(rows) != len(move.rows):
+        return f"{move.kind} takes {len(move.rows)} rows, not {len(rows)}."
+    owner = match_owner(sdfg, rows)
+    if isinstance(owner, str):
+        return owner
     where = dict(zip(move.rows, rows, strict=True))
-    owner = rows[0].sdfg if isinstance(rows[0], ControlFlowBlock) else None
     try:
-        move.transformation.apply_to(owner or sdfg_of(sdfg, rows[0]), verify=True, save=False, **where)
+        move.transformation.apply_to(owner, verify=True, save=False, **where)
     except ValueError as err:
         return f"blocked by {move.transformation.__name__}: {err}"
     return None

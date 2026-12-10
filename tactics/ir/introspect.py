@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Read-only views of a program: the structure tree (:func:`describe_graph`), a kernel as Python, and the arrays a
 nest reads and writes."""
@@ -141,7 +141,7 @@ def program_names(sdfg: dace.SDFG) -> frozenset[str]:
     names = set(container_names(sdfg))
     for sd in root.all_sdfgs_recursive():
         names |= sd.symbols.keys()
-    for node, _ in root.all_nodes_recursive():
+    for node, parent in root.all_nodes_recursive():
         if isinstance(node, nodes.MapEntry):
             names.update(strings(node.map.params))
     for block in root.all_control_flow_regions(recursive=True):
@@ -359,6 +359,8 @@ SKIP_REASON_CHARS = 160
 class WorkDepthTimeout(Exception):
     """The work-depth pass outlasted :data:`WORK_DEPTH_BUDGET_S`."""
 
+    __slots__ = ()
+
 
 @contextlib.contextmanager
 def time_budget(seconds: int) -> Iterator[None]:
@@ -418,15 +420,12 @@ def cost_text(expr: object, facts: dace.symbolic.Facts, sizes: Mapping[str, obje
     values = {sym: sizes[sym.name] for sym in cost.free_symbols if isinstance(sym, sympy.Symbol) and sym.name in sizes}
     if not values:
         return str(cost)
-    held = {term: sympy.Symbol(f"data_sum_{index}") for index, term in enumerate(data_sums(cost))}
+    held = {term: sympy.Dummy(f"data_sum_{index}") for index, term in enumerate(data_sums(cost))}
     try:
         with time_budget(COST_BUDGET_S):
             value = sympy.N(cost.xreplace(held).subs(values).doit(), COST_DIGITS)
             if held:
-                text = str(value)
-                for term, placeholder in held.items():
-                    text = re.sub(rf"\b{placeholder.name}\b", f"({term.subs(values)})", text)
-                return text
+                return str(value.xreplace({placeholder: term.subs(values) for term, placeholder in held.items()}))
     except (*SYMPY_FAILURES, WorkDepthTimeout):
         return str(cost)
     if value.is_number and value.is_finite and abs(float(value)) < 10**COST_DIGITS and float(value).is_integer():

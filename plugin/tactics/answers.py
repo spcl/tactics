@@ -5,6 +5,7 @@ The judge, its journal and every other caller keep the records; only the agent's
 only, so the agent image (no DaCe, no Tactics) runs it."""
 
 import contextlib
+import functools
 import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
@@ -12,8 +13,12 @@ from typing import Any
 
 __all__ = [
     "RENDERED",
+    "agent_answer",
     "batch_answer",
+    "guide_text",
     "kinds_answer",
+    "lines",
+    "move_answer",
     "move_line",
     "moves_answer",
     "performance_answer",
@@ -23,6 +28,8 @@ __all__ = [
     "results_answer",
     "score_answer",
     "tune_answer",
+    "with_guide",
+    "wrapper",
 ]
 
 #: What a list with nothing in it reads as.
@@ -35,6 +42,12 @@ RESULT_HEAD = ("status", "kind", "labels", "reason", "warning", "tree")
 
 #: Significant digits a measured number keeps: timings repeat to about 1%, so more digits are noise.
 DIGITS = 3
+#: Below this absolute value a plain number keeps its exponent: ``1e-05`` reads better than ``0.00001``.
+PLAIN_MIN = 1e-4
+#: At or above this absolute value a plain number prints without an exponent: ``1e+15`` reads as digits.
+PLAIN_MAX = 1e15
+#: A duration prints in the largest unit it reaches at least one of.
+UNIT_MIN = 1.0
 #: The ``score`` fields its first line prints, in this order.
 SCORE_HEAD = ("speedup", "correct", "build_ok", "timed_out")
 #: ``score`` fields about the grading protocol, the same in every answer of a run; never what the program did.
@@ -97,13 +110,19 @@ def move_line(move: Mapping[str, Any], defaults: Mapping[str, object]) -> str:
     return " ".join([str(move["kind"]), *map(str, move.get("labels", ())), *extras(move, MOVE_HEAD, defaults)])
 
 
+def shaped_line(record: Mapping[str, Any], fields: Sequence[str], warning_key: str | None = None) -> str:
+    """A record's line: its status, then ``fields``, then ``: reason``; with ``warning_key``, ``(warning: ...)``."""
+    line = " ".join([str(record["status"]), *fields])
+    if record.get("reason"):
+        line = f"{line}: {record['reason']}"
+    warning = record.get(warning_key) if warning_key else None
+    return f"{line} (warning: {warning})" if warning else line
+
+
 def result_line(result: Mapping[str, Any]) -> str:
     """What a move did: its status, kind and labels, the rest as ``name=value``, then its reason and any warning."""
-    line = " ".join([str(result["status"]), str(result["kind"]), *map(str, result.get("labels", ()))])
-    line = " ".join([line, *extras(result, RESULT_HEAD, {})])
-    if result.get("reason"):
-        line = f"{line}: {result['reason']}"
-    return f"{line} (warning: {result['warning']})" if result.get("warning") else line
+    fields = [str(result["kind"]), *map(str, result.get("labels", ())), *extras(result, RESULT_HEAD, {})]
+    return shaped_line(result, fields, warning_key="warning")
 
 
 def kind_line(kind: Mapping[str, Any]) -> str:
@@ -134,20 +153,22 @@ def moves_answer(answer: dict[str, Any], defaults: Mapping[str, object]) -> dict
     return lines(answer, lambda move: move_line(move, defaults))
 
 
-def results_answer(answer: dict[str, Any]) -> dict[str, Any]:
+def results_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``applied_moves``' answer as one move result per line."""
+    del defaults
     return lines(answer, result_line)
 
 
-def kinds_answer(answer: dict[str, Any]) -> dict[str, Any]:
+def kinds_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``list_move_kinds``' answer as one kind per line."""
+    del defaults
     return lines(answer, kind_line)
 
 
 def number(value: float) -> str:
     """``value`` at :data:`DIGITS` significant digits, without an exponent where one is not needed."""
     text = f"{value:.{DIGITS}g}"
-    return text if "e" not in text or abs(value) < 1e-4 or abs(value) >= 1e15 else f"{float(text):.0f}"
+    return text if "e" not in text or abs(value) < PLAIN_MIN or abs(value) >= PLAIN_MAX else f"{float(text):.0f}"
 
 
 def duration(seconds: float) -> str:
@@ -155,7 +176,7 @@ def duration(seconds: float) -> str:
     ``893ms``."""
     for unit, size in PRINTED_UNITS:
         scaled = float(f"{seconds / size:.{DIGITS}g}")
-        if abs(scaled) >= 1 or unit == "ns":
+        if abs(scaled) >= UNIT_MIN or unit == "ns":
             return f"{number(scaled)}{unit}"
     raise AssertionError("unreachable: the last unit always prints")
 
@@ -230,7 +251,7 @@ def table(
     return [
         head,
         f"| {' | '.join(columns)} |",
-        f"|{'|'.join(' --- ' for _ in columns)}|",
+        f"|{'|'.join(' --- ' for column in columns)}|",
         *(f"| {' | '.join(cell_text(row.get(name, '-')) for name in columns)} |" for row in rows),
     ]
 
@@ -260,7 +281,10 @@ def score_answer(answer: dict[str, Any]) -> dict[str, Any]:
         # what the grade's own fields already say is left out of each cell
         same = {name for cell in cells for name, value in cell.items() if name in answer and answer[name] == value}
         text += table("cells", cells, ("label",), same)
-    return {"text": "\n".join(line for line in text if line)}
+    return {
+        **wrapper(answer, [name for name in answer if name not in score_skip(answer)]),
+        "text": "\n".join(line for line in text if line),
+    }
 
 
 def offloaded(offloading: Mapping[str, Any]) -> bool:
@@ -277,13 +301,15 @@ def offloading_lines(offloading: Mapping[str, Any]) -> list[str]:
     return text + table("transfers", transfers, ("arg", "direction")) if transfers else text
 
 
-def performance_answer(answer: dict[str, Any]) -> dict[str, Any]:
-    """``get_performance``'s report as lines: the ranked hints, the kernels as a table, the whole program, and where
-    data moves when anything runs off the CPU."""
+def performance_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
+    """``get_performance``'s report as lines: a warning when it ran somewhere else than asked, the ranked hints, the
+    kernels as a table, the whole program, and where data moves when anything runs off the CPU."""
+    del defaults
     performance = answer.get("performance")
     if failed(answer) or not isinstance(performance, dict):
         return answer
-    text = [str(performance["hints"])] if performance.get("hints") else []
+    text = [f"warning: {performance['warning']}"] if performance.get("warning") else []
+    text += [str(performance["hints"])] if performance.get("hints") else []
     kernels = performance.get("kernels") or []
     if kernels:
         text += table("kernels", kernels, ("name", "device"))
@@ -319,13 +345,13 @@ def record_of(answer: Mapping[str, Any], own: str) -> dict[str, Any] | None:
 def status_line(record: Mapping[str, Any], head: Collection[str]) -> str:
     """A record's status, then its ``head`` fields that say something as ``name=value``, then ``: reason``."""
     said = [f"{name}={plain(record[name])}" for name in head if not unset_measurement(record.get(name))]
-    line = " ".join([str(record["status"]), *said])
-    return f"{line}: {record['reason']}" if record.get("reason") else line
+    return shaped_line(record, said)
 
 
-def batch_answer(answer: dict[str, Any]) -> dict[str, Any]:
+def batch_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``apply_moves``' answer: its status (with the move that failed, from 0, the substep and why), why no check ran
     if none did, then one result line per move it applied."""
+    del defaults
     batch = record_of(answer, "results")
     if batch is None:
         return answer
@@ -338,8 +364,9 @@ def batch_answer(answer: dict[str, Any]) -> dict[str, Any]:
     return {**wrapper(answer, ("result",)), "text": "\n".join(text)}
 
 
-def move_answer(answer: dict[str, Any]) -> dict[str, Any]:
+def move_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``apply_move``'s answer: its result line, then the subtree the move rewrote (or the whole tree)."""
+    del defaults
     result = record_of(answer, "kind")
     if result is None:
         return answer
@@ -347,9 +374,10 @@ def move_answer(answer: dict[str, Any]) -> dict[str, Any]:
     return {**wrapper(answer, ("result",)), "text": "\n".join(text)}
 
 
-def tune_answer(answer: dict[str, Any]) -> dict[str, Any]:
+def tune_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``tune_move``'s answer: the move's kind and labels, then the values it tried as a table (the program as it
     stands at the sizes ``now``)."""
+    del defaults
     tuned = record_of(answer, "values")
     if tuned is None:
         return answer
@@ -378,12 +406,12 @@ def phase_answer(answer: dict[str, Any]) -> dict[str, Any]:
 RENDERED: dict[str, Callable[[dict[str, Any], Mapping[str, object]], dict[str, Any]]] = {
     "list_moves": moves_answer,
     "list_scope_moves": moves_answer,
-    "applied_moves": lambda answer, defaults: results_answer(answer),
-    "apply_moves": lambda answer, defaults: batch_answer(answer),
-    "apply_move": lambda answer, defaults: move_answer(answer),
-    "tune_move": lambda answer, defaults: tune_answer(answer),
-    "list_move_kinds": lambda answer, defaults: kinds_answer(answer),
-    "get_performance": lambda answer, defaults: performance_answer(answer),
+    "applied_moves": results_answer,
+    "apply_moves": batch_answer,
+    "apply_move": move_answer,
+    "tune_move": tune_answer,
+    "list_move_kinds": kinds_answer,
+    "get_performance": performance_answer,
 }
 
 
@@ -397,10 +425,17 @@ def with_guide(answer: dict[str, Any]) -> dict[str, Any]:
     """A phase tool's ``answer`` with the guide of the phase it moved to."""
     result = answer.get("result")
     if isinstance(result, dict) and result.get("status") == "moved":
-        guide = PHASE_GUIDES / f"{result.get('phase')}.md"
-        if guide.is_file():
-            return {**answer, "guide": guide.read_text()}
+        guide = guide_text(str(result.get("phase")))
+        if guide is not None:
+            return {**answer, "guide": guide}
     return answer
+
+
+@functools.lru_cache
+def guide_text(phase: str) -> str | None:
+    """The guide of the phase a phase tool moved to: its prompt file, or ``None`` when none is shipped."""
+    guide = PHASE_GUIDES / f"{phase}.md"
+    return guide.read_text(encoding="utf-8") if guide.is_file() else None
 
 
 def agent_answer(name: str, answer: dict[str, Any], defaults: Mapping[str, object]) -> dict[str, Any]:

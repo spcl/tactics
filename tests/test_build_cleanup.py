@@ -1,0 +1,223 @@
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Cleanup regression tests for tactics/build/: each behavior fix carries its reproducer."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, cast
+
+import numpy as np
+import pytest
+
+from tactics.build import arena, isolation, pipelines, toolchain
+from tactics.build.grading import output_precision
+from tactics.build.isolation import Failure, Result, run_spawned
+from tactics.build.pass_moves import argument_text, made_move
+from tactics.build.pipelines import PipelineError, run_step
+from tactics.build.sdfg import BuiltSDFG, promoted_names
+
+
+class SpawnAnswer(Result):
+    """The expected answer of a spawned child."""
+
+    value: int
+
+
+class OtherAnswer(Result):
+    """A well-formed answer of the wrong type."""
+
+    name: str = ""
+
+
+def make_spawn_answer(payload: Any) -> SpawnAnswer:
+    """A spawned child's expected answer."""
+    return SpawnAnswer(value=int(payload))
+
+
+def make_other_answer(payload: Any) -> OtherAnswer:
+    """A spawned child's answer of an unexpected type."""
+    return OtherAnswer(name=str(payload))
+
+
+# Reproducer: run_spawned trusted the pickled payload while run_isolated validates JSON (isolation.py)
+def test_run_spawned_without_expected_type_trusts_the_child() -> None:
+    assert run_spawned(make_other_answer, 1, timeout=300.0) == OtherAnswer(name="1")
+
+
+# Reproducer: run_spawned trusted the pickled payload while run_isolated validates JSON (isolation.py)
+def test_run_spawned_with_expected_type_accepts_the_right_result() -> None:
+    assert run_spawned(make_spawn_answer, 41, result=SpawnAnswer, timeout=300.0) == SpawnAnswer(value=41)
+
+
+# Reproducer: run_spawned trusted the pickled payload while run_isolated validates JSON (isolation.py)
+def test_run_spawned_with_expected_type_rejects_the_wrong_result() -> None:
+    outcome = run_spawned(cast(Any, make_other_answer), 1, result=SpawnAnswer, timeout=300.0)
+    assert isinstance(outcome, Failure)
+    assert "OtherAnswer" in outcome.error and "SpawnAnswer" in outcome.error
+
+
+# Reproducer: pipelines.run shared toolchain.run's name while skipping its sealing and timeout (pipelines.py)
+def test_run_step_replaces_run() -> None:
+    assert callable(pipelines.run_step)
+    assert "run" not in vars(pipelines)
+
+
+# Reproducer: pipeline compiles ran unsealed and without timeout (pipelines.py)
+def test_run_step_maps_a_tool_failure_to_pipeline_error() -> None:
+    with pytest.raises(PipelineError, match="boom"):
+        run_step("boom", ["sh", "-c", "exit 3"])
+
+
+# Reproducer: pipeline compiles ran unsealed and without timeout (pipelines.py)
+def test_run_step_routes_commands_through_the_sealing_timeout_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_toolchain_run(cmd: list[str], timeout: float | None = None) -> None:
+        seen["cmd"] = cmd
+        seen["timeout"] = timeout
+        raise RuntimeError("sealed timeout")
+
+    monkeypatch.setattr(pipelines, "toolchain_run", fake_toolchain_run)
+    with pytest.raises(PipelineError, match="sealed timeout"):
+        run_step("step", ("echo", "hi"), timeout=7.0)
+    assert seen == {"cmd": ["echo", "hi"], "timeout": 7.0}
+
+
+def test_a_pipeline_step_without_a_timeout_gets_the_compile_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[float | None] = []
+
+    def fake_toolchain_run(cmd: list[str], timeout: float | None = None) -> None:
+        seen.append(timeout)
+
+    monkeypatch.setattr(pipelines, "toolchain_run", fake_toolchain_run)
+    run_step("step", ("echo", "hi"))
+    assert seen == [toolchain.COMPILE_TIMEOUT_S]
+
+
+def test_llvm_front_end_pins_the_toolchain_cxx_std(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    commands: list[list[str]] = []
+
+    def fake_step(step: str, command: Sequence[str], timeout: float | None = None) -> None:
+        seen_step, seen_timeout = step, timeout
+        assert seen_step and seen_timeout is None
+        commands.append(list(command))
+
+    def fake_sibling(compiler: str, tool: str) -> str | None:
+        assert (compiler, tool) == ("g++", "opt")
+        return "/usr/bin/opt"
+
+    monkeypatch.setattr(pipelines, "run_step", fake_step)
+    monkeypatch.setattr(pipelines, "sibling", fake_sibling)
+    pipelines.build_llvm_pipeline([tmp_path / "unit.cpp"], "g++", "default<O3>", tmp_path / "lib.a", [])
+    assert any(arg == f"-std={toolchain.CXX_STD}" for arg in commands[0])
+
+
+# Reproducer: sdfg.py used the private DaCe API _promote_in inline (sdfg.py)
+def test_promoted_names_delegates_to_the_private_api() -> None:
+    import dace
+    from dace.transformation.passes.persistent_transients import MakeTransientsPersistent
+
+    sdfg = dace.SDFG("promote_probe")
+    promotable = MakeTransientsPersistent(toplevel_only=True)
+    allowed: set[str] = set()
+    extents: dict[Any, bool] = {}
+    assert promoted_names(promotable, sdfg, allowed, extents) == set(promotable._promote_in(sdfg, allowed, extents))
+
+
+# Reproducer: sdfg.py used the private DaCe API _promote_in inline (sdfg.py)
+def test_promoted_names_fails_loudly_without_the_private_api() -> None:
+    with pytest.raises(RuntimeError, match="re-pin"):
+        promoted_names(cast(Any, object()), cast(Any, None), set(), {})
+
+
+# Reproducer: time_device_reps silently dropped non-pointer outputs (arena.py)
+def test_time_device_reps_rejects_outputs_without_device_buffers() -> None:
+    memory = arena.DeviceMemory(arena.DeviceRuntime(cast(Any, None), "cuda"), {})
+    with pytest.raises(KeyError, match="no device buffer"):
+        arena.time_device_reps(cast(Any, None), [], memory, ["out"], [], {"out": np.zeros(2)}, 1)
+
+
+class FakeFreeRuntime:
+    """Counts the device frees it is asked for."""
+
+    __slots__ = ("frees",)
+
+    def __init__(self) -> None:
+        self.frees: list[object] = []
+
+    def call(self, function: str, *args: object) -> int:
+        if function == "Free":
+            self.frees.append(args[0])
+        return 0
+
+
+# Reproducer: DeviceMemory.free left stale entries so a second call double-freed (arena.py)
+def test_device_memory_free_clears_and_is_idempotent() -> None:
+    runtime = FakeFreeRuntime()
+    memory = arena.DeviceMemory(cast(Any, runtime), {"a": ctypes.c_void_p(123)})
+    memory.free()
+    assert memory.pointers == {}
+    assert len(runtime.frees) == 1
+    memory.free()
+    assert len(runtime.frees) == 1
+
+
+# Reproducer: BuiltSDFG.init overwrote a live handle on a second call (sdfg.py)
+def test_built_init_guards_a_second_init() -> None:
+    built = BuiltSDFG("probe", Path("probe.so"), None, [], [])
+    built.handle = ctypes.c_void_p(1)
+    with pytest.raises(RuntimeError, match="twice"):
+        built.init({})
+
+
+# Reproducer: signature reused the non-greedy pattern raw_signature warns about (toolchain.py)
+def test_signature_reads_multiline_params() -> None:
+    assert toolchain.signature("init_state(float alpha,\n  int n)", "init_state") == "float alpha,\n  int n"
+
+
+# Reproducer: os.write in the fork child was not guaranteed to write all bytes (isolation.py)
+def test_write_all_drains_partial_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    written: list[bytes] = []
+
+    def partial_write(fd: int, data: bytes) -> int:
+        assert fd == 9
+        chunk = bytes(data[:2])
+        written.append(chunk)
+        return len(chunk)
+
+    monkeypatch.setattr(os, "write", partial_write)
+    isolation.write_all(9, b"hello")
+    assert b"".join(written) == b"hello"
+
+
+# Reproducer: argument_text silently truncated floats (pass_moves.py)
+def test_argument_text_rejects_non_integral_floats() -> None:
+    with pytest.raises(ValueError, match="non-integral"):
+        argument_text([2.5])
+
+
+# Reproducer: argument_text silently truncated floats (pass_moves.py)
+def test_argument_text_accepts_ints_and_integral_floats() -> None:
+    assert argument_text([2, 4]) == "2,4"
+    assert argument_text([2.0]) == "2"
+    assert argument_text(True) == "true"
+
+
+# Reproducer: argument_text silently truncated floats (pass_moves.py)
+def test_made_move_refuses_non_integral_float_arguments() -> None:
+    refused = made_move("mlir", "tile", {"tile_sizes": [8.5]})
+    assert isinstance(refused, str)
+
+
+def test_output_precision_grades_integer_outputs_at_fp64() -> None:
+    from hpcagent_bench.precision import Precision
+
+    assert output_precision(np.zeros(3, dtype=np.int32)) == Precision.FP64
+
+
+def test_bool_true_prob_names_the_old_magic_half() -> None:
+    assert arena.BOOL_TRUE_PROB == 0.5

@@ -17,6 +17,7 @@ between its body blocks that leaves each piece a quarter of the statements and p
 from __future__ import annotations
 
 import copy
+import math
 from collections.abc import Callable, Sequence
 from functools import partial
 
@@ -49,14 +50,14 @@ from tactics.ir.introspect import Row
 from tactics.ir.names import in_order, is_call, top_level_doalls, top_level_map_entries
 from tactics.records import Refusal, Refused
 from tactics.stages.canonicalize import Targets
-from tactics.stages.moves import map_body, plan_subgraph_fission
+from tactics.stages.moves import map_body, plan_subgraph_fission, tree_label
 
 
 def is_parallel_nest(node: object) -> bool:
     """Whether ``node`` is a doall: a map not scheduled sequentially, or a library call (a black-box doall; a kernel
     Tactics built is not one)."""
     if isinstance(node, nodes.MapEntry):
-        return bool(node.map.schedule != dace.ScheduleType.Sequential)
+        return node.map.schedule is not dace.ScheduleType.Sequential
     return isinstance(node, nodes.LibraryNode) and not isinstance(node, ExternalCall)
 
 
@@ -116,11 +117,6 @@ def kernel_runtime_sized(ext: ExternalCall) -> tuple[str, ...]:
     return runtime_sized_scratch(node_boundary(ext))
 
 
-def connector(prefixed: Callable[[str], str], conn: str | None) -> str | None:
-    """``prefixed(conn)``, or ``None`` for an ordering edge, which has no connector."""
-    return None if conn is None else prefixed(conn)
-
-
 def replace_nsdfg_with_external(boundary: Boundary, name: str) -> ExternalCall:
     state, nsdfg = boundary.state, boundary.nsdfg_node
     if state is None or nsdfg is None:
@@ -143,17 +139,30 @@ def replace_nsdfg_with_external(boundary: Boundary, name: str) -> ExternalCall:
     state.add_node(ext)
     # a memlet is never shared between edges
     for e in state.in_edges(nsdfg):
-        state.add_edge(e.src, e.src_conn, ext, connector(in_conn, e.dst_conn), copy.deepcopy(e.data))
+        state.add_edge(
+            e.src, e.src_conn, ext, in_conn(e.dst_conn) if e.dst_conn is not None else None, copy.deepcopy(e.data)
+        )
     for e in state.out_edges(nsdfg):
-        state.add_edge(ext, connector(out_conn, e.src_conn), e.dst, e.dst_conn, copy.deepcopy(e.data))
+        state.add_edge(
+            ext, out_conn(e.src_conn) if e.src_conn is not None else None, e.dst, e.dst_conn, copy.deepcopy(e.data)
+        )
     state.remove_node(nsdfg)
     return ext
+
+
+#: The prefix stage 3 puts before a row's label to name the kernel cut from it (``row_kernel_names``).
+KERNEL_PREFIX = "extcall_"
+
+
+def kernel_name(label: str) -> str:
+    """The kernel cut from the row labeled ``label``."""
+    return f"{KERNEL_PREFIX}{label}"
 
 
 def kernel_names(sdfg: dace.SDFG, count: int) -> list[str]:
     """``count`` kernel names no kernel of ``sdfg`` holds; a name keys a kernel's library and work directory."""
     taken = {ext.name for ext in external_calls(sdfg)}
-    return [name for name in (f"extcall_{i}" for i in range(len(taken) + count)) if name not in taken][:count]
+    return [name for name in (kernel_name(str(i)) for i in range(len(taken) + count)) if name not in taken][:count]
 
 
 def row_kernel_names(sdfg: dace.SDFG, rows: Sequence[Row]) -> list[str]:
@@ -162,7 +171,7 @@ def row_kernel_names(sdfg: dace.SDFG, rows: Sequence[Row]) -> list[str]:
     taken = {ext.name for ext in external_calls(sdfg)}
     names: list[str] = []
     for obj, _ in rows:
-        names.append(find_new_name(f"extcall_{tree_name(obj)}", taken))
+        names.append(find_new_name(kernel_name(tree_label(obj)), taken))
         taken.add(names[-1])
     return names
 
@@ -217,7 +226,7 @@ def map_group(sdfg: dace.SDFG, rows: Sequence[Row]) -> Extract | str:
     if state.sdfg is not sdfg:
         return "the named maps sit inside a nested SDFG; kernels live at the top level."
     entries = [obj for obj, _ in rows]
-    nested = [tree_name(entry) for entry in entries if state.entry_node(entry) is not None]
+    nested = [tree_label(entry) for entry in entries if state.entry_node(entry) is not None]
     if nested:
         return f"{', '.join(nested)} sits inside another map; name top-level maps."
     members = group_members(state, entries)
@@ -303,12 +312,17 @@ def parallel_maps(state: SDFGState) -> list[Row] | None:
     return None
 
 
+def holds(block: ControlFlowBlock, pred: Callable[[nodes.Node], bool]) -> bool:
+    """Whether any node ``block`` holds satisfies ``pred``."""
+    return any(pred(node) for node, _ in block.all_nodes_recursive())
+
+
 def holds_parallel_map(block: ControlFlowBlock) -> bool:
-    return any(is_parallel_nest(node) for node, _ in block.all_nodes_recursive())
+    return holds(block, is_parallel_nest)
 
 
 def holds_kernel(block: ControlFlowBlock) -> bool:
-    return any(isinstance(node, ExternalCall) for node, _ in block.all_nodes_recursive())
+    return holds(block, lambda node: isinstance(node, ExternalCall))
 
 
 def opened(region: AbstractControlFlowRegion, depth: int) -> list[Row] | None:
@@ -410,9 +424,9 @@ def split_large_maps(sdfg: dace.SDFG, max_statements: int) -> int:
     made = 0
     for entry, state in [row for row in default_units(sdfg) if isinstance(row[0], nodes.MapEntry)]:
         assert state is not None, "a map row carries its state"
-        least = int(MIN_PIECE * map_statements(state, entry))
+        least = math.ceil(MIN_PIECE * map_statements(state, entry))
         others = set(top_level_map_entries(state)) - {entry}
-        for _ in range(MAX_CUTS):
+        for cut_index in range(MAX_CUTS):
             pieces = [e for e in top_level_map_entries(state) if e not in others]
             if not pieces:
                 break
@@ -442,10 +456,6 @@ def lower_default_scopes(sdfg: dace.SDFG, targets: Targets) -> list[tuple[Extern
             boundary = extract_blocks(obj.sdfg, [obj], name)
         out.append((replace_nsdfg_with_external(boundary, name), boundary))
     return out
-
-
-def tree_name(obj: nodes.Node | ControlFlowBlock) -> str:
-    return str(obj.map.label if isinstance(obj, nodes.MapEntry) else obj.label)
 
 
 def doall_nodes(state: SDFGState, doall: nodes.MapEntry | nodes.LibraryNode) -> list[nodes.Node]:

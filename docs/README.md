@@ -19,7 +19,7 @@ judge route do.
 | Judge route | `plugin/tactics/routes/tactics.py` | One session process per episode and kernel, one call at a time. |
 | Session process | `tactics/server.py` | A `Session` in its own process; `CALLS` maps each tool to a session call and closes tools by state. |
 | Session | `tactics/session.py` | The one API over the stages, used by agents, humans and the reference driver. Owns the SDFG. |
-| Stages | `tactics/stages/` | One module per stage: `canonicalize`, `moves`, `expand`, `scopes`, `placement`, `kernel`, `variants`, `feedback`, `performance`, `finalize`; `layout` (argument layouts) and `vectorize` (one doall's vectorization) serve two move kinds. |
+| Stages | `tactics/stages/` | The seven stages, one module each (`canonicalize`, `moves`, `scopes`, `placement`, `kernel`, `variants`, `feedback`); `finalize` assembles the submission library and `performance` measures a copy. The move helpers live beside them: `expand`, `layout`, `lib_motion`, `precision`, `sinking`, `snapshot`, `vectorize` (one move kind each), `authored` (with `gate` and `requests`) for the requested-move catalogue, `families` for the on/off switch, and `phases` for the agent phases. |
 | IR helpers | `tactics/ir/` | The structure tree ([ir.md](ir.md)): rows and labels (`names`, `introspect`), bodies as Python (`emit_python`) or C (`emit_c`); outlining (`extract`), kernel dependencies (`depends`). |
 | Build | `tactics/build/` | Toolchains, flags, the timing arena, SDFG build settings. |
 | Corpus | `tactics/corpus/` | Bench kernels as DaCe programs, and the Python oracle a kernel is checked against. |
@@ -31,41 +31,12 @@ so reading a time or taking a score never changes the program.
 
 ## The phases
 
-`plugin.toml` lists the phases in order. A packet's `agent` key names the phases the agent works; the rest run their
-`default` when the agent calls `next_phase`. The bench owns the phase gate (a tool of a later phase is refused) and
-walks the order; Tactics owns what each step does to the session.
+Tactics owns its phases ([phases.md](phases.md)): the canonical parallel form runs once when the session starts,
+then the agent works through four phases in order (table there).
 
-| Half | Phase | Runs | Session state afterwards |
-|---|---|---|---|
-| structured | `moves` | agent, tools `apply_move`, `run_defaults`, ... | the program, reshaped |
-| structured | `scopes` | agent in `tactics-full`, else default | some kernels; moves close at the first one |
-| fixed point | `placement` | always default | what no scope covers gets its default scope; kernels are fixed |
-| unstructured | `kernels` | agent in `tactics-full`, else nothing | each kernel's source, one kernel in focus at a time |
-| unstructured | `codegen` | agent in `tactics-full`, else nothing | each kernel's compiler configuration |
-| | `round` | always default | back to the program as the moves left it |
-
-Four rules follow, and `tactics/server.py` enforces all but the last:
-
-- **Moves close at the first kernel.** A move takes rows of the program before its scopes. `apply_move` and
-  `run_defaults` with `moves` or `finish` answer 400 once the program has a kernel.
-- **Scopes are fixed from placement on.** `set_scope` and `unset_scope` answer 400 once the kernels are placed, so the
-  kernel work has a stable set of kernels.
-- **Kernel work is scoped.** `write_kernel` and `tune_kernel` answer 400 for any kernel but the one `focus_kernel`
-  named last; reads take any kernel. The focus is journaled like a change, so a rebuilt session keeps it.
-- **A new round reopens both.** `Session.rewind` restores the program kept before the first kernel, with its row labels.
-  Moves stay; scopes, placement, kernel code and the focus go. `next_phase` from the last agent phase reaches it, so an agent that
-  wants to keep its kernels calls `submit` instead.
-
-The packets:
-
-| Packet | Agent works | For |
-|---|---|---|
-| `tactics` | `moves` | Structured only. The agent writes no code. |
-| `tactics-full`, also `tactics-two-stage` | `moves`, `scopes`, `kernels`, `codegen` | Structured, then unstructured: one agent takes the kernels one at a time. |
-| `tactics-subagents` | the same | As `tactics-full`, with one `kernel-optimizer` subagent per kernel. Each has its own context. |
-| `tactics-requests` | `moves` | As `tactics`, and the agent may ask for a transformation no move offers (`request_transformation`). |
-| `tactics-llvm`, `tactics-mlir` | none | Baselines: no move, no written code; every kernel built through the agent's LLVM (`set_llvm_passes`) or MLIR (`set_mlir_passes`) pass pipeline, from the canonical form with every move family off. |
-| `tactics-passes` | none | Baseline: named MLIR, then LLVM, pass moves applied one at a time (`list_pass_moves`, `apply_pass_move`, `view_ir`, `advance_pass_phase`), CPU kernels; rollback takes a move back. |
+The packets (`tactics`, `tactics-full` also `tactics-two-stage`, `tactics-subagents`, `tactics-requests`,
+`tactics-llvm`, `tactics-mlir`, `tactics-passes`) narrow the tools to the phases their agent runs; see `[packets.*]`
+in `plugin/tactics/plugin.toml` and the phases in [phases.md](phases.md).
 
 The subagent file lists no `tools` on purpose: the harnesses name tools differently, and the closing rules hold for
 every caller of the route. The agent focuses each kernel before it starts that kernel's subagent; a
@@ -88,9 +59,9 @@ that the call takes the tool's arguments.
 **A closing rule.** Wrap the call in `until(closed, why, call)` in `server.py`, so the session API stays free for humans
 and reference solutions. Put state that outlives a call on `Session`, and add it to `trial()` if a copy needs it.
 
-**A phase.** Add `[phases.<id>]` to `plugin.toml` with `title`, `summary` and either `text` (the agent can run it) or a
-`default` call; a phase with neither is only named in the prompt. Add the id to `Phase` in `wire.py` if it has tools.
-The bench writes the workflow text from the phases, so there is no prompt to edit beyond `prompt/phases/<id>.md`.
+**A phase.** Name it in `PhaseName` (`tactics/stages/phases.py`), its tools' phases in `TOOL_PHASES`
+(`tactics/server.py`) and `Phase` (`tactics/wire.py`). The prompt of an agent phase lives in
+`plugin/tactics/prompt/phases/<id>.md`, carried by the phase tools' answers.
 
 **A default stage.** Add the literal to `Stage` in `session.py` and to `RunDefaults` in `wire.py`, and the case to
 `Session.run_defaults`. A default that changes the program ends in `self.bump()`, which retires labels and drops

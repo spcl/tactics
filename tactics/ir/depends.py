@@ -161,42 +161,72 @@ def record(tracker: Tracker, consumer: str, arg: str, role: Role, fact: Fact) ->
     tracker.edges[(consumer, role, arg)] = ArgEdge(consumer, arg, role, fact.producers, fact.carried)
 
 
-def state_flow(state: SDFGState, env: Env, tracker: Tracker) -> Env:
-    """Writes of one state: a kernel output, a copy (which forwards its source), or any other host writer."""
-    env = dict(env)
-    facts: dict[int, Fact] = {}
-    bindings: dict[int, None] = {}  # edges binding a view to what it views; they move no data
+def view_roots(state: SDFGState) -> tuple[dict[int, None], dict[int, str]]:
+    """View-binding edges (they move no data) and each view node's viewed container. A view with no binding is
+    skipped when it carries no memlet; one that does is refused."""
+    bindings: dict[int, None] = {}
     roots: dict[int, str] = {}
     for node in state.data_nodes():
         if isinstance(node.desc(state.sdfg), dace.data.View):
             binding, root = sdutil.get_view_edge(state, node), sdutil.get_last_view_node(state, node)
             if binding is None or root is None:
-                raise UnsupportedProgram(f"view {node.data!r} in state {state.label!r} binds no container")
+                if any(not edge.data.is_empty() for edge in state.all_edges(node)):
+                    raise UnsupportedProgram(f"view {node.data!r} in state {state.label!r} binds no container")
+                continue
             bindings[id(binding)] = None
             roots[id(node)] = root.data
+    return bindings, roots
 
-    def source(edge: MultiConnectorEdge) -> Fact:
-        if isinstance(edge.src, ExternalCall) and edge.src_conn and edge.src_conn.startswith(OUT_PREFIX):
-            return Fact((Producer("kernel", edge.src.label, data_name(edge.src_conn)),))
-        if isinstance(edge.src, nodes.AccessNode):
-            return facts[id(edge.src)]
-        return Fact((Producer("host", state.label),))
 
+def edge_source(state: SDFGState, facts: dict[int, Fact], edge: MultiConnectorEdge) -> Fact:
+    """The producers reaching ``edge``'s source: a kernel output, a forwarded copy, or a host writer."""
+    if isinstance(edge.src, ExternalCall) and edge.src_conn and edge.src_conn.startswith(OUT_PREFIX):
+        return Fact((Producer("kernel", edge.src.label, data_name(edge.src_conn)),))
+    if isinstance(edge.src, nodes.AccessNode):
+        return facts[id(edge.src)]
+    return Fact((Producer("host", state.label),))
+
+
+def apply_access(
+    state: SDFGState,
+    node: nodes.AccessNode,
+    env: Env,
+    facts: dict[int, Fact],
+    bindings: dict[int, None],
+    roots: dict[int, str],
+    tracker: Tracker,
+) -> None:
+    """Fold ``node``'s writes into ``env`` and ``facts``, recording the container as written."""
+    container = roots.get(id(node), node.data)
+    writes = [e for e in state.in_edges(node) if not e.data.is_empty() and id(e) not in bindings]
+    facts[id(node)] = (
+        merge(*(edge_source(state, facts, edge) for edge in writes)) if writes else env.get(container, Fact())
+    )
+    if writes:
+        env[container] = facts[id(node)]
+        tracker.written[container] = None
+
+
+def apply_kernel(state: SDFGState, node: ExternalCall, env: Env, facts: dict[int, Fact], tracker: Tracker) -> None:
+    """Record ``node`` and the producers reaching each of its arguments."""
+    tracker.kernels[node.label] = None
+    for edge in state.in_edges(node):
+        if edge.dst_conn and edge.dst_conn.startswith(IN_PREFIX):
+            record(tracker, node.label, data_name(edge.dst_conn), "input", edge_source(state, facts, edge))
+    for name in kernel_symbols(node):
+        record(tracker, node.label, name, "symbol", env.get(name, Fact()))
+
+
+def state_flow(state: SDFGState, env: Env, tracker: Tracker) -> Env:
+    """Writes of one state: a kernel output, a copy (which forwards its source), or any other host writer."""
+    env = dict(env)
+    facts: dict[int, Fact] = {}
+    bindings, roots = view_roots(state)
     for node in in_order(state):
         if isinstance(node, nodes.AccessNode):
-            container = roots.get(id(node), node.data)
-            writes = [e for e in state.in_edges(node) if not e.data.is_empty() and id(e) not in bindings]
-            facts[id(node)] = merge(*map(source, writes)) if writes else env.get(container, Fact())
-            if writes:
-                env[container] = facts[id(node)]
-                tracker.written[container] = None
+            apply_access(state, node, env, facts, bindings, roots, tracker)
         elif isinstance(node, ExternalCall):
-            tracker.kernels[node.label] = None
-            for edge in state.in_edges(node):
-                if edge.dst_conn and edge.dst_conn.startswith(IN_PREFIX):
-                    record(tracker, node.label, data_name(edge.dst_conn), "input", source(edge))
-            for name in kernel_symbols(node):
-                record(tracker, node.label, name, "symbol", env.get(name, Fact()))
+            apply_kernel(state, node, env, facts, tracker)
     return env
 
 
@@ -246,7 +276,8 @@ def loop_flow(loop: LoopRegion, env: Env, tracker: Tracker) -> Outcome:
             fresh = tuple(p for p in fact.producers if p not in incoming.get(name, Fact()).producers)
             if fresh:
                 back[name] = Fact(fresh, (*fact.carried, loop.label))
-        grown = join(incoming, back) or incoming
+        grown = join(incoming, back)
+        assert grown is not None, "the join holds the incoming environment, so it is never empty"
         if grown == head:
             break
         head = grown
@@ -268,8 +299,8 @@ def block_flow(block: ControlFlowBlock, env: Env, tracker: Tracker) -> Outcome:
     if isinstance(block, LoopRegion):
         return loop_flow(block, env, tracker)
     if isinstance(block, ConditionalBlock):
-        outcomes = [region_flow(branch, env, tracker) for _, branch in block.branches]
-        has_else = any(condition is None for condition, _ in block.branches)
+        outcomes = [region_flow(branch, env, tracker) for condition_branch, branch in block.branches]
+        has_else = any(condition is None for condition, branch in block.branches)
         return Outcome(
             join(*(o.normal for o in outcomes), None if has_else else env),
             join(*(o.breaks for o in outcomes)),

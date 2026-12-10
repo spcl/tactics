@@ -1,3 +1,5 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The seven stages, one module each: canonicalize, moves, scopes, placement, kernel, variants, feedback."""
+"""The stages, one module each: authored, canonicalize, expand, families, feedback, finalize, gate, kernel, layout,
+lib_motion, moves, performance, phases, placement, precision, requests, scopes, sinking, snapshot, variants,
+vectorize."""

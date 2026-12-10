@@ -75,14 +75,19 @@ def family_of(kind: str) -> str | None:
     return next((name for name, kinds in FAMILIES.items() if kind in kinds), None)
 
 
+def partition_known(names: Iterable[str], valid: Iterable[str]) -> tuple[frozenset[str], list[str]]:
+    """``names`` as a set, and the sorted names no collection in ``valid`` holds."""
+    wanted = frozenset(names)
+    return wanted, sorted(set(wanted) - set(valid))
+
+
 def checked_families(names: Iterable[str]) -> frozenset[str]:
     """``names`` as families, :data:`ALL` expanded.
 
     :raises ValueError: A name is no family."""
-    wanted = frozenset(names)
+    wanted, unknown = partition_known(names, (*FAMILIES, ALL))
     if ALL in wanted:
         return frozenset(FAMILIES)
-    unknown = sorted(wanted - FAMILIES.keys())
     if unknown:
         raise ValueError(f"no move family {unknown}; families are {[*FAMILIES, ALL]}")
     return wanted

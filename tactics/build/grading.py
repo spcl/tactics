@@ -22,7 +22,12 @@ import numpy as np
 from tactics.build.isolation import Result
 
 if TYPE_CHECKING:
+    from hpcagent_bench.precision import Precision
     from hpcagent_bench.spec import BenchSpec
+
+
+#: The graded datatype the bench oracle grades, by default; shared by the scripts that start a session.
+DEFAULT_DATATYPE = "float64"
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,7 +49,7 @@ class Grade(Result):
     ungradeable: str = ""
 
 
-def output_precision(array: np.ndarray) -> object:
+def output_precision(array: np.ndarray) -> Precision:
     """The bench ``Precision`` an output is graded at: its float format (a complex output's component's); fp64 for an
     integer or bool output, which compares exactly whatever the band."""
     from hpcagent_bench.precision import Precision, precision_from_datatype
@@ -138,7 +143,9 @@ def grade_program(
         bench = rule.bench_names.get(name, name)
         alone = rule.spec.model_copy(update={"output_args": (bench,)})
         got = {bench: actual[name]} if name in actual else {}
-        ok, _, detail = grade_outputs(alone, {bench: want}, got, rtol, atol, lengths=rule.lengths, eps_acc=rule.eps_acc)
+        ok, unused_error, detail = grade_outputs(
+            alone, {bench: want}, got, rtol, atol, lengths=rule.lengths, eps_acc=rule.eps_acc
+        )
         if not ok:
             wrong.append(name)
             details.append(detail if detail.startswith(f"{bench}:") else f"{bench}: {detail}")

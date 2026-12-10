@@ -10,9 +10,10 @@ MLIR: ``cgeist`` lowers the unit to affine MLIR, ``polygeist-opt`` runs every ML
 call per move, since the knobs a move takes (``-force-vector-width``, ``-unroll-count``) are process-wide. The back
 end then compiles what the moves left."""
 
+from __future__ import annotations
+
 import json
 import re
-import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
@@ -26,9 +27,10 @@ from tactics.build.pipelines import (
     cgeist_flags,
     compiled_ir,
     missing,
-    run,
+    run_step,
     sibling,
 )
+from tactics.build.toolchain import PROBE_TIMEOUT_S, sealed_probe, sidecar_path
 
 #: The tools the moves run, beside the compiler.
 TOOLS = ("cgeist", "polygeist-opt", "mlir-translate", "opt")
@@ -134,10 +136,20 @@ def parsed(spec: str) -> PassProgram:
     return PassProgram(str(raw["phase"]), moves)
 
 
+def integer_text(value: object) -> str:
+    """``value`` as a pass option or knob spells an integer: lists truncate floats silently, so a non-integral
+    float is refused instead of becoming its floor."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"an integer argument takes an int, not {value!r}")
+    if isinstance(value, float) and not value.is_integer():
+        raise ValueError(f"an integer argument takes an int, not non-integral {value!r}")
+    return str(int(value))
+
+
 def argument_text(value: object) -> str:
     """An argument as its pass option or knob spells it: a list joined by ``,``."""
     if isinstance(value, (list, tuple)):
-        return ",".join(str(int(v)) for v in value)
+        return ",".join(integer_text(item) for item in value)
     if isinstance(value, bool):
         return "true" if value else "false"
     return str(value)
@@ -148,11 +160,15 @@ def made_move(ir: str, kind: str, arguments: dict[str, object]) -> PassMove | st
     kinds = KINDS[ir]
     if kind not in kinds:
         return f"{kind} is no {ir} move; the {ir} moves are {sorted(kinds)}."
-    takes = {name for name, _ in kinds[kind].options} | {name for name, _ in kinds[kind].knobs if name}
+    takes = {name for name, option in kinds[kind].options} | {name for name, knob in kinds[kind].knobs if name}
     unknown = sorted(set(arguments) - takes)
     if unknown:
         return f"{kind} takes {sorted(takes) or 'no arguments'}; not {unknown}."
-    return PassMove(ir, kind, tuple(sorted((name, argument_text(value)) for name, value in arguments.items())))
+    try:
+        rendered = tuple(sorted((name, argument_text(value)) for name, value in arguments.items()))
+    except ValueError as err:
+        return f"{kind} refuses {err}."
+    return PassMove(ir, kind, rendered)
 
 
 def mlir_pipeline(moves: Sequence[PassMove]) -> str:
@@ -179,12 +195,12 @@ def front_end_flags(compiler: str) -> tuple[str, ...]:
 
 
 def mlir_after(unit: Path, compiler: str, moves: Sequence[PassMove]) -> Path:
-    """The affine MLIR of ``unit`` after the MLIR ``moves``, beside it."""
+    """The affine MLIR of ``unit`` after the MLIR ``moves``, beside it: always regenerated, so a rebuild never
+    reuses a stale ``.mlir`` from an earlier unit or pipeline."""
     found = tools(compiler)
-    affine, moved = unit.with_suffix(".mlir"), unit.with_suffix(".moved.mlir")
-    if not affine.exists():
-        run("cgeist", [found["cgeist"], str(unit), *front_end_flags(compiler), "-o", str(affine)])
-    run(
+    affine, moved = sidecar_path(unit.parent, unit, ".mlir"), sidecar_path(unit.parent, unit, ".moved.mlir")
+    run_step("cgeist", [found["cgeist"], str(unit), *front_end_flags(compiler), "-o", str(affine)])
+    run_step(
         "MLIR moves", [found["polygeist-opt"], str(affine), f"--pass-pipeline={mlir_pipeline(moves)}", "-o", str(moved)]
     )
     return moved
@@ -194,12 +210,12 @@ def llvm_after(unit: Path, compiler: str, program: PassProgram) -> Path:
     """The LLVM IR of ``unit`` after every move of ``program``, beside it."""
     found = tools(compiler)
     moved = mlir_after(unit, compiler, program.of("mlir"))
-    lowered, ir = unit.with_suffix(".llvm.mlir"), unit.with_suffix(".ll")
-    run("lowering", [found["polygeist-opt"], str(moved), *MLIR_LOWERING, "-o", str(lowered)])
-    run("mlir-translate", [found["mlir-translate"], "--mlir-to-llvmir", str(lowered), "-o", str(ir)])
+    lowered, ir = sidecar_path(unit.parent, unit, ".llvm.mlir"), sidecar_path(unit.parent, unit, ".ll")
+    run_step("lowering", [found["polygeist-opt"], str(moved), *MLIR_LOWERING, "-o", str(lowered)])
+    run_step("mlir-translate", [found["mlir-translate"], "--mlir-to-llvmir", str(lowered), "-o", str(ir)])
     for number, move in enumerate(program.of("llvm")):
-        out = unit.with_suffix(f".llvm{number}.ll")
-        run(
+        out = sidecar_path(unit.parent, unit, f".llvm{number}.ll")
+        run_step(
             f"LLVM move {move.kind}",
             [found["opt"], f"-passes={move.text()}", *move.knobs(), str(ir), "-S", "-o", str(out)],
         )
@@ -224,7 +240,8 @@ def registered(compiler: str, ir: str, passes: str) -> bool:
     flag = f"--pass-pipeline=builtin.module(func.func({passes}))" if ir == "mlir" else f"-passes={passes}"
     command = [tool, flag, "-o=/dev/null" if ir == "mlir" else "-disable-output"]
     stdin = "module {}\n" if ir == "mlir" else ""
-    return subprocess.run(command, input=stdin, capture_output=True, text=True, check=False).returncode == 0
+    done = sealed_probe(command, input_text=stdin, timeout=PROBE_TIMEOUT_S)
+    return done is not None and done.returncode == 0
 
 
 # The outline of the loops, as view_ir shows it
@@ -263,9 +280,11 @@ VECTOR = re.compile(r"<(\d+) x ")
 def llvm_outline(ir: Path, opt: str) -> list[tuple[str, int, str]]:
     """One ``(label, depth, header)`` per loop of the LLVM ``ir``, in preorder: its header block and, when its header
     computes on vectors, their widest lane count."""
-    done = subprocess.run([opt, "-passes=print<loops>", "-disable-output", str(ir)], capture_output=True, text=True)
+    done = sealed_probe([opt, "-passes=print<loops>", "-disable-output", str(ir)], timeout=PROBE_TIMEOUT_S)
+    if done is None:
+        raise PipelineError("print<loops> probe failed to run (missing tool or timeout)")
     if done.returncode != 0:
-        raise PipelineError(f"print<loops> failed\n{done.stderr[-ERROR_TAIL:]}")
+        raise PipelineError(f"print<loops> failed\n{(done.stdout + done.stderr)[-ERROR_TAIL:]}")
     widths: dict[str, int] = {}
     block = ""
     for line in ir.read_text().splitlines():

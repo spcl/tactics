@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compile-free unit tests for the build/arena plumbing: signature parsing and FP-precision x cost-model
 flag composition -- pure logic on synthetic inputs, so no compiler needed.
@@ -131,6 +131,7 @@ def test_call_native_skips_the_output_snapshot_when_not_requested(monkeypatch: p
     assert fn.calls == 5  # correctness + warm + reps
 
 
+# Reproducer: poisson_cg_3d's XL kernel check retained a full output snapshot (spcl/tactics#126)
 def test_call_native_shows_the_correctness_outputs_in_place_before_any_timed_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

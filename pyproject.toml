@@ -31,6 +31,7 @@ dependencies = [
     "opt-einsum>=3.0",
     # DaCe extended (import dace), released from the ThrudPrimrose/dace fork; never also install spcl's PyPI `dace`.
     # Below 1.0.6, which shifts loops to start at 0 and fails 11 tests on this branch (spcl/tactics#123).
+    # Revisit when 1.0.6+ lands: unpin once Tactics handles the shift (spcl/tactics#131).
     "dace-extended>=1.0.5,<1.0.6",
     "dace-relayout>=0.1.2",
     # tactics.mcp_server: the tools as an MCP server (the low-level Server of the 2.x SDK).
@@ -45,7 +46,7 @@ tactics-mcp = "tactics.mcp_server:main"
 fparena = ["fp-arena>=0.1.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench.
-# tree-sitter-language-pack 2 removed get_parser, which the bench's comment sanitizer (1.0.5) imports.
+# tree-sitter-language-pack 2.x dropped get_parser, which bench 1.0.5 imports.
 bench = ["hpcagent-bench>=1.0.5", "tree-sitter-language-pack<2"]
 
 [dependency-groups]
@@ -54,7 +55,6 @@ dev = [
     "pre-commit",
     "mypy",
     "types-PyYAML",
-    "pyright",
     "pytest",
     "pytest-cov",
     "pytest-timeout",
@@ -96,11 +96,6 @@ known-third-party = ["helpers"]
 
 [tool.ruff.format]
 exclude = ["*.ipynb"]
-
-[tool.pyright]
-include = ["tactics", "tactics_bench", "scripts", "examples", "conftest.py"]
-pythonVersion = "3.12"
-typeCheckingMode = "basic"
 
 [tool.mypy]
 python_version = "3.12"
@@ -145,4 +140,3 @@ markers = [
 [tool.coverage.run]
 # Forked children leave through os._exit, which skips coverage's atexit save.
 patch = ["_exit"]
-parallel = true

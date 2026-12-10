@@ -47,6 +47,9 @@ OPENMP_REGISTRATION = "/dev/shm/__KMP_REGISTERED_LIB_{pid}_{uid}"
 #: Bytes read from a child's result pipe at a time.
 PIPE_CHUNK = 65536
 
+#: Largest child answer accepted: a runaway child's pipe buffer is truncated reads, not a result.
+MAX_RESULT_BYTES = 64 << 20
+
 #: Set in a session that holds agent code, to the folder its builds and runs keep; the bench's seal hides the rest of
 #: what the judge can read. Unset, nothing is sealed: everything else that runs is code Tactics generated.
 SEAL_KEEP_ENV = "TACTICS_SEAL_KEEP"
@@ -212,9 +215,17 @@ def run_limit(seconds: float) -> Iterator[None]:
         RUN_LIMIT.reset(token)
 
 
-def run_spawned[T: Result](target: Callable[[Any], T], payload: Any, timeout: float | None = None) -> T | Failure:
+def timeout_failure(timeout: float) -> Failure:
+    """A child that runs past ``timeout`` becomes this; the spawn and fork awaits share the wording."""
+    return Failure(error=f"timeout after {timeout:.0f}s (runaway kernel)")
+
+
+def run_spawned[T: Result](
+    target: Callable[[Any], T], payload: Any, timeout: float | None = None, result: type[T] | None = None
+) -> T | Failure:
     """:func:`run_isolated` in a freshly spawned interpreter: a CUDA context does not survive a fork. ``target``
-    and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force."""
+    and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force. ``result`` checks the
+    child's answer is that :class:`Result` (as :func:`run_isolated` parses it); ``None`` trusts it, as before."""
     timeout = RUN_LIMIT.get() if timeout is None else timeout
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
@@ -226,8 +237,10 @@ def run_spawned[T: Result](target: Callable[[Any], T], payload: Any, timeout: fl
     assert child.pid is not None, "a started process has a pid"
     sender.close()
     try:
-        result: T | Failure = spawned_result(receiver, child, timeout)
-        return result
+        outcome: T | Failure = spawned_result(receiver, child, timeout)
+        if result is not None and not isinstance(outcome, Failure) and not isinstance(outcome, result):
+            return Failure(error=f"child produced {type(outcome).__name__}, not {result.__name__}")
+        return outcome
     except BaseException:  # the caller was stopped: its child must not stay on the device
         child.kill()
         child.join()
@@ -242,7 +255,7 @@ def spawned_result(receiver: Any, child: Any, timeout: float) -> Any:
     if not receiver.poll(timeout):
         child.kill()
         child.join()
-        return Failure(error=f"timeout after {timeout:.0f}s (runaway kernel)")
+        return timeout_failure(timeout)
     try:
         result = receiver.recv()
     except EOFError:  # the child exited, or was killed by a signal, without sending
@@ -252,21 +265,29 @@ def spawned_result(receiver: Any, child: Any, timeout: float) -> Any:
     return result
 
 
-def spawned_entry(
-    target: Callable[[Any], Result], payload: Any, sender: Any, cpus: set[int], nodes: set[int] | None = None
-) -> None:
+def spawned_entry(target: Callable[[Any], Result], payload: Any, sender: Any, cpus: set[int], nodes: set[int]) -> None:
     """The spawned child's body, on the CPUs Tactics chose (``cpus``) and with its memory on ``nodes``; a Python
     exception comes back as an error."""
     faulthandler.disable()  # a child's segfault must not dump the parent's stack
     try:
         pin_cpus(cpus)
-        bind_memory(nodes or set())
+        bind_memory(nodes)
         enter_seal()
         result = target(payload)
     except BaseException as e:
         result = error_result(e)
     sender.send(result)
     sender.close()
+
+
+def write_all(fd: int, data: bytes) -> None:
+    """Write all of ``data`` to ``fd``; a single :func:`os.write` may write only part of it."""
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written == 0:
+            raise OSError("os.write wrote nothing; the pipe cannot drain")
+        view = view[written:]
 
 
 def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: float | None = None) -> T | Failure:
@@ -295,7 +316,7 @@ def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: 
                 payload = work_fn().model_dump_json()
             except BaseException as e:
                 payload = error_result(e).model_dump_json()
-            os.write(w, payload.encode())
+            write_all(w, payload.encode())
         finally:
             os._exit(0)
     os.close(w)
@@ -304,40 +325,59 @@ def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: 
         return outcome if isinstance(outcome, Failure) else parse_result(outcome, result)
     except BaseException:  # the caller was stopped: its child must not stay on the cores
         with contextlib.suppress(ProcessLookupError, ChildProcessError):
-            os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
+            # re-check first: the child may already be reaped (by forked_result), and a blind SIGKILL could hit
+            # a recycled pid
+            exited, _status = os.waitpid(pid, os.WNOHANG)
+            if exited == 0:  # still running: kill it, then reap it
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
         raise
     finally:
         drop_openmp_registration(pid)
 
 
 def forked_result(pid: int, r: int, timeout: float) -> bytes | Failure:
-    """What the forked child wrote to pipe ``r``, or a :class:`Failure` when it crashes or hangs past ``timeout``;
-    the child is reaped either way."""
-    start, buf, timed_out = time.perf_counter(), b"", True
+    """What the forked child wrote to pipe ``r``, or a :class:`Failure` when it crashes, exits nonzero, hangs past
+    ``timeout`` or writes past :data:`MAX_RESULT_BYTES`; the child is reaped either way. A truncated pipe buffer is
+    refused: without an exit-status check it would decode as a success."""
+    start, buf, timed_out, oversized = time.perf_counter(), b"", False, False
     try:
         while True:
             remaining = timeout - (time.perf_counter() - start)
             if remaining <= 0:
+                timed_out = True
                 break
-            ready, _, _ = select.select([r], [], [], remaining)
+            ready = select.select([r], [], [], remaining)[0]
             if not ready:
+                timed_out = True
                 break
             chunk = os.read(r, PIPE_CHUNK)
             if not chunk:  # the child closed the pipe: done, or dead
-                timed_out = False
                 break
             buf += chunk
+            if len(buf) > MAX_RESULT_BYTES:
+                oversized = True
+                break
     finally:
         os.close(r)
+    if oversized:
+        reaped, _status = os.waitpid(pid, os.WNOHANG)
+        if reaped == 0:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        return Failure(error=f"child produced more than {MAX_RESULT_BYTES} bytes (runaway result)")
     if timed_out:
         reaped, status = os.waitpid(pid, os.WNOHANG)
         if reaped == 0:
             os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)
-            return Failure(error=f"timeout after {timeout:.0f}s (runaway kernel)")
+            return timeout_failure(timeout)
     else:
-        _, status = os.waitpid(pid, 0)  # the child is exiting, so this returns
+        reaped_pid, status = os.waitpid(pid, 0)  # the child is exiting, so this returns
     if os.WIFSIGNALED(status):
         return Failure(error=f"crashed (signal {os.WTERMSIG(status)})")
+    if not os.WIFEXITED(status):
+        return Failure(error=f"crashed (no exit status {status:#x})")
+    if os.WEXITSTATUS(status) != 0:
+        return Failure(error=f"crashed (exit status {os.WEXITSTATUS(status)})")
     return buf

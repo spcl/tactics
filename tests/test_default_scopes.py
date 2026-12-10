@@ -3,16 +3,12 @@
 """Session.default_scopes: which regions of the program become kernels by default, and that the program computes
 the same afterwards."""
 
-import copy
-import os
-
 import dace
 import numpy as np
-from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg.state import ConditionalBlock, LoopRegion
+from helpers import blocks_of, same_result, session_and_reference
 
-from tactics.session import Session
 from tactics.stages.canonicalize import Targets
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -78,27 +74,6 @@ def long_body(A: dace.float64[N, 4], C: dace.float64[N, 4]) -> None:
             C[i, k] = A[i, k] * 2.0
 
 
-def session_and_reference(program: DaceProgram, targets: Targets | None = None) -> tuple[Session, dace.SDFG]:
-    sdfg = program.to_sdfg(simplify=True)
-    sdfg.name = f"{sdfg.name}_{os.getpid()}"  # one build folder per xdist worker
-    reference = copy.deepcopy(sdfg)
-    reference.name = f"{sdfg.name}_reference"
-    return Session(sdfg, targets), reference
-
-
-def blocks_of(sdfg: dace.SDFG, kind: type) -> int:
-    return sum(isinstance(block, kind) for block in sdfg.all_control_flow_blocks())
-
-
-def same_result(session: Session, reference: dace.SDFG, **arrays: np.ndarray | int) -> None:
-    expected = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in arrays.items()}
-    reference(**expected, N=SIZE)
-    session.sdfg(**arrays, N=SIZE)
-    for name, value in arrays.items():
-        if isinstance(value, np.ndarray):
-            np.testing.assert_allclose(value, expected[name], rtol=1e-14)
-
-
 def test_a_loop_of_parallel_maps_keeps_the_loop_and_makes_each_map_a_parallel_kernel() -> None:
     session, reference = session_and_reference(time_steps)
 
@@ -107,7 +82,7 @@ def test_a_loop_of_parallel_maps_keeps_the_loop_and_makes_each_map_a_parallel_ke
     assert len(kernels) == 2 and all(k.parallel for k in kernels)
     assert blocks_of(session.sdfg, LoopRegion) == 1, "the time loop stays in the program"
     rng = np.random.default_rng(0)
-    same_result(session, reference, A=rng.random(SIZE), B=np.zeros(SIZE))
+    same_result(session, reference, {"N": SIZE}, A=rng.random(SIZE), B=np.zeros(SIZE))
 
 
 def test_a_loop_holding_no_parallel_map_is_one_sequential_kernel() -> None:
@@ -117,7 +92,7 @@ def test_a_loop_holding_no_parallel_map_is_one_sequential_kernel() -> None:
 
     assert not kernel.parallel, "placement keeps a sequential kernel on the CPU"
     assert blocks_of(session.sdfg, LoopRegion) == 0, "the loop left the program"
-    same_result(session, reference, x=np.arange(SIZE, dtype=np.float64), out=np.zeros(SIZE))
+    same_result(session, reference, {"N": SIZE}, x=np.arange(SIZE, dtype=np.float64), out=np.zeros(SIZE))
 
 
 def test_a_loop_mixing_a_map_with_sequential_work_is_one_kernel() -> None:
@@ -127,7 +102,7 @@ def test_a_loop_mixing_a_map_with_sequential_work_is_one_kernel() -> None:
 
     assert not kernel.parallel
     assert blocks_of(session.sdfg, LoopRegion) == 0
-    same_result(session, reference, A=np.linspace(1.0, 2.0, SIZE), s=np.zeros(1))
+    same_result(session, reference, {"N": SIZE}, A=np.linspace(1.0, 2.0, SIZE), s=np.zeros(1))
 
 
 def test_a_loop_of_maps_inside_a_loop_is_opened_one_level_deeper() -> None:
@@ -137,7 +112,7 @@ def test_a_loop_of_maps_inside_a_loop_is_opened_one_level_deeper() -> None:
 
     assert kernel.parallel, "the map itself is the kernel"
     assert blocks_of(session.sdfg, LoopRegion) == 2, "both loops stay in the program"
-    same_result(session, reference, A=np.random.default_rng(1).random((SIZE, SIZE)))
+    same_result(session, reference, {"N": SIZE}, A=np.random.default_rng(1).random((SIZE, SIZE)))
 
 
 def test_a_loop_two_levels_down_is_one_kernel_with_its_loops() -> None:
@@ -147,7 +122,7 @@ def test_a_loop_two_levels_down_is_one_kernel_with_its_loops() -> None:
 
     assert not kernel.parallel
     assert blocks_of(session.sdfg, LoopRegion) == 1, "only the outermost loop stays in the program"
-    same_result(session, reference, A=np.random.default_rng(2).random((SIZE, SIZE)))
+    same_result(session, reference, {"N": SIZE}, A=np.random.default_rng(2).random((SIZE, SIZE)))
 
 
 def test_each_branch_of_a_conditional_is_opened_like_a_loop_body() -> None:
@@ -158,11 +133,11 @@ def test_each_branch_of_a_conditional_is_opened_like_a_loop_body() -> None:
     assert len(kernels) == 2 and all(k.parallel for k in kernels)
     assert blocks_of(session.sdfg, ConditionalBlock) == 1, "the conditional stays in the program"
     for flag in (1, 0):
-        same_result(session, reference, A=np.arange(SIZE, dtype=np.float64), flag=flag)
+        same_result(session, reference, {"N": SIZE}, A=np.arange(SIZE, dtype=np.float64), flag=flag)
 
 
 def test_a_map_above_the_statement_limit_is_split_into_kernels_at_a_body_block() -> None:
-    session, reference = session_and_reference(long_body, Targets(max_statements=1))
+    session, reference = session_and_reference(long_body, targets=Targets(max_statements=1))
 
     kernels = session.default_scopes()
 
@@ -170,7 +145,7 @@ def test_a_map_above_the_statement_limit_is_split_into_kernels_at_a_body_block()
     calls = [n for n, _ in session.sdfg.all_nodes_recursive() if isinstance(n, ExternalCall)]
     assert len(calls) == 2
     rng = np.random.default_rng(3)
-    same_result(session, reference, A=rng.random((SIZE, 4)), C=np.zeros((SIZE, 4)))
+    same_result(session, reference, {"N": SIZE}, A=rng.random((SIZE, 4)), C=np.zeros((SIZE, 4)))
 
 
 def test_a_map_within_the_statement_limit_stays_one_kernel() -> None:

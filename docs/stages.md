@@ -64,13 +64,11 @@ depth of one kernel. `list_move_kinds()` (`moves.move_kinds`) is this table as r
 | `unflatten-doall` | doall of two or more dimensions | `MapExpansion`, each nested doall keeping the schedule |
 | `doall-to-for` | one-dimensional outermost doall that holds a doall | `MapToForLoop`: the outer doall becomes a loop, the doalls inside stay parallel; empty states it leaves are dropped |
 | `for-to-doall` | for loop (+ `force`) | `LoopToMap`; with `force`, its permissive check, which waives conflicting writes and some carried-read checks, but not a read its memlet test ties to another iteration's write, a range the body changes, or a symbol one iteration hands the next; Tactics refuses, before DaCe, a body with its own break, continue or return and a loop holding a call with an ordered side effect (communication); the answer of a forced move carries `forced` and a warning |
-| `set-schedule-cpu` | outermost doall of a kernel on the CPU, only in a scope (+ `schedule`, `chunk`, `threads`) | sets the map's `omp_schedule`, `omp_chunk_size` and `omp_num_threads`, which the CPU code generator emits as `schedule(...)` and `num_threads(...)`; `list_scope_moves` gives each doall's schedule now as `current` |
-| `set-schedule-gpu` | in a scope placed on the GPU: the kernel doall (+ `block`), or a doall directly inside it (+ `schedule`: `sequential`, `static`, `dynamic`) | the session keeps the choice per kernel and sets it on the placed body after every placement (offloading resets schedules): `gpu_block_size` on the kernel doall, `GPU_ThreadBlock` (static: a constant extent of at most 1024) or `GPU_ThreadBlock_Dynamic` (dynamic: one dimension) inside; the block comes from one place, as DaCe's GPU code generator requires; `guided` is refused until DaCe has it |
 | `snapshot-reads` | doall that reads a slice (one index per dimension: a map parameter or a value the doall does not change) of an array another doall of its state writes | a doall per slice copies it into a transient and the doall reads the transient, so `doall-fusion` can merge the two doalls; the copy is a doall because a plain copy is folded back by the cleanup |
 | `hoist-invariant-code` | for loop holding a loop-invariant statement or sub-block, or doall holding a statement no parameter of its nest changes | `LoopInvariantCodeMotion` on that one row: `hoist_loop_region` for a for loop, `hoist_map_scope` for a doall, judged against the outermost doall of a perfect nest |
 | `sink-invariant-code` | for loop or doall (+ `container`, a temporary it reads) | `sink_into_loop` / `sink_into_map` (`tactics/stages/sinking.py`): the tasklets that compute the temporary, in the state just before the row (or above the doall in its state), move to the start of the loop body or into the doall's body as its first state; refused where the temporary is used anywhere else, a statement has a side effect, or the row writes what the statements read |
 | `vectorize-doall` | top-level doall (+ `lanes`, per vectorized dimension, innermost last; + `isa`: `auto`, `avx512`, `avx2`, `sve`, `neon`, `scalar`) | `VectorizeMap`: the doall alone is nested and `VectorizeCPUMultiDim` tiles its innermost maps, a masked tile for the remainder, tile nodes expanded into the ISA's tile functions; every other doall stays scalar. `sve` takes its own vector length, so its `lanes` are ignored. Judged when applied, on a copy first. A kernel holding the result has no NumPy oracle (its body is C++), so its builds are `unchecked` and the whole program checks them |
-| `relayout` | none (+ `operation`, one operation of the bench's `requests` on an array argument; listed as a transpose of the two innermost dimensions of the first argument that has two) | relayout's `apply_requests` without conversion: the program works on the argument as `permute`, `block` / `unblock`, `split` / `unsplit`, `pad` / `unpad`, `shuffle`, `linear_shuffle` or `cast` lays it out; every operation so far is laid out again from the program before the first. Only before any other change. The operations are the submission's `requests` (`Final.requests`): the harness lays the arguments out before the call and back after it, and Tactics times the program the same way (`stages/layout.py`). `finalize` refuses a `cast` until the bench's entry takes per-argument precisions |
+| `relayout` | none (+ `operation`, one operation of the bench's `requests` on an array argument; listed as a transpose of the two innermost dimensions of the first argument that has two) | relayout's `apply_requests` without conversion: the program works on the argument as `permute`, `block` / `unblock`, `split` / `unsplit`, `pad` / `unpad`, `shuffle`, `linear_shuffle` or `cast` lays it out; every operation so far is laid out again from the program before the first. Only before any other change, except on arrays the program makes itself: those are laid out in place instead, at any point (marked `(internal)` in the journal). The operations are the submission's `requests` (`Final.requests`): the harness lays the arguments out before the call and back after it, and Tactics times the program the same way (`stages/layout.py`). `finalize` refuses a `cast` until the bench's entry takes per-argument precisions |
 | `skew-wavefront` | for loop whose nest is a wavefront (+ `tile_sizes`, optional: two extents, along the loop and along the diagonal) | `WavefrontSkew`: DaCe derives the skew from the dependences and rewrites the nest into a sequential loop over diagonals (iterator `_skew_t_<n>`) holding a doall per diagonal, or a diagonal of tiles where the dependences allow (64 by 64 by default). A loop that is no wavefront is refused with `WavefrontSkew.plan_or_reason`'s sentence, class `dependence` |
 | `tile-for` | for loop (+ `tile_sizes`, one size) | `LoopTiling`: a tile loop holding a clamped point loop |
 | `untile-for` | tile for loop | `UntileLoops.untile_loop` |
@@ -125,6 +123,17 @@ body, its rows labeled as in the program; they change nothing outside it. Before
 placed, a structured move rewrites the body before placement (kept in `unplaced`) and the kernel is placed again, so the
 default lowering keeps it. `stage-loads-shared` rewrites the lowered GPU body instead and needs the copies inserted;
 placing again or a later structured move inside the scope drops it, so it comes last.
+
+The schedules are moves of the scopes phase, not of stage 2: `list_scope_moves(scope=name)` gives each doall's
+schedule now as `current`, and `apply_scope_move` sets it. `set-schedule-cpu` on an outermost doall of a kernel on
+the CPU sets the map's `omp_schedule`, `omp_chunk_size` and `omp_num_threads` (+ `schedule`, `chunk`, `threads`),
+which the CPU code generator emits as `schedule(...)` and `num_threads(...)`. `set-schedule-gpu` in a scope placed
+on the GPU sets `gpu_block_size` on the kernel doall (+ `block`), or `GPU_ThreadBlock` (static: a constant extent
+of at most 1024) / `GPU_ThreadBlock_Dynamic` (dynamic) on a doall directly inside it (+ `schedule`); the session keeps the choice per
+kernel and sets it on the placed body after every placement (offloading resets schedules). `persistent-kernel` is served the same way, with the kernel as `scope`: consecutive rows of one region
+of its body (for loops, states, a doall standing for its state) run as one persistent kernel (on the GPU one launch
+with grid barriers, behind a size test; on the CPU one team with explicit barriers). One run per kernel: roll back
+to change it. The tree marks the kernel row `persistent: <blocks>`.
 
 Scalar inputs cross the boundary by value; an array input crosses by pointer, a length-1 one included (a host one
 as a pointer to the call's copy of its element).
@@ -229,10 +238,13 @@ compiler remarks from one extra compile of the current variant (`-fopt-info-vec-
 
 Failures rank first, and within a rule the larger share comes first; the report keeps at most eight hints.
 
-`performance(inputs, reference)` gives every phase's feedback in one record, on a copy completed with the default
+`performance(inputs, reference, sizes=None)` gives every phase's feedback in one record, on a copy completed with the default
 scopes and placement; kernels keep the libraries already linked, the rest get the default build. A served session
-builds them with `codegen="first"`, one configuration, so two measurements compare and a kernel a move left unchanged
-keeps its build and verdict; `finalize` keeps the sweep:
+measures with `codegen="first"`, one configuration, so two measurements with the same sizes compare and a kernel a move left unchanged
+keeps its build and verdict; `sizes` sets the sizes the copy measures at (`get_performance` passes the check sizes
+for `check`, half the session's sizes for `fast`, the session's sizes for `full`). `Session.correctness` instead
+builds the program and runs it once, answering only whether it is right: the structured report carries no time, and
+there are no kernel times or hints. `finalize` keeps the sweep:
 
 - `structured`: the whole program's time, and whether its outputs match `reference` (the bench's own reference,
   graded by the bench's own `grade_outputs` as the judge grades it: the kernel's `rtol`/`atol` with the accumulation
@@ -241,9 +253,221 @@ keeps its build and verdict; `finalize` keeps the sweep:
 - `offloading`: each kernel's device and every transfer between memories, with bytes;
 - `kernels`: each kernel's correctness, time and share, and the hints above.
 
-It is cached until the program or a kernel library changes.
+It is cached until the program or a kernel library changes. `get_performance` keeps one fastest version per
+timing that times (the 3% guard, see its help): a check keeps nothing, and a full score grades the run's sizes
+either way. Either timing's guard restores the program to its own fastest version, so a fast rollback changes
+what the next full measurement times.
 
 | | |
 |---|---|
-| default | `feedback()`, `performance(inputs, reference)` |
+| default | `feedback()`, `performance(inputs, reference, sizes=None)`, `correctness(inputs, reference, sizes)` |
 | code | `tactics/stages/feedback.py`, `tactics/stages/performance.py` |
+
+## Pass moves (baseline)
+
+The `tactics-passes` packet offers compiler passes as moves instead of Tactics moves (MLIR then LLVM, CPU kernels
+only); see `docs/design/mlir-llvm-agent.md` for the full narrative. Moves answer `applied`, `illegal` (no change),
+or `failed`; `get_performance` checks the result, and times it with timing `fast` or `full` (3% guard, see its help).
+
+| | |
+|---|---|
+| agent | `view_ir`, `list_pass_moves`, `apply_pass_move`, `advance_pass_phase` |
+| code | `tactics/build/pass_moves.py`, `tactics/session.py` |
+
+## Move catalogue
+
+What each move of `list_move_kinds` (`moves.move_kinds`, the agent's catalog) does, in full; the catalog itself
+carries one line per move, and [Stage 2](#stage-2-moves) names the DaCe transformation each runs. The [skill
+page](../plugin/tactics/skills/tactics/SKILL.md#moves) carries one line per move.
+
+### `for-fusion` (LoopFusion)
+
+two adjacent loops over the same range become one loop.
+
+### `for-fission` (LoopFission)
+
+a loop of independent statement groups becomes one loop per group.
+
+### `doall-fusion` (MapFusionVertical / OTFMapFusion / MapFusionHorizontal)
+
+two maps of one state become one: a producer and its consumer (their intermediate array becomes a scalar, or stays the array when the producer updates it in place), a consumer that recomputes the producer's values it reads on the fly (a stencil), or two independent maps over the same range.
+
+### `doall-fission` (MapFission)
+
+split per computation: one map per independent output group. The pieces often want doall-fusion afterwards: fuse back the ones that share data.
+
+### `split-doall` (split-doall)
+
+cut the range of one parameter at at (e.g. {"i": "2"}): the doall over [lo, at) stays, and the doall over [at, hi] sits beside it in the same state; at is clamped to the range. Use it to separate the iterations that touch a buffer in flight from the rest, then lib-after the wait past the rest's doall (the state splits there, so the wait runs in a state of its own between the parts).
+
+### `subgraph-fission` (SubgraphFission)
+
+split per state: the map's body is a program of states (expand the doall row to see them); the map is cut after the named state, the states up to it in one map and the rest in a second.
+
+### `interchange-for-doall` (MoveLoopIntoMap)
+
+for t: doall i: B becomes doall i: for t: B (the doall goes outside). A body of several doalls over one shared axis, in several states or behind ifs, becomes doall i: for t: { A; B; ... } when no column touches another's elements; the row names one of the doalls. doall-fusion the ones that fuse first.
+
+### `interchange-doall-for` (MapLoopInterchange)
+
+map i: for t: B becomes for t: map i: B; the loop must be the whole body of the map.
+
+### `interchange-doall-doall` (MapInterchange)
+
+swap a map with the map directly inside it; also the one map in the nested body of a map (the body is inlined and its one-iteration maps dropped first).
+
+### `inline-library` (LibraryNode.expand (pure, else specialize), then canonicalization)
+
+a library call (lib_blas, lib_fft, lib_reduce, lib_scan, ...) becomes the plain maps and tasklets that compute it, in canonical parallel form, so fusion, fission and interchange reach inside it; unexpanded, it stays a vendor or library call built on its own.
+
+### `set-library-implementation` (LibraryNode.implementation (implementation, one list_moves offers))
+
+a library call, a black-box doall, keeps its row and is built through the named implementation: loops (pure), the host vendor library (OpenBLAS, FFTW3) or, with a GPU target, the device one (cuBLAS, hipBLAS, ...), which also decides the device its kernel runs on.
+
+### `tile-doall` (MapTiling (tile_sizes, one per dimension))
+
+doall i: B becomes doall i0 (step = tile size): doall i (one tile): B; each tile's working set fits a cache or a thread block. A size need not divide the range.
+
+### `untile-doall` (UntileLoops (map tile pairs))
+
+the inverse: a tile doall and its point doall become one.
+
+### `flatten-doalls` (MapCollapse)
+
+doall i: doall j: B becomes doall (i, j): B, one parallel space.
+
+### `unflatten-doall` (MapExpansion)
+
+the inverse: doall (i, j): B becomes doall i: doall j: B.
+
+### `doall-to-for` (MapToForLoop)
+
+doall k: doall j: B becomes for k: doall j: B: the outer doall runs in order and the doalls inside stay parallel, so its body can for-fusion with a sequential loop over the same range (a physics pass into the level scan it feeds).
+
+### `for-to-doall` (LoopToMap (force, optional))
+
+for i: B becomes doall i: B where DaCe proves that no iteration reads or writes what another writes. With force, you vouch for the arrays: DaCe's checks of conflicting writes are waived, and some of its checks of carried reads, so a wrong program is yours to find. Force only what you can argue (an index array that is a permutation); bounds, a break, continue or return in the body, calls with ordered side effects and scalars carried between iterations are refused either way, and DaCe still refuses a read its memlet test ties to another iteration's write.
+
+### `set-schedule-cpu` (the map's OpenMP schedule (schedule, chunk and threads; in a CPU kernel only))
+
+doall i: B keeps what it computes and runs under schedule(static|dynamic|guided[, chunk]) num_threads(t). Dynamic or guided pays when iterations differ in cost (triangular nests, sparse rows). Only an outermost doall of a kernel takes one.
+
+### `set-schedule-gpu` (the kernel's thread block (gpu_block_size), or the schedule of a doall inside it (in a GPU kernel only))
+
+on the kernel doall, block=[bx, by] sets the threads of one block. On a doall directly inside it: sequential (each thread runs it whole), static (one iteration per thread of the block, GPU_ThreadBlock), dynamic (the block's threads take iterations from a shared queue, GPU_ThreadBlock_Dynamic) or guided (the same queue, taking half of what is left of a range per round, so the batches shrink). chunk=c with dynamic or guided takes at least c round widths per round instead of a whole range. The block comes from one place only: the kernel doall, or the doalls inside it.
+
+### `snapshot-reads` (a doall of its own that copies each slice (SnapshotReads))
+
+a doall that reads a slice of an array (path[:, k], path[k, :]: one index per dimension, a map parameter or a value the doall does not change) which another doall of the state writes copies the slice into a transient first, so the two doalls no longer touch one array and doall-fusion can merge them.
+
+### `skew-wavefront` (WavefrontSkew (tile_sizes, optional: the extents along the loop and along the diagonal))
+
+a sequential loop whose iterations depend on each other along a diagonal (Gauss-Seidel, LU, dynamic programming) becomes a sequential loop over diagonals, each run as a parallel doall, or a diagonal of tiles where the dependences allow. It applies only where DaCe proves the diagonals independent; DaCe picks the skew.
+
+### `tile-for` (LoopTiling (tile_sizes, one size))
+
+for i: B becomes for i0 (step = tile size): for i (one tile): B, the same iterations in the same order.
+
+### `untile-for` (UntileLoops)
+
+the inverse: a loop over tiles and its loop over one tile's points become one.
+
+### `unroll-for` (LoopUnroll (max_iterations, the largest trip count you accept))
+
+for i in 0:3: B becomes B(0); B(1); B(2): one copy of the body per iteration, the loop gone. Only a loop with a constant trip count unrolls (propagate-config can give its bounds values).
+
+### `unroll-doall` (MapUnroll (max_iterations, the largest trip count you accept))
+
+a doall with a constant range, not inside another doall of its state, becomes one copy of its body per iteration, the doall gone.
+
+### `hoist-invariant-guard` (MoveLoopInvariantIfUp on a for loop; MoveMapInvariantIfUp.apply_to_map on a doall (tried on a copy; lifts this doall's if only))
+
+for i: if c: B becomes if c: for i: B, and doall i: if c: B becomes if c: doall i: B, where c reads neither the loop variable nor what the loop writes; the test runs once. A for loop's if must be its only statement; a doall that also holds work outside the if is unswitched: if c: doall i: {A; B} else: doall i: A.
+
+### `drop-implied-guard` (drop_implied_guard of DaCe's DropImpliedGuards, on this doall's guards only)
+
+doall i: if count != 0 and flag[i]: S becomes doall i: if flag[i]: S, where a doall before it added at least 1 to count wherever flag[i] holds and nothing negative elsewhere; count is then dead and the two doalls can fuse. The early exit (no work when count is 0) goes: a choice for the GPU, not the CPU.
+
+### `sink-invariant-guard` (MoveIfIntoLoop on a branch that ends in one for loop; push_if_into_maps on a branch that is one state of doalls)
+
+if c: for i: B becomes for i: if c: B, and if c: doall i: B becomes doall i: if c: B (each doall of the branch takes a copy of the test), the inverse of hoist-invariant-guard: the test runs every iteration, and the loop or doall can fuse with its neighbors.
+
+### `sink-invariant-code` (sink_into_loop or sink_into_map (container, the temporary to sink))
+
+the inverse of hoist-invariant-code for one temporary: t = a * b; for i: ... t ... becomes for i: {t = a * b; ... t ...}. The statements run every iteration instead of once, t no longer lives across the loop, and a doall no longer has an input that ties it to the statements before it. Only plain statements sink, from the state just before the loop or doall (or above the doall in its state); t must be used nowhere else, and the loop must not write what the statements read.
+
+### `hoist-invariant-code` (LoopInvariantCodeMotion on this for loop or doall)
+
+the loop's invariant statements (an expression or load whose inputs no iteration changes) run once, before the loop; for a for loop also whole sub-blocks that use neither the loop variable nor what the loop writes. The pass picks them; the loop stays. In a perfect doall nest, a statement invariant only in an inner doall stays, so the nest stays whole.
+
+### `lib-before` (a state of its own, checked against the read and write sets of every block it crosses)
+
+a library call whose memlets are its whole effect (lib_copy, lib_reduce, lib_blas, ...; not a communication or a kernel), or a host lib_sync (a device or stream barrier, which crosses no block that issues device work or touches what device work touches), leaves its state for a new state just before the named block, of the call's region or of a loop around it. Hoist a copy or call whose inputs a loop never changes out of it (it then runs once, not every iteration), or take one from between two loops so they become adjacent for for-fusion. Refused when a crossed block writes what the call touches or reads what it writes, when a loop it leaves is not proven to run at least once, or when it would leave a branch or enter a block.
+
+### `lib-after` (a state of its own, checked against the read and write sets of every block it crosses)
+
+the same, into a new state just after the named block: sink a call to its consumer, or out of a loop when nothing in the loop reads what it writes. A communication row may also name a doall that shares its state: the state splits at the doall (what it needs first), and the row lands between the parts.
+
+### `split-blocking` (Isend / Irecv / nonblocking collective, and Wait)
+
+a blocking communication row (Send, Recv, Allreduce, Bcast, ...) becomes the operation that starts it, writing a fresh request, and a Wait in a new state right after. Nothing changes until motion separates the two: then lib-before on the start and lib-after on the wait overlap the exchange with the work between. Refused for an average, a strided buffer of a collective, and an operation with no nonblocking form.
+
+### `lib-into` (the named state, ordered there by its access nodes and empty edges)
+
+the same call joins an existing state of its region or of a loop around it instead of a new one: it reads the array from the access node that state last writes it to (or writes the access node that state reads), and runs after (when it comes from a later point) or before every other access there that conflicts with it. Refused for an accumulation there, two unordered writes of one array, a cycle, and, for a lib_sync, a state whose device work it would run ahead of.
+
+### `rollback` (the session's history (the last 8 changes))
+
+back to the program before the last move or default stage: its tree labels and applied_moves too; a label handed out since is never reused. Apply it again for the change before.
+
+### `propagate-config` (ConfigPropagation (config_values: the scalar arguments and free symbols you expect at run time))
+
+the program becomes if (arguments == values): the program specialized for them, else: the program as it was. The specialized branch runs only when the arguments equal the values; any other draw runs the generic program, so results stay correct. The moves reach inside the specialized branch, where bounds are constant (unroll-for, unroll-doall).
+
+### `vectorize-doall` (VectorizeMap (lanes: per vectorized dimension, innermost last; isa))
+
+the doall's innermost maps run as tiles of lanes for isa (auto, avx512, avx2, sve, neon, scalar; sve takes its own vector length, so its lanes are ignored), with a masked tile for the remainder; the body becomes tile loads, tile operations and tile stores. Every other doall stays scalar. view_tree with c shows the body as the ISA's tile functions; judged when applied, on a copy first.
+
+### `set-fp-mode` (the compiler's floating-point flags of one kernel (scope; fp_mode: strict-ieee, contract-fma, fast-math))
+
+the kernel is built in that mode only: get_performance measures it and finalize's sweep keeps to it. strict-ieee keeps every rounding, contract-fma fuses multiply-adds, fast-math also reassociates and assumes no NaN or infinity. Unset, the kernel's sweep picks the fastest correct mode. The result is checked against the reference at get_performance, not proven.
+
+### `persistent-kernel` (MegakernelLoops (consecutive rows inside scope, the kernel))
+
+the rows (for loops, states, doalls for their states), consecutive in one region of the kernel's body, run as one persistent kernel with a barrier where a launch or an implicit barrier was: on the GPU one launch, behind a runtime test that the largest doall fits the resident threads (else the rows launch as before); on the CPU the doalls share one OpenMP team and synchronize explicitly. Pays when launches and barriers cost more than the doalls. A kernel holds one persistent run: to change it, roll back and apply a longer list.
+
+### `run-on-cpu` (the placement of kernels (labels: kernel names))
+
+the kernels run on the CPU, as OpenMP code; every other kernel keeps its device. Rollback takes it back.
+
+### `run-on-gpu` (the placement of kernels (labels: kernel names))
+
+the kernels run on the GPU: their arguments are copied to the device at their boundary until the scopes phase ends, whose copies then move into the program between the kernels. Every other kernel keeps its device. Rollback takes it back.
+
+### `run-on-cpu-persistent` (MegakernelLoops over kernels (labels: kernel names, consecutive in one region))
+
+one kernel runs its longest run of loops and states with doalls as one persistent kernel on the CPU (one OpenMP team, explicit barriers); several kernels named are first merged into one kernel, with a barrier where one kernel ended and the next began. Refused when the kernels are not consecutive or MegakernelLoops fuses nothing of them.
+
+### `run-on-gpu-persistent` (MegakernelLoops over kernels (labels: kernel names, consecutive in one region))
+
+as run-on-cpu-persistent, on the GPU: one launch with a grid barrier where a launch was, behind a runtime test that the largest doall fits the resident threads (else the kernels launch as before).
+
+### `change-precision` (a new element type of one internal array (container; dtype: float32, float64))
+
+the array is stored, read and written in dtype; every statement converts at the array, so the arithmetic around it is unchanged. Only an array the program makes itself, read and written by statements alone. The result is checked against the reference at get_performance, not proven; an argument's type changes with relayout cast.
+
+### `relayout` (relayout's apply_requests (operation: one operation of the bench's requests on an array argument))
+
+the program works on the argument as the operation lays it out (permute, block / unblock, split / unsplit, pad / unpad, shuffle, linear_shuffle, cast), and the operation goes to the bench as the submission's requests: the harness lays the argument out before the call and reads it back after it, outside the timing. Every operation so far is laid out again from the program before the first, so a later one names the digits the earlier ones left. Lay arguments out first: refused after any other change. An array the program makes itself is laid out in place at any point, zip and unzip included, with no request; linear_shuffle is the XOR swizzle.
+
+### `set-pipeline-depth` (LoopRegion.pipeline_depth, lowered by LowerMultipleBuffering (depth: the stages))
+
+a loop in a GPU kernel whose iterations each copy a tile into a buffer first runs as a pipeline: the buffer gets depth slots, and later iterations copy their tiles while an earlier tile is read.
+
+### `copy-to-tma` (CopyLibraryNode implementation MemoryEngineBulk)
+
+a GPU kernel whose loads stage-loads-shared staged copies each tile between global and shared memory with the TMA unit (Hopper or newer, CUDA): one thread issues the copy and the block waits on a barrier.
+
+### `stage-loads-shared` (StageLoadsThroughSharedMemory (block: the thread block))
+
+a GPU kernel inside a GPU scope runs one thread block per tile, and each block first copies the tile (halo included) of every array it only reads and reuses into shared memory, so global memory is read once.

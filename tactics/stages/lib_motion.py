@@ -46,6 +46,7 @@ from tactics.ir.comm import (
     merged,
     motion_refusal,
     paths_between,
+    reached,
     requests_of,
     row_extents,
     starts_of,
@@ -84,6 +85,14 @@ class Effect:
         return self.reads | self.writes
 
 
+def library_call_row(node: nodes.Node) -> str | None:
+    """Why ``node`` is no movable library row: it is a kernel Tactics built, whose effects its memlets do not show;
+    ``None`` when it may be a library call."""
+    if isinstance(node, ExternalCall):
+        return Refused(f"{node.label} is a kernel Tactics built (a scope), not a library call.", Refusal.WRONG_ROW_KIND)
+    return None
+
+
 def effect_refusal(state: SDFGState, node: nodes.CodeNode) -> str | None:
     """Why ``node``'s memlets are not its whole effect, or ``None`` when they are."""
     sdfg = state.sdfg
@@ -91,10 +100,8 @@ def effect_refusal(state: SDFGState, node: nodes.CodeNode) -> str | None:
         return Refused(
             f"{node.label} runs inside a doall; only a call at the top of a state moves.", Refusal.WRONG_ROW_KIND
         )
-    if isinstance(node, ExternalCall):
-        return Refused(
-            f"{node.label} is a kernel calling external code, whose effects its memlets do not show.", Refusal.EFFECTS
-        )
+    if (why := library_call_row(node)) is not None:
+        return why
     if isinstance(node, Sync):
         if node.scope not in HOST_SYNCS or any(not e.data.is_empty() for e in state.all_edges(node)):
             return Refused(
@@ -212,7 +219,7 @@ def in_state_refusal(state: SDFGState, node: nodes.CodeNode, effect: Effect, ear
         return Refused(f"what {node.label} reads is computed (or ordered) in {state.label} first.", Refusal.EFFECTS)
     if not earlier and any(state.out_degree(n) for n in outputs):
         return Refused(f"what {node.label} writes is read (or ordered) in {state.label} after it.", Refusal.EFFECTS)
-    return out_of_order(state, node, effect, {node, *inputs, *outputs} | reaching(state, node, forward=earlier))
+    return out_of_order(state, node, effect, {node, *inputs, *outputs} | reached(state, node, earlier))
 
 
 def out_of_order(state: SDFGState, node: nodes.CodeNode, effect: Effect, kept: set[nodes.Node]) -> str | None:
@@ -546,8 +553,8 @@ def last_writer(state: SDFGState, name: str) -> nodes.AccessNode | None | str:
     """The access node of ``name`` that every other writer of it in ``state`` comes before; ``None`` when nothing
     writes it; why not, when two writers are unordered."""
     writers = [a for a in state.data_nodes() if a.data == name and written(state, a)]
-    last = [w for w in writers if not reaching(state, w, forward=True) & set(writers)]
-    if len(last) > 1 or any(w is not last[0] and last[0] not in reaching(state, w, True) for w in writers):
+    last = [w for w in writers if not reached(state, w, True) & set(writers)]
+    if len(last) > 1 or any(w is not last[0] and last[0] not in reached(state, w, True) for w in writers):
         return Refused(f"{state.label} writes {name} twice with no order between the writes.", Refusal.EFFECTS)
     return last[0] if last else None
 
@@ -573,7 +580,7 @@ def joint_of(target: SDFGState, node: nodes.CodeNode, effect: Effect, earlier: b
     why = join_refusal(target, clashing, effect, earlier)
     if why is not None:
         return why
-    return earlier_joint(target, clashing, effect) if earlier else later_joint(target, clashing, effect)
+    return joint_for(target, clashing, effect, earlier)
 
 
 def join_refusal(target: SDFGState, clashing: list[nodes.AccessNode], effect: Effect, earlier: bool) -> str | None:
@@ -597,22 +604,19 @@ def join_refusal(target: SDFGState, clashing: list[nodes.AccessNode], effect: Ef
     return None
 
 
-def earlier_joint(target: SDFGState, clashing: list[nodes.AccessNode], effect: Effect) -> Joint:
-    """The call, from a later point, joins ``target`` after every ``clashing`` access, reading each input from its
-    last writer there."""
-    sources = {}
-    for name in () if effect.device else effect.reads:  # a barrier has no input to wire
-        last = last_writer(target, name)
-        if isinstance(last, nodes.AccessNode):
-            sources[name] = last
-    work = [target.exit_node(n) if isinstance(n, nodes.EntryNode) else n for n in device_work(target)]
-    before = [a for a in clashing if a not in sources.values()] + (work if effect.device else [])
-    return Joint(target, sources, {}, before, [])
-
-
-def later_joint(target: SDFGState, clashing: list[nodes.AccessNode], effect: Effect) -> Joint:
-    """The call, from an earlier point, joins ``target`` before every ``clashing`` access, writing into the access
-    nodes there that nothing writes yet."""
+def joint_for(target: SDFGState, clashing: list[nodes.AccessNode], effect: Effect, earlier: bool) -> Joint:
+    """The call joins ``target`` after every ``clashing`` access when from a later point (``earlier``), reading each
+    input from its last writer there, or before them when from an earlier one, writing into the access nodes there
+    that nothing writes yet."""
+    if earlier:
+        sources = {}
+        for name in () if effect.device else effect.reads:  # a barrier has no input to wire
+            last = last_writer(target, name)
+            if isinstance(last, nodes.AccessNode):
+                sources[name] = last
+        work = [target.exit_node(n) if isinstance(n, nodes.EntryNode) else n for n in device_work(target)]
+        before = [a for a in clashing if a not in sources.values()] + (work if effect.device else [])
+        return Joint(target, sources, {}, before, [])
     sinks = {}
     for name in effect.writes:
         fresh = [a for a in target.data_nodes() if a.data == name and target.in_degree(a) == 0]
@@ -629,7 +633,7 @@ def later_joint(target: SDFGState, clashing: list[nodes.AccessNode], effect: Eff
 def join_call(state: SDFGState, node: nodes.CodeNode, joint: Joint) -> SDFGState:
     """Take ``node`` out of ``state`` into ``joint.state``, wired and ordered as ``joint`` says."""
     target = joint.state
-    edges = detach(state, node)
+    edges = detach_call(state, node)
     target.add_node(node)
     for edge in edges:
         if edge.dst is node:
@@ -645,7 +649,7 @@ def join_call(state: SDFGState, node: nodes.CodeNode, joint: Joint) -> SDFGState
     return target
 
 
-def detach(state: SDFGState, node: nodes.CodeNode) -> list[Any]:
+def detach_call(state: SDFGState, node: nodes.CodeNode) -> list[Any]:
     """Remove ``node`` from ``state`` with the access nodes only it used; returns its data edges."""
     edges = list(state.all_edges(node))
     state.remove_node(node)
@@ -708,8 +712,8 @@ def split_part(state: SDFGState, entry: nodes.MapEntry, after: bool) -> set[node
     needs (``after``, so a call can follow it), or what neither is nor needs the doall (so a call can precede it)."""
     scope = set(state.scope_subgraph(entry, include_entry=True, include_exit=True).nodes())
     if after:
-        return scope | reaching(state, entry, forward=False)
-    return set(state.nodes()) - scope - reaching(state, state.exit_node(entry), forward=True)
+        return scope | reached(state, entry, False)
+    return set(state.nodes()) - scope - reached(state, state.exit_node(entry), True)
 
 
 def split_refusal(state: SDFGState, entry: nodes.MapEntry, after: bool) -> str | None:
@@ -736,7 +740,8 @@ def split_at(state: SDFGState, entry: nodes.MapEntry, after: bool) -> SDFGState:
     inside = [e for e in state.edges() if e.src in first and e.dst in first]
     cut = [e for e in state.edges() if e.src in first and e.dst not in first]
     twins: dict[nodes.Node, nodes.AccessNode] = {}
-    for node in first:
+    # a set has no order: rebuild in the state's own node order, so the journal reads the same every run
+    for node in [n for n in state.nodes() if n in first]:
         state.remove_node(node)
         head.add_node(node)
     for edge in inside:
@@ -752,6 +757,10 @@ def split_at(state: SDFGState, entry: nodes.MapEntry, after: bool) -> SDFGState:
         for node in [n for n in part.nodes() if isinstance(n, nodes.AccessNode) and part.degree(n) == 0]:
             part.remove_node(node)
     return head if after else state
+
+
+#: The buffer connectors of a collective.
+BUFFERS = ("_inbuffer", "_outbuffer")
 
 
 def split_blocking_refusal(state: SDFGState, node: nodes.Node) -> str | None:
@@ -778,10 +787,6 @@ def split_blocking_refusal(state: SDFGState, node: nodes.Node) -> str | None:
     return None
 
 
-#: The buffer connectors of a collective.
-BUFFERS = ("_inbuffer", "_outbuffer")
-
-
 def plan_split_blocking(row: Row) -> Callable[[], object] | str:
     """``Send`` -> ``Isend``, ``Recv`` -> ``Irecv``, a collective -> its ``nonblocking`` form, each writing a fresh
     request that a ``Wait`` in a new state right after reads. Nothing runs between the two, so the program is the same
@@ -794,7 +799,7 @@ def plan_split_blocking(row: Row) -> Callable[[], object] | str:
 
     def commit() -> None:
         sdfg = state.sdfg
-        request, _ = sdfg.add_array(
+        request, request_array = sdfg.add_array(
             "split_request", [1], dtypes.opaque("MPI_Request"), transient=True, find_new_name=True
         )
         start = started(state, node)
@@ -810,7 +815,11 @@ def plan_split_blocking(row: Row) -> Callable[[], object] | str:
 
 def started(state: SDFGState, node: nodes.Node) -> nodes.LibraryNode:
     """The row that starts what ``node`` does: ``node`` itself made nonblocking, or an ``Isend`` (``Irecv``) wired as
-    the ``Send`` (``Recv``) was, in its place."""
+    the ``Send`` (``Recv``) was, in its place. A row that already starts something (it holds a ``_request``) is
+    returned as it is."""
+    if "_request" in node.out_connectors:
+        assert isinstance(node, nodes.LibraryNode), "only a started row holds a request"
+        return node
     if isinstance(node, NonblockingCommNode):
         node.nonblocking = True
         node.add_out_connector("_request")

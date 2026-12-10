@@ -1,6 +1,6 @@
 # Tactics
 
-Tactics (formerly Tactics) lets an agent optimize a DaCe program only through legal, checked moves. A tactic is a
+Tactics lets an agent optimize a DaCe program only through legal, checked moves. A tactic is a
 transformation rule (`tile-for`, `interchange-for`, `doall-fusion`, ...); a move applies one tactic to labeled rows
 with its arguments; the ordered moves of an episode are its recipe, which replays the result. Install it with
 `pip install dace-tactics` (PyPI refuses the name `tactics`) and import it as `tactics`.
@@ -18,10 +18,10 @@ Every stage has a deterministic default, so a run works with no agent, one agent
 | [1 Canonicalize](docs/stages.md#stage-1-canonicalize) | canonical parallel form (CPF) | DaCe canonicalization up to fusion | |
 | [2 Moves](docs/stages.md#stage-2-moves) | fusion, fission, interchange, tiling, hoisting, layout, vectorization | canonicalization's fusion stage | `apply_move` |
 | [3 Scopes](docs/stages.md#stage-3-scopes) | which regions become kernels | parallel maps; sequential and mixed loops whole; large maps split | `set_scope`, `unset_scope` |
-| [4 Placement](docs/stages.md#stage-4-placement) | device per kernel | parallel on GPU, sequential on CPU | `place` |
-| [5 Kernels](docs/stages.md#stage-5-kernels) | each kernel's code | CPF C++ (CPU) or CUDA (GPU) | `set_kernel_source` |
-| [6 Variants](docs/stages.md#stage-6-variants) | compiler, FP mode, cost model | fastest variant that matches the oracle | `sweep` |
-| [7 Feedback](docs/stages.md#stage-7-feedback) | what to try next | hints, whole-program and kernel times, offloading | `performance` |
+| [4 Placement](docs/stages.md#stage-4-placement) | device per kernel | parallel on GPU, sequential on CPU | `apply_scope_move`, `finalize_scope` |
+| [5 Kernels](docs/stages.md#stage-5-kernels) | each kernel's code | CPF C++ (CPU) or CUDA (GPU) | `write_kernel` |
+| [6 Variants](docs/stages.md#stage-6-variants) | compiler, FP mode, cost model | fastest variant that matches the oracle | `tune_kernel` |
+| [7 Feedback](docs/stages.md#stage-7-feedback) | what to try next | hints, whole-program and kernel times, offloading | `get_performance` |
 
 ## Agents: the HPCAgent-Bench plugin
 
@@ -38,20 +38,18 @@ entry and library, every kernel built through the agent's `opt -passes=` or `pol
 `tactics-passes` is the pass-move agent: named MLIR, then LLVM, passes applied one at a time, with the loops after
 each move ([design](docs/design/mlir-llvm-agent.md)).
 The skill page ([skills/tactics](plugin/tactics/skills/tactics/SKILL.md)) explains the tree and the moves. Each
-tool is listed with MCP annotations: reads are read-only, `write_kernel` and `unset_scope` overwrite earlier work.
+tool is listed with MCP annotations: reads are read-only, `add` changes the program (an inverse or another call
+undoes it), `replace` overwrites earlier work (`write_kernel`, `unset_scope`, `undo_phase`, `return_to_phase`).
 
-| Phase | Tools | Packets |
-|---|---|---|
-| structured (stages 1-2) | `get_cpf`, `view_tree`, `list_move_kinds`, `list_moves`, `apply_move`, `run_defaults` | both |
-| any | `get_performance`, `finalize` | both |
-| scopes, kernels, codegen | `set_scope`, `unset_scope`, `list_kernels`, `focus_kernel`, `read_kernel`, `write_kernel`, `tune_kernel` | `tactics-full` (`tactics-two-stage`), `tactics-subagents` |
+Each tool's phase is declared once in `tactics/wire.py` (`TOOLS`, read by both sides); the packets narrow them in
+`plugin/tactics/plugin.toml`. The [skill page](plugin/tactics/skills/tactics/SKILL.md#calls) lists every call.
 
-`write_kernel`, `tune_kernel` and `get_performance` answer with `Session.performance()`: the whole program's time and
-correctness, each kernel's device and the bytes moved between memories, and each kernel's time and share. Stages not
-reached yet run with their defaults on a copy, each kernel built in the first configuration of the sweep so that two
-measurements compare. The answer is reused until the program changes, and a kernel's until it does. Reads and moves
-(`apply_move`, `run_defaults`) answer at once without a time and take no device slot; `get_performance`, `write_kernel`,
-`tune_kernel` and `finalize` hold one. `finalize` builds the program in the bench C ABI, each kernel linked from its own
+Six tools measure, so they hold a device slot: `get_performance`, `write_kernel`, `tune_kernel`, `finalize`,
+`tune_move` and `apply_moves` (`tactics/server.py`: `TIMED` plus `finalize`, `tune_move`, `apply_moves`). Every
+other program call answers at once without measuring and takes no device slot. Stages not reached yet run with
+their defaults on a copy, each kernel built in the first configuration of the sweep so that two measurements compare.
+The answer is reused until the program changes, and a kernel's until it does. What `get_performance` reports is in
+[stages.md](docs/stages.md#stage-7-feedback). `finalize` builds the program in the bench C ABI, each kernel linked from its own
 build (the sweep's winner by default), into the shared folder. The packet's `score`, `submit` and `profile` replace the
 bench's: they take no code, and each sends the judge the library `finalize` built with its `workspace_bytes`, which that
 library's scratch needs.
@@ -124,16 +122,8 @@ SDFG 'blur_steps'
 `- state2  doalls=1  reads=['A', 'W'] writes=['y']
 ```
 
-| row | is |
-|---|---|
-| `for<n>  i=lo:hi` | a sequential loop; `if<n>` a branch, its arms `when <cond>` / `else` |
-| `state<n>` | a dataflow graph; leaving it is a barrier: everything in it finishes before the next state starts |
-| `doall<n>  [i=lo:hi]` | a parallel loop (a map); `: ` lines are its body as Python, or as C after `view_tree c=[label]`; rows under it are the states of its body |
-| `lib_<family><n>  LIBNODE <Kind> [<implementation>]` | a library call (BLAS, FFT, reduce, copy, ...), a black-box doall |
-
-Rows carry what they read and write (a state leaves out its own temporaries), and `doalls=<k>` on a closed state;
-`get_work_depth` gives a row's work and depth on request. `expand` opens a state (its doalls as rows) or a doall
-(its statements and body states); `collapse` closes any open row. Labels stay on their rows until a move consumes them.
+Rows print as in [the IR](docs/ir.md): `for`, `state`, `doall`, `lib_*`, with reads, writes and labels.
+A move retires the labels it took ([labels](docs/ir.md#labels-and-names), `apply_move` help).
 The [skill page](plugin/tactics/skills/tactics/SKILL.md) has the full vocabulary and the moves.
 
 ## Install and test

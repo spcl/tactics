@@ -15,6 +15,8 @@ left the phase before; ``goto_phase`` does that until the phase named."""
 import enum
 from collections.abc import Iterable
 
+from tactics.stages.families import partition_known
+
 
 class PhaseName(enum.StrEnum):
     """A phase the agent can be in, in order."""
@@ -33,8 +35,7 @@ def checked_phases(names: Iterable[str]) -> tuple[PhaseName, ...]:
     """``names`` as phases in their order; none named: every phase.
 
     :raises ValueError: A name is no phase."""
-    wanted = {str(name) for name in names}
-    unknown = sorted(wanted - {phase.value for phase in PHASE_ORDER})
+    wanted, unknown = partition_known((str(name) for name in names), [phase.value for phase in PHASE_ORDER])
     if unknown:
         raise ValueError(f"no phase {unknown}; the phases are {[p.value for p in PHASE_ORDER]}")
     return tuple(p for p in PHASE_ORDER if p.value in wanted) if wanted else PHASE_ORDER

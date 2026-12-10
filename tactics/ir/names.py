@@ -226,7 +226,7 @@ def index_array_of(name: str, arguments: set[str]) -> str | None:
 def kernel_bound(sdfg: dace.SDFG) -> set[str]:
     """The containers a kernel (``ExternalCall``) of ``sdfg`` reads or writes. Their names are its interface: the
     kernel's ``abi_order`` and its body name them bare, its connectors prefixed, and a ``replace_dict`` reaches the
-    first two only (a loop kernel's ``__sym_out_nbase_iter`` became ``tmp165`` in ``abi_order`` alone, ``qe_cegterg``).
+    first two only (a loop kernel's ``__sym_out_nbase_iter`` became ``tmp165`` in ``abi_order`` alone).
     """
     bound: set[str] = set()
     for node, state in sdfg.all_nodes_recursive():
@@ -263,6 +263,38 @@ def temporary_renames(sdfg: dace.SDFG, namer: Namer) -> dict[str, str]:
     return renames
 
 
+def enclosing_containers(state: SDFGState) -> set[str]:
+    """Every container declared in ``state``'s program and the programs enclosing it."""
+    enclosing: set[str] = set()
+    outer: dace.SDFG | None = state.sdfg
+    while outer is not None:
+        enclosing |= outer.arrays.keys()
+        outer = outer.parent_sdfg
+    return enclosing
+
+
+def connector_bindings(state: SDFGState, node: nodes.NestedSDFG) -> dict[str, set[str]]:
+    """Each connector of ``node`` and the containers its edges bind it to."""
+    bound: dict[str, set[str]] = {}
+    for edge in state.in_edges(node):
+        if edge.dst_conn and edge.data.data:
+            bound.setdefault(edge.dst_conn, set()).add(edge.data.data)
+    for edge in state.out_edges(node):
+        if edge.src_conn and edge.data.data:
+            bound.setdefault(edge.src_conn, set()).add(edge.data.data)
+    return bound
+
+
+def shadowed_renames(bound: dict[str, set[str]], enclosing: set[str], inner: dace.SDFG) -> dict[str, str]:
+    """Each connector named as a different container of an enclosing program, mapped to the bound container."""
+    taken = inner.arrays.keys() | inner.symbols.keys()
+    return {
+        conn: next(iter(data))
+        for conn, data in bound.items()
+        if len(data) == 1 and conn in enclosing and conn not in data and next(iter(data)) not in taken
+    }
+
+
 def unshadow_connectors(sdfg: dace.SDFG) -> None:
     """Give a nested program's connector the name of the container it is bound to when its own name is a different
     container of an enclosing program (after a fusion, a nest's ``T`` holds the temporary while the program's ``T``
@@ -270,28 +302,10 @@ def unshadow_connectors(sdfg: dace.SDFG) -> None:
     for node, state in list(sdfg.all_nodes_recursive()):
         if not isinstance(node, nodes.NestedSDFG):
             continue
-        enclosing: set[str] = set()
-        outer: dace.SDFG | None = state.sdfg
-        while outer is not None:
-            enclosing |= outer.arrays.keys()
-            outer = outer.parent_sdfg
-        bound: dict[str, set[str]] = {}
-        for edge in state.in_edges(node):
-            if edge.dst_conn and edge.data.data:
-                bound.setdefault(edge.dst_conn, set()).add(edge.data.data)
-        for edge in state.out_edges(node):
-            if edge.src_conn and edge.data.data:
-                bound.setdefault(edge.src_conn, set()).add(edge.data.data)
-        inner = node.sdfg
-        taken = inner.arrays.keys() | inner.symbols.keys()
-        renames = {
-            conn: next(iter(data))
-            for conn, data in bound.items()
-            if len(data) == 1 and conn in enclosing and conn not in data and next(iter(data)) not in taken
-        }
+        renames = shadowed_renames(connector_bindings(state, node), enclosing_containers(state), node.sdfg)
         if renames:
             rename_connectors(state, node, renames)
-            inner.replace_dict(renames)
+            node.sdfg.replace_dict(renames)
 
 
 def rename_connectors(state: SDFGState, node: nodes.NestedSDFG, renames: dict[str, str]) -> None:
@@ -314,7 +328,7 @@ def rename_connectors(state: SDFGState, node: nodes.NestedSDFG, renames: dict[st
 def unique_library_labels(sdfg: dace.SDFG) -> None:
     """Rename each library node whose label an earlier one holds, nested SDFGs included."""
     taken: dict[str, None] = {}
-    for node, _ in sdfg.all_nodes_recursive():
+    for node, parent in sdfg.all_nodes_recursive():
         if not isinstance(node, nodes.LibraryNode):
             continue
         if node.label in taken:

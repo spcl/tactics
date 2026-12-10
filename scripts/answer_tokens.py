@@ -48,6 +48,7 @@ from hpcagent_bench.harness.judge_wire import JudgeAnswer
 from pydantic import BaseModel, ValidationError
 from tokenizers import Tokenizer
 
+from tactics.build.grading import DEFAULT_DATATYPE
 from tactics.paths import REPO_ROOT
 from tactics.server import CALLS, TIMED, Reply, Setup, answer, session_data, started_session
 from tactics.stages.performance import Performance
@@ -79,68 +80,6 @@ def rendered_v1(tool: str, reply: Reply) -> str:
     else:
         response = ToolAnswer(tool=tool, result=reply.result, performance=reply.performance).to_json()
     return json.dumps(response, indent=2, sort_keys=True)
-
-
-#: Fields a v2 answer writes as their bare value: a word the agent reads first.
-BARE_KEYS = frozenset({"kind", "status", "tool", "labels"})
-
-#: Fields a v2 answer leaves out when they hold their default: nothing the agent acts on.
-QUIET: tuple[object, ...] = (None, "", [], {}, False)
-
-
-def flat(item: Any) -> bool:
-    """Whether ``item`` fits on its record's line: a one-line string, a scalar, or a list of scalars."""
-    if isinstance(item, str):
-        return "\n" not in item
-    if isinstance(item, dict):
-        return False
-    return not isinstance(item, list) or all(not isinstance(x, (dict, list)) for x in item)
-
-
-def word(item: Any) -> str:
-    """A flat ``item`` as one word: a list's items joined by commas."""
-    if isinstance(item, list):
-        return ",".join(compact(x)[0].strip() for x in item)
-    return compact(item)[0].strip()
-
-
-def compact(value: Any, depth: int = 0) -> list[str]:
-    """``value`` as plain lines: one record per line, ``key value`` pairs, defaults left out, floats to 3 digits."""
-    pad = "  " * depth
-    if isinstance(value, str):
-        return [pad + line for line in value.splitlines()] or [pad]
-    if isinstance(value, float):
-        return [pad + f"{value:.3g}"]
-    if isinstance(value, list):
-        scalars = all(not isinstance(item, (dict, list)) for item in value)
-        if scalars:
-            return [pad + " ".join(compact(item)[0].strip() for item in value)]
-        return [line for item in value for line in compact(item, depth)]
-    if isinstance(value, dict):
-        simple = {k: v for k, v in value.items() if v not in QUIET and flat(v)}
-        nested = {k: v for k, v in value.items() if v not in QUIET and not flat(v)}
-        words = [word(v) if k in BARE_KEYS else f"{k}={word(v)}" for k, v in simple.items()]
-        lines = [pad + " ".join(words)] if words else []
-        for key, item in nested.items():
-            lines.append(f"{pad}{key}:")
-            lines += compact(item, depth + 1)
-        return lines
-    return [pad + str(value)]
-
-
-def rendered_v2(tool: str, reply: Reply) -> str:
-    """A prototype of plain-text answers (not built in Tactics): a status word first, one line per record, no
-    keys for kind and status, defaults and nulls left out, numbers to 3 significant digits, text tools as their
-    text. The bench's MCP server still wraps it as one JSON string."""
-    if reply.error:
-        text = f"error: {tool}: {reply.error}"
-    else:
-        answer = ToolAnswer(tool=tool, result=reply.result, performance=reply.performance).to_json()
-        lines = compact(answer["result"]) if answer.get("result") is not None else []
-        if answer.get("performance") is not None:
-            lines += ["performance:", *compact(answer["performance"], 1)]
-        text = "\n".join(lines)
-    return json.dumps({"ok": not reply.error, "text": text}, indent=2, sort_keys=True)
 
 
 #: The Tactics plugin folder, the bench's user plugin that renders the answers the agent reads.
@@ -182,8 +121,8 @@ def rendered_current(tool: str, reply: Reply) -> str:
 
 
 #: Every format the script can render; a new answer format adds its renderer here, and all are counted side by side.
-#: ``v1`` is the JSON agents read up to #102, ``current`` what they read now, ``v2`` a prototype never built.
-RENDERERS: dict[str, Renderer] = {"v1": rendered_v1, "current": rendered_current, "v2": rendered_v2}
+#: ``v1`` is the JSON agents read up to #102, ``current`` what they read now.
+RENDERERS: dict[str, Renderer] = {"v1": rendered_v1, "current": rendered_current}
 
 #: Tokenizer names tiktoken knows: OpenAI's, a common reference when the run's own model is not the point.
 TIKTOKEN_NAMES = frozenset({"o200k_base", "cl100k_base"})
@@ -313,11 +252,14 @@ WRITERS = frozenset({"cat", "echo", "printf", "tee"})
 FILE_TOOLS = {"Read": "read", "Grep": "read", "Glob": "read", "Edit": "edit", "Write": "edit", "MultiEdit": "edit"}
 
 
-def shell_kind(command: str) -> str:
-    """``read``, ``edit``, ``build``, ``run`` or ``other`` for a shell command, by the first word of the last step of
-    its first line, before any pipe (``cd dir && make 2>&1 | tail`` builds; a heredoc's body is not looked at). ``sed -n`` reads, ``sed -i``
-    edits, and ``cat``, ``echo``, ``printf`` or ``tee`` writing into a file edit."""
-    step = re.split(r"&&|;|\|\|", command.splitlines()[0] if command.strip() else "")[-1]
+#: Cost rank of a shell step, highest first: an edit outweighs a build, a build a run, a run a read.
+SHELL_RANK = {"edit": 4, "build": 3, "run": 2, "read": 1, "other": 0}
+
+
+def shell_step_kind(step: str) -> str:
+    """``read``, ``edit``, ``build``, ``run`` or ``other`` for one shell step (no ``&&``/``;``/``||``), by its first
+    word before any pipe. ``sed -n`` reads, ``sed -i`` edits, and ``cat``, ``echo``, ``printf`` or ``tee`` writing
+    into a file edit."""
     last = step.split("|")[0].strip()
     words = last.split()
     while words and (words[0] in WRAPPERS or "=" in words[0] or (words[0].isdigit() and len(words) > 1)):
@@ -329,7 +271,17 @@ def shell_kind(command: str) -> str:
         return "edit" if re.search(r"\s-i", last) else "read"
     if word.startswith("./"):
         return "run"
-    return next((kind for kind, words in SHELL_KINDS.items() if word in words), "other")
+    return next((kind for kind, kind_words in SHELL_KINDS.items() if word in kind_words), "other")
+
+
+def shell_kind(command: str) -> str:
+    """``read``, ``edit``, ``build``, ``run`` or ``other`` for a shell command: the highest-cost kind of any step of
+    its first line (``make && ./k`` builds; ``cd dir && make 2>&1 | tail`` builds; a heredoc's body is not looked
+    at). Cost order is ``edit > build > run > read > other``."""
+    first = command.splitlines()[0] if command.strip() else ""
+    steps = re.split(r"&&|;|\|\|", first)
+    kinds = [shell_step_kind(step) for step in steps]
+    return max(kinds, key=lambda kind: SHELL_RANK[kind])
 
 
 def tool_group(tool: str, arguments: dict[str, Any]) -> str:
@@ -433,7 +385,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--kernel", help="The bench kernel the session serves; not needed with --recorded.")
     parser.add_argument("--preset", default="S")
-    parser.add_argument("--datatype", default="float64")
+    parser.add_argument("--datatype", default=DEFAULT_DATATYPE)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--calls", type=Path, help="JSONL of [tool, arguments], e.g. a move journal.")
     source.add_argument("--transcript", type=Path, help="An agent transcript; its Tactics calls are replayed.")

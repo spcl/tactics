@@ -59,6 +59,10 @@ from tactics.stages.requests import RequestResult
 #: What a tool that needs no device holds instead of a slot.
 NO_SLOT = contextlib.nullcontext(object())
 
+#: Body fields stripped before a tool's arguments are validated: the transport's identity plus the bench's call
+#: report; never a tool argument. A module constant, so no call builds the union anew.
+STRIPPED = IDENTITY | CALL_REPORT
+
 #: Seconds an unused episode keeps its processes and data; its journal stays. Above any one call's time (client
 #: timeout, or budget and stop grace), or a running call's episode could get a second session beside it.
 SESSION_IDLE_S = 3600.0
@@ -127,12 +131,16 @@ def call_entry(name: str, arguments: dict[str, Any], reply: Reply, tokens: objec
         status = str(outcome["status"])
     elif name == "get_performance":
         status = "restored" if isinstance(result, Restored) and result.rolled_back else "ok"
+    elif name == "tune_move":
+        kept = list(result.values) if isinstance(result, TuneResult) else []
+        status = "kept" if any(value.status == "kept" for value in kept) else "ok"
     else:
         status = "applied" if name in CHANGING else "ok"
+    kind = arguments.get("kind")
     return {
         "tool": name,
-        "kind": arguments.get("kind"),
-        "family": family_of(str(arguments["kind"])) if arguments.get("kind") else None,
+        "kind": kind,
+        "family": family_of(kind) if isinstance(kind, str) else None,
         "status": status,
         "refusal": outcome.get("refusal") or "",
         "forced": bool(outcome.get("forced", False)),
@@ -143,22 +151,28 @@ def call_entry(name: str, arguments: dict[str, Any], reply: Reply, tokens: objec
 
 def log_call(episode_id: str, kernel: str, entry: dict[str, Any]) -> None:
     """Append ``entry`` to the episode's call log with its index. A log that cannot be written costs the record a
-    line, never the agent its call."""
-    file = journal_file(episode_id, kernel, "calls")
+    line, never the agent its call; :data:`DROPPED` counts what was lost."""
     try:
+        file = journal_file(episode_id, kernel, "calls")
         file.parent.mkdir(parents=True, exist_ok=True)
         index = len(file.read_text("utf-8").splitlines()) if file.exists() else 0
         with file.open("a", encoding="utf-8") as log:
             log.write(json.dumps({"index": index, **entry}) + "\n")
     except OSError as err:
-        print(f"tactics: call {entry['tool']} not logged: {err}", file=sys.stderr)
+        DROPPED["calls"] += 1
+        print(f"tactics: call {entry.get('tool')} not logged: {err}", file=sys.stderr)
+
+
+#: What the plugin failed to write because the disk refused it, by kind: dropped call-log lines and dropped
+#: episode records. The agent's calls still went out; the counters say what the record lost.
+DROPPED: dict[str, int] = {"calls": 0, "records": 0}
 
 
 def keep_episode_record(episode_id: str, kernel: str, final: object, families: tuple[str, ...]) -> None:
     """The plugin record of the episode so far (``docs/plugin-record.md``), written at every finalize, since a graded
     submission always follows one; a later write replaces it."""
-    file = journal_file(episode_id, kernel, "calls")
     try:
+        file = journal_file(episode_id, kernel, "calls")
         calls = [json.loads(line) for line in file.read_text("utf-8").splitlines()] if file.exists() else []
         dumped = final.model_dump(mode="json") if isinstance(final, pydantic.BaseModel) else final
         kernels = dumped.get("kernels") if isinstance(dumped, dict) else None
@@ -168,20 +182,21 @@ def keep_episode_record(episode_id: str, kernel: str, final: object, families: t
         )
         keep_capped(lambda record: keep_record(agent_root(episode_id), PLUGIN, SCHEMA, record), data)
     except (LookupError, OSError, ValueError) as err:
+        DROPPED["records"] += 1
         print(f"tactics: the plugin record of {episode_id} was not written: {err}", file=sys.stderr)
 
 
 def fix_families(episode: Episode, sent: object) -> str | None:
     """Fix the episode's switched-off move families at its first call; why a call is refused, or ``None``. A call
     that names other families than the first did is refused: a run switches families off for its whole length."""
-    names = sent if isinstance(sent, list) else []
     try:
-        families = tuple(sorted(checked_families(str(name) for name in names)))
+        fixed: tuple[str, ...] = tuple(sorted(checked_families(str(name) for name in first_call(sent))))
     except ValueError as err:
         return str(err)
     if episode.families is None:
-        episode.families = families
-    if episode.families != families:
+        episode.families = fixed
+        return None
+    if episode.families != fixed:
         return f"this episode switched off {list(episode.families)} at its first call; a call cannot change that"
     return None
 
@@ -189,16 +204,21 @@ def fix_families(episode: Episode, sent: object) -> str | None:
 def fix_phases(episode: Episode, sent: object) -> str | None:
     """Fix the phases the episode's agent runs at its first call; why a call is refused, or ``None``. A call naming
     other phases than the first did is refused: a packet fixes them for the whole run."""
-    names = sent if isinstance(sent, list) else []
     try:
-        phases = tuple(p.value for p in checked_phases(str(name) for name in names))
+        fixed = tuple(p.value for p in checked_phases(str(name) for name in first_call(sent)))
     except ValueError as err:
         return str(err)
     if episode.phases is None:
-        episode.phases = phases
-    if episode.phases != phases:
+        episode.phases = fixed
+        return None
+    if episode.phases != fixed:
         return f"this episode's agent runs the phases {list(episode.phases)}, fixed at its first call"
     return None
+
+
+def first_call(sent: object) -> list[object]:
+    """The families or phases a call says it runs (``sent``): a list as sent, else none."""
+    return sent if isinstance(sent, list) else []
 
 
 def record(episode_id: str, kernel: str, call: Call) -> None:
@@ -233,7 +253,8 @@ def locked(lock: threading.Lock, gone: threading.Event) -> bool:
 
 
 def holds_device(episode: Episode, kernel: str, name: str, episode_id: str) -> bool:
-    """Whether the call ``name`` builds or runs code: a measuring tool, or a call a rebuild has to build for."""
+    """Whether the call ``name`` builds or runs code: a measuring tool, or a call a rebuild has to build for. An
+    unreadable journal rebuilds, so it holds a slot too: the rebuild, not the read, decides."""
     if name in MEASURING:
         return True
     session = episode.sessions.get(kernel)
@@ -241,7 +262,7 @@ def holds_device(episode: Episode, kernel: str, name: str, episode_id: str) -> b
         return False
     with contextlib.suppress(LookupError):  # session_of answers it
         return any(tool in MEASURING for tool, _ in journal_of(episode_id, kernel))
-    return False
+    return True
 
 
 @contextlib.contextmanager
@@ -268,10 +289,12 @@ def repeats_of(call: Call, reply: Reply) -> list[Call]:
     if name == "write_kernel":
         return [(name, {**arguments, "checked": False})]
     if name == "tune_kernel":
-        assert isinstance(reply.result, Sweep), "a tune_kernel answers its sweep"
+        if not isinstance(reply.result, Sweep):
+            raise LookupError(f"repeating {name} needs its sweep, got {reply.result!r}")
         return [] if reply.result.winner is None else [(name, {**arguments, "variant": reply.result.winner})]
     if name == "tune_move":
-        assert isinstance(reply.result, TuneResult), "a tune_move answers what it measured"
+        if not isinstance(reply.result, TuneResult):
+            raise LookupError(f"repeating {name} needs what it measured, got {reply.result!r}")
         kept = [value.sizes for value in reply.result.values if value.status == "kept"]
         if not kept:
             return []
@@ -309,7 +332,7 @@ def session_of(
     session = SessionProcess(setup)
     for tool, arguments in journal:
         repeated = session.call(tool, arguments, gone, slot=slot, timed=False)
-        if not applied(repeated):
+        if not applied(repeated, tool):
             session.close()
             raise LookupError(f"repeating {tool} {arguments} failed: {repeated.error or repeated.result}")
     episode.sessions[kernel] = session
@@ -358,7 +381,7 @@ def run_call(
     ):
         record_request(episode_id, kernel, arguments)
     if name in CHANGING and not reply.error:
-        for repeat in repeats_of(call, reply) if applied(reply) else []:
+        for repeat in repeats_of(call, reply) if applied(reply, name) else []:
             try:
                 record(episode_id, kernel, repeat)
             except OSError as err:
@@ -393,7 +416,7 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
     kernel = str(body.get("kernel") or "")
     tokens = body.get("tokens")
     try:
-        args = entry.args.model_validate({k: v for k, v in body.items() if k not in IDENTITY | CALL_REPORT})
+        args = entry.args.model_validate({k: v for k, v in body.items() if k not in STRIPPED})
     except pydantic.ValidationError as err:
         log_call(episode_id, kernel, call_entry(name, dict(body), Reply(error=str(err)), tokens))
         return HTTPStatus.BAD_REQUEST, JudgeError(error=f"{name}: {err}")

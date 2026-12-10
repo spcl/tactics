@@ -13,7 +13,7 @@ speedup is attributed to its moves and their families by replaying its journal. 
 | `interchange` | `interchange-doall-doall`, `interchange-doall-for`, `interchange-for-doall` |
 | `shape` | `flatten-doalls`, `unflatten-doall`, `doall-to-for`, `for-to-doall` |
 | `tiling` | `tile-doall`, `tile-for`, `untile-doall`, `untile-for` |
-| `hoisting` | `hoist-invariant-code`, `sink-invariant-code`, `hoist-invariant-guard`, `sink-invariant-guard` |
+| `hoisting` | `hoist-invariant-code`, `sink-invariant-code`, `hoist-invariant-guard`, `sink-invariant-guard`, `drop-implied-guard` |
 | `specialize` | `propagate-config`, `unroll-for`, `unroll-doall` |
 | `library` | `lib-before`, `lib-after`, `lib-into`, `split-blocking`, `inline-library`, `set-library-implementation` |
 | `layout` | `relayout` |
@@ -21,9 +21,12 @@ speedup is attributed to its moves and their families by replaying its journal. 
 | `vectorize` | `vectorize-doall` |
 | `schedule` | `set-schedule-cpu`, `set-schedule-gpu`, `stage-loads-shared`, `copy-to-tma`, `set-pipeline-depth`, `persistent-kernel` |
 | `wavefront` | `skew-wavefront` |
+| `authored` | the requested-move catalogue (`tactics/stages/authored.py`): kinds known only once a session loads it |
 
-`rollback` belongs to no family and is never switched off. A new move kind joins a family in the same change, or
-the test fails. The grouping decides only how the replay sums its rows, so it can change after the runs.
+No family holds `rollback`, `run-on-cpu`, `run-on-gpu`, `run-on-cpu-persistent` or `run-on-gpu-persistent`: the undo
+and the kernel placements (`FAMILY_FREE`) run in every run and are never switched off. A new move kind joins a family
+in the same change, or the test fails. The grouping decides only how the replay sums its rows, so it can change
+after the runs.
 
 ## The switch
 

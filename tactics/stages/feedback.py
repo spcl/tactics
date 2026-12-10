@@ -15,6 +15,7 @@ from pathlib import Path
 from tactics.build.isolation import sealed_argv
 from tactics.build.toolchain import COMPILE_TIMEOUT_S, compiler_family, openmp_compile_flags
 from tactics.stages.kernel import KernelSource, KernelVerdict
+from tactics.stages.scopes import KERNEL_PREFIX
 
 #: A kernel above this share of the program's kernel time is named as the one to work on.
 HOT_SHARE = 0.5
@@ -29,10 +30,8 @@ HINT_TEXT = 160
 VECTOR_REASONS = 2
 
 #: Hint ranks, most important first.
-FAILED, WRONG, HOT, ORIGIN, SPILLS, NOT_VECTORIZED, UNCHECKED = range(7)
-
-#: The prefix stage 3 puts before a row's label to name the kernel cut from it (``scopes.row_kernel_names``).
-KERNEL_PREFIX = "extcall_"
+RANK_NAMES = ("FAILED", "WRONG", "HOT", "ORIGIN", "SPILLS", "NOT_VECTORIZED", "UNCHECKED")
+FAILED, WRONG, HOT, ORIGIN, SPILLS, NOT_VECTORIZED, UNCHECKED = range(len(RANK_NAMES))
 
 #: Vectorizer reasons, by a phrase they contain, and what to try.
 VECTOR_ADVICE: tuple[tuple[str, str], ...] = (
@@ -71,11 +70,13 @@ class Origin:
 
 def kernel_label(kernel: str, labels: Mapping[str, object]) -> str | None:
     """The label of the row ``kernel`` was cut from, among ``labels``; ``None`` for a kernel no row names. A split
-    piece's name carries a ``_<n>`` suffix after the label."""
+    piece's name carries ``_<n>`` suffixes after the label, one per split."""
     if not kernel.startswith(KERNEL_PREFIX):
         return None
     base = kernel.removeprefix(KERNEL_PREFIX)
-    return next((label for label in (base, base.rpartition("_")[0]) if label in labels), None)
+    while base not in labels and re.search(r"_\d+$", base) is not None:
+        base = base.rpartition("_")[0]
+    return base if base in labels else None
 
 
 def origin_line(origin: Origin, share: float) -> str:
@@ -131,16 +132,21 @@ def spills(remarks: str) -> tuple[int, int]:
     return max(registers, default=0), spilled
 
 
-def hints(ev: Evidence, share: float) -> list[tuple[int, str]]:
+def failed_hint(kernel: str, error: str, origin: Origin | None, last: str) -> str:
+    """A failed kernel's hint, naming the row it was cut from and the change that came last (issue #88 item 2), so
+    the agent knows which move to take back and which row to look at."""
+    where = f" (cut from {origin.label}, {origin.kind})" if origin is not None else ""
+    after = f" after {last}" if last else ""
+    return (
+        f"{kernel}{where}: failed{after}: {error.splitlines()[0][:HINT_TEXT]} -> fix the kernel so it builds and runs."
+    )
+
+
+def hints(ev: Evidence, share: float, origin: Origin | None = None, last: str = "") -> list[tuple[int, str]]:
     """``(rank, text)`` for every rule ``ev`` triggers; a lower rank is more important."""
     k, verdict = ev.kernel, ev.verdict
     if verdict.error:
-        return [
-            (
-                FAILED,
-                f"{k}: failed: {verdict.error.splitlines()[0][:HINT_TEXT]} -> fix the kernel so it builds and runs.",
-            )
-        ]
+        return [(FAILED, failed_hint(k, verdict.error, origin, last))]
     if verdict.unchecked:
         return [(UNCHECKED, f"{k}: not checked alone: {verdict.unchecked}.")]
     out: list[tuple[int, str]] = []
@@ -162,17 +168,11 @@ def hints(ev: Evidence, share: float) -> list[tuple[int, str]]:
 def no_times_head(evidence: list[Evidence]) -> str:
     """The first line of a report with no kernel timed: a failure only when some kernel failed or computed wrong; when
     every kernel was only not checkable alone, the whole program checks them, which is not a failure."""
-    if evidence and all(ev.verdict.unchecked and not ev.verdict.error for ev in evidence):
+    if not evidence:
+        return "no kernels to time: the report has no evidence, so there is nothing to hint at"
+    if all(ev.verdict.unchecked and not ev.verdict.error for ev in evidence):
         return "no kernel timed alone: none can run standalone, the whole program checks them"
     return "no kernel ran correctly"
-
-
-def failure_attributed(text: str, kernel: str, origin: Origin | None, last: str) -> str:
-    """A failed kernel's hint with the row it was cut from and the change that came last (issue #88 item 2), so the
-    agent knows which move to take back and which row to look at."""
-    where = f" (cut from {origin.label}, {origin.kind})" if origin is not None else ""
-    after = f" after {last}" if last else ""
-    return text.replace(f"{kernel}: failed:", f"{kernel}{where}: failed{after}:", 1)
 
 
 def report(
@@ -192,9 +192,8 @@ def report(
         # one kernel is never the hot one among others
         label = kernel_label(ev.kernel, origins)
         origin = origins[label] if label is not None else None
-        for rank, text in hints(ev, portion if len(evidence) > 1 else 0):
-            shown = failure_attributed(text, ev.kernel, origin, last) if rank == FAILED else text
-            ranked.append((rank, -portion, shown))
+        for rank, text in hints(ev, portion if len(evidence) > 1 else 0, origin, last):
+            ranked.append((rank, -portion, text))
         if origin is not None and portion > 0:
             ranked.append((ORIGIN, -portion, origin_line(origin, portion)))
     # within a rank the larger share first, so the hottest rows lead

@@ -65,13 +65,19 @@ LOCAL_ACTIONS: tuple[Action, ...] = (
 )
 
 
-def locals_of(program: dace.SDFG) -> dict[str, data.Array]:
-    """The arrays the program makes itself (transients, not views), by name."""
+def arrays(program: dace.SDFG, transient: bool) -> dict[str, data.Array]:
+    """The array containers ``program`` holds (never views), by name: the ones it makes itself when ``transient``,
+    its arguments otherwise."""
     return {
         name: desc
         for name, desc in program.arrays.items()
-        if isinstance(desc, data.Array) and not isinstance(desc, data.View) and desc.transient
+        if isinstance(desc, data.Array) and not isinstance(desc, data.View) and desc.transient == transient
     }
+
+
+def locals_of(program: dace.SDFG) -> dict[str, data.Array]:
+    """The arrays the program makes itself (transients, not views), by name."""
+    return arrays(program, True)
 
 
 def names_locals(raw: Mapping[str, object], program: dace.SDFG) -> bool:
@@ -84,17 +90,37 @@ def names_locals(raw: Mapping[str, object], program: dace.SDFG) -> bool:
     return bool(existing) and existing <= set(locals_of(program))
 
 
+def checked_operation(raw: Mapping[str, object], allowed: tuple[Action, ...], scope: str, reason: str) -> Operation:
+    """``raw`` as an operation in ``allowed``: one relayout rewrites the program for.
+
+    :raises ValueError: ``raw`` is no such operation, with the reason."""
+    op = parse_operation(dict(raw), "operation")
+    if op.action not in allowed:
+        raise ValueError(f"relayout takes one of {[a.value for a in allowed]}{scope}; not {op.action.value!r}{reason}")
+    return op
+
+
 def local_operation(raw: Mapping[str, object], program: dace.SDFG) -> Operation:
     """``raw`` as an operation on arrays ``program`` makes itself.
 
     :raises ValueError: ``raw`` is no such operation, with the reason."""
-    op = parse_operation(dict(raw), "operation")
-    if op.action not in LOCAL_ACTIONS:
-        raise ValueError(
-            f"relayout takes one of {[a.value for a in LOCAL_ACTIONS]} on an internal array; not {op.action.value!r} "
-            "(an internal array's type changes with change-precision)."
-        )
-    return op
+    return checked_operation(
+        raw, LOCAL_ACTIONS, " on an internal array", " (an internal array's type changes with change-precision)."
+    )
+
+
+def apply(program: dace.SDFG, operations: Sequence[Operation]) -> dace.SDFG:
+    """A copy of ``program`` working on its arrays as ``operations`` lay them out: nothing is converted, since no
+    caller sees the laid-out containers.
+
+    :raises ValueError: relayout refuses ``operations`` on ``program``, with the reason."""
+    requests = Requests(operations=tuple(operations))
+    refusal = unapplied(requests)
+    if refusal is not None:
+        raise ValueError(refusal)
+    laid = copy.deepcopy(program)
+    apply_requests(laid, requests, convert=False)  # a LayoutError is a ValueError naming the use it cannot carry
+    return laid
 
 
 def locally_laid_out(program: dace.SDFG, op: Operation) -> dace.SDFG:
@@ -102,22 +128,12 @@ def locally_laid_out(program: dace.SDFG, op: Operation) -> dace.SDFG:
     caller sees them.
 
     :raises ValueError: relayout refuses ``op`` on ``program``, with the reason."""
-    requests = Requests(operations=(op,))
-    refusal = unapplied(requests)
-    if refusal is not None:
-        raise ValueError(refusal)
-    laid = copy.deepcopy(program)
-    apply_requests(laid, requests, convert=False)
-    return laid
+    return apply(program, (op,))
 
 
 def arguments(program: dace.SDFG) -> dict[str, data.Array]:
     """The program's array arguments, by name."""
-    return {
-        name: desc
-        for name, desc in program.arrays.items()
-        if isinstance(desc, data.Array) and not isinstance(desc, data.View) and not desc.transient
-    }
+    return arrays(program, False)
 
 
 def layout_operation(
@@ -128,9 +144,7 @@ def layout_operation(
     permute its split too (``docs/design/comm-nodes.md``, section 6).
 
     :raises ValueError: ``raw`` is no such operation, with the reason."""
-    op = parse_operation(dict(raw), "operation")
-    if op.action not in LAYOUT_ACTIONS:
-        raise ValueError(f"relayout takes one of {[a.value for a in LAYOUT_ACTIONS]}; not {op.action.value!r}.")
+    op = checked_operation(raw, LAYOUT_ACTIONS, "", ".")
     names = set(arguments(program))
     named = Requests(operations=(op,)).named()
     if not named <= names:
@@ -160,13 +174,7 @@ def laid_out(program: dace.SDFG, operations: Sequence[Operation]) -> dace.SDFG:
     """A copy of ``program`` working on its arguments as ``operations`` lay them out.
 
     :raises ValueError: relayout refuses ``operations`` on ``program``, with the reason."""
-    requests = Requests(operations=tuple(operations))
-    refusal = unapplied(requests)
-    if refusal is not None:
-        raise ValueError(refusal)
-    laid = copy.deepcopy(program)
-    apply_requests(laid, requests, convert=False)  # a LayoutError is a ValueError naming the use it cannot carry
-    return laid
+    return apply(program, operations)
 
 
 def argument_layouts(program: dace.SDFG, operations: Sequence[Operation]) -> dict[str, tuple[IndexMap, np.dtype]]:

@@ -8,6 +8,7 @@ import copy
 from collections.abc import Sequence
 from typing import cast
 
+import dace
 from dace import symbolic
 from dace.libraries.tileops.dispatch import widest_function_isa
 from dace.sdfg import nodes
@@ -16,7 +17,7 @@ from dace.transformation.passes.vectorization.config import VectorizeConfig
 from dace.transformation.passes.vectorization.enums import ISA
 from dace.transformation.passes.vectorization.vectorize_map import VectorizeMap
 
-from tactics.records import CRASHES, Refusal, Refused
+from tactics.records import Refusal, Refused
 
 __all__ = [
     "VECTORIZE_DOALL",
@@ -110,6 +111,7 @@ def vectorize_refusal(state: SDFGState, entry: nodes.MapEntry, config: Vectorize
     try:
         VectorizeMap(config, trial_state, trial_entry).apply_pass(trial_state.sdfg, {})
         trial.validate()
-    except CRASHES as err:  # the vectorizer's refusal, naming what it cannot tile
+    # the vectorizer's refusal, naming what it cannot tile
+    except (ValueError, KeyError, dace.sdfg.InvalidSDFGError) as err:
         return Refused(f"blocked by VectorizeMap: {type(err).__name__}: {err}", Refusal.DEPENDENCE)
     return None

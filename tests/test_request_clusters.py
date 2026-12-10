@@ -4,12 +4,11 @@
 the names of arrays and symbols, are one candidate for the authoring step; a different transformation is another."""
 
 import json
-import subprocess
-import sys
 from pathlib import Path
 from urllib.parse import quote
 
-from tactics.paths import REPO_ROOT
+from helpers import run_script
+
 from tactics.stages.canonicalize import Targets
 from tactics.stages.requests import Asked, Example, Request, cluster_requests
 
@@ -62,7 +61,6 @@ def test_the_script_reads_request_files_and_reports_a_broken_example(tmp_path: P
             "name": "reciprocal",
             "description": "x / c",
             "rows": ["doall0"],
-            "reference": "",
             "examples": [e.model_dump() for e in (reciprocal("a", "b", "N", 2.0), broken)],
         },
     ]
@@ -73,10 +71,7 @@ def test_the_script_reads_request_files_and_reports_a_broken_example(tmp_path: P
     )
     out = tmp_path / "clusters.json"
 
-    subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "cluster_requests.py"), str(tmp_path), "--out", str(out)],
-        check=True,
-    )
+    run_script("cluster_requests", tmp_path, "--out", out)
 
     (cluster,) = json.loads(out.read_text())
     assert cluster["kernels"] == ["jacobi_1d"] and cluster["requests"][0]["name"] == "reciprocal"

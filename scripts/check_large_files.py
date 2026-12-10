@@ -10,7 +10,8 @@ import argparse
 import subprocess
 import sys
 from collections.abc import Iterator
-from pathlib import Path
+
+from tactics.paths import REPO_ROOT
 
 DEFAULT_MAX_KB = 500
 
@@ -23,9 +24,9 @@ def staged_files() -> list[str]:
 
 
 def oversized(paths: list[str], max_bytes: int) -> Iterator[tuple[str, int]]:
-    """``(path, size)`` of every existing file larger than ``max_bytes``."""
+    """``(path, size)`` of every existing file larger than ``max_bytes``; relative paths resolve at the repo root."""
     for rel in paths:
-        path = Path(rel)
+        path = REPO_ROOT / rel
         if path.is_file() and path.stat().st_size > max_bytes:
             yield rel, path.stat().st_size
 

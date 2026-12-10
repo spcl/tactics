@@ -6,20 +6,28 @@ from __future__ import annotations
 
 import copy
 import ctypes
+import hashlib
+import importlib.util
 import inspect
+import json
+import os
 import re
+import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import dace
 import numpy as np
 import yaml
 from dace import SDFG, symbolic
+from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import ExpandExternCall, ExternalCall
 from dace.sdfg import nodes
 from dace.sdfg.state import SDFGState
@@ -33,9 +41,9 @@ from tactics.build.sdfg import (
     generate_program,
     link_shared,
 )
-from tactics.build.toolchain import CType, parse_params, raw_signature, signature
+from tactics.build.toolchain import CType, SymbolValue, parse_params, raw_signature, signature
 from tactics.corpus import bench
-from tactics.corpus.bench import CorpusKernel
+from tactics.corpus.bench import CorpusKernel, preset_sizes
 from tactics.corpus.translate import prepare
 from tactics.ir.emit_python import (
     kernel_args,
@@ -49,8 +57,9 @@ from tactics.ir.emit_python import (
 )
 from tactics.ir.extract import Boundary, CfgNest, NestNode, extract_cfg_nest, extract_map_nest
 from tactics.ir.introspect import body_lines, lowered_twin, tree_rows
-from tactics.ir.names import ScopeChildren, normalize_labels
-from tactics.session import Session
+from tactics.ir.names import ScopeChildren, in_order, normalize_labels
+from tactics.session import Move, MoveResult, Session
+from tactics.stages.canonicalize import Targets
 from tactics.stages.moves import Rewrite, legal_moves, plan_move
 from tactics.stages.performance import Reference, time_program
 
@@ -78,7 +87,13 @@ def run(sdfg: SDFG, inputs: dict[str, np.ndarray], n: int) -> dict[str, np.ndarr
     return bufs
 
 
-def random_vectors(n: int = 48, names: tuple[str, ...] = ("a", "b", "c"), seed: int = 0) -> dict[str, np.ndarray]:
+#: Entries per array of :func:`random_vectors`.
+RANDOM_VECTOR_LENGTH = 48
+
+
+def random_vectors(
+    n: int = RANDOM_VECTOR_LENGTH, names: tuple[str, ...] = ("a", "b", "c"), seed: int = 0
+) -> dict[str, np.ndarray]:
     rng = np.random.default_rng(seed)
     return {k: rng.random(n) for k in names}
 
@@ -95,12 +110,18 @@ def signature_order(text: str, symbol: str, lang: str = "c") -> list[str]:
     return [p.strip().split()[-1].lstrip("*") for p in params.split(",") if p.strip() and p.strip() != "void"]
 
 
+#: ctype of a by-value float symbol argument (a C ``double``).
+FLOAT_SYMBOL_CTYPE: type[ctypes._SimpleCData[Any]] = ctypes.c_double
+#: ctype of a by-value integer symbol argument (an ``int64_t`` whatever its SDFG width).
+INT_SYMBOL_CTYPE: type[ctypes._SimpleCData[Any]] = ctypes.c_int64
+
+
 def scalar_ctype(sdfg: dace.SDFG, name: str) -> type[ctypes._SimpleCData[Any]]:
     """ctype of a by-value argument: a float is ``c_double``, any integer ``int64_t`` whatever its SDFG width,
     since a narrower c_int leaves the upper register half undefined."""
     if name in sdfg.symbols and np.dtype(sdfg.symbols[name].type).kind == "f":
-        return ctypes.c_double
-    return ctypes.c_int64
+        return FLOAT_SYMBOL_CTYPE
+    return INT_SYMBOL_CTYPE
 
 
 def c_argtypes(order: list[str], boundary: Boundary) -> list[CType]:
@@ -163,9 +184,13 @@ def apply_move(sdfg: dace.SDFG, move: tuple[str, tuple[str, ...]]) -> str:
     return plan.name
 
 
+#: Most fission passes :func:`fission_to_fixpoint` applies: each fission strictly adds a nest.
+MAX_FISSION_STEPS = 200
+
+
 def fission_to_fixpoint(sdfg: dace.SDFG) -> int:
     """Apply the first legal loop or map fission until none remains; returns how many applied."""
-    for applied in range(200):  # bound: each fission strictly adds a nest
+    for applied in range(MAX_FISSION_STEPS):
         normalize_labels(sdfg)
         moves = legal_moves(sdfg, "for-fission") + legal_moves(sdfg, "doall-fission")
         if not moves:
@@ -340,3 +365,170 @@ def dace_gpu_backend(api: str) -> Iterator[None]:
         dace.config.set_temporary("compiler", "cuda", "chiplet_number", value=1),
     ):
         yield
+
+
+def make_session(program: DaceProgram, tmp_path: Path, sizes: Mapping[str, SymbolValue] | None = None) -> Session:
+    """A session of ``program`` with its work directory under ``tmp_path`` and ``sizes`` as its symbol values."""
+    return Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes=sizes)
+
+
+def canonical_session(name: str, preset: str, gpu: bool = False) -> Session:
+    """A canonicalized session of corpus kernel ``name`` at ``preset``, with the bench's sizes loaded."""
+    kernel = corpus_kernel(name)
+    session = Session(kernel.to_sdfg(), Targets(gpu=gpu), sizes=preset_sizes(kernel, preset))
+    session.canonicalize()
+    return session
+
+
+def s231_session(gpu: bool = False) -> Session:
+    """A canonicalized session of the ``tsvc_2_s231`` corpus kernel at preset ``S``."""
+    return canonical_session("tsvc_2_s231", "S", gpu)
+
+
+def only_move(session: Session, kind: str, scope: str) -> tuple[str, ...]:
+    """Labels of the one listed move of ``kind`` in kernel ``scope``; fails when there is not exactly one."""
+    (move,) = session.list_moves(kind, scope=scope)
+    assert move.scope == scope
+    return move.labels
+
+
+def listed_move(session: Session, kind: str) -> Move:
+    """The one listed move of ``kind`` on the program; fails when there is not exactly one."""
+    (move,) = session.list_moves(kind)
+    return move
+
+
+#: Fields of a listed move that are notes for the agent, not arguments of ``apply_move``.
+NOT_MOVE_ARGUMENTS = frozenset({"kind", "labels", "current"})
+
+
+def apply_listed(session: Session, kind: str) -> MoveResult:
+    """Apply the one listed move of ``kind`` on the program, with the arguments the listing carries."""
+    move = listed_move(session, kind)
+    return session.apply_move(
+        kind, move.labels, **{k: v for k, v in move.model_dump().items() if k not in NOT_MOVE_ARGUMENTS}
+    )
+
+
+def session_and_reference(
+    program: DaceProgram, simplify: bool = True, targets: Targets | None = None
+) -> tuple[Session, dace.SDFG]:
+    """A session of ``program`` and a copy of its SDFG as the reference to check against; the program's name carries
+    the worker's pid, so two xdist workers never share a build folder."""
+    sdfg = program.to_sdfg(simplify=simplify)
+    sdfg.name = f"{sdfg.name}_{os.getpid()}"
+    reference = copy.deepcopy(sdfg)
+    reference.name = f"{sdfg.name}_reference"
+    return Session(sdfg, targets), reference
+
+
+def blocks_of(sdfg: dace.SDFG, kind: type) -> int:
+    """How many control-flow blocks of ``sdfg`` are of ``kind``."""
+    return sum(isinstance(block, kind) for block in sdfg.all_control_flow_blocks())
+
+
+def same_result(session: Session, reference: dace.SDFG, sizes: Mapping[str, int], **arrays: np.ndarray | int) -> None:
+    """Run ``reference`` and the session's program on copies of ``arrays`` at ``sizes``; every array matches."""
+    expected = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in arrays.items()}
+    reference(**expected, **sizes)
+    session.sdfg(**arrays, **sizes)
+    for name, value in arrays.items():
+        if isinstance(value, np.ndarray):
+            np.testing.assert_allclose(value, expected[name], rtol=1e-14)
+
+
+def assert_same_values(reference: dace.SDFG, moved: dace.SDFG, arrays: dict[str, np.ndarray], **symbols: int) -> None:
+    """Run ``reference`` and ``moved`` on copies of ``arrays`` at ``symbols``; every array matches."""
+    expected = {name: value.copy() for name, value in arrays.items()}
+    actual = {name: value.copy() for name, value in arrays.items()}
+    reference(**expected, **symbols)
+    moved(**actual, **symbols)
+    for name in arrays:
+        np.testing.assert_allclose(actual[name], expected[name], rtol=1e-13, err_msg=name)
+
+
+def without_guids(value: object) -> object:
+    """``value`` (an SDFG's JSON) without its ``guid`` fields: a node's identity, which every copy draws anew."""
+    if isinstance(value, dict):
+        return {key: without_guids(item) for key, item in value.items() if key != "guid"}
+    if isinstance(value, list):
+        return [without_guids(item) for item in value]
+    return value
+
+
+def content_of(sdfg: dace.SDFG) -> str:
+    """A digest of ``sdfg``'s content, node GUIDs aside."""
+    content = json.dumps(without_guids(json.loads(json.dumps(sdfg.to_json(), default=str))), sort_keys=True)
+    return hashlib.sha256(content.encode()).hexdigest()
+
+
+def state_of(session: Session) -> tuple[str, list[str], str, list[tuple[str, str, list[tuple[str, ...]]]]]:
+    """The program as the agent sees it: the SDFG (its content), the row labels, the tree text, and each kernel's
+    body as placed with the schedules its scope's moves report."""
+    kernels = [
+        (
+            info.name,
+            content_of(session.kernel(info.name).standalone_sdfg),
+            sorted((move.kind, *move.labels, str(move.current)) for move in session.list_moves(scope=info.name)),
+        )
+        for info in session.list_kernels()
+    ]
+    return content_of(session.sdfg), sorted(session.row_index()), session.describe(), kernels
+
+
+def random_block_run(session: Session, rng: np.random.Generator) -> list[str]:
+    """Labels of a random straight run of one to three top-level blocks, following single unconditional edges."""
+    session.describe()
+    labels = {id(obj): label for label, (obj, _) in session.row_index().items()}
+    blocks = [block for block in in_order(session.sdfg) if id(block) in labels]
+    run = [blocks[int(rng.integers(len(blocks)))]]
+    for _ in range(int(rng.integers(3))):
+        out = session.sdfg.out_edges(run[-1])
+        if len(out) != 1 or not out[0].data.is_unconditional() or session.sdfg.in_degree(out[0].dst) != 1:
+            break
+        run.append(out[0].dst)
+    return [labels[id(block)] for block in run]
+
+
+def load_script(name: str) -> ModuleType:
+    """The script ``scripts/<name>.py`` as a module (``scripts/`` is no package)."""
+    from tactics.paths import REPO_ROOT
+
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "scripts" / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def run_script(script: str, *args: str | Path, check: bool = True) -> subprocess.CompletedProcess[str]:
+    """Run ``scripts/<script>.py`` with ``args`` in a subprocess at the repository root; returns what it did."""
+    from tactics.paths import REPO_ROOT
+
+    return subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / f"{script}.py"), *(str(a) for a in args)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=check,
+    )
+
+
+N = dace.symbol("N", dtype=dace.int64)
+
+
+@dace.program
+def chain(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
+    t = np.empty_like(a)
+    for i in dace.map[1 : N - 1]:
+        t[i] = a[i - 1] + a[i] + a[i + 1] + b[i]
+    for i in dace.map[2 : N - 2]:
+        c[i] = (t[i - 1] + t[i + 1]) * 2.0
+
+
+def two_kernels(tmp_path: Path, gpu: bool) -> tuple[Session, str, str]:
+    """A session of the ``chain`` stencil with its two maps as the default scopes, and their kernel names."""
+    session = Session(chain.to_sdfg(simplify=True), targets=Targets(gpu=gpu), work_dir=str(tmp_path))
+    first, second = (kernel.name for kernel in session.default_scopes())
+    return session, first, second

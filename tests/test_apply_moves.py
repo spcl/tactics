@@ -1,10 +1,9 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``apply_moves``: several moves in order, all or nothing. The program is built and run at the small check sizes
-against the reference once for the batch (``verify="batch"``, halving the moves to name the first wrong one only when
-the batch is wrong), after every move (``each``) or not at all (``none``); the first move refused or found wrong takes
-the whole batch back, and the answer names it, the substep and why. Each applied move stays its own change for
-``rollback``."""
+against the reference once for the batch (``verify="batch"``), after every move (``each``) or not at all (``none``).
+A failed batch checks prefixes from the first to name the first wrong move. The first refusal or wrong program takes
+the whole batch back; each applied move stays its own change for ``rollback``."""
 
 from pathlib import Path
 from typing import Any
@@ -14,7 +13,7 @@ import numpy as np
 import pytest
 from dace.sdfg import nodes
 
-from tactics.session import CheckData, Session
+from tactics.session import UNDO_DEPTH, CheckData, Session
 from tactics.stages.performance import Reference
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -56,7 +55,7 @@ def doalls(sut: Session) -> int:
     return sum(isinstance(n, nodes.MapEntry) for n, _ in sut.sdfg.all_nodes_recursive())
 
 
-def test_a_batch_applies_every_move_checks_each_and_rollback_takes_back_the_last(tmp_path: Path) -> None:
+def test_a_batch_applies_every_move_and_rollback_takes_back_the_last(tmp_path: Path) -> None:
     sut = session(tmp_path)
     before = doalls(sut)
     (fusion,) = fusions(sut)
@@ -123,6 +122,17 @@ def counted_checks(sut: Session, monkeypatch: pytest.MonkeyPatch, wrong_from: in
     return seen
 
 
+# Reproducer: a numerical batch check also ran every kernel's separate evidence measurement (spcl/tactics#128)
+def test_a_numerical_check_runs_only_the_whole_program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_kernel_evidence(checked: Session, reps: int) -> None:
+        raise AssertionError("a lean whole-program check must not measure kernels separately")
+
+    monkeypatch.setattr(Session, "kernel_evidence", no_kernel_evidence)
+
+    assert session(tmp_path).check_numerics(check()) == ""
+
+
+# Reproducer: a GPU apply_moves batch built the whole program after every move (spcl/tactics#128)
 def test_a_right_batch_is_checked_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sut = session(tmp_path)
     seen = counted_checks(sut, monkeypatch)
@@ -133,9 +143,8 @@ def test_a_right_batch_is_checked_once(tmp_path: Path, monkeypatch: pytest.Monke
     assert seen == [3], "one check, of the program the batch leaves"
 
 
-def test_a_wrong_batch_names_its_first_wrong_move_in_a_few_checks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+# Reproducer: a failed batch must retain all-or-nothing failure attribution (spcl/tactics#128)
+def test_a_wrong_batch_names_its_first_wrong_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sut = session(tmp_path)
     tree = sut.describe()
     seen = counted_checks(sut, monkeypatch, wrong_from=2)
@@ -143,8 +152,67 @@ def test_a_wrong_batch_names_its_first_wrong_move_in_a_few_checks(
     done = sut.apply_moves(tiles(sut, 3), check())
 
     assert (done.status, done.failed_at, done.substep) == ("refused", 1, "check")
-    assert seen[0] == 3 and len(seen) <= 3, "the last program, then halving the two before it"
+    assert seen == [3, 1, 2], "the last program, then prefixes from the first"
     assert sut.describe() == tree and sut.applied == []
+
+
+def test_a_repaired_wrong_prefix_does_not_hide_the_first_failure_of_a_wrong_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sut = session(tmp_path)
+    sut.apply_moves(tiles(sut, 3), verify="none")
+    before = doalls(sut)
+    seen: list[int] = []
+
+    def fake(checked: Session, check: CheckData) -> str:
+        added = doalls(checked) - before
+        seen.append(added)
+        return "the outputs ['C'] differ" if added in {1, 3, 4} else ""
+
+    monkeypatch.setattr(Session, "check_numerics", fake)
+
+    done = sut.apply_moves(tiles(sut, 4), check())
+
+    assert (done.status, done.failed_at) == ("refused", 0)
+    assert seen == [4, 1], "the second prefix is correct, but the first was already wrong"
+
+
+def test_a_correct_final_batch_is_accepted_without_checking_a_wrong_intermediate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sut = session(tmp_path)
+    before = doalls(sut)
+    seen: list[int] = []
+
+    def fake(checked: Session, check: CheckData) -> str:
+        added = doalls(checked) - before
+        seen.append(added)
+        return "the outputs ['C'] differ" if added == 1 else ""
+
+    monkeypatch.setattr(Session, "check_numerics", fake)
+
+    done = sut.apply_moves(tiles(sut, 3), check())
+
+    assert done.status == "applied" and seen == [3]
+
+
+# Reproducer: a refused batch replaced a saturated undo history instead of restoring it (spcl/tactics#128)
+def test_a_refused_batch_restores_a_full_rollback_history(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    trees = [sut.describe()]
+    for _ in range(UNDO_DEPTH):
+        done = sut.apply_moves(tiles(sut, 1), verify="none")
+        assert done.status == "applied"
+        trees.append(sut.describe())
+
+    refused = sut.apply_moves(
+        [tiles(sut, 1)[0], {"kind": "doall-fusion", "labels": ["no_such_row", "doall0"]}],
+        check(),
+    )
+
+    assert refused.status == "refused" and sut.describe() == trees[-1]
+    sut.apply_move("rollback", [])
+    assert sut.describe() == trees[-2]
 
 
 def test_verify_each_checks_after_every_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

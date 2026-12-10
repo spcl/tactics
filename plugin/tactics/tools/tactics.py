@@ -1,8 +1,9 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The agent side of Tactics: submit, score and profile. The other tools come from the judge's ``POST /tactics/mcp``
 ([judge_mcp] in plugin.toml); these three finalize the session's program first, so they stay here."""
 
+import dataclasses
 import os
 from collections.abc import Callable
 from typing import Any
@@ -26,22 +27,28 @@ HINTS = {
 DISABLED_FAMILIES_ENV = "TACTICS_DISABLED_FAMILIES"
 
 
+def csv_env(var: str) -> list[str]:
+    """Comma-separated ``var`` as names, without blanks."""
+    return [name.strip() for name in os.environ.get(var, "").split(",") if name.strip()]
+
+
 def disabled_families() -> list[str]:
-    return [name.strip() for name in os.environ.get(DISABLED_FAMILIES_ENV, "").split(",") if name.strip()]
+    return csv_env(DISABLED_FAMILIES_ENV)
 
 
 def agent_phases() -> list[str]:
     """The packet's phases for the agent (``TACTICS_AGENT_PHASES``), which every call carries like the families."""
-    return [name.strip() for name in os.environ.get(AGENT_PHASES_ENV, "").split(",") if name.strip()]
+    return csv_env(AGENT_PHASES_ENV)
 
 
-def poster(name: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    """The tool ``name``: its call posted to the judge, and the answer as the agent reads it (:mod:`answers`)."""
+def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """The tool ``name``: its call posted to the judge (``query`` appended to its route), and the answer as the
+    agent reads it (:mod:`answers`)."""
 
     def run(payload: dict[str, Any]) -> dict[str, Any]:
         kernel = http_json.assigned_kernel(payload)
         answer = http_json.post_judge(
-            f"/{ROUTE}/{name}",
+            f"/{ROUTE}/{name}{query}",
             {**payload, "kernel": kernel, "disabled_families": disabled_families(), "agent_phases": agent_phases()},
         )
         return agent_answer(name, answer, MOVE_DEFAULTS)
@@ -61,19 +68,24 @@ def rendered(
 
 
 def delivering(
-    deliver: Callable[[dict[str, Any]], dict[str, Any]], finalize: str = "finalize"
+    deliver: Callable[[dict[str, Any]], dict[str, Any]], final_tool: str = "finalize", query: str = ""
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    """``deliver`` of the library ``finalize`` builds from the session: the program is what the moves made of it."""
+    """``deliver`` of the library ``final_tool`` builds from the session: the program is what the moves made of it."""
 
     def run(payload: dict[str, Any]) -> dict[str, Any]:
         # finalize takes no arguments: what the call adds (an instrument, say) is for ``deliver`` alone
-        built = poster(finalize)({"kernel": http_json.assigned_kernel(payload)})
+        built = poster(final_tool, query)({"kernel": http_json.assigned_kernel(payload)})
         if "error" in built:
-            return {"ok": False, "error": built["error"]}
-        final = built["result"]
+            failed: dict[str, Any] = {"ok": False, "error": built["error"]}
+            if built.get("cause"):
+                failed["cause"] = built["cause"]
+            return failed
+        final = built.get("result") or {}
         # the argument layouts the program works on; the harness lays the arguments out by them
         laid = {"requests": final["requests"]} if final.get("requests") else {}
-        return deliver({**payload, "library": final["library"], "workspace_bytes": final["workspace_bytes"], **laid})
+        return deliver(
+            {**payload, "library": final.get("library"), "workspace_bytes": final.get("workspace_bytes"), **laid}
+        )
 
     return run
 
@@ -81,7 +93,7 @@ def delivering(
 SUBMIT = "Finalize the program as your moves left it and submit that library for the recorded grade. Takes no code."
 SCORE = "Finalize the program as your moves left it and preview that library's grade. Takes no code; never recorded."
 tool(spec=Spec(SUBMIT, NoArgs, submit.PROMPT, HINTS[Effect.ADD]), name="submit", overrides=True)(
-    delivering(submit.run, "finalize?terminal=1")  # the build queues as the /submit it delivers to does
+    delivering(submit.run, query="?terminal=1")  # the build queues as the /submit it delivers to does
 )
 tool(spec=Spec(SCORE, NoArgs, f"- `score` -- {SCORE}", HINTS[Effect.READ]), name="score", preview=True, overrides=True)(
     rendered(delivering(score.run), score_answer)
@@ -91,10 +103,14 @@ PROFILE = (
     "Finalize the program as your moves left it and show where that library's time goes. Takes no code; never scored."
 )
 
+#: The fewest rank counts a distributed profile run takes: one per row of its runs table.
+RANKS_MIN = 1
+
+
 #: The bench's agent-side ``profile`` does not offer the judge's ``ranks`` (bench B2), so the plugin adds it.
 RANKS = pydantic.Field(
     None,
-    min_length=1,
+    min_length=RANKS_MIN,
     description="Distributed task only: run the program at each of these rank counts as a grade runs it, never "
     "scored. Each run reports time_us (the timed bracket on the slowest rank), mpi_time_us (the time inside MPI calls "
     "on that rank: what an overlap of communication and compute reduces) and whether the outputs are correct. "
@@ -104,13 +120,22 @@ RANKS = pydantic.Field(
 
 def profile_spec(setup: Setup) -> Spec:
     """The bench's ``profile`` on ``setup`` with its instruments only: the library comes from the session."""
-    offered = profile_tool.profile_input(setup).model_fields
+    # Tactics finalizes the configured target even when library mode leaves an ordinary agent's language unenforced.
+    profiling = dataclasses.replace(setup, language_enforced=True)
+    offered = profile_tool.profile_input(profiling).model_fields
     code = {*http_json.SubmissionInput.model_fields, "language", "requests"}
     fields: dict[str, Any] = {name: (field.annotation, field) for name, field in offered.items() if name not in code}
     if setup.request_actions.distributed and "ranks" not in fields:
         fields["ranks"] = (list[pydantic.PositiveInt] | None, RANKS)
     args = pydantic.create_model("ProfileArgs", __config__=pydantic.ConfigDict(extra="forbid"), **fields)
-    return Spec(PROFILE, args, f"- `profile` -- {PROFILE}", HINTS[Effect.READ])
+    prompt = f"- `profile` -- {PROFILE}"
+    if gpu_tools := profile_tool.GPU_PROFILE_TOOLS.get(profiling.gpu_track or ""):
+        trace, counters = gpu_tools
+        prompt += (
+            f" On this target, '{trace}' traces device activity; '{counters}' replays a longer run for hardware "
+            "counters. The tool schema offers only these target instruments."
+        )
+    return Spec(PROFILE, args, prompt, HINTS[Effect.READ])
 
 
 def profile_run(payload: dict[str, Any]) -> dict[str, Any]:

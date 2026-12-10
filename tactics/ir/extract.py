@@ -55,37 +55,67 @@ def detach(sdfg: dace.SDFG) -> dace.SDFG:
     return det
 
 
-def scope_twin(state: SDFGState, entry: nodes.MapEntry) -> tuple[SDFGState, nodes.MapEntry]:
-    """A copy of the scope of ``entry`` and the access nodes it reads and writes, alone in a new state of a new SDFG
-    that has the containers they touch and the program's symbols. A probe that rewrites one doall copies that doall,
-    not the program: on cloudsc a copy of every container per probe made listing the moves take minutes.
-    """
-    sdfg = state.sdfg
+def empty_twin(sdfg: dace.SDFG) -> tuple[dace.SDFG, SDFGState]:
+    """A new SDFG named as ``sdfg`` with its symbols, holding one empty start state."""
     twin = dace.SDFG(sdfg.name)
     for name, dtype in sdfg.symbols.items():
         twin.add_symbol(name, dtype)
-    twin_state = twin.add_state(is_start_block=True)
-    exit_node = cast(nodes.MapExit, state.exit_node(entry))
+    return twin, twin.add_state(is_start_block=True)
+
+
+def scope_keep(state: SDFGState, entry: nodes.MapEntry, exit_node: nodes.MapExit) -> dict[nodes.Node, None]:
+    """The scope of ``entry`` with the access nodes it reads and writes, keyed for membership tests."""
     outer = [e.src for e in state.in_edges(entry)] + [e.dst for e in state.out_edges(exit_node)]
     body: list[nodes.Node] = list(state.all_nodes_between(entry, exit_node) or ())
-    keep = dict.fromkeys([*(n for n in outer if isinstance(n, nodes.AccessNode)), entry, exit_node, *body])
-    edges = [edge for edge in state.edges() if edge.src in keep and edge.dst in keep]
-    used = {n.data for n in keep if isinstance(n, nodes.AccessNode)}
-    used |= {edge.data.data for edge in edges if edge.data.data is not None}
-    for name in sorted(used):
-        twin.add_datadesc(name, copy.deepcopy(sdfg.arrays[name]))
+    return dict.fromkeys([*(n for n in outer if isinstance(n, nodes.AccessNode)), entry, exit_node, *body])
+
+
+def copy_scope_nodes(
+    twin: dace.SDFG, twin_state: SDFGState, keep: dict[nodes.Node, None]
+) -> dict[nodes.Node, nodes.Node]:
+    """Copies of ``keep`` in ``twin_state``, nested SDFGs reparented to the twin."""
     memo: dict[int, object] = {}
-    copies = {node: copy.deepcopy(node, memo) for node in keep}
+    copies: dict[nodes.Node, nodes.Node] = {node: copy.deepcopy(node, memo) for node in keep}
     for node in copies.values():
         twin_state.add_node(node)
         if isinstance(node, nodes.NestedSDFG):
             node.sdfg.parent = twin_state
             node.sdfg.parent_sdfg = twin
             node.sdfg.parent_nsdfg_node = node
-    for edge in edges:
-        twin_state.add_edge(
-            copies[edge.src], edge.src_conn, copies[edge.dst], edge.dst_conn, copy.deepcopy(edge.data, memo)
-        )
+    return copies
+
+
+def copy_scope_edges(
+    state: SDFGState,
+    twin_state: SDFGState,
+    keep: dict[nodes.Node, None],
+    copies: dict[nodes.Node, nodes.Node],
+) -> None:
+    """The edges of ``state`` inside ``keep``, copied between the copied nodes."""
+    memo: dict[int, object] = {}
+    for edge in state.edges():
+        if edge.src in keep and edge.dst in keep:
+            twin_state.add_edge(
+                copies[edge.src], edge.src_conn, copies[edge.dst], edge.dst_conn, copy.deepcopy(edge.data, memo)
+            )
+
+
+def scope_twin(state: SDFGState, entry: nodes.MapEntry) -> tuple[SDFGState, nodes.MapEntry]:
+    """A copy of the scope of ``entry`` and the access nodes it reads and writes, alone in a new state of a new SDFG
+    that has the containers they touch and the program's symbols. A probe that rewrites one doall copies that doall,
+    not the program: on cloudsc a copy of every container per probe made listing the moves take minutes.
+    """
+    sdfg = state.sdfg
+    twin, twin_state = empty_twin(sdfg)
+    exit_node = cast(nodes.MapExit, state.exit_node(entry))
+    keep = scope_keep(state, entry, exit_node)
+    edges = [edge for edge in state.edges() if edge.src in keep and edge.dst in keep]
+    used = {n.data for n in keep if isinstance(n, nodes.AccessNode)}
+    used |= {edge.data.data for edge in edges if edge.data.data is not None}
+    for name in sorted(used):
+        twin.add_datadesc(name, copy.deepcopy(sdfg.arrays[name]))
+    copies = copy_scope_nodes(twin, twin_state, keep)
+    copy_scope_edges(state, twin_state, keep, copies)
     twin.reset_cfg_list()
     return twin_state, cast(nodes.MapEntry, copies[entry])
 
@@ -226,7 +256,7 @@ def export_outside_reads(
     """A container nesting moved into ``nsdfg_node`` that the program still reads outside it (a scalar a convergence
     test reads on the edge after the state, spcl/tactics#111) becomes an output of the nest again."""
     inner = nsdfg_node.sdfg
-    for name in sorted(set(before) - set(parent_sdfg.arrays) & read_outside(parent_sdfg)):
+    for name in sorted((set(before) - set(parent_sdfg.arrays)) & read_outside(parent_sdfg)):
         assert name in inner.arrays, f"{name} left the program without entering the nest"
         parent_sdfg.add_datadesc(name, copy.deepcopy(before[name]))
         inner.arrays[name].transient = False
@@ -238,7 +268,8 @@ def assignment_dtype(rhs: str, table: dict[str, dace.dtypes.typeclass]) -> dace.
     """dtype of an interstate assignment's right-hand side over ``table``, ``int64`` when it cannot be inferred."""
     try:
         inferred = infer_expr_type(rhs, table)
-    except Exception:  # inference walks arbitrary expression ASTs; an untypeable RHS keeps the default
+    except (TypeError, SyntaxError, ValueError, KeyError, AttributeError):
+        # inference walks arbitrary expression ASTs; an untypeable RHS keeps the default
         return INT64
     return inferred if isinstance(inferred, dace.dtypes.typeclass) else INT64
 

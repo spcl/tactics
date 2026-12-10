@@ -5,9 +5,8 @@ refusals by class, wasted attempts, and the tokens before and after the first ``
 
 import csv
 import pathlib
-import subprocess
-import sys
 
+from helpers import run_script
 from hpcagent_bench.anticheat import Judgement
 from hpcagent_bench.categories import Baseline, Language, Oracle, SourceMode
 from hpcagent_bench.harness import plugin_records, recording
@@ -16,9 +15,6 @@ from hpcagent_bench.harness.scoring import Score
 from hpcagent_bench.harness.task import Task
 from pydantic import JsonValue
 
-from tactics.paths import REPO_ROOT
-
-SCRIPT = REPO_ROOT / "scripts" / "run_statistics.py"
 KERNEL = "tsvc_2_s212"  # any real, fast-loading kernel
 SETUP = "tactics-llr"
 
@@ -58,7 +54,7 @@ def test_two_episodes_give_two_rows_whose_token_split_adds_up(tmp_path: pathlib.
         plugin_records.keep(folder, "tactics", 1, record(calls, first_write))
         graded(db, folder, f"{SETUP}.n0.p1.w{worker}")
 
-    subprocess.run([sys.executable, str(SCRIPT), str(db), "--setup", SETUP, "--out", str(out)], check=True)
+    run_script("run_statistics", db, "--setup", SETUP, "--out", out)
 
     rows = {row["episode"].rsplit(".", 1)[1]: row for row in csv.DictReader(out.open())}
     assert sorted(rows) == ["w1", "w2"]
@@ -78,7 +74,7 @@ def test_wrong_kernels_after_the_first_forced_move_are_counted_apart(tmp_path: p
     plugin_records.keep(folder, "tactics", 1, record(calls, 0))
     graded(db, folder, f"{SETUP}.n0.p1.w1")
 
-    subprocess.run([sys.executable, str(SCRIPT), str(db), "--setup", SETUP, "--out", str(out)], check=True)
+    run_script("run_statistics", db, "--setup", SETUP, "--out", out)
 
     (row,) = csv.DictReader(out.open())
     assert (row["forced"], row["wrong_results"], row["wrong_after_forced"]) == ("2", "2", "1")
@@ -94,7 +90,7 @@ def test_a_forced_move_a_rollback_took_back_is_not_counted(tmp_path: pathlib.Pat
     plugin_records.keep(folder, "tactics", 1, record(calls, 0))
     graded(db, folder, f"{SETUP}.n0.p1.w1")
 
-    subprocess.run([sys.executable, str(SCRIPT), str(db), "--setup", SETUP, "--out", str(out)], check=True)
+    run_script("run_statistics", db, "--setup", SETUP, "--out", out)
 
     (row,) = csv.DictReader(out.open())
     assert row["forced"] == "1", "only the forced move at index 3 stays"

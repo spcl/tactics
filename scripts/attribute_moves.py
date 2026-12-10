@@ -19,6 +19,7 @@ import pathlib
 from collections import defaultdict
 from typing import Any
 
+from tactics.build.grading import DEFAULT_DATATYPE
 from tactics.plugin_record import REISSUING_SCHEMAS, SCHEMA
 from tactics.server import FEEDBACK_CODEGEN, Setup, answer, applied, start
 from tactics.session import Session
@@ -104,7 +105,7 @@ def main() -> None:
     parser.add_argument("--episode", default="", help="with --db: the episode's label")
     parser.add_argument("--kernel", required=True, help="the bench kernel the episode ran")
     parser.add_argument("--preset", default="S", help="the size preset to measure at")
-    parser.add_argument("--datatype", default="fp64", help="the graded datatype")
+    parser.add_argument("--datatype", default=DEFAULT_DATATYPE, help="the graded datatype")
     parser.add_argument("--gpu", action="store_true", help="the episode ran on the GPU")
     parser.add_argument("--repeats", type=int, default=2, help="measurements per prefix; their spread is the noise")
     parser.add_argument("--out", type=pathlib.Path, required=True, help="the JSON to write")
