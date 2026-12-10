@@ -220,6 +220,19 @@ def test_fast_times_keep_their_own_fastest_version(tmp_path: Path) -> None:
     assert sut.fastest is None, "fast times never touch the full version"
 
 
+# Reproducer: a rollback past the fast version orphaned its bucket, neutering the guard (spcl/tactics#131).
+def test_a_rollback_past_the_fast_version_adopts_what_stands(tmp_path: Path) -> None:
+    sut = doubled_session(tmp_path)
+    move = sut.list_moves("tile-doall")[0]
+    sut.apply_move("tile-doall", move.labels, tile_sizes=[8])
+    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), TIMING_FAST) is None
+    sut.undo()
+
+    assert sut.keep_fastest(ProgramReport(time_us=50.0, correct=True), TIMING_FAST) is None
+    assert sut.fastest_fast is not None and sut.fastest_fast[0] == 50.0
+    assert sut.applied == [], "adopting the version that stands changes nothing"
+
+
 def test_a_check_and_a_full_time_leave_the_other_buckets_alone(tmp_path: Path) -> None:
     sut = doubled_session(tmp_path)
 
@@ -315,7 +328,18 @@ def test_halving_refuses_a_trip_cap_it_would_corrupt() -> None:
     init = SimpleNamespace(constants={}, scalars={"niter": 50}, output_args=("a",))
     kernel = fake_kernel({"L": {"N": 100}}, init=init)
 
-    assert server.halving_refusal(kernel, "L") == "fixes niter outside the size table, which halving would corrupt"
+    assert server.halving_refusal(kernel, "L") == (
+        "counts loop trips (niter), not problem sizes, which halving would change"
+    )
+
+
+# Reproducer: halving silently changed a rung-table trip count (tactics/server.py halving_refusal, spcl/tactics#131).
+def test_halving_refuses_a_rung_table_trip_count_it_would_change() -> None:
+    kernel = fake_kernel({"L": {"N": 100, "nsteps": 40}})
+
+    assert server.halving_refusal(kernel, "L") == (
+        "counts loop trips (nsteps), not problem sizes, which halving would change"
+    )
 
 
 # Reproducer: halving scaled a kernel the bench never scales (tactics/server.py halving_refusal, spcl/tactics#131).

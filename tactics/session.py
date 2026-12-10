@@ -1295,6 +1295,15 @@ class Session:
         while depth:
             self.undo()
             depth -= 1
+        if rolled == 0:
+            # the bucket's version is gone from history (a rollback of the other timing undid past it): adopt what
+            # stands, which is measured and correct, instead of guarding an unrestorable ghost
+            adopted = (report.time_us, list(self.applied))
+            if timing == TIMING_FULL:
+                self.fastest = adopted
+            else:
+                self.fastest_fast = adopted
+            return None
         return Restored(fastest_us=fastest_us, now_us=report.time_us, rolled_back=rolled)
 
     def bump(self, consumed: Sequence[str] = ()) -> None:
