@@ -29,8 +29,8 @@ import pytest
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
 from dace.libraries.standard.nodes.external_call import ExternalCall, call_site, external_calls
 from dace.sdfg import nodes
-from test_fusion_fuzz import load_program
 from helpers import random_block_run, state_of
+from test_fusion_fuzz import load_program
 
 from tactics.records import MoveStatus
 from tactics.server import answer

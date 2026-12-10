@@ -769,7 +769,9 @@ def test_a_tune_move_is_journaled_as_the_move_at_the_size_it_kept_or_not_at_all(
         ],
     )
     none = TuneResult(
-        kind="tile-doall", labels=("doall8",), values=[now, TunedValue(sizes=(32, 32), status=TunedValueStatus.MEASURED)]
+        kind="tile-doall",
+        labels=("doall8",),
+        values=[now, TunedValue(sizes=(32, 32), status=TunedValueStatus.MEASURED)],
     )
 
     assert route.repeats_of(call, Reply(result=kept)) == [
