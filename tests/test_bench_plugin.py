@@ -319,6 +319,64 @@ def test_profile_offers_only_the_gpu_tracks_instruments_in_library_mode(
     assert refused["ok"] is False and calls == [], "an invalid instrument is refused before finalize or /profile"
 
 
+def gpu_setup(tmp_path: pathlib.Path, language: str, mode: str) -> registry.Setup:
+    """The setup of an agent on a GPU ``language`` in input ``mode``."""
+    return registry.Setup.read(
+        {
+            "LANGUAGE": language,
+            "HPCAGENT_BENCH_SERVICE_INPUT_MODE": mode,
+            registry.PACKET_TOOLS_ENV: ",".join(PACKETS["tactics"].tools),
+            registry.SKILL_DIR_ENV: str(tmp_path),
+        }
+    )
+
+
+def recording_judge(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Route the agent's judge calls to a stub that answers a built library; the routes called are returned."""
+    calls: list[str] = []
+
+    def judge(route: str, body: dict[str, object]) -> dict[str, object]:
+        calls.append(route)
+        return {"result": {"library": "/shared/lib.so", "workspace_bytes": "0"}}
+
+    monkeypatch.setattr(http_json, "post_judge", judge)
+    return calls
+
+
+# The any mode leaves the language to the agent; the GPU target must still decide the instruments (spcl/tactics#129)
+def test_profile_offers_the_gpu_instruments_when_the_agent_chooses_the_language(
+    over_mcp: None, tmp_path: pathlib.Path
+) -> None:
+    schema = registry.served(gpu_setup(tmp_path, "cuda", "any"))["profile"].input_schema["properties"]["tool"]
+    variants = schema.get("anyOf", [schema])
+    assert {choice for variant in variants for choice in variant.get("enum", [])} == {"nsys", "ncu"}
+
+
+@pytest.mark.parametrize(
+    ("language", "instrument"),
+    [("hip", "nsys"), ("cuda", "rocprofv3"), ("cuda", ""), ("cuda", " nsys"), ("cuda", "NSYS")],
+)
+def test_profile_refuses_an_instrument_the_target_does_not_serve_before_any_judge_call(
+    over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, language: str, instrument: str
+) -> None:
+    calls = recording_judge(monkeypatch)
+    sut = registry.served(gpu_setup(tmp_path, language, "library"))["profile"]
+
+    assert sut.run({"tool": instrument})["ok"] is False and calls == []
+
+
+def test_profile_sends_the_targets_instrument_through_finalize_to_the_judge(
+    over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    calls = recording_judge(monkeypatch)
+    sut = registry.served(gpu_setup(tmp_path, "cuda", "library"))["profile"]
+
+    answer = sut.run({"tool": "nsys"})
+
+    assert answer.get("result", {}).get("library") == "/shared/lib.so"
+    assert calls == ["/tactics/finalize", "/profile"]
+
+
 def test_profile_offers_ranks_on_a_distributed_task_only_and_sends_them_to_the_judge(
     over_mcp: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

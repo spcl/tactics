@@ -132,6 +132,33 @@ def test_a_segfault_is_reported_as_a_signal_and_the_parent_survives() -> None:
     assert run_isolated(lambda: Done(ok=True), Done, timeout=ISOLATION_TIMEOUT_S) == Done(ok=True)  # the sweep moves on
 
 
+#: The aggregate budget whose last ``REMAINING_LIMIT_S`` an explicitly timed child must not outlive.
+AGGREGATE_LIMIT_S = 10.0
+
+#: The short aggregate budget left when that child starts.
+REMAINING_LIMIT_S = 0.25
+
+
+# Reproducer: an explicit child timeout bypassed the caller's remaining aggregate deadline (#123 P1 audit)
+def test_an_explicit_timeout_cannot_extend_the_aggregate_run_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    def runaway() -> Done:
+        time.sleep(ISOLATION_WAIT_S)
+        return Done(ok=True)
+
+    clock = [time.monotonic()]
+    monotonic = SimpleNamespace(monotonic=lambda: clock[0], perf_counter=time.perf_counter)
+    monkeypatch.setattr(isolation, "time", monotonic)
+    started = time.perf_counter()
+    with isolation.run_limit(AGGREGATE_LIMIT_S):
+        clock[0] += AGGREGATE_LIMIT_S - REMAINING_LIMIT_S
+        result = run_isolated(runaway, Done, timeout=isolation.RUN_TIMEOUT_S)
+    elapsed = time.perf_counter() - started
+
+    assert isinstance(result, Failure)
+    assert isolation.timeout_reached(result.error, REMAINING_LIMIT_S), "the stopped child must not read as a failure"
+    assert elapsed < ISOLATION_WAIT_S / 2, "the explicit timeout extended the aggregate call"
+
+
 def killed_by_sigkill(payload: object = None) -> Done:
     """A measuring child the kernel's OOM killer takes: it dies by SIGKILL, before it sends anything."""
     os.kill(os.getpid(), signal.SIGKILL)

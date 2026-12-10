@@ -37,7 +37,7 @@ from dace.transformation.passes.megakernel.discovery import linear_chain
 from relayout.ops import Operation
 
 from tactics.build.arena import TIMED_BUDGET_S, TIMED_REPS
-from tactics.build.isolation import run_limit
+from tactics.build.isolation import run_limit, timeout_reached
 from tactics.build.pass_moves import (
     KINDS,
     PassProgram,
@@ -2585,32 +2585,33 @@ class Session:
         tried = [TunedValue(status=TunedValueStatus.NOW, time_us=now.time_us, correct=now.correct, reason=now.error)]
         own_limit = size_limit(tried[0])
         started = time.monotonic()
-        for sizes in values:
-            left = TUNE_BUDGET_S - (time.monotonic() - started)
-            if left <= 0:
-                reason = (
-                    f"not measured: tune_move's {TUNE_BUDGET_S:.0f} s for its sizes ran out; call it with this size"
-                )
-                tried.append(TunedValue(sizes=tuple(sizes), status=TunedValueStatus.SKIPPED, reason=reason))
-                continue
-            result = self.apply_move(kind, names, scope=scope, **size_arguments(kind, sizes))
-            if result.status is not MoveStatus.APPLIED:
-                tried.append(
-                    TunedValue(
-                        sizes=tuple(sizes),
-                        status=TunedValueStatus(result.status.name.lower()),
-                        reason=result.reason,
+        with run_limit(TUNE_BUDGET_S):
+            for sizes in values:
+                left = TUNE_BUDGET_S - (time.monotonic() - started)
+                if left <= 0:
+                    reason = (
+                        f"not measured: tune_move's {TUNE_BUDGET_S:.0f} s for its sizes ran out; call it with this size"
                     )
-                )
-                continue
-            limit = left if own_limit is None else min(own_limit, left)
-            try:
-                with run_limit(limit):
-                    report = self.performance(inputs, reference, codegen=codegen).structured
-            finally:
-                self.undo()
-                self.forget_stopped_verdicts(limit)
-            tried.append(self.tuned_value(sizes, report, limit, tried[0], budget_bound=limit == left))
+                    tried.append(TunedValue(sizes=tuple(sizes), status=TunedValueStatus.SKIPPED, reason=reason))
+                    continue
+                result = self.apply_move(kind, names, scope=scope, **size_arguments(kind, sizes))
+                if result.status is not MoveStatus.APPLIED:
+                    tried.append(
+                        TunedValue(
+                            sizes=tuple(sizes),
+                            status=TunedValueStatus(result.status.name.lower()),
+                            reason=result.reason,
+                        )
+                    )
+                    continue
+                limit = left if own_limit is None else min(own_limit, left)
+                try:
+                    with run_limit(limit):
+                        report = self.performance(inputs, reference, codegen=codegen).structured
+                finally:
+                    self.undo()
+                    self.forget_stopped_verdicts(limit)
+                tried.append(self.tuned_value(sizes, report, limit, tried[0], budget_bound=limit == left))
         best = fastest_beating(tried)
         if best is not None:
             result = self.apply_move(kind, names, scope=scope, **size_arguments(kind, tried[best].sizes))
@@ -2622,7 +2623,7 @@ class Session:
         self, sizes: Sequence[int], report: ProgramReport, limit: float, now: TunedValue, *, budget_bound: bool
     ) -> TunedValue:
         """What one tuned size measured; a run its :func:`run_limit` cut is ``stopped``, not ``failed``."""
-        stopped = report.error.startswith(f"timeout after {limit:.0f}s")
+        stopped = timeout_reached(report.error, limit)
         status = (
             TunedValueStatus.STOPPED
             if stopped
@@ -2643,13 +2644,12 @@ class Session:
         trial, and a later measurement under the full limit must check those kernels again, not read the timeout.
         Checkpoints hold their own copies of the builds, so their stale timeouts go too: a later ``undo`` must not
         resurrect a verdict this call dropped."""
-        cut = f"timeout after {limit:.0f}s ("
         for build in [*self.builds.values(), *self.first_builds.values()]:
-            if build.verdict is not None and build.verdict.error.startswith(cut):
+            if build.verdict is not None and timeout_reached(build.verdict.error, limit):
                 build.verdict = None
         for checkpoint in self.history:
             for build in checkpoint.builds.values():
-                if build.verdict is not None and build.verdict.error.startswith(cut):
+                if build.verdict is not None and timeout_reached(build.verdict.error, limit):
                     build.verdict = None
 
     def labels_in(self, scope: str | None, target: dace.SDFG) -> frozenset[str]:

@@ -5,6 +5,7 @@
 """``tune_move``: a tiling move tried at several sizes in one call, each measured; the fastest size that beats the
 program is kept, and with none the program stays, so the agent never tiles, untiles and tiles again."""
 
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,7 +29,7 @@ from tactics.session import (
     size_limit,
 )
 from tactics.stages.kernel import failed_verdict
-from tactics.stages.performance import Performance, ProgramReport, Reference
+from tactics.stages.performance import OffloadReport, Performance, ProgramReport, ProgramTime, Reference
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 64
@@ -260,9 +261,65 @@ def test_a_kernel_check_the_lowered_limit_cut_is_measured_again_later(tmp_path: 
     cut = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 100s (runaway kernel)"))
     hung = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 900s (runaway kernel)"))
     fine = SimpleNamespace(verdict=failed_verdict("strict-ieee", "crashed (signal 9)"))
-    sut.builds.update({"a": cut, "b": hung, "c": fine})  # type: ignore[dict-item]
+    remaining = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 75s (runaway kernel)"))
+    sut.builds.update({"a": cut, "b": hung, "c": fine, "d": remaining})  # type: ignore[dict-item]
 
     sut.forget_stopped_verdicts(100.0)
 
     assert cut.verdict is None, "a check the size limit cut is measured again under the full limit"
     assert hung.verdict is not None and fine.verdict is not None, "a run that hung at the full limit stays known"
+    assert remaining.verdict is None, "a check cut by the time left of that limit is measured again too"
+
+
+# Reproducer: every child of every size restarted the size's limit, so their total passed the call budget (#123)
+def test_all_size_children_share_one_absolute_tuning_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session(tmp_path)
+    (move,) = sut.list_moves("tile-doall")
+    clock = [0.0]
+    monotonic = SimpleNamespace(monotonic=lambda: clock[0], perf_counter=time.perf_counter)
+    monkeypatch.setattr("tactics.session.time", monotonic)
+    monkeypatch.setattr(isolation, "time", monotonic)
+    timeouts: list[float] = []
+    child_seconds = 0.75 * TUNE_BUDGET_S
+    forked_result = isolation.forked_result
+
+    def spend_child_budget(pid: int, r: int, timeout: float) -> bytes | isolation.Failure:
+        timeouts.append(timeout)
+        answer = forked_result(pid, r, timeout)
+        clock[0] += min(child_seconds, timeout)
+        return answer
+
+    monkeypatch.setattr(isolation, "forked_result", spend_child_budget)
+
+    def performance(self: Session, *args: Any, **kwargs: Any) -> Performance:
+        for _ in range(2):
+            child = isolation.run_isolated(lambda: ProgramTime(time_us=0.0, mismatched=None), ProgramTime)
+            assert isinstance(child, ProgramTime)
+        times_us = {0: 200e6, 4: 100e6, 16: 50e6}
+        return Performance(
+            structured=ProgramReport(time_us=times_us[tile_size(self.sdfg)], correct=True),
+            offloading=OffloadReport(devices={}, transfers=[], transfer_bytes=0),
+            kernels=[],
+            hints="",
+        )
+
+    monkeypatch.setattr(Session, "performance", performance)
+
+    result = sut.tune_move("tile-doall", move.labels, [[4], [16]], *data())
+
+    assert timeouts[2:] == pytest.approx([TUNE_BUDGET_S, 0.25 * TUNE_BUDGET_S])
+    assert clock[0] - 2 * child_seconds == pytest.approx(TUNE_BUDGET_S)
+    assert [value.status for value in result.values] == ["now", "kept", "skipped"]
+
+
+# Reproducer: a later child named the budget left, not the size's original limit, so its stop looked like a failure (#123)
+def test_a_child_stopped_by_the_remaining_call_budget_is_not_a_failure(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    remaining = 0.25 * TUNE_BUDGET_S
+    report = ProgramReport(error=f"timeout after {remaining:.0f}s (runaway kernel)")
+    now = TunedValue(status=TunedValueStatus.NOW, time_us=200e6, correct=True)
+
+    value = sut.tuned_value([4], report, TUNE_BUDGET_S, now, budget_bound=True)
+
+    assert value.status == "stopped"
+    assert "tune_move's 600 s for its sizes ran out" in value.reason
