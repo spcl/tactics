@@ -71,6 +71,11 @@ def invalid_params(message_id: int | str | None, message: str) -> Outcome:
     return HTTPStatus.OK, RpcAnswer(jsonrpc=JSONRPC_VERSION, id=message_id, error=error)
 
 
+def refused(body: Mapping[str, object], answer_id: int | str | None, message: str) -> Outcome:
+    """A JSON-RPC ``-32602`` answer to ``body``, or ``None`` for a notification, which takes no answer."""
+    return None if "id" not in body else invalid_params(answer_id, message)
+
+
 def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
     """The answer to the JSON-RPC message in ``request.body``; tool calls go through ``call``, the route's own."""
     body = request.body
@@ -86,7 +91,7 @@ def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
     )
     raw_params = body.get("params")
     if "params" in body and not isinstance(raw_params, dict):
-        return invalid_params(answer_id, "params must be an object")
+        return refused(body, answer_id, "params must be an object")
     params: Mapping[str, object] = raw_params if isinstance(raw_params, dict) else {}
     if method == "initialize":
         result: dict[str, Any] = {
@@ -102,10 +107,10 @@ def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
         name = str(params.get("name") or "")
         raw_arguments = params.get("arguments")
         if "arguments" in params and not isinstance(raw_arguments, dict):
-            return invalid_params(answer_id, "arguments must be an object")
+            return refused(body, answer_id, "arguments must be an object")
         raw_meta = params.get("_meta")
         if "_meta" in params and not isinstance(raw_meta, dict):
-            return invalid_params(answer_id, "_meta must be an object")
+            return refused(body, answer_id, "_meta must be an object")
         arguments: Mapping[str, object] = raw_arguments if isinstance(raw_arguments, dict) else {}
         meta: Mapping[str, object] = raw_meta if isinstance(raw_meta, dict) else {}
         identity = {key: value for key, value in meta.items() if key in IDENTITY}
