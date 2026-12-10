@@ -254,8 +254,9 @@ there are no kernel times or hints. `finalize` keeps the sweep:
 - `kernels`: each kernel's correctness, time and share, and the hints above.
 
 It is cached until the program or a kernel library changes. `get_performance` keeps one fastest version per
-timing that times (the 3% guard, see its help): a fast measurement never rolls back a full one, a check keeps
-nothing, and a full score grades the run's sizes either way.
+timing that times (the 3% guard, see its help): a check keeps nothing, and a full score grades the run's sizes
+either way. Either timing's guard restores the program to its own fastest version, so a fast rollback changes
+what the next full measurement times.
 
 | | |
 |---|---|

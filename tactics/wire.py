@@ -588,7 +588,8 @@ TOOLS: dict[str, ToolDef] = {
         "waits for a device slot but stays fast; a full call takes minutes on the first one. Kernels a move left "
         "unchanged are not measured again, and an unchanged timed program answers at once. A "
         f"correct program more than {ROLLBACK_SLOWDOWN}% slower than the fastest one measured with the same timing is rolled back to that one (the answer "
-        "says how many changes), so no measured program is lost to a slower one; measure only when you want to keep "
+        "says how many changes): either timing's guard restores the program to its own fastest version, so no measured "
+        "program is lost to a slower one measured the same way; measure only when you want to keep "
         "the result, and score grades full.",
     ),
     "applied_moves": ToolDef(

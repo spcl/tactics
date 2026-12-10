@@ -3596,6 +3596,7 @@ class Session:
             them)."""
         codegen = codegen if codegen is not None else self.codegen
         cached = self.measured
+        # reps isolate the timings' caches: a fast timing's one rep never reuses a full one's TIMED_REPS, and back
         if (
             cached is not None
             and cached[2:4] == (reps, codegen)
@@ -3662,6 +3663,8 @@ class Session:
         there are no kernel times or hints: a check says whether the program is right, not how fast it is."""
         with self.stopper.armed():
             trial = self.trial()
+            # stage 5's first configuration, as check_numerics builds it: a check builds once, never sweeps
+            trial.codegen = "first"
             trial.sizes = dict(sizes)
             try:
                 devices, moves, run_inputs, run_reference = trial.whole_program_run(inputs, reference)

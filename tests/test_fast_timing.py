@@ -15,8 +15,8 @@ import pytest
 from pydantic import ValidationError
 
 from tactics import server
-from tactics.corpus.bench import CorpusKernel
-from tactics.server import FAST_REPS, FEEDBACK_CODEGEN, Setup, timed_call
+from tactics.corpus.bench import CorpusKernel, corpus_kernel
+from tactics.server import FAST_REPS, FEEDBACK_CODEGEN, FastBundle, Setup, timed_call
 from tactics.session import (
     TIMING_CHECK,
     TIMING_DEFAULT,
@@ -25,6 +25,7 @@ from tactics.session import (
     TIMING_MODES,
     CheckData,
     Session,
+    Sweep,
     Timing,
 )
 from tactics.stages.performance import OffloadReport, Performance, ProgramReport, Reference
@@ -47,11 +48,20 @@ def test_timing_defaults_to_check_and_spells_all_three_modes() -> None:
     assert GetPerformance().timing == "check"
 
 
-def fake_kernel(parameters: dict[str, dict[str, object]]) -> CorpusKernel:
-    """A corpus kernel with a manifest holding ``parameters`` and no constants or knobs."""
+def fake_kernel(
+    parameters: dict[str, dict[str, object]],
+    short_name: str = "fake_kernel",
+    constraints: tuple[str, ...] = (),
+    init: SimpleNamespace | None = None,
+) -> CorpusKernel:
+    """A corpus kernel with a manifest holding ``parameters`` and no constants or knobs, unless ``init`` carries the
+    fixed constants and scalars; ``constraints`` are its manifest's coupling invariants."""
     return cast(
         "CorpusKernel",
-        SimpleNamespace(spec=SimpleNamespace(init=None, parameters=parameters, config_names=[])),
+        SimpleNamespace(
+            short_name=short_name,
+            spec=SimpleNamespace(init=init, parameters=parameters, config_names=[], constraints=constraints),
+        ),
     )
 
 
@@ -140,6 +150,29 @@ def test_a_fast_call_times_once_at_half_the_sizes_with_its_own_guard(monkeypatch
     assert reply.performance is not None and reply.performance.warning == ""
 
 
+# Reproducer: a second fast call remeasured on fresh data (tactics/server.py timed_performance, spcl/tactics#131).
+def test_a_fast_call_reuses_its_bundle_instead_of_reloading(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: dict[str, Any] = {}
+    bundle: FastBundle = ({"a": np.zeros(50)}, None, {"N": 50}, "")
+
+    def no_load(setup: Setup, session: Session) -> FastBundle:
+        raise AssertionError("a cached fast bundle is measured on, not reloaded")
+
+    monkeypatch.setattr(server, "fast_data", no_load)
+
+    reply = timed_call(
+        recording_stub(calls),
+        "get_performance",
+        {"timing": "fast"},
+        None,
+        setup=Setup("k", "L", "float64", False),
+        fast=bundle,
+    )
+
+    assert calls["performance"] == ((bundle[0], bundle[1], FAST_REPS, FEEDBACK_CODEGEN), {"sizes": bundle[2]})
+    assert reply.performance is not None
+
+
 # Reproducer: a fallback to the check sizes read as a fast time (tactics/server.py fast_data, spcl/tactics#131).
 def test_a_fast_call_without_a_size_to_halve_warns_that_it_ran_at_the_check_sizes(
     monkeypatch: pytest.MonkeyPatch,
@@ -221,3 +254,104 @@ def test_correctness_reports_right_or_wrong_without_a_time(tmp_path: Path) -> No
 
     assert wrong.structured.correct is False
     assert wrong.structured.mismatched == ["b"] and wrong.structured.time_us is None
+
+
+# Reproducer: correctness swept under codegen="sweep" (tactics/session.py correctness, spcl/tactics#131).
+def test_correctness_builds_the_first_config_even_under_sweep_codegen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sut = Session(doubled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": 8}, codegen="sweep")
+    sut.canonicalize()
+
+    def no_sweep(self: Session, name: str) -> Sweep:
+        raise AssertionError("a check builds once, never sweeps")
+
+    monkeypatch.setattr(Session, "sweep", no_sweep)
+    a = np.arange(8, dtype=np.float64)
+    done = sut.correctness({"a": a, "b": np.zeros(8)}, Reference({"b": 2.0 * a + 1.0}, 0.0, 0.0), {"N": 8})
+
+    assert done.structured.correct is True
+    assert done.structured.time_us is None
+
+
+# Reproducer: halving destroyed a factored size (tactics/server.py halving_refusal, spcl/tactics#131).
+def test_halving_refuses_a_factored_size_it_would_destroy() -> None:
+    kernel = fake_kernel({"L": {"R": 8, "K": 8, "N": 64}}, constraints=("N == R * K",))
+
+    assert server.halving_refusal(kernel, "L") == "halving breaks the manifest constraint 'N == R * K'"
+
+
+# Reproducer: halving destroyed a coupled cube (tactics/server.py halving_refusal, spcl/tactics#131).
+def test_halving_refuses_a_coupled_cube_it_would_destroy() -> None:
+    kernel = fake_kernel({"L": {"N": 8, "N3": 512}}, constraints=("N3 == N ** 3",))
+
+    assert server.halving_refusal(kernel, "L") == "halving breaks the manifest constraint 'N3 == N ** 3'"
+
+
+# Reproducer: halving destroyed a load-validated coupling (tactics/server.py halving_refusal, spcl/tactics#131).
+def test_halving_refuses_a_validated_coupling_it_would_destroy() -> None:
+    kernel = fake_kernel({"L": {"M": 70, "N": 71}}, constraints=("N == M + 1",))
+
+    assert server.halving_refusal(kernel, "L") == "halving breaks the manifest constraint 'N == M + 1'"
+
+
+# Reproducer: halving destroyed a derived count (tactics/server.py halving_refusal, spcl/tactics#131).
+def test_halving_refuses_a_derived_symbol_it_would_destroy() -> None:
+    kernel = fake_kernel({"L": {"NV": 8, "NE": 28}}, constraints=("NE == NV * (NV - 1) // 2",))
+
+    assert server.halving_refusal(kernel, "L") == "halving breaks the manifest constraint 'NE == NV * (NV - 1) // 2'"
+
+
+# Reproducer: halving corrupted a fixed constant (tactics/server.py halving_refusal, spcl/tactics#131).
+def test_halving_refuses_a_fixed_constant_it_would_corrupt() -> None:
+    init = SimpleNamespace(constants={"KSTART": 2}, scalars={}, output_args=("a",))
+    kernel = fake_kernel({"L": {"N": 100}}, init=init)
+
+    assert server.halving_refusal(kernel, "L") == "fixes KSTART outside the size table, which halving would corrupt"
+
+
+# Reproducer: halving corrupted a fixed trip count (tactics/server.py halving_refusal, spcl/tactics#131).
+def test_halving_refuses_a_trip_cap_it_would_corrupt() -> None:
+    init = SimpleNamespace(constants={}, scalars={"niter": 50}, output_args=("a",))
+    kernel = fake_kernel({"L": {"N": 100}}, init=init)
+
+    assert server.halving_refusal(kernel, "L") == "fixes niter outside the size table, which halving would corrupt"
+
+
+# Reproducer: halving scaled a kernel the bench never scales (tactics/server.py halving_refusal, spcl/tactics#131).
+def test_halving_refuses_a_no_scale_short_name() -> None:
+    kernel = fake_kernel({"L": {"NV": 512, "NE": 4096}}, short_name="triangle_count")
+
+    assert server.halving_refusal(kernel, "L") == "triangle_count is in the bench NO_SCALE list"
+
+
+# Reproducer: halving scaled a kernel the bench never scales (tactics/server.py halving_refusal, spcl/tactics#131).
+def test_halving_refuses_a_real_no_scale_kernel() -> None:
+    kernel = corpus_kernel("scientific_computing/dense_linear_algebra/seissol_batched_gemm/seissol_batched_gemm")
+
+    assert kernel is not None
+    assert server.halving_refusal(kernel, "L") == "seissol_batched_gemm is in the bench NO_SCALE list"
+
+
+# Reproducer: sound halvings fell back to the check sizes (tactics/server.py halving_refusal, spcl/tactics#131).
+def test_halving_accepts_plain_sizes() -> None:
+    assert server.halving_refusal(fake_kernel({"L": {"N": 100}}), "L") is None
+
+
+# Reproducer: a fast rollback restored what the full timing then measured (tactics/session.py keep_fastest,
+# spcl/tactics#131).
+def test_a_fast_rollback_restores_the_program_a_full_timing_then_measures(tmp_path: Path) -> None:
+    sut = doubled_session(tmp_path)
+    before = sut.describe()
+
+    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), TIMING_FAST) is None
+    move = sut.list_moves("tile-doall")[0]
+    sut.apply_move("tile-doall", move.labels, tile_sizes=[8])
+    assert len(sut.applied) == 1
+    restored = sut.keep_fastest(ProgramReport(time_us=30.0, correct=True), TIMING_FAST)
+
+    assert restored is not None and restored.rolled_back == 1
+    assert sut.describe() == before, "the fast guard restores the program"
+    assert sut.fastest is None, "the fast guard never touches the full version"
+    assert sut.keep_fastest(ProgramReport(time_us=1000.0, correct=True), TIMING_FULL) is None
+    assert sut.fastest is not None and sut.fastest[0] == 1000.0

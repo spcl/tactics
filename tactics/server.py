@@ -301,6 +301,12 @@ def wants_check(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
     return tool == "apply_moves" and timed and arguments.get("verify", VERIFY_DEFAULT) != VERIFY_NONE
 
 
+def wants_fast(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
+    """Whether the call measures at half the session's sizes: a timed ``get_performance`` with ``timing`` fast, which
+    loads that bundle itself; a rebuild's repeat (``timed`` false) measures nothing."""
+    return tool == "get_performance" and timed and arguments.get("timing", TIMING_DEFAULT) == TIMING_FAST
+
+
 #: What each measuring-adjacent tool does: ``timed`` answers carry :meth:`Session.performance`, ``measuring`` calls
 #: hold a device slot, ``takes_data`` calls measure inside the call itself and take the bench's data as arguments.
 TOOL_DATA: dict[str, frozenset[str]] = {
@@ -378,6 +384,15 @@ FEEDBACK_CODEGEN: Codegen = "first"
 
 #: Timed calls of a fast ``get_performance``: one, after the correctness run :func:`time_program` always does.
 FAST_REPS = 1
+
+#: What a fast ``get_performance`` measures on: the bench's inputs at half the session's sizes, the reference over
+#: them, the sizes it binds, and why it fell back to the check sizes instead (``""`` at half).
+FastBundle = tuple[dict[str, np.ndarray], Reference | None, dict[str, SymbolValue], str]
+
+#: The smallest value halving leaves: a size of 1 stays 1, never 0.
+HALVED_MIN = 1
+#: Halving divides a size by two.
+HALF_DIVISOR = 2
 
 #: Seconds a closing session process gets before it is terminated.
 CLOSE_TIMEOUT_S = 5.0
@@ -658,23 +673,58 @@ def check_rung_sizes(setup: Setup, session: Session) -> dict[str, SymbolValue]:
 
 
 def half_preset_sizes(kernel: CorpusKernel, preset: str) -> dict[str, int]:
-    """Half the run preset's integer sizes per dim, at least 1; empty when the kernel names no integer size to halve,
-    and then halving is ill-defined."""
-    return {sym: max(1, size // 2) for sym, size in preset_sizes(kernel, preset).items()}
+    """Half the run preset's integer sizes per dim, down to :data:`HALVED_MIN`; empty when the kernel names no integer
+    size to halve, and then halving is ill-defined. Config knobs stay out: they select execution paths, never sizes
+    (``preset_sizes`` already drops them; this keeps halving sound if that changes)."""
+    knobs = kernel.spec.config_names
+    return {
+        sym: max(HALVED_MIN, size // HALF_DIVISOR)
+        for sym, size in preset_sizes(kernel, preset).items()
+        if sym not in knobs
+    }
 
 
-def fast_data(
-    setup: Setup, session: Session
-) -> tuple[dict[str, np.ndarray], Reference | None, dict[str, SymbolValue], str]:
+def halving_refusal(kernel: CorpusKernel, rung: str) -> str | None:
+    """Why the fast timing must not measure at half the ``rung`` sizes, or ``None`` when halving is sound: no integer
+    size to halve, a bench-declared unscalable kernel, a manifest constraint halving breaks, or a fixed symbol halving
+    would corrupt. A rung-table trip count (``mg_vcycle``'s ``ncycles``) still halves: nothing tells it from a size, so
+    such kernels rely on the bench's ``NO_SCALE`` list or a constraint pinning them."""
+    half = half_preset_sizes(kernel, rung)
+    if not half:
+        return "names no integer size to halve"
+    from hpcagent_bench.numerical_oracle import NO_SCALE
+
+    short = kernel.short_name.rsplit("/", 1)[-1]
+    if short in NO_SCALE or kernel.short_name in NO_SCALE:
+        return f"{short} is in the bench NO_SCALE list"
+    try:
+        constraints: tuple[str, ...] = tuple(kernel.spec.constraints)
+    except AttributeError:
+        constraints = ()
+    if constraints:
+        from hpcagent_bench.spec import constraint_holds
+
+        row = {**kernel.spec.parameters.get(rung, {}), **half}
+        broken = [expr for expr in constraints if not constraint_holds(expr, row)]
+        if broken:
+            return f"halving breaks the manifest constraint {broken[0]!r}"
+    fixed = sorted(sym for sym in half if sym not in kernel.spec.parameters.get(rung, {}))
+    if fixed:
+        return f"fixes {', '.join(fixed)} outside the size table, which halving would corrupt"
+    return None
+
+
+def fast_data(setup: Setup, session: Session) -> FastBundle:
     """What a fast ``get_performance`` measures: the bench's data at half the session's preset sizes, the reference
-    over it, and the sizes it binds. When the kernel names no integer size to halve, the check sizes instead, with
+    over it, and the sizes it binds. When halving is unsound (:func:`halving_refusal`), the check sizes instead, with
     why: measuring at the session's sizes would silently time the full program."""
     kernel = corpus_kernel(setup.kernel)
     if kernel is None:
         raise LookupError(f"{setup.kernel!r} has no corpus kernel to load fast data from")
-    half = half_preset_sizes(kernel, size_rung(setup.preset))
-    if half:
-        rung = size_rung(setup.preset)
+    rung = size_rung(setup.preset)
+    reason = halving_refusal(kernel, rung)
+    if reason is None:
+        half = half_preset_sizes(kernel, rung)
         inputs, reference = session_inputs(
             setup, session, setup.preset, {**kernel.spec.parameters.get(rung, {}), **half}
         )
@@ -686,7 +736,7 @@ def fast_data(
         inputs,
         reference,
         sizes,
-        f"{setup.kernel} names no integer size to halve, so the fast timing runs at the {CHECK_RUNG} sizes",
+        f"{setup.kernel} {reason}, so the fast timing runs at the {CHECK_RUNG} sizes",
     )
 
 
@@ -760,13 +810,15 @@ def timed_call(
     data: tuple[dict[str, np.ndarray], Reference | None] | None,
     timed: bool = True,
     setup: Setup | None = None,
+    fast: FastBundle | None = None,
 ) -> Reply:
     """``tool``'s result on ``session``, and its performance when it is timed. A stop during that measurement does not
     undo the tool: its result stands, without the feedback.
 
     :param timed: False for a rebuild's repeat: nobody reads its performance.
     :param setup: The kernel the session serves; a ``check`` or ``fast`` ``get_performance`` loads its data
-        through it."""
+        through it.
+    :param fast: What a fast ``get_performance`` measures on; loaded through ``setup`` when ``None``."""
     if tool in TAKES_DATA:
         if data is None:
             raise LookupError(f"{tool} measures, so its data must be loaded first")
@@ -775,7 +827,7 @@ def timed_call(
     if tool not in TIMED or not timed:
         return Reply(result=result)
     if tool == "get_performance":
-        return timed_performance(session, arguments, data, setup)
+        return timed_performance(session, arguments, data, setup, fast)
     if data is None:
         raise LookupError(f"{tool} is timed, so its data must be loaded first")
     try:
@@ -790,11 +842,14 @@ def timed_performance(
     arguments: dict[str, Any],
     data: tuple[dict[str, np.ndarray], Reference | None] | None,
     setup: Setup | None,
+    fast: FastBundle | None = None,
 ) -> Reply:
     """``get_performance``'s answer on ``session``: a stop during it stops the call, leaving no result. A ``check``
     timing (the default) builds the program and runs it once at the small check sizes, answering only whether it is
     correct; a ``fast`` one adds the whole-program, offloading and per-kernel times at half the session's sizes; a
-    ``full`` one times them at the session's sizes, as ``score`` grades it."""
+    ``full`` one times them at the session's sizes, as ``score`` grades it.
+
+    :param fast: What the fast timing measures on; loaded through ``setup`` when ``None``."""
     timing: Timing = arguments.get("timing", TIMING_DEFAULT)
     if timing == TIMING_FULL:
         if data is None:
@@ -802,9 +857,11 @@ def timed_performance(
         performance = session.performance(*data, codegen=FEEDBACK_CODEGEN)
         return Reply(result=session.keep_fastest(performance.structured, TIMING_FULL), performance=performance)
     if timing == TIMING_FAST:
-        if setup is None:
-            raise LookupError("get_performance is timed, so its data must be loaded first")
-        inputs, reference, sizes, warning = fast_data(setup, session)
+        if fast is None:
+            if setup is None:
+                raise LookupError("get_performance is timed, so its data must be loaded first")
+            fast = fast_data(setup, session)
+        inputs, reference, sizes, warning = fast
         performance = session.performance(inputs, reference, FAST_REPS, FEEDBACK_CODEGEN, sizes=sizes)
         if warning:
             performance = performance.model_copy(update={"warning": warning})
@@ -901,21 +958,23 @@ def answer(
     data: tuple[dict[str, np.ndarray], Reference | None] | None,
     timed: bool = True,
     setup: Setup | None = None,
+    fast: FastBundle | None = None,
 ) -> Reply:
     """The reply to one call. A change stays only if its whole answer succeeds, and its error says so. A tool of
     another phase is refused (:func:`phase_refusal`), unless the call is a rebuild's repeat (``timed`` false): it
     passed the gate when the agent made it, and a journal from before the phases has no phase calls.
 
     :param setup: The kernel the session serves; a ``check`` or ``fast`` ``get_performance`` loads its data
-        through it."""
+        through it.
+    :param fast: What a fast ``get_performance`` measures on; loaded through ``setup`` when ``None``."""
     refused = phase_refusal(session, tool, arguments) if timed else None
     if refused is not None:
         return Reply(error=refused)
     try:
         if tool not in CHANGING:
-            return timed_call(session, tool, arguments, data, timed, setup)
+            return timed_call(session, tool, arguments, data, timed, setup, fast)
         with session.atomic():
-            return timed_call(session, tool, arguments, data, timed, setup)
+            return timed_call(session, tool, arguments, data, timed, setup, fast)
     except CRASHES as err:  # the caller reads it as the tool's error
         if tool not in CHANGING:
             return failure(err)
@@ -971,6 +1030,8 @@ def serve(connection: Connection, setup: Setup) -> None:
     data: tuple[dict[str, np.ndarray], Reference | None] | None = None
     check: CheckData | None = None
     checked_at: int | None = None
+    fast: FastBundle | None = None
+    fast_at: int | None = None
     # the session's own mask, not the current one: libomp may have bound this thread to one CPU already
     cores, environment = set(CHILD_CPUS.cpus), dict(os.environ)
     while True:
@@ -1007,7 +1068,11 @@ def serve(connection: Connection, setup: Setup) -> None:
                 if check is None:  # unreachable: only a built bundle is not stale
                     raise LookupError("a checked call builds its check bundle first")
                 arguments = {**arguments, "check": check}
-            connection.send(answer(session, tool, arguments, data, timed, setup))
+            if wants_fast(tool, arguments, timed) and (fast is None or session.program_version != fast_at):
+                with session.stopper.armed():
+                    fast = fast_data(setup, session)
+                fast_at = session.program_version
+            connection.send(answer(session, tool, arguments, data, timed, setup, fast))
         except Stopped:
             connection.send(Reply(stopped=True))
         except CRASHES as err:  # the caller reads it as the tool's error

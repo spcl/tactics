@@ -57,8 +57,9 @@ records as tables under a `cells:`, `kernels:` or `transfers:` line. The answer 
 
 ## How to work
 
-1. `get_performance`; work on the kernel with the largest share (a move on a 2% kernel cannot pay). Ask for
-   `timing=fast` when you want times, `timing=full` before a score; the 3% guard is per timing that times (see its help).
+1. `get_performance timing=fast`; work on the kernel with the largest share (a move on a 2% kernel cannot pay). Ask for
+   `timing=full` before a score; the 3% guard is per timing that times (see its help). The default check answers only
+   whether the program is right, with no kernel times, shares or hints.
 2. Open its rows and, if you need to rank loops, `get_work_depth` them.
 3. Pick a move below, `list_moves kind=...` for its labels, `apply_move`, then `get_performance`. `get_performance`
    keeps the 3% guard per timing that times (see its help), so measure only when you want to keep the result. To pick a tile size, `tune_move` instead of tiling, measuring and
