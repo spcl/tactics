@@ -67,7 +67,7 @@ from tactics.corpus.translate import Prepared
 from tactics.ir.accumulation import accumulation_lengths
 from tactics.ir.extract import INT64, Boundary
 from tactics.stages.expand import pin_pure_without_library
-from tactics.stages.moves import MAX_BLOCK_DIMS  # single definition lives in moves; used here, not re-exported
+from tactics.stages.moves import MAX_BLOCK_DIMS  # the one definition lives in moves
 from tactics.stages.placement import kernel_device
 
 # Suffix of a GPU kernel's device unit: ``<kernel>_device.cu`` (``.hip``) beside the host unit ``<kernel>.cu``.
