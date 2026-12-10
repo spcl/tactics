@@ -44,7 +44,7 @@ def test_the_task_prompt_delivers_finalizes_library_and_drops_the_coding_guides(
 
     assert ABOUT.splitlines()[0] not in plain
     assert sut.index(ABOUT.splitlines()[0]) < sut.index("## Benchmark")
-    assert "## Delivery: the library Tactics assembles" in sut
+    assert "## Sending code" in sut
     assert "## How to optimize" in plain
     assert "## How to optimize" not in sut
     assert "### Build flags per compiler family" not in sut

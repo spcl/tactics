@@ -31,6 +31,7 @@ dependencies = [
     "opt-einsum>=3.0",
     # DaCe extended (import dace), released from the ThrudPrimrose/dace fork; never also install spcl's PyPI `dace`.
     # Below 1.0.6, which shifts loops to start at 0 and fails 11 tests on this branch (spcl/tactics#123).
+    # Revisit when 1.0.6+ lands: unpin once Tactics handles the shift (spcl/tactics#131).
     "dace-extended>=1.0.5,<1.0.6",
     "dace-relayout>=0.1.2",
     # tactics.mcp_server: the tools as an MCP server (the low-level Server of the 2.x SDK).

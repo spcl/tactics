@@ -1,5 +1,6 @@
 # Tactics' prompt: what it does follows the intro of both prompts; the agent writes no code, so the build and
-# language guidance is off, and Tactics' own texts say how to send, recover and finish.
+# language guidance is off, and Tactics' own texts say how to send, recover and finish. Prompt, agent and skill .md
+# carry no copyright header: their text is the agent's prompt, so a header would read as an instruction.
 agent:
   set:
     file_tools: {enabled: false}
@@ -19,7 +20,7 @@ task:
     build_flags: {enabled: false}
     optimizations: {enabled: false}
     lang_fortran: {enabled: false}
-    delivery: {text: "file:task/delivery.md"}
+    delivery: {text: "file:agent/sending_code.md"}
   insert:
     - after: intro
       block: {id: tactics, text: "file:about.md"}

@@ -238,10 +238,11 @@ compiler remarks from one extra compile of the current variant (`-fopt-info-vec-
 
 Failures rank first, and within a rule the larger share comes first; the report keeps at most eight hints.
 
-`performance(inputs, reference)` gives every phase's feedback in one record, on a copy completed with the default
+`performance(inputs, reference, sizes=None)` gives every phase's feedback in one record, on a copy completed with the default
 scopes and placement; kernels keep the libraries already linked, the rest get the default build. A served session
-builds them with `codegen="first"`, one configuration, so two measurements compare and a kernel a move left unchanged
-keeps its build and verdict; `finalize` keeps the sweep:
+measures with `codegen="first"`, one configuration, so two measurements with the same sizes compare and a kernel a move left unchanged
+keeps its build and verdict; `sizes` sets the sizes the copy measures at (`get_performance` passes the small check
+sizes for its default fast timing, the session's sizes for a full one). `finalize` keeps the sweep:
 
 - `structured`: the whole program's time, and whether its outputs match `reference` (the bench's own reference,
   graded by the bench's own `grade_outputs` as the judge grades it: the kernel's `rtol`/`atol` with the accumulation
@@ -250,7 +251,9 @@ keeps its build and verdict; `finalize` keeps the sweep:
 - `offloading`: each kernel's device and every transfer between memories, with bytes;
 - `kernels`: each kernel's correctness, time and share, and the hints above.
 
-It is cached until the program or a kernel library changes.
+It is cached until the program or a kernel library changes. `get_performance` keeps one fastest version per timing
+(the 3% guard, see its help): a fast measurement never rolls back a full one, and a full score grades the run's sizes
+either way.
 
 | | |
 |---|---|
@@ -271,7 +274,8 @@ or `failed`; `get_performance` checks and times the result (3% guard, see its he
 ## Move catalogue
 
 What each move of `list_move_kinds` (`moves.move_kinds`, the agent's catalog) does, in full; the catalog itself
-carries one line per move, and [Stage 2](#stage-2-moves) names the DaCe transformation each runs.
+carries one line per move, and [Stage 2](#stage-2-moves) names the DaCe transformation each runs. The [skill
+page](../plugin/tactics/skills/tactics/SKILL.md#moves) carries one line per move.
 
 ### `for-fusion` (LoopFusion)
 

@@ -41,13 +41,8 @@ The skill page ([skills/tactics](plugin/tactics/skills/tactics/SKILL.md)) explai
 tool is listed with MCP annotations: reads are read-only, `add` changes the program (an inverse or another call
 undoes it), `replace` overwrites earlier work (`write_kernel`, `unset_scope`, `undo_phase`, `return_to_phase`).
 
-| Phase | Tools | Packets |
-|---|---|---|
-| structured (stages 1-2) | `get_cpf`, `view_tree`, `get_work_depth`, `list_move_kinds`, `list_moves`, `apply_move`, `apply_moves`, `tune_move`, `run_defaults` | both |
-| scopes | `run_defaults`, `set_scope`, `unset_scope`, `list_scope_moves`, `apply_scope_move`, `finalize_scope` | `tactics-full` (`tactics-two-stage`), `tactics-subagents` |
-| scoped | `list_moves`, `apply_move`, `apply_moves`, `tune_move` | `tactics-full`, `tactics-subagents` |
-| kernels | `list_kernels`, `focus_kernel`, `read_kernel`, `write_kernel`, `tune_kernel` | `tactics-full`, `tactics-subagents` |
-| any | `advance_phase`, `undo_phase`, `return_to_phase`, `applied_moves`, `get_performance`, `finalize` (plus `request_transformation`, and the pass tools, in their packets) | both for `get_performance`, `finalize`; phase tools in `tactics-full` |
+Each tool's phase is declared once in `tactics/wire.py` (`TOOLS`, read by both sides); the packets narrow them in
+`plugin/tactics/plugin.toml`. The [skill page](plugin/tactics/skills/tactics/SKILL.md#calls) lists every call.
 
 Six tools measure, so they hold a device slot: `get_performance`, `write_kernel`, `tune_kernel`, `finalize`,
 `tune_move` and `apply_moves` (`tactics/server.py`: `TIMED` plus `finalize`, `tune_move`, `apply_moves`). Every

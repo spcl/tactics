@@ -36,7 +36,9 @@ kind, and the agent's copy is never stale: whatever changed lies inside what the
 
 Three things persist so the agent's copy of the rest stays valid: labels only grow, the view follows the rows, and
 the held tree is the last whole tree read or brought up to date ([ir.md](ir.md#labels-and-names)); old journals
-replay rollbacks ([plugin-record.md](plugin-record.md)).
+replay rollbacks ([plugin-record.md](plugin-record.md)). A move answers in the print the tree was read in (bodies,
+dependencies), so the answer stays a subtree; costs are never recomputed for an answer (up to a minute a tree):
+after a read with costs, the next answer is whole.
 
 **A move that may invalidate a region returns that region whole.** The answer is never a patch: it is the full
 text of the smallest row whose subtree holds every printed line the move changed, in the old and the new tree.
