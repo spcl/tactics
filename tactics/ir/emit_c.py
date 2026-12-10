@@ -264,18 +264,21 @@ def conditional_c(block: ConditionalBlock) -> list[str]:
 
 
 def edge_assignment_lines(region: ControlFlowRegion, block: ControlFlowBlock) -> list[str]:
-    """The interstate assignments on ``region``'s edges out of ``block``. A conditional edge is refused, mirroring the
-    Python emitter: assigning only when its condition holds needs a guard the unstructured emission has none of."""
+    """The interstate assignments on ``region``'s edges out of ``block``, under their condition when guarded."""
     lines: list[str] = []
     for edge in region.out_edges(block):
-        if not edge.data.is_unconditional():
-            raise ValueError(f"conditional interstate edge into {edge.dst.label}: unstructured control flow")
-        lines += [f"{name} = {py2cpp(value, expr_semicolon=False)};" for name, value in edge.data.assignments.items()]
+        assigned = [f"{name} = {py2cpp(value, expr_semicolon=False)};" for name, value in edge.data.assignments.items()]
+        if assigned and not edge.data.is_unconditional():
+            # an edge taken only when its condition holds assigns only then
+            test = py2cpp(edge.data.condition.as_string, expr_semicolon=False)
+            assigned = [f"if ({test}) {{", *indent(assigned), "}"]
+        lines += assigned
     return lines
 
 
 def region_c(region: ControlFlowRegion) -> list[str]:
-    """A control-flow region's blocks as C, in execution order, each followed by its interstate assignments."""
+    """A control-flow region's blocks as C, in execution order, each followed by its interstate assignments (under
+    the edge's condition when it has one)."""
     lines: list[str] = []
     for block in in_order(region):
         if isinstance(block, SDFGState):

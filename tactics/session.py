@@ -1178,8 +1178,9 @@ class Session:
     def restore(self, saved: Checkpoint) -> None:
         """Make ``saved`` the session's program again, its namer as it was: a crashed move or a refused batch is not
         journaled and the agent never read what it named, so a session rebuilt from the journal names the next rows
-        as this one does (:meth:`undo` and :meth:`rewind` keep labels growing). The view back is the saved view,
-        kept only where its row is still there."""
+        as this one does (:meth:`undo` and :meth:`rewind` keep labels growing). What the agent opened or set a
+        language for stays where its row is still there."""
+        viewed, languages = self.expanded, self.languages
         live = tree_rows(saved.sdfg).keys()
         self.program_version += 1
         self.namer = saved.namer
@@ -1187,8 +1188,8 @@ class Session:
         self.unscoped = saved.unscoped
         self.unlaid, self.layout = saved.unlaid, saved.layout
         self.applied = saved.applied
-        self.expanded = {label: shown for label, shown in saved.expanded.items() if label in live}
-        self.languages = {label: lang for label, lang in saved.languages.items() if label in live}
+        self.expanded = {**saved.expanded, **{label: shown for label, shown in viewed.items() if label in live}}
+        self.languages = {**saved.languages, **{label: lang for label, lang in languages.items() if label in live}}
         self.costs, self.costs_skipped = saved.costs, saved.costs_skipped
         # the rows and the kernel graph hold nodes of the program just dropped
         self.rows, self.kernel_deps = None, None
@@ -2641,9 +2642,23 @@ class Session:
 
     def inverse_of_last(self, kind: str, names: tuple[str, ...], scope: str | None, force: bool) -> MoveResult | None:
         """``kind`` on ``names`` answered by :meth:`undo`, when it exactly takes back the last change: the inverse
-        (:data:`UNDONE_BY`) of the last applied move, in its scope, on rows that move made; else ``None``."""
+        (:data:`UNDONE_BY`) of the last applied move, in its scope, on the rows of its kind that move made; else
+        ``None``. Scaffolding around those rows (a converted loop's guard states) does not count, but naming only
+        some of several same-kind rows refuses, as before."""
         index, made = self.made_by_last
-        if force or not self.history or index != len(self.applied) - 1 or set(names) != made:
+        if force or not self.history or index != len(self.applied) - 1:
+            return None
+        rows = self.move_rows(kind, scope)
+        kinds: list[type] = []
+        for entry in MOVE_SHAPES.get(kind, ()):
+            kinds.extend(entry if isinstance(entry, tuple) else [entry])
+        if kinds:
+            primary = frozenset(
+                label for label in made if (row := rows.get(label)) is not None and isinstance(row[0], tuple(kinds))
+            )
+            if not primary or set(names) != primary:
+                return None
+        elif set(names) != made:
             return None
         last = self.applied[index]
         if UNDONE_BY.get(last.kind) != kind or last.scope != scope:
