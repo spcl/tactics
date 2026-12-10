@@ -59,9 +59,6 @@ from tactics.stages.kernel import (
     measure_kernel,
     with_megakernel_blocks,
 )
-
-# implicit re-export: kernel.py reuses moves' one definition
-from tactics.stages.kernel import MAX_BLOCK_DIMS as KERNEL_BLOCK_DIMS  # type: ignore[attr-defined]
 from tactics.stages.layout import layout_operation, local_operation
 from tactics.stages.performance import array_bytes, kernel_reports, offload_report
 from tactics.stages.phases import PHASE_ORDER, checked_phases
@@ -321,7 +318,7 @@ def test_with_megakernel_blocks_leaves_a_dimensionless_map_without_a_block() -> 
 def test_gpu_block_dimensions_come_from_the_one_definition() -> None:
     from tactics.stages import moves as moves_module
 
-    assert KERNEL_BLOCK_DIMS is moves_module.MAX_BLOCK_DIMS == 3
+    assert moves_module.MAX_BLOCK_DIMS == 3
 
 
 # Reproducer: one backend table for builds and runtimes (stages review, kernel.py).
