@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """The ``skew-wavefront`` move. A session starts from the canonical form without wavefronts. The move skews a nest
 whose diagonals DaCe proves independent, refuses one that is no wavefront with DaCe's sentence, and is undone by
 ``rollback``. The default moves skew every wavefront first, so ``tactics_default`` keeps today's program."""

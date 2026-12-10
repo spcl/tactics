@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """The ``precision`` family: ``set-fp-mode`` fixes the floating-point flags of one kernel's build, and
 ``change-precision`` stores an internal array in another floating-point type. Both are undone by ``rollback``."""
 

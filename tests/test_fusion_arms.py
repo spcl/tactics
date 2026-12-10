@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """The stage 2 fusion moves (:mod:`tactics.stages.moves`): list legal fusion moves and apply them, with the correctness net that any sequence of applied moves preserves the program's value bit-for-bit
 against the un-fused reference. Exercises all three arms -- loop, vertical map, horizontal map -- and the
 agent's real pattern of applying a random legal sequence.

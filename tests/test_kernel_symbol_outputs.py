@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """A loop kernel that exports a symbol the program reads after it (DaCe's ``__sym_out_<s>`` output) keeps one name
 for that output in its connectors, its ``abi_order`` and its body, through the label normalization every change runs."""
 

@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Authored moves: a catalogue folder of DaCe pattern transformations that sessions load as the family ``authored``.
 A session offers an authored move where DaCe's matcher finds it, applies it, and rolls it back like any move."""
 

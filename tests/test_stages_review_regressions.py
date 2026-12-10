@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Regressions from a review of the stages: the snapshot copy of a slice that starts past zero, the snapshot probe
 that must validate what it made, untile-for that must not report a change it did not make, the whole-program timer
 that must start every timed call from the same inputs, and a remark compile that times out."""

@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Moves inside a scope: the stage-2 menu rewrites one kernel's body, addressed by the kernel's name and the body's
 labels, and a GPU kernel's body can stage its reads through shared memory. Neither touches the program around the
 kernel or another kernel."""

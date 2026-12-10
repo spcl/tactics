@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 [build-system]
 requires = ["setuptools>=77"]
@@ -54,6 +54,7 @@ dev = [
     "fp-arena>=0.1.0",
     "pre-commit",
     "mypy",
+    "pyright[nodejs]",
     "types-PyYAML",
     "pytest",
     "pytest-cov",
@@ -103,7 +104,7 @@ strict = true
 # tests run on their own (`mypy tests`): they hold a second conftest module
 files = ["tactics", "tactics_bench", "scripts", "examples", "conftest.py"]
 # tests import their shared helpers as top-level modules, as pytest's rootdir insertion does; typings holds the
-# one DaCe stub (typings/dace)
+# DaCe stub (typings/dace) and the Any stubs of the plugin modules and CuPy the tests import
 mypy_path = ["tests", "typings"]
 
 [[tool.mypy.overrides]]
@@ -121,6 +122,20 @@ disallow_subclassing_any = false
 # DaCe's MPI frontend spells a call as the C API does (buffer, peer, tag, request); mpi4py's stubs type another form
 module = ["comm_programs", "comm_rank_programs"]
 disable_error_code = ["call-arg"]
+
+[tool.pyright]
+typeCheckingMode = "standard"
+pythonVersion = "3.12"
+include = ["tactics", "tactics_bench", "scripts", "examples", "conftest.py", "tests"]
+# tests import their shared helpers as top-level modules (as mypy_path does); stubPath holds the DaCe stub and the
+# Any stubs of the plugin modules and CuPy
+extraPaths = ["tests"]
+stubPath = "typings"
+# untyped dependencies (DaCe, the bench, ...) stay as mypy treats them: names without stubs or py.typed are Unknown
+reportMissingTypeStubs = false
+# the stubs of the run-time plugin modules and CuPy have no source to resolve
+reportMissingModuleSource = false
+useLibraryCodeForTypes = false
 
 [tool.pytest.ini_options]
 addopts = "-p no:cacheprovider"

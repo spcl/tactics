@@ -1,5 +1,7 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Reproducers for the review fixes in ``tactics/stages/moves.py`` and ``tactics/stages/lib_motion.py``. Each test
 pins one defect the review found; none runs its program, each only plans and inspects structure."""
 

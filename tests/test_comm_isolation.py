@@ -1,5 +1,9 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations take sizes (dace.float64[N, 2]), which are not classes.
+# pyright: reportGeneralTypeIssues=false
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """``isolate_communication`` (``docs/design/comm-nodes.md``, section 2): canonicalization gives every communication row a
 state of its own, cut in the order the data flow fixes, and refuses a row that shares a state with work nothing orders
 it against."""

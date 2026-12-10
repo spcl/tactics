@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Structure inspection and fusion diagnosis: describe_graph (CFG tree + per-nest read/write sets) and the
 ``doall-fusion`` plan of a pair ("yes" or a reason). Listing uses the same plan, so a "yes" here is a listed move
 and a reason marks a pair that is never listed.

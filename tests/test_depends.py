@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Container-level kernel dependencies: which producers reach each ``ExternalCall`` argument, on programs lowered
 by stage 3 and on hand-built SDFGs where the frontend cannot express the case. Structural only; nothing compiles."""
 

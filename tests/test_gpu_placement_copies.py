@@ -1,5 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """The host/device copies inserted after placement between two kernels, read off the SDFG without a GPU: a value passed
 between two GPU kernels stays on the device, and a value crossing devices is copied once, in its direction."""
 
