@@ -59,7 +59,9 @@ from tactics.stages.kernel import (
     measure_kernel,
     with_megakernel_blocks,
 )
-from tactics.stages.kernel import MAX_BLOCK_DIMS as KERNEL_BLOCK_DIMS
+
+# implicit re-export: kernel.py reuses moves' one definition
+from tactics.stages.kernel import MAX_BLOCK_DIMS as KERNEL_BLOCK_DIMS  # type: ignore[attr-defined]
 from tactics.stages.layout import layout_operation, local_operation
 from tactics.stages.performance import array_bytes, kernel_reports, offload_report
 from tactics.stages.phases import PHASE_ORDER, checked_phases
