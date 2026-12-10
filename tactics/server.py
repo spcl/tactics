@@ -393,6 +393,9 @@ FastBundle = tuple[dict[str, np.ndarray], Reference | None, dict[str, SymbolValu
 HALVED_MIN = 1
 #: Halving divides a size by two.
 HALF_DIVISOR = 2
+#: Size-table symbols that count loop trips, not problem sizes: halving them times a different algorithm
+#: (``kmeans``' ``niter``, ``minife``/``warpx_boris_push``' ``nsteps``, ``mg_vcycle``'s ``ncycles``).
+TRIP_COUNTS = frozenset({"niter", "nsteps", "ncycles"})
 
 #: Seconds a closing session process gets before it is terminated.
 CLOSE_TIMEOUT_S = 5.0
@@ -685,22 +688,30 @@ def half_preset_sizes(kernel: CorpusKernel, preset: str) -> dict[str, int]:
 
 
 def halving_refusal(kernel: CorpusKernel, rung: str) -> str | None:
-    """Why the fast timing must not measure at half the ``rung`` sizes, or ``None`` when halving is sound. Refuses a
-    kernel with no integer size, one on the bench's ``NO_SCALE`` list, one whose manifest constraint the half sizes
-    break, and one whose half sizes fix a symbol outside the size table. A rung-table trip count still halves."""
-    # hpcagent_bench is the optional 'bench' extra: importing tactics must not load it
-    from hpcagent_bench.numerical_oracle import NO_SCALE
-    from hpcagent_bench.spec import constraint_holds
-
+    """Why the fast timing must not measure at half the ``rung`` sizes, or ``None`` when halving is sound: no integer
+    size to halve, a trip count halving would change the algorithm of, a bench-declared unscalable kernel, a manifest
+    constraint halving breaks, or a fixed symbol halving would corrupt."""
     half = half_preset_sizes(kernel, rung)
     if not half:
         return "names no integer size to halve"
+    trips = sorted(sym for sym in half if sym.lower() in TRIP_COUNTS)
+    if trips:
+        return f"counts loop trips ({', '.join(trips)}), not problem sizes, which halving would change"
+    # hpcagent_bench is the optional 'bench' extra: importing tactics must never load it, hence deferred
+    from hpcagent_bench.numerical_oracle import NO_SCALE
+
     short = kernel.short_name.rsplit("/", 1)[-1]
     if short in NO_SCALE or kernel.short_name in NO_SCALE:
         return f"{short} is in the bench NO_SCALE list"
-    if kernel.spec.constraints:
+    try:
+        constraints: tuple[str, ...] = tuple(kernel.spec.constraints)
+    except AttributeError:
+        constraints = ()
+    if constraints:
+        from hpcagent_bench.spec import constraint_holds
+
         row = {**kernel.spec.parameters.get(rung, {}), **half}
-        broken = [expr for expr in kernel.spec.constraints if not constraint_holds(expr, row)]
+        broken = [expr for expr in constraints if not constraint_holds(expr, row)]
         if broken:
             return f"halving breaks the manifest constraint {broken[0]!r}"
     fixed = sorted(sym for sym in half if sym not in kernel.spec.parameters.get(rung, {}))
