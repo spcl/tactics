@@ -28,25 +28,18 @@ if [ $# -gt 0 ]; then echo "unknown arg: $1" >&2; usage 1; fi
 if [ -z "$PREFIX" ]; then echo "usage: scripts/setup_hptt.sh PREFIX" >&2; exit 1; fi
 
 # PREFIX becomes a directory tree the script creates and deletes beside: refuse the filesystem root and the empty
-# string, and refuse when the canonical build directory would escape PREFIX's own parent (a `..` or `//` PREFIX).
+# string. The build directory is a fresh mktemp sibling of PREFIX (/tmp may be memory-backed), so no canonical-path
+# escape ladder is needed for it; it is removed after the install.
 PREFIX_REAL="$(realpath -m "$PREFIX")"
 if [ -z "$PREFIX_REAL" ] || [ "$PREFIX_REAL" = "/" ]; then
   echo "refusing PREFIX '$PREFIX': must name a non-root directory" >&2; exit 1
-fi
-SRC_REAL="$(realpath -m "${PREFIX}.build")"
-PARENT_REAL="$(dirname "$PREFIX_REAL")"
-if [ "$PARENT_REAL" = "/" ]; then
-  case "$SRC_REAL" in /*) ;; *) echo "refusing PREFIX '$PREFIX': build dir escapes /" >&2; exit 1 ;; esac
-else
-  case "$SRC_REAL" in "$PARENT_REAL"/*) ;; *) echo "refusing PREFIX '$PREFIX': build dir escapes $PARENT_REAL" >&2; exit 1 ;; esac
 fi
 
 REPO="https://github.com/springer13/hptt.git"
 REF="942538649b51ff14403a0c73a35d9825eab2d7de"
 
 if [ ! -e "$PREFIX/lib/libhptt.so" ]; then
-    src="$PREFIX.build"  # on disk beside PREFIX: /tmp may be memory-backed
-    rm -rf "$src"
+    src="$(mktemp -d "${PREFIX}.build.XXXXXX")"  # on disk beside PREFIX: /tmp may be memory-backed
     git init -q "$src"
     git -C "$src" fetch -q --depth 1 "$REPO" "$REF"
     git -C "$src" checkout -q FETCH_HEAD

@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 
+from tactics.build.grading import DEFAULT_DATATYPE
 from tactics.corpus.bench import iter_dace_kernels
 from tactics.paths import REPO_ROOT
 from tactics.server import Setup, start
@@ -35,8 +36,6 @@ SUITE_MARKERS = "not integration and not judge and not e2e and not cloudsc and n
 SUITE_TIMEOUT = 900
 #: A catalogue kind is a folder name: lowercase, digits and hyphens only.
 KIND_RE = re.compile(r"^[a-z0-9-]+$")
-#: The graded datatype the bench oracle grades; kept equal to ``answer_tokens.DEFAULT_DATATYPE``.
-DEFAULT_DATATYPE = "float64"
 
 
 def suite_passes(catalogue: pathlib.Path) -> bool:

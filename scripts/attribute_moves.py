@@ -19,15 +19,13 @@ import pathlib
 from collections import defaultdict
 from typing import Any
 
+from tactics.build.grading import DEFAULT_DATATYPE
 from tactics.plugin_record import REISSUING_SCHEMAS, SCHEMA
 from tactics.server import FEEDBACK_CODEGEN, Setup, answer, applied, start
 from tactics.session import Session
 from tactics.stages.families import family_of
 from tactics.stages.moves import journaled_arguments
 from tactics.stages.performance import Reference
-
-#: The graded datatype the bench oracle grades; kept equal to ``answer_tokens.DEFAULT_DATATYPE``.
-DEFAULT_DATATYPE = "float64"
 
 #: What the calls from the first ``write_kernel`` on are summed as.
 KERNEL_CODE = "kernel code"

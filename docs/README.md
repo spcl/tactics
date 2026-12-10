@@ -34,16 +34,9 @@ so reading a time or taking a score never changes the program.
 Tactics owns its phases ([phases.md](phases.md)): the canonical parallel form runs once when the session starts,
 then the agent works through four phases in order (table there).
 
-The packets:
-
-| Packet | Agent works | For |
-|---|---|---|
-| `tactics` | `structured` | Structured only. The agent writes no code. |
-| `tactics-full`, also `tactics-two-stage` | all four | Structured, then scopes, scoped work, then one kernel at a time. |
-| `tactics-subagents` | the same | As `tactics-full`, with one `kernel-optimizer` subagent per kernel. Each has its own context. |
-| `tactics-requests` | `structured` | As `tactics`, and the agent may ask for a transformation no move offers (`request_transformation`). |
-| `tactics-llvm`, `tactics-mlir` | none | Baselines: no move, no written code; every kernel built through the agent's LLVM (`set_llvm_passes`) or MLIR (`set_mlir_passes`) pass pipeline, from the canonical form with every move family off. |
-| `tactics-passes` | none | Baseline: named MLIR, then LLVM, pass moves applied one at a time (`list_pass_moves`, `apply_pass_move`, `view_ir`, `advance_pass_phase`), CPU kernels; rollback takes a move back. |
+The packets (`tactics`, `tactics-full` also `tactics-two-stage`, `tactics-subagents`, `tactics-requests`,
+`tactics-llvm`, `tactics-mlir`, `tactics-passes`) narrow the tools to the phases their agent runs; see `[packets.*]`
+in `plugin/tactics/plugin.toml` and the phases in [phases.md](phases.md).
 
 The subagent file lists no `tools` on purpose: the harnesses name tools differently, and the closing rules hold for
 every caller of the route. The agent focuses each kernel before it starts that kernel's subagent; a

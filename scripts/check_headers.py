@@ -17,7 +17,7 @@ from pathlib import Path
 from tactics.paths import REPO_ROOT
 
 SPDX_LINE = "# SPDX-License-Identifier: GPL-3.0-or-later"
-HEADER = ("# Copyright 2021 ETH Zurich and the Tactics authors.", SPDX_LINE)
+HEADER = ("# Copyright 2021-2026 ETH Zurich and the Tactics authors.", SPDX_LINE)
 COPYRIGHT_RE = re.compile(r"^# Copyright \d{4}(?:-\d{4})? ETH Zurich and the [\w.-]+ authors\.$")
 CODING_RE = re.compile(r"^[ \t\f]*#.*?coding[:=]")
 SCOPE_PREFIXES: tuple[str, ...] = (

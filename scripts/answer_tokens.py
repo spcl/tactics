@@ -48,6 +48,7 @@ from hpcagent_bench.harness.judge_wire import JudgeAnswer
 from pydantic import BaseModel, ValidationError
 from tokenizers import Tokenizer
 
+from tactics.build.grading import DEFAULT_DATATYPE
 from tactics.paths import REPO_ROOT
 from tactics.server import CALLS, TIMED, Reply, Setup, answer, session_data, started_session
 from tactics.stages.performance import Performance
@@ -61,9 +62,6 @@ class ToolAnswer(JudgeAnswer):
     result: Any = None
     performance: Performance | None = None
 
-
-#: The graded datatype the bench oracle grades, by default; shared by the scripts that start a session.
-DEFAULT_DATATYPE = "float64"
 
 #: How an answer is turned into the text the agent reads, by format name.
 Renderer = Callable[[str, Reply], str]
@@ -82,68 +80,6 @@ def rendered_v1(tool: str, reply: Reply) -> str:
     else:
         response = ToolAnswer(tool=tool, result=reply.result, performance=reply.performance).to_json()
     return json.dumps(response, indent=2, sort_keys=True)
-
-
-#: Fields a v2 answer writes as their bare value: a word the agent reads first.
-BARE_KEYS = frozenset({"kind", "status", "tool", "labels"})
-
-#: Fields a v2 answer leaves out when they hold their default: nothing the agent acts on.
-QUIET: tuple[object, ...] = (None, "", [], {}, False)
-
-
-def flat(item: Any) -> bool:
-    """Whether ``item`` fits on its record's line: a one-line string, a scalar, or a list of scalars."""
-    if isinstance(item, str):
-        return "\n" not in item
-    if isinstance(item, dict):
-        return False
-    return not isinstance(item, list) or all(not isinstance(x, (dict, list)) for x in item)
-
-
-def word(item: Any) -> str:
-    """A flat ``item`` as one word: a list's items joined by commas."""
-    if isinstance(item, list):
-        return ",".join(compact(x)[0].strip() for x in item)
-    return compact(item)[0].strip()
-
-
-def compact(value: Any, depth: int = 0) -> list[str]:
-    """``value`` as plain lines: one record per line, ``key value`` pairs, defaults left out, floats to 3 digits."""
-    pad = "  " * depth
-    if isinstance(value, str):
-        return [pad + line for line in value.splitlines()] or [pad]
-    if isinstance(value, float):
-        return [pad + f"{value:.3g}"]
-    if isinstance(value, list):
-        scalars = all(not isinstance(item, (dict, list)) for item in value)
-        if scalars:
-            return [pad + " ".join(compact(item)[0].strip() for item in value)]
-        return [line for item in value for line in compact(item, depth)]
-    if isinstance(value, dict):
-        simple = {k: v for k, v in value.items() if v not in QUIET and flat(v)}
-        nested = {k: v for k, v in value.items() if v not in QUIET and not flat(v)}
-        words = [word(v) if k in BARE_KEYS else f"{k}={word(v)}" for k, v in simple.items()]
-        lines = [pad + " ".join(words)] if words else []
-        for key, item in nested.items():
-            lines.append(f"{pad}{key}:")
-            lines += compact(item, depth + 1)
-        return lines
-    return [pad + str(value)]
-
-
-def rendered_v2(tool: str, reply: Reply) -> str:
-    """A prototype of plain-text answers (not built in Tactics): a status word first, one line per record, no
-    keys for kind and status, defaults and nulls left out, numbers to 3 significant digits, text tools as their
-    text. The bench's MCP server still wraps it as one JSON string."""
-    if reply.error:
-        text = f"error: {tool}: {reply.error}"
-    else:
-        answer = ToolAnswer(tool=tool, result=reply.result, performance=reply.performance).to_json()
-        lines = compact(answer["result"]) if answer.get("result") is not None else []
-        if answer.get("performance") is not None:
-            lines += ["performance:", *compact(answer["performance"], 1)]
-        text = "\n".join(lines)
-    return json.dumps({"ok": not reply.error, "text": text}, indent=2, sort_keys=True)
 
 
 #: The Tactics plugin folder, the bench's user plugin that renders the answers the agent reads.
@@ -185,8 +121,8 @@ def rendered_current(tool: str, reply: Reply) -> str:
 
 
 #: Every format the script can render; a new answer format adds its renderer here, and all are counted side by side.
-#: ``v1`` is the JSON agents read up to #102, ``current`` what they read now, ``v2`` a prototype never built.
-RENDERERS: dict[str, Renderer] = {"v1": rendered_v1, "current": rendered_current, "v2": rendered_v2}
+#: ``v1`` is the JSON agents read up to #102, ``current`` what they read now.
+RENDERERS: dict[str, Renderer] = {"v1": rendered_v1, "current": rendered_current}
 
 #: Tokenizer names tiktoken knows: OpenAI's, a common reference when the run's own model is not the point.
 TIKTOKEN_NAMES = frozenset({"o200k_base", "cl100k_base"})

@@ -26,6 +26,10 @@ if TYPE_CHECKING:
     from hpcagent_bench.spec import BenchSpec
 
 
+#: The graded datatype the bench oracle grades, by default; shared by the scripts that start a session.
+DEFAULT_DATATYPE = "float64"
+
+
 @dataclass(frozen=True, slots=True)
 class Expected:
     """What a kernel's outputs must reproduce: the oracle's outputs, and the accumulation length of each."""
