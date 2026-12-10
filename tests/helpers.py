@@ -31,8 +31,6 @@ from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import ExpandExternCall, ExternalCall
 from dace.sdfg import nodes
 from dace.sdfg.state import SDFGState
-from hpcagent_bench import emit_bridge
-from hpcagent_bench.spec import BenchSpec, KernelSite
 
 from tactics.build import toolchain
 from tactics.build.sdfg import (
@@ -60,7 +58,6 @@ from tactics.ir.emit_python import (
 from tactics.ir.extract import Boundary, CfgNest, NestNode, extract_cfg_nest, extract_map_nest
 from tactics.ir.introspect import body_lines, lowered_twin, tree_rows
 from tactics.ir.names import ScopeChildren, in_order, normalize_labels
-from tactics.paths import REPO_ROOT
 from tactics.session import Move, MoveResult, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.moves import Rewrite, legal_moves, plan_move
@@ -243,6 +240,7 @@ def emit_sources(prep: BenchKernel, out_dir: str | Path, target: str = "c") -> l
 
     :returns: the generated source files, C then C++ then Fortran.
     """
+    from hpcagent_bench import emit_bridge
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -325,6 +323,7 @@ def bench_manifest(boundary: Boundary, name: str, sizes: dict[str, int] | None =
 
 def bench_kernel(boundary: Boundary, name: str, out_dir: Path, sizes: dict[str, int] | None = None) -> BenchKernel:
     """Write ``<name>_numpy.py`` + ``<name>.yaml`` for one extracted kernel and build its ``BenchSpec``."""
+    from hpcagent_bench.spec import BenchSpec, KernelSite
 
     out_dir.mkdir(parents=True, exist_ok=True)
     source = prepare(boundary, name).numpy_source
@@ -493,6 +492,7 @@ def random_block_run(session: Session, rng: np.random.Generator) -> list[str]:
 
 def load_script(name: str) -> ModuleType:
     """The script ``scripts/<name>.py`` as a module (``scripts/`` is no package)."""
+    from tactics.paths import REPO_ROOT
 
     spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "scripts" / f"{name}.py")
     assert spec is not None and spec.loader is not None
@@ -504,6 +504,7 @@ def load_script(name: str) -> ModuleType:
 
 def run_script(script: str, *args: str | Path, check: bool = True) -> subprocess.CompletedProcess[str]:
     """Run ``scripts/<script>.py`` with ``args`` in a subprocess at the repository root; returns what it did."""
+    from tactics.paths import REPO_ROOT
 
     return subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts" / f"{script}.py"), *(str(a) for a in args)],

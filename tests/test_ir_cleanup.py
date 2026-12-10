@@ -7,7 +7,7 @@ import dace
 from dace import subsets
 
 from tactics.ir.comm import collect_between
-from tactics.ir.emit_c import body_c, element, loop_c, nested_binding_lines, tasklet_c
+from tactics.ir.emit_c import body_c, element, loop_c, nested_binding_lines
 
 #: Size of the maps and arrays the C-emitter tests build.
 TEST_SIZE = 10
@@ -90,6 +90,8 @@ def test_body_c_shifts_accesses_by_the_array_offset() -> None:
     tasklet = state.add_tasklet("t", {"a"}, {"b"}, "b = a")
     state.add_edge(read, None, tasklet, "a", dace.Memlet("A[3]"))
     state.add_edge(tasklet, "b", write, None, dace.Memlet("B[3]"))
+
+    from tactics.ir.emit_c import tasklet_c
 
     lines = tasklet_c(state, tasklet)
 

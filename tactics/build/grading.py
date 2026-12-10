@@ -21,7 +21,6 @@ import numpy as np
 
 from tactics.build.isolation import Result
 
-# hpcagent_bench is the optional 'bench' extra: the functions below import it, so importing tactics never does.
 if TYPE_CHECKING:
     from hpcagent_bench.precision import Precision
     from hpcagent_bench.spec import BenchSpec
