@@ -413,3 +413,30 @@ def test_a_fast_rollback_restores_the_program_a_full_timing_then_measures(tmp_pa
     assert sut.fastest is None, "the fast guard never touches the full version"
     assert sut.keep_fastest(ProgramReport(time_us=1000.0, correct=True), TIMING_FULL) is None
     assert sut.fastest is not None and sut.fastest[0] == 1000.0
+
+
+# Reproducer: a first fast timing left the session without check sizes, so its kernels were probed uncapped on seeded
+# inputs and minife's oracle failed the whole call (tactics/server.py fast_data, T50-44).
+def test_a_fast_bundle_gives_a_session_without_its_data_its_check_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server, "corpus_kernel", lambda name: fake_kernel({"L": {"N": 100}}))
+    monkeypatch.setattr(server, "size_rung", lambda preset: "L")
+    monkeypatch.setattr(server, "session_inputs", lambda setup, session, preset, override=None: ({}, None))
+    monkeypatch.setattr(server, "check_rung_sizes", lambda setup, session: {"N": 4})
+    session = SimpleNamespace(sizes={"N": 100}, sdfg=SimpleNamespace(free_symbols=set()), check_sizes=None)
+
+    _, _, sizes = server.fast_data(Setup("k", "L", "float64", False), cast("Session", session))
+
+    assert sizes == {"N": 50}
+    assert session.check_sizes == {"N": 4}, "the first fast timing probes its kernels at the check sizes"
+
+
+def test_a_fast_bundle_keeps_check_sizes_the_session_data_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server, "corpus_kernel", lambda name: fake_kernel({"L": {"N": 100}}))
+    monkeypatch.setattr(server, "size_rung", lambda preset: "L")
+    monkeypatch.setattr(server, "session_inputs", lambda setup, session, preset, override=None: ({}, None))
+    monkeypatch.setattr(server, "check_rung_sizes", lambda setup, session: {"N": 1})
+    session = SimpleNamespace(sizes={"N": 100}, sdfg=SimpleNamespace(free_symbols=set()), check_sizes={"N": 4})
+
+    server.fast_data(Setup("k", "L", "float64", False), cast("Session", session))
+
+    assert session.check_sizes == {"N": 4}

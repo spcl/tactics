@@ -43,7 +43,7 @@ from tactics.build.arena import (
 )
 from tactics.build.flags import cuda_base_flags, hip_base_flags
 from tactics.build.grading import Expected, grade_kernel
-from tactics.build.isolation import Failure, Result, run_isolated, run_spawned
+from tactics.build.isolation import Failure, Result, error_result, run_isolated, run_spawned
 from tactics.build.sdfg import (
     BuildOptions,
     build_archive,
@@ -66,6 +66,7 @@ from tactics.build.toolchain import (
 from tactics.corpus.translate import Prepared
 from tactics.ir.accumulation import accumulation_lengths
 from tactics.ir.extract import INT64, Boundary
+from tactics.records import CRASHES
 from tactics.stages.expand import pin_pure_without_library
 from tactics.stages.moves import MAX_BLOCK_DIMS  # the one definition lives in moves
 from tactics.stages.placement import kernel_device
@@ -574,12 +575,23 @@ def checked_probe(boundary: Boundary, timed: Workload, checked: Workload, oracle
     return Probe(timed, checked, oracle, lengths=lengths)
 
 
+def unfinished_oracle(error: str) -> str:
+    """Why a probe whose oracle raised ``error`` leaves its kernel unchecked."""
+    return f"its oracle did not finish ({error}); the whole program checks it"
+
+
 def full_probe(prep: Prepared, boundary: Boundary, sizes: Mapping[str, SymbolValue]) -> Probe:
     """A probe at ``sizes`` with no timeout: the oracle runs interpreted in this process (:func:`run_oracle`),
     however long that takes. Only callers without a time budget use this (``Session.kernel_probe`` when the session
-    names no ``check_sizes``); everywhere else :func:`bounded_probe` caps the oracle at :data:`ORACLE_TIMEOUT_S`."""
+    names no ``check_sizes``); everywhere else :func:`bounded_probe` caps the oracle at :data:`ORACLE_TIMEOUT_S`. An
+    oracle that raises leaves the kernel unchecked, as in :func:`bounded_probe`: the seeded inputs can be outside its
+    domain (an index array filled as a permutation of its own length subscripts a shorter array)."""
     timed = Workload(make_inputs(boundary, sizes), sizes)
-    return checked_probe(boundary, timed, timed, run_oracle(prep, boundary, timed.inputs, sizes))
+    try:
+        oracle = run_oracle(prep, boundary, timed.inputs, sizes)
+    except CRASHES as err:
+        return Probe(timed, timed, {}, unfinished_oracle(error_result(err).error))
+    return checked_probe(boundary, timed, timed, oracle)
 
 
 def bounded_probe(
@@ -598,7 +610,7 @@ def bounded_probe(
     checked = Workload(make_inputs(boundary, check_sizes), check_sizes)
     small = bounded_oracle(prep, boundary, checked.inputs, check_sizes, ORACLE_TIMEOUT_S)
     if isinstance(small, Failure):
-        return Probe(timed, checked, {}, f"its oracle did not finish ({small.error}); the whole program checks it")
+        return Probe(timed, checked, {}, unfinished_oracle(small.error))
     outputs, seconds = small
     factors = [sizes[s] / check_sizes[s] for s in boundary.symbols if sizes.get(s) and check_sizes.get(s)]
     scale = math.prod(factors)

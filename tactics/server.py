@@ -732,7 +732,8 @@ def halving_refusal(kernel: CorpusKernel, rung: str) -> str | None:
 
 def fast_data(setup: Setup, session: Session) -> FastBundle:
     """What a fast ``get_performance`` measures: the bench's data at half the session's preset sizes, the reference
-    over it, and the sizes it binds.
+    over it, and the sizes it binds. A session that has not loaded its own data yet gets its check sizes here, so the
+    kernels are probed under the oracle's time cap (:func:`~tactics.stages.kernel.bounded_probe`) on the first call too.
 
     :raises ValueError: Halving is unsound for this kernel (:func:`halving_refusal`); a fast timing at other sizes
         would silently compare with half-size timings, so the call is refused instead. Measure correctness only
@@ -750,6 +751,8 @@ def fast_data(setup: Setup, session: Session) -> FastBundle:
     half = half_preset_sizes(kernel, rung)
     inputs, reference = session_inputs(setup, session, setup.preset, {**kernel.spec.parameters.get(rung, {}), **half})
     sizes = session.sizes | half | symbol_inputs(session.sdfg, inputs)
+    if session.check_sizes is None:
+        session.check_sizes = check_rung_sizes(setup, session)
     return inputs, reference, sizes
 
 
