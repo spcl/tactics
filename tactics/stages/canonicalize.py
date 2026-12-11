@@ -14,13 +14,17 @@ from dace.sdfg.graph import MultiConnectorEdge, SubgraphView
 from dace.sdfg.propagation import propagate_memlets_nested_sdfg, propagate_memlets_state
 from dace.sdfg.state import SDFGState
 from dace.transformation.helpers import nest_state_subgraph
-from dace.transformation.passes.canonicalize import canonicalize as dace_canonicalize
-from dace.transformation.passes.canonicalize import stage_labels
-from dace.transformation.passes.canonicalize.forward_copy_maps import ForwardCopyMaps
-from dace.transformation.passes.canonicalize.normalize_map_body import NormalizeMapBody
-from dace.transformation.passes.canonicalize.pipeline import StructuralCleanup, after_fusion_units, prepared
+from dace.transformation.passes.canonicalize.normalization.normalize_map_body import NormalizeMapBody
+from dace.transformation.passes.canonicalize.normalization.normalize_wcr import NormalizeWCR
+from dace.transformation.passes.canonicalize.pipeline import (
+    StructuralCleanup,
+    after_fusion_units,
+    prepared,
+    stage_labels,
+)
+from dace.transformation.passes.canonicalize.pipeline import canonicalize as dace_canonicalize
+from dace.transformation.passes.canonicalize.value_forwarding import ForwardValues
 from dace.transformation.passes.insert_explicit_copies import InsertExplicitCopies
-from dace.transformation.passes.normalize_wcr import NormalizeWCR
 from dace.transformation.passes.parallelization.wavefront.skew import WavefrontSkew
 from dace.transformation.passes.symbol_propagation import SymbolPropagation
 
@@ -88,14 +92,14 @@ def skew_wavefronts(sdfg: dace.SDFG, targets: Targets) -> int:
 def structural_cleanup(sdfg: dace.SDFG, forward_copies: bool = True) -> None:
     """DaCe's ``StructuralCleanup`` (states fused to a fixpoint, empty and dead states and unused symbols dropped,
     redundant copies folded), then every map body made canonical (see ``normalize_map_bodies``). Runs after
-    canonicalization and after every move. Without ``forward_copies`` DaCe's ``ForwardCopyMaps`` is skipped: a copy
+    canonicalization and after every move. Without ``forward_copies`` DaCe's ``ForwardValues`` is skipped: a copy
     a move makes (``snapshot-reads``) is the move, and forwarding its readers back to the copied array would undo
     it. Canonicalization forwards the copies the program came with."""
     if forward_copies:
         StructuralCleanup().apply_pass(sdfg, {})
     else:
         for unit in StructuralCleanup().units():
-            if not isinstance(unit, ForwardCopyMaps):
+            if not isinstance(unit, ForwardValues):
                 unit.apply_pass(sdfg, {})
     normalize_map_bodies(sdfg)
 

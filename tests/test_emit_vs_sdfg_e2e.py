@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from dace import SDFG, symbolic
-from dace.transformation.passes.canonicalize import canonicalize
+from dace.transformation.passes.canonicalize.pipeline import canonicalize
 from helpers import (
     bench_kernel,
     build_sdfg,

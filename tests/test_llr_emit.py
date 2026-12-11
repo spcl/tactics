@@ -11,7 +11,7 @@ from typing import Any
 import dace
 import numpy as np
 from dace.sdfg.state import LoopRegion
-from dace.transformation.passes.canonicalize import canonicalize
+from dace.transformation.passes.canonicalize.pipeline import canonicalize
 from helpers import corpus_kernel, extract_nest_to_sdfg, run_emitted, sdfg_to_python
 
 from tactics.ir.names import top_level_map_entries

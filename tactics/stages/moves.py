@@ -50,7 +50,7 @@ from dace.transformation.dataflow.otf_map_fusion import OTFMapFusion
 from dace.transformation.dataflow.stage_loads_shared_memory import StageLoadsThroughSharedMemory
 from dace.transformation.dataflow.tiling import MapTiling
 from dace.transformation.dataflow.trivial_map_elimination import TrivialMapElimination
-from dace.transformation.helpers import nest_state_subgraph
+from dace.transformation.helpers import inside_map, nest_state_subgraph
 from dace.transformation.interstate import InlineSDFG, MapLoopInterchange, SubgraphFission
 from dace.transformation.interstate.loop_fusion import LoopFusion
 from dace.transformation.interstate.loop_tiling import LoopTiling
@@ -72,7 +72,7 @@ from dace.transformation.passes.canonicalize.untile_loops import (
     untile_map_pair,
 )
 from dace.transformation.passes.config_propagation import ConfigPropagation
-from dace.transformation.passes.cpu_specialization.interchange_loops_into_lane_maps import inside_a_map, lane_axis_of
+from dace.transformation.passes.cpu_specialization.interchange_loops_into_lane_maps import lane_axis_of
 from dace.transformation.passes.dead_dataflow_elimination import DeadDataflowElimination
 from dace.transformation.passes.drop_implied_guards import ImpliedGuard, drop_implied_guard, implied_guards
 from dace.transformation.passes.gpu_specialization.block_tile_kernels import is_kernel
@@ -994,7 +994,7 @@ LANE_BODY = {"cfg_body": True, "lane_axis": True}
 
 
 def loop_map_refusal(loop: LoopRegion, inside: list[nodes.MapEntry]) -> str:
-    if inside_a_map(loop):
+    if inside_map(loop.sdfg):
         return Refused(
             f"{loop.label} is inside a doall; move the loop of the outermost doall's body instead.",
             Refusal.WRONG_ROW_KIND,
@@ -1614,6 +1614,8 @@ def guarded_doalls(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
 
 def plan_map_if(row: Row) -> Rewrite | str:
     entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
+    if not MoveMapInvariantIfUp.may_apply_to_map(state, entry):
+        return Refused(MAP_IF_REFUSED.format(map=entry.map.label), Refusal.DEPENDENCE)
     # tried on a copy: a refused lift may still have split the doall's state off or nested it
     trial_state = state_of_map(copy.deepcopy(state.sdfg.root_sdfg), entry.map.label)
     (trial_entry,) = [
@@ -2713,7 +2715,7 @@ def map_loop_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
 def loop_map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     for loop in every_region_block(sdfg, LoopRegion):
         inside = loop_maps(loop)
-        lanes = len(inside) > 1 and lane_axis_of(loop) is not None and not inside_a_map(loop)
+        lanes = len(inside) > 1 and lane_axis_of(loop) is not None and not inside_map(loop.sdfg)
         if len(inside) == 1 or lanes:
             yield (loop, None), (inside[0], find_state_of_node(loop.sdfg, inside[0]))
 
