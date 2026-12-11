@@ -400,7 +400,8 @@ HALVED_MIN = 1
 #: Halving divides a size by two.
 HALF_DIVISOR = 2
 #: Size-table symbols that count loop trips, not problem sizes: halving them times a different algorithm
-#: (``kmeans``' ``niter``, ``minife``/``warpx_boris_push``' ``nsteps``, ``mg_vcycle``'s ``ncycles``).
+#: (``kmeans``' ``niter``, ``minife``/``warpx_boris_push``' ``nsteps``, ``mg_vcycle``'s ``ncycles``), so a
+#: fast timing keeps them at the rung's value and halves only the problem sizes around them.
 TRIP_COUNTS = frozenset({"niter", "nsteps", "ncycles"})
 
 #: Seconds a closing session process gets before it is terminated.
@@ -688,25 +689,28 @@ def check_rung_sizes(setup: Setup, session: Session) -> dict[str, SymbolValue]:
 def half_preset_sizes(kernel: CorpusKernel, preset: str) -> dict[str, int]:
     """Half the run preset's integer sizes per dim, down to :data:`HALVED_MIN`; empty when the kernel names no integer
     size to halve, and then halving is ill-defined. Config knobs stay out: they select execution paths, never sizes
-    (``preset_sizes`` already drops them; this keeps halving sound if that changes)."""
+    (``preset_sizes`` already drops them; this keeps halving sound if that changes). Trip counts (:data:`TRIP_COUNTS`)
+    stay out too: they count loop trips, not problem sizes, and halving one times a different algorithm; the rung's
+    value stands because ``fast_data`` merges the rung under these halves."""
     knobs = kernel.spec.config_names
     return {
         sym: max(HALVED_MIN, size // HALF_DIVISOR)
         for sym, size in preset_sizes(kernel, preset).items()
-        if sym not in knobs
+        if sym not in knobs and sym.lower() not in TRIP_COUNTS
     }
 
 
 def halving_refusal(kernel: CorpusKernel, rung: str) -> str | None:
     """Why the fast timing must not measure at half the ``rung`` sizes, or ``None`` when halving is sound: no integer
-    size to halve, a trip count halving would change the algorithm of, a bench-declared unscalable kernel, a manifest
-    constraint halving breaks, or a fixed symbol halving would corrupt."""
+    size besides trip counts to halve, a bench-declared unscalable kernel, a manifest constraint halving breaks, or a
+    fixed symbol halving would corrupt. A trip count alone refuses nothing: it is not halved
+    (:func:`half_preset_sizes`), so the algorithm stands and only the problem sizes shrink."""
     half = half_preset_sizes(kernel, rung)
     if not half:
+        trips = sorted(sym for sym in preset_sizes(kernel, rung) if sym.lower() in TRIP_COUNTS)
+        if trips:
+            return f"counts loop trips ({', '.join(trips)}), not problem sizes, and names no integer size to halve"
         return "names no integer size to halve"
-    trips = sorted(sym for sym in half if sym.lower() in TRIP_COUNTS)
-    if trips:
-        return f"counts loop trips ({', '.join(trips)}), not problem sizes, which halving would change"
     # hpcagent_bench is the optional 'bench' extra: importing tactics must never load it, hence deferred
     from hpcagent_bench.numerical_oracle import NO_SCALE
 

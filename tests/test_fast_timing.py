@@ -340,22 +340,40 @@ def test_halving_refuses_a_fixed_constant_it_would_corrupt() -> None:
 
 
 # Reproducer: halving corrupted a fixed trip count (tactics/server.py halving_refusal, spcl/tactics#131).
-def test_halving_refuses_a_trip_cap_it_would_corrupt() -> None:
+def test_halving_leaves_a_fixed_trip_count_at_its_value() -> None:
     init = SimpleNamespace(constants={}, scalars={"niter": 50}, output_args=("a",))
     kernel = fake_kernel({"L": {"N": 100}}, init=init)
 
-    assert server.halving_refusal(kernel, "L") == (
-        "counts loop trips (niter), not problem sizes, which halving would change"
-    )
+    assert server.halving_refusal(kernel, "L") is None
+    assert server.half_preset_sizes(kernel, "L") == {"N": 50}, "the trip count stands, only the size halves"
 
 
 # Reproducer: halving silently changed a rung-table trip count (tactics/server.py halving_refusal, spcl/tactics#131).
-def test_halving_refuses_a_rung_table_trip_count_it_would_change() -> None:
-    kernel = fake_kernel({"L": {"N": 100, "nsteps": 40}})
+def test_halving_leaves_a_rung_table_trip_count_at_its_value() -> None:
+    kernel = fake_kernel({"L": {"N": 100, "nsteps": 40, "NSTEPS": 40, "ncycles": 3}})
 
-    assert server.halving_refusal(kernel, "L") == (
-        "counts loop trips (nsteps), not problem sizes, which halving would change"
-    )
+    assert server.halving_refusal(kernel, "L") is None
+    assert server.half_preset_sizes(kernel, "L") == {"N": 50}, "trip counts (any case) stand at the rung's value"
+
+
+# Reproducer: the fast timing refused poisson_cg_3d (niter), mg_vcycle (ncycles), fv3_dycore and minife (nsteps)
+# outright because a halved trip count stood among soundly halvable sizes (tactics/server.py halving_refusal).
+def test_halving_keeps_the_named_kernels_trip_counts_at_the_rung_value() -> None:
+    trips = {
+        "scientific_computing/structured_grids/poisson_cg_3d/poisson_cg_3d": "niter",
+        "scientific_computing/structured_grids/mg_vcycle/mg_vcycle": "ncycles",
+        "scientific_computing/structured_grids/fv3_dycore/fv3_dycore": "nsteps",
+        "scientific_computing/sparse_linear_algebra/minife/minife": "nsteps",
+    }
+
+    for short_name, trip in trips.items():
+        kernel = corpus_kernel(short_name)
+
+        assert kernel is not None
+        assert server.halving_refusal(kernel, "L") is None, short_name
+        half = server.half_preset_sizes(kernel, "L")
+        assert trip not in half, short_name
+        assert half, f"{short_name} halves its problem sizes"
 
 
 # Reproducer: halving scaled a kernel the bench never scales (tactics/server.py halving_refusal, spcl/tactics#131).
