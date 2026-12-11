@@ -440,3 +440,73 @@ def test_a_fast_bundle_keeps_check_sizes_the_session_data_set(monkeypatch: pytes
     server.fast_data(Setup("k", "L", "float64", False), cast("Session", session))
 
     assert session.check_sizes == {"N": 4}
+
+
+def counted_listings(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """One entry per call of :meth:`Session.list_moves`, recorded around the real one."""
+    calls: list[int] = []
+    listing = Session.list_moves
+
+    def counted(self: Session, kind: str | None = None, scope: str | None = None) -> list[Any]:
+        calls.append(1)
+        return listing(self, kind, scope)
+
+    monkeypatch.setattr(Session, "list_moves", counted)
+    return calls
+
+
+# Reproducer: every get_performance listed every legal move again for its origins, 46 s a call on fv3_dycore
+# (tactics/session.py origins, T50-44).
+def test_origins_are_listed_once_while_the_program_stands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = doubled_session(tmp_path)
+    calls = counted_listings(monkeypatch)
+
+    first = sut.origins()
+    again = sut.origins()
+
+    assert len(calls) == 1
+    assert again == first and again is not first, "a copy, so a caller cannot change the kept origins"
+
+
+def test_origins_are_listed_again_after_a_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = doubled_session(tmp_path)
+    before = sut.origins()
+    calls = counted_listings(monkeypatch)
+
+    move = sut.list_moves("tile-doall")[0]
+    sut.apply_move("tile-doall", move.labels, tile_sizes=[8])
+    calls.clear()
+    after = sut.origins()
+
+    assert len(calls) == 1
+    assert after.keys() != before.keys(), "the tiled program has rows the first listing never saw"
+
+
+def test_origins_are_listed_again_after_an_undo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = doubled_session(tmp_path)
+    before = sut.origins()
+    move = sut.list_moves("tile-doall")[0]
+    sut.apply_move("tile-doall", move.labels, tile_sizes=[8])
+    tiled = sut.origins()
+    sut.undo()
+    calls = counted_listings(monkeypatch)
+
+    restored = sut.origins()
+
+    assert len(calls) == 1
+    assert restored.keys() == before.keys() and restored.keys() != tiled.keys()
+
+
+def test_origins_are_listed_again_when_state_the_listing_reads_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sut = doubled_session(tmp_path)
+    sut.origins()
+    calls = counted_listings(monkeypatch)
+
+    sut.gpu_choices = dict(sut.gpu_choices)
+    sut.origins()
+    sut.kernel_modes = frozenset({("extcall_doall0", "strict-ieee")})
+    sut.origins()
+
+    assert len(calls) == 2, "a GPU choice or a kernel mode can change which moves are offered"
