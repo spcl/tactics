@@ -1061,8 +1061,9 @@ class Session:
         #: The move families switched off for the whole run.
         self.disabled_families = checked_families(disabled_families)
         #: The authored moves this session offers, by kind (family ``authored``).
+        # a copy: the caller may drop entries from its own catalogue, and the session's listing must not change with it
         self.authored: Mapping[str, AuthoredMove] = (
-            catalogue if catalogue is not None else load_catalogue(catalogue_dir())
+            dict(catalogue) if catalogue is not None else load_catalogue(catalogue_dir())
         )
         self.sdfg: dace.SDFG = sdfg
         self.targets = targets if targets is not None else Targets()
@@ -3599,6 +3600,8 @@ class Session:
         the same objects mean the same moves."""
         return (
             self.sdfg,
+            self.targets,
+            self.distributed,
             self.row_index(),
             self.unplaced,
             self.unlaid,

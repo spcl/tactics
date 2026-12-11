@@ -407,10 +407,6 @@ FastBundle = tuple[dict[str, np.ndarray], Reference | None, dict[str, SymbolValu
 HALVED_MIN = 1
 #: Halving divides a size by two.
 HALF_DIVISOR = 2
-#: Size-table symbols that count loop trips, not problem sizes: halving them times a different algorithm
-#: (``kmeans``' ``niter``, ``minife``/``warpx_boris_push``' ``nsteps``, ``mg_vcycle``'s ``ncycles``), so a
-#: fast timing keeps them at the rung's value and halves only the problem sizes around them.
-TRIP_COUNTS = frozenset({"niter", "nsteps", "ncycles"})
 
 #: Seconds a closing session process gets before it is terminated.
 CLOSE_TIMEOUT_S = 5.0
@@ -720,14 +716,15 @@ def check_rung_sizes(setup: Setup, session: Session) -> dict[str, SymbolValue]:
 def half_preset_sizes(kernel: CorpusKernel, preset: str) -> dict[str, int]:
     """Half the run preset's integer sizes per dim, down to :data:`HALVED_MIN`; empty when the kernel names no integer
     size to halve, and then halving is ill-defined. Config knobs stay out: they select execution paths, never sizes
-    (``preset_sizes`` already drops them; this keeps halving sound if that changes). Trip counts (:data:`TRIP_COUNTS`)
-    stay out too: they count loop trips, not problem sizes, and halving one times a different algorithm; the rung's
-    value stands because ``fast_data`` merges the rung under these halves."""
+    (``preset_sizes`` already drops them; this keeps halving sound if that changes). Trip counts
+    (the manifest's ``trip_counts``) stay out too: they count loop trips, not problem sizes, and halving one times a
+    different algorithm; the rung's value stands because ``fast_data`` merges the rung under these halves."""
     knobs = kernel.spec.config_names
+    trips = kernel.spec.trip_counts
     return {
         sym: max(HALVED_MIN, size // HALF_DIVISOR)
         for sym, size in preset_sizes(kernel, preset).items()
-        if sym not in knobs and sym.lower() not in TRIP_COUNTS
+        if sym not in knobs and sym not in trips
     }
 
 
@@ -738,7 +735,7 @@ def halving_refusal(kernel: CorpusKernel, rung: str) -> str | None:
     (:func:`half_preset_sizes`), so the algorithm stands and only the problem sizes shrink."""
     half = half_preset_sizes(kernel, rung)
     if not half:
-        trips = sorted(sym for sym in preset_sizes(kernel, rung) if sym.lower() in TRIP_COUNTS)
+        trips = sorted(sym for sym in preset_sizes(kernel, rung) if sym in kernel.spec.trip_counts)
         if trips:
             return f"counts loop trips ({', '.join(trips)}), not problem sizes, and names no integer size to halve"
         return "names no integer size to halve"
@@ -751,14 +748,33 @@ def halving_refusal(kernel: CorpusKernel, rung: str) -> str | None:
     if kernel.spec.constraints:
         from hpcagent_bench.spec import constraint_holds
 
-        row = {**kernel.spec.parameters.get(rung, {}), **half}
-        broken = [expr for expr in kernel.spec.constraints if not constraint_holds(expr, row)]
-        if broken:
-            return f"halving breaks the manifest constraint {broken[0]!r}"
+        # the whole scalar row at the rung (fixed symbols and trip counts at their rung values, config reps from
+        # the rung row), with the halves applied: a constraint over a fixed trip count must see its true value
+        row = {**kernel.spec.parameters.get(rung, {}), **preset_sizes(kernel, rung), **half}
+        for expr in kernel.spec.constraints:
+            try:
+                holds = constraint_holds(expr, row)
+            except (TypeError, ValueError) as err:  # an unevaluable constraint is a refusal, never a pass
+                return f"cannot check halving against the manifest constraint {expr!r} ({type(err).__name__}: {err})"
+            if not holds:
+                return f"halving breaks the manifest constraint {expr!r}"
     fixed = sorted(sym for sym in half if sym not in kernel.spec.parameters.get(rung, {}))
     if fixed:
         return f"fixes {', '.join(fixed)} outside the size table, which halving would corrupt"
     return None
+
+
+def fast_availability(setup: Setup) -> str:
+    """Whether ``timing=fast`` is available for ``setup``'s kernel, and why not when it is refused: the
+    :func:`halving_refusal` reason, from the manifest alone (no build, no probe), so the first answer of a
+    session can say it before the agent asks. Empty when the kernel has no corpus kernel to judge."""
+    kernel = corpus_kernel(setup.kernel)
+    if kernel is None:
+        return ""
+    reason = halving_refusal(kernel, size_rung(setup.preset))
+    if reason is None:
+        return "timing=fast: available for this kernel, at half this run's sizes"
+    return f"timing=fast: refused for this kernel ({reason}); use the default check or timing=full"
 
 
 def fast_data(setup: Setup, session: Session) -> FastBundle:
@@ -872,6 +888,10 @@ def timed_call(
             raise LookupError(f"{tool} measures, so its data must be loaded first")
         arguments = {**arguments, "inputs": data[0], "reference": data[1], "codegen": FEEDBACK_CODEGEN}
     result = CALLS[tool](session, **arguments)
+    if tool == "get_cpf" and setup is not None and isinstance(result, str):
+        # the session's first answer says whether timing=fast is available for this kernel, before the agent asks
+        if line := fast_availability(setup):
+            result = f"{result}\n{line}"
     if tool not in TIMED or not timed:
         return Reply(result=result)
     if tool == "get_performance":

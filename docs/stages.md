@@ -242,9 +242,11 @@ Failures rank first, and within a rule the larger share comes first; the report 
 scopes and placement; kernels keep the libraries already linked, the rest get the default build. A served session
 measures with `codegen="first"`, one configuration, so two measurements with the same sizes compare and a kernel a move left unchanged
 keeps its build and verdict; `sizes` sets the sizes the copy measures at (`get_performance` passes the check sizes
-for `check`, half the session's sizes for `fast` (trip counts such as `niter`/`nsteps`/`ncycles` stay at the rung's
-value, since halving them would change the algorithm; refused only when halving is otherwise unsound: no size to
-halve, unscalable kernels, coupled sizes), the session's sizes for `full`). `Session.correctness` instead
+for `check`, half the session's sizes for `fast` (the kernel's declared trip counts — manifest `trip_counts`, such
+as `TSTEPS` or `maxiter` — stay at the rung's value, since halving them would change the algorithm; refused only
+when halving is otherwise unsound: no size to halve, unscalable kernels, coupled sizes), the session's sizes for
+`full`, and the `get_cpf` answer states whether `fast` is available for the kernel, from the manifest alone).
+`Session.correctness` instead
 builds the program and runs it once, answering only whether it is right: the structured report carries no time, and
 there are no kernel times or hints. `finalize` keeps the sweep:
 

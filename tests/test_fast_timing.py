@@ -29,6 +29,8 @@ from tactics.session import (
     Session,
     Sweep,
 )
+from tactics.stages.authored import AuthoredMove
+from tactics.stages.canonicalize import Targets
 from tactics.stages.performance import OffloadReport, Performance, ProgramReport, Reference
 from tactics.wire import TOOLS, GetPerformance, Timing
 
@@ -54,16 +56,15 @@ def fake_kernel(
     short_name: str = "fake_kernel",
     constraints: tuple[str, ...] = (),
     init: SimpleNamespace | None = None,
+    declared_trips: tuple[str, ...] = (),
 ) -> CorpusKernel:
     """A corpus kernel with a manifest holding ``parameters`` and no constants or knobs, unless ``init`` carries the
-    fixed constants and scalars; ``constraints`` are its manifest's coupling invariants."""
-    return cast(
-        "CorpusKernel",
-        SimpleNamespace(
-            short_name=short_name,
-            spec=SimpleNamespace(init=init, parameters=parameters, config_names=[], constraints=constraints),
-        ),
+    fixed constants and scalars; ``constraints`` are its manifest's coupling invariants. ``declared_trips`` is the
+    manifest's ``trip_counts``."""
+    spec = SimpleNamespace(
+        init=init, parameters=parameters, config_names=[], constraints=constraints, trip_counts=declared_trips
     )
+    return cast("CorpusKernel", SimpleNamespace(short_name=short_name, spec=spec))
 
 
 def half_sizes(parameters: dict[str, dict[str, object]]) -> dict[str, int]:
@@ -197,7 +198,9 @@ def test_a_fast_call_reuses_its_bundle_instead_of_reloading(monkeypatch: pytest.
 def test_a_fast_call_without_a_size_to_halve_is_refused_not_retimed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(server, "corpus_kernel", lambda name: fake_kernel({"L": {"nsteps": 40}}))
+    monkeypatch.setattr(
+        server, "corpus_kernel", lambda name: fake_kernel({"L": {"nsteps": 40}}, declared_trips=("nsteps",))
+    )
     monkeypatch.setattr(server, "size_rung", lambda preset: "L")
 
     with pytest.raises(ValueError, match="counts loop trips"):
@@ -331,6 +334,31 @@ def test_halving_refuses_a_derived_symbol_it_would_destroy() -> None:
     assert server.halving_refusal(kernel, "L") == "halving breaks the manifest constraint 'NE == NV * (NV - 1) // 2'"
 
 
+# Reproducer: the constraint row omitted a fixed init trip count, so constraint_holds read its missing name as
+# undecided and halving passed a constraint it breaks (tactics/server.py halving_refusal, spcl/tactics#135 review).
+def test_halving_refuses_a_constraint_over_a_fixed_trip_count() -> None:
+    init = SimpleNamespace(constants={}, scalars={"niter": 100}, output_args=("a",))
+    kernel = fake_kernel({"L": {"N": 100}}, init=init, constraints=("N >= niter",), declared_trips=("niter",))
+
+    assert server.halving_refusal(kernel, "L") == "halving breaks the manifest constraint 'N >= niter'"
+
+
+# Reproducer: an unevaluable constraint (a non-integer size in arithmetic) crashed halving_refusal instead of
+# refusing (tactics/server.py halving_refusal, spcl/tactics#135 review).
+def test_halving_refuses_a_constraint_it_cannot_evaluate(monkeypatch: pytest.MonkeyPatch) -> None:
+    kernel = fake_kernel({"L": {"N": 71, "M": "auto"}}, constraints=("N == M + 1",))
+
+    reason = server.halving_refusal(kernel, "L")
+
+    assert reason is not None
+    assert reason.startswith("cannot check halving against the manifest constraint")
+
+    monkeypatch.setattr(server, "corpus_kernel", lambda name: kernel)
+    monkeypatch.setattr(server, "size_rung", lambda preset: "L")
+    with pytest.raises(ValueError, match="cannot check halving"):
+        server.fast_data(Setup("k", "L", "float64", False), cast("Session", None))
+
+
 # Reproducer: halving corrupted a fixed constant (tactics/server.py halving_refusal, spcl/tactics#131).
 def test_halving_refuses_a_fixed_constant_it_would_corrupt() -> None:
     init = SimpleNamespace(constants={"KSTART": 2}, scalars={}, output_args=("a",))
@@ -342,7 +370,7 @@ def test_halving_refuses_a_fixed_constant_it_would_corrupt() -> None:
 # Reproducer: halving corrupted a fixed trip count (tactics/server.py halving_refusal, spcl/tactics#131).
 def test_halving_leaves_a_fixed_trip_count_at_its_value() -> None:
     init = SimpleNamespace(constants={}, scalars={"niter": 50}, output_args=("a",))
-    kernel = fake_kernel({"L": {"N": 100}}, init=init)
+    kernel = fake_kernel({"L": {"N": 100}}, init=init, declared_trips=("niter",))
 
     assert server.halving_refusal(kernel, "L") is None
     assert server.half_preset_sizes(kernel, "L") == {"N": 50}, "the trip count stands, only the size halves"
@@ -350,10 +378,10 @@ def test_halving_leaves_a_fixed_trip_count_at_its_value() -> None:
 
 # Reproducer: halving silently changed a rung-table trip count (tactics/server.py halving_refusal, spcl/tactics#131).
 def test_halving_leaves_a_rung_table_trip_count_at_its_value() -> None:
-    kernel = fake_kernel({"L": {"N": 100, "nsteps": 40, "NSTEPS": 40, "ncycles": 3}})
+    kernel = fake_kernel({"L": {"N": 100, "nsteps": 40, "ncycles": 3}}, declared_trips=("nsteps", "ncycles"))
 
     assert server.halving_refusal(kernel, "L") is None
-    assert server.half_preset_sizes(kernel, "L") == {"N": 50}, "trip counts (any case) stand at the rung's value"
+    assert server.half_preset_sizes(kernel, "L") == {"N": 50}, "declared trip counts stand at the rung's value"
 
 
 # Reproducer: the fast timing refused poisson_cg_3d (niter), mg_vcycle (ncycles), fv3_dycore and minife (nsteps)
@@ -376,6 +404,103 @@ def test_halving_keeps_the_named_kernels_trip_counts_at_the_rung_value() -> None
         assert half, f"{short_name} halves its problem sizes"
 
 
+# Reproducer: the name list halved TSTEPS/maxiter/Nt/n_iter trip counts it never named, and a name list cannot tell
+# heat3d_tiled_sym's tile T from hmm_forward's sequence T (tactics/server.py half_preset_sizes, spcl/tactics#135 review).
+def test_halving_keeps_only_the_declared_trip_counts() -> None:
+    kernel = fake_kernel({"L": {"N": 100, "TSTEPS": 40, "T": 8}}, declared_trips=("TSTEPS", "T"))
+
+    assert server.halving_refusal(kernel, "L") is None
+    assert server.half_preset_sizes(kernel, "L") == {"N": 50}, "declared trip counts stand at the rung's value"
+
+
+def test_halving_scales_a_T_the_kernel_declares_no_trip_count_for() -> None:
+    kernel = fake_kernel({"L": {"T": 100, "K": 8}}, declared_trips=())
+
+    assert server.half_preset_sizes(kernel, "L") == {"T": 50, "K": 4}, "a sequence-length T is a problem size"
+
+
+# Reproducer: halving maxiter changed mandelbrot_escape_count/stamp's result, whatever name list preceded the declaration
+# (tactics/server.py half_preset_sizes, spcl/tactics#135 review).
+def test_halving_never_changes_a_declared_maxiter() -> None:
+    declared = fake_kernel({"L": {"maxiter": 200, "xn": 1000}}, declared_trips=("maxiter",))
+
+    assert server.half_preset_sizes(declared, "L") == {"xn": 500}
+
+
+# Reproducer: the name list missed the trip counts of the kernels spcl/tactics#135's review named, and T in
+# hmm_forward/viterbi is a sequence length a name list would wrongly keep (tactics/server.py half_preset_sizes).
+def test_the_named_kernels_keep_their_trip_counts_and_hmm_halves_its_T() -> None:
+    trips = {
+        "scientific_computing/structured_grids/adi/adi": ("TSTEPS",),
+        "scientific_computing/structured_grids/heat_3d/heat_3d": ("TSTEPS",),
+        "scientific_computing/structured_grids/jacobi_1d/jacobi_1d": ("TSTEPS",),
+        "scientific_computing/structured_grids/jacobi_2d/jacobi_2d": ("TSTEPS",),
+        "scientific_computing/structured_grids/rb_sor/rb_sor": ("TSTEPS",),
+        "scientific_computing/structured_grids/seidel_2d/seidel_2d": ("TSTEPS",),
+        "loop_level_reasoning/jacobi_2d_tile_2lvl_too_big/jacobi_2d_tile_2lvl_too_big": ("TSTEPS",),
+        "loop_level_reasoning/jacobi_2d_tile_4lvl_silly/jacobi_2d_tile_4lvl_silly": ("TSTEPS",),
+        "loop_level_reasoning/jacobi_2d_tile_swapped_dims/jacobi_2d_tile_swapped_dims": ("TSTEPS",),
+        "loop_level_reasoning/jacobi_2d_tile_w7/jacobi_2d_tile_w7": ("TSTEPS",),
+        "loop_level_reasoning/heat3d_tiled_sym/heat3d_tiled_sym": ("T",),
+        "loop_level_reasoning/jacobi2d_tiled_sym/jacobi2d_tiled_sym": ("T",),
+        "scientific_computing/map_reduce/mandelbrot_escape_count/mandelbrot_escape_count": ("maxiter",),
+        "scientific_computing/map_reduce/mandelbrot_escape_stamp/mandelbrot_escape_stamp": ("maxiter",),
+        "scientific_computing/structured_grids/cavity_flow/cavity_flow": ("nit", "nt"),
+        "scientific_computing/structured_grids/channel_flow/channel_flow": ("nit",),
+        "scientific_computing/n_body_methods/nbody/nbody": ("Nt",),
+        "scientific_computing/sparse_linear_algebra/cp2k_density_matrix_trs4/cp2k_density_matrix_trs4": ("n_iter",),
+    }
+
+    for short_name, symbols in trips.items():
+        kernel = corpus_kernel(short_name)
+
+        assert kernel is not None, short_name
+        half = server.half_preset_sizes(kernel, "L")
+        assert half, f"{short_name} halves its problem sizes"
+        for sym in symbols:
+            assert sym not in half, f"{short_name} keeps {sym} at the rung's value"
+
+    for short_name in (
+        "scientific_computing/graphical_models/hmm_forward/hmm_forward",
+        "scientific_computing/graphical_models/viterbi/viterbi",
+    ):
+        kernel = corpus_kernel(short_name)
+
+        assert kernel is not None, short_name
+        rung = kernel.spec.parameters["L"]
+        assert server.half_preset_sizes(kernel, "L")["T"] == rung["T"] // 2, f"{short_name} halves its sequence T"
+
+
+# Reproducer: halving a declared TSTEPS with no other size to halve must refuse, not measure unchanged sizes
+# (tactics/server.py halving_refusal, spcl/tactics#135 review).
+def test_halving_refuses_a_kernel_whose_only_size_counts_trips() -> None:
+    kernel = fake_kernel({"L": {"TSTEPS": 40}}, declared_trips=("TSTEPS",))
+
+    assert server.halving_refusal(kernel, "L") == (
+        "counts loop trips (TSTEPS), not problem sizes, and names no integer size to halve"
+    )
+
+
+# Reproducer: dist_adamw_zero's fixed `step` sits in beta**step, so halving it changed the bias correction and fast
+# was refused for a fixed symbol; the declared trip count keeps it and fast is allowed
+# (tactics/server.py half_preset_sizes, spcl/tactics#135 review).
+def test_halving_keeps_dist_adamw_zeros_step() -> None:
+    init = SimpleNamespace(constants={}, scalars={"step": 1000}, output_args=("out",))
+    declared = fake_kernel(
+        {"L": {"num_params": 1000}},
+        short_name="machine_learning/dist_adamw_zero/dist_adamw_zero",
+        init=init,
+        declared_trips=("step",),
+    )
+
+    assert server.half_preset_sizes(declared, "L") == {"num_params": 500}
+
+    kernel = corpus_kernel("machine_learning/dist_adamw_zero/dist_adamw_zero")
+    assert kernel is not None
+    assert server.halving_refusal(kernel, "L") is None
+    assert "step" not in server.half_preset_sizes(kernel, "L")
+
+
 # Reproducer: halving scaled a kernel the bench never scales (tactics/server.py halving_refusal, spcl/tactics#131).
 def test_halving_refuses_a_no_scale_short_name() -> None:
     kernel = fake_kernel({"L": {"NV": 512, "NE": 4096}}, short_name="triangle_count")
@@ -394,6 +519,46 @@ def test_halving_refuses_a_real_no_scale_kernel() -> None:
 # Reproducer: sound halvings fell back to the check sizes (tactics/server.py halving_refusal, spcl/tactics#131).
 def test_halving_accepts_plain_sizes() -> None:
     assert server.halving_refusal(fake_kernel({"L": {"N": 100}}), "L") is None
+
+
+# Reproducer: the prompts open with timing=fast, which 47 kernels refuse, and nothing said so before the call
+# (tactics/server.py fast_availability, spcl/tactics#135 review).
+def test_fast_availability_says_available_or_why_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server, "size_rung", lambda preset: "L")
+    monkeypatch.setattr(server, "corpus_kernel", lambda name: fake_kernel({"L": {"N": 100}}))
+
+    assert server.fast_availability(Setup("k", "L", "float64", False)) == (
+        "timing=fast: available for this kernel, at half this run's sizes"
+    )
+
+    monkeypatch.setattr(
+        server, "corpus_kernel", lambda name: fake_kernel({"L": {"NV": 512}}, short_name="triangle_count")
+    )
+
+    assert server.fast_availability(Setup("k", "L", "float64", False)) == (
+        "timing=fast: refused for this kernel (triangle_count is in the bench NO_SCALE list); "
+        "use the default check or timing=full"
+    )
+
+
+# Reproducer: the first answer of a session never said whether timing=fast would be refused for its kernel
+# (tactics/server.py timed_call get_cpf, spcl/tactics#135 review).
+def test_the_first_answer_states_fast_availability(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server, "size_rung", lambda preset: "L")
+    monkeypatch.setattr(server, "corpus_kernel", lambda name: fake_kernel({"L": {"N": 100}}))
+
+    reply = timed_call(doubled_session(tmp_path), "get_cpf", {}, None, setup=Setup("k", "L", "float64", False))
+
+    assert isinstance(reply.result, str) and reply.result.endswith(
+        "timing=fast: available for this kernel, at half this run's sizes"
+    )
+
+    monkeypatch.setattr(
+        server, "corpus_kernel", lambda name: fake_kernel({"L": {"NV": 512}}, short_name="triangle_count")
+    )
+    refused = timed_call(doubled_session(tmp_path), "get_cpf", {}, None, setup=Setup("k", "L", "float64", False))
+
+    assert isinstance(refused.result, str) and "timing=fast: refused for this kernel (triangle_count" in refused.result
 
 
 # Reproducer: a fast rollback restored what the full timing then measured (tactics/session.py keep_fastest,
@@ -464,10 +629,14 @@ def test_origins_are_listed_once_while_the_program_stands(tmp_path: Path, monkey
     calls = counted_listings(monkeypatch)
 
     first = sut.origins()
+    snapshot = dict(first)
+    dropped = next(iter(first))
+    del first[dropped]
+    first["bogus"] = snapshot[dropped]  # mutate the returned copy, not the memo
     again = sut.origins()
 
     assert len(calls) == 1
-    assert again == first and again is not first, "a copy, so a caller cannot change the kept origins"
+    assert again == snapshot and again is not first, "a copy, so a caller cannot change the kept origins"
 
 
 def test_origins_are_listed_again_after_a_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -512,3 +681,32 @@ def test_origins_are_listed_again_when_state_the_listing_reads_is_replaced(
     sut.origins()
 
     assert len(calls) == 2, "a GPU choice or a kernel mode can change which moves are offered"
+
+
+# Reproducer: list_moves reads targets and distributed, but the origins memo did not, so replacing either left
+# stale offered moves in get_performance (tactics/session.py listing_state, spcl/tactics#135 review).
+def test_origins_are_listed_again_when_targets_or_distributed_are_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sut = doubled_session(tmp_path)
+    sut.origins()
+    calls = counted_listings(monkeypatch)
+
+    sut.targets = Targets()
+    sut.origins()
+    sut.distributed = frozenset({"phantom"})
+    sut.origins()
+
+    assert len(calls) == 2, "list_moves reads the target device and the distributed arguments"
+
+
+# Reproducer: the session aliased the caller's authored catalogue, so deleting an entry from the caller's dict
+# silently changed what the session offered (tactics/session.py __init__, spcl/tactics#135 review).
+def test_a_session_copies_the_catalogue_it_is_given(tmp_path: Path) -> None:
+    caller: dict[str, AuthoredMove] = {}
+    sut = Session(doubled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": 8}, catalogue=caller)
+    caller["expand-doall"] = cast("AuthoredMove", object())
+    del caller["expand-doall"]
+    caller["expand-doall"] = cast("AuthoredMove", object())
+
+    assert sut.authored is not caller and sut.authored == {}, "the caller's later edits do not reach the session"

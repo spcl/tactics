@@ -232,6 +232,15 @@ def test_a_scope_set_through_the_route_can_be_unset_again(loaded: None) -> None:
     assert (scoped["status"], unset["status"]) == ("applied", "applied"), (scoped, unset)
 
 
+# Reproducer: through the plugin route, the first get_cpf answer never said whether timing=fast would be refused
+# for its kernel (tactics/server.py timed_call get_cpf fast_availability, spcl/tactics#135 review).
+def test_the_route_get_cpf_answer_states_fast_availability(loaded: None) -> None:
+    result = post("get_cpf", episode="episode-fast-availability").answer["result"]
+
+    assert isinstance(result, str)
+    assert result.endswith("timing=fast: available for this kernel, at half this run's sizes")
+
+
 def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: None) -> None:
     from hpcagent_bench_plugins.tactics.answers import PHASE_TOOLS
     from hpcagent_bench_plugins.tactics.wire import TOOLS, Phase
