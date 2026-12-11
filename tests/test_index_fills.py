@@ -11,7 +11,7 @@ from pathlib import Path
 import dace
 import numpy as np
 import pytest
-from dace.transformation.passes.canonicalize import canonicalize
+from dace.transformation.passes.canonicalize.pipeline import canonicalize
 from helpers import corpus_kernel, extract_nest_to_sdfg
 from test_kernel_stage import lowered_kernel
 
@@ -72,6 +72,26 @@ def test_a_bool_input_takes_both_truth_values() -> None:
 def gather(x: dace.float64[N], idx: dace.int64[N], out: dace.float64[N]) -> None:
     for i in dace.map[0:N]:
         out[i] = x[idx[i]]
+
+
+E = dace.symbol("E")
+
+
+@dace.program
+def edge_gather(x: dace.float64[N], src: dace.int64[E], out: dace.float64[E]) -> None:
+    for e in dace.map[0:E]:
+        out[e] = x[src[e]]
+
+
+def test_an_index_array_longer_than_the_array_it_subscripts_stays_in_its_bounds() -> None:
+    """spcl/tactics#136: a permutation of ``src``'s own length subscripts past the end of the shorter ``x``; the fill
+    keeps every subscript below ``x``'s extent, and the oracle runs."""
+    _, ext, boundary = lowered_kernel(edge_gather)
+    sizes = {"N": 40, "E": 400}
+    inputs = make_inputs(boundary, sizes, seed=0)
+    src = inputs["src"]
+    assert 0 <= src.min() and src.max() < sizes["N"] and len(np.unique(src)) > 1
+    run_oracle(prepare(boundary, ext.name), boundary, inputs, {s: sizes[s] for s in boundary.symbols})
 
 
 @dace.program

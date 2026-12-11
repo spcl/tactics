@@ -79,6 +79,16 @@ def test_a_kernel_with_most_of_the_time_is_named_hot_and_the_head_lists_every_ti
     assert "extcall_1 is" not in text
 
 
+def test_the_head_names_the_untimed_kernels_the_shares_leave_out() -> None:
+    """spcl/tactics#136: shares are of the timed kernels' time, so the head says which kernels it leaves out."""
+    unchecked = Evidence("extcall_1", unchecked_verdict("strict-ieee", "its oracle did not finish"), "")
+    text = report([evidence("extcall_0", time_us=80.0), unchecked])
+
+    assert text.splitlines()[0] == (
+        "kernel times: extcall_0 80.0 us; not timed: extcall_1, so a share is of the timed kernels' time only"
+    )
+
+
 def test_the_cost_model_verdict_is_no_vectorizer_hint() -> None:
     """ "Not profitable" is the cost model's call, which stage 6 sweeps; only a real blocker becomes a hint."""
     remarks = "k.cpp:3:5: missed: not vectorized: vectorization is not profitable.\n" + GCC_REMARKS

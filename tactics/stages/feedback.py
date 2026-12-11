@@ -200,4 +200,7 @@ def report(
     lines = [text for _, _, text in sorted(ranked, key=lambda hint: hint[:2])[:limit]]
     times = ", ".join(f"{ev.kernel} {ev.verdict.time_us:.1f} us" for ev in evidence if ev.verdict.ok)
     head = f"kernel times: {times}" if times else no_times_head(evidence)
+    untimed = [ev.kernel for ev in evidence if not ev.verdict.ok]
+    if times and untimed:
+        head += f"; not timed: {', '.join(untimed)}, so a share is of the timed kernels' time only"
     return "\n".join([head, *lines]) if lines else f"{head}\nno hints: every kernel is correct and nothing stands out."

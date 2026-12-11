@@ -6,6 +6,7 @@ that binds its arguments once and times repeated calls (the grade itself is :mod
 from __future__ import annotations
 
 import ctypes
+import math
 import mmap
 import os
 import time
@@ -53,16 +54,16 @@ def make_inputs(boundary: Boundary, sizes: Mapping[str, SymbolValue], seed: int 
     arrays: dict[str, np.ndarray] = {}
     out_only = [o for o in boundary.outputs if o not in boundary.inputs]
     zero_filled = out_only + [s for s in scratch_arrays(sdfg) if s not in boundary.inputs]
-    for name in list(boundary.inputs) + zero_filled:
-        desc = sdfg.arrays[name]
-        shape = resolve_shape(desc.shape, sizes)
-        dt = np.dtype(desc.dtype.type)
+    shapes = {name: resolve_shape(sdfg.arrays[name].shape, sizes) for name in list(boundary.inputs) + zero_filled}
+    for name, shape in shapes.items():
+        dt = np.dtype(sdfg.arrays[name].dtype.type)
         if name in zero_filled:
             arrays[name] = np.zeros(shape, dt)
         elif dt.kind == "b":
             arrays[name] = rng.random(shape) < BOOL_TRUE_PROB
         elif dt.kind in "iu":
-            arrays[name] = index_fill(shape, dt, seed, stream=len(arrays))
+            extent = min((s[0] for n, s in shapes.items() if n != name and math.prod(s) > 1), default=None)
+            arrays[name] = index_fill(shape, dt, seed, stream=len(arrays), extent=extent)
         else:
             arrays[name] = (rng.random(shape) * INPUT_HIGH).astype(dt)
     for name in factored_inputs(sdfg):
@@ -71,15 +72,21 @@ def make_inputs(boundary: Boundary, sizes: Mapping[str, SymbolValue], seed: int 
     return arrays
 
 
-def index_fill(shape: tuple[int, ...], dt: np.dtype, seed: int, stream: int) -> np.ndarray:
+def index_fill(shape: tuple[int, ...], dt: np.dtype, seed: int, stream: int, extent: int | None = None) -> np.ndarray:
     """The bench's fill of an integer array, subscripts its manifests keep in bounds; a 0-d integer has no
-    extent to bound it, so it stays zero."""
+    extent to bound it, so it stays zero. The bench fills a 1-D array with a permutation of its own length, which
+    subscripts past the end of a shorter array (a gather's ``x[cols[k]]``, ``cols`` longer than ``x``,
+    spcl/tactics#136): where it reaches ``extent``, the smallest leading extent of the kernel's other arrays, the
+    subscripts are drawn from ``[0, extent)`` instead, in bounds of every array the kernel can index."""
     if not shape:
         return np.zeros(shape, dt)
     from hpcagent_bench.initialize import fill_index_array  # the bench imports Tactics: no top-level import
     from hpcagent_bench.support.counter_generator import CounterGenerator
 
-    filled: np.ndarray = fill_index_array(shape, dt.name, CounterGenerator(seed, stream=stream))
+    generator = CounterGenerator(seed, stream=stream)
+    filled: np.ndarray = fill_index_array(shape, dt.name, generator)
+    if extent is not None and filled.max() >= extent:
+        filled = generator.integers(0, extent, size=shape, dtype=filled.dtype)
     return filled
 
 
