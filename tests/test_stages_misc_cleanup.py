@@ -9,7 +9,7 @@ nested precision changes, scalar draws, sink plans, error kernel reports and nar
 
 import hashlib
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, cast
 
 import dace
 import numpy as np
@@ -385,6 +385,28 @@ def test_bounded_probe_skips_the_full_size_oracle_without_a_scaling_symbol(monke
 
     assert len(calls) == 1, "with no shared symbol the scale is meaningless; the full size is not tried"
     assert probe.checked.sizes == {"n": 4}
+
+
+# Reproducer (never remove): an oracle out of time at the check sizes repaid its whole budget on every retry
+# (tactics/stages/kernel.py bounded_probe, spcl/tactics#136).
+def test_a_check_size_oracle_failure_is_not_repaid(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, int]] = []
+
+    def oracle(prep: object, boundary: Boundary, inputs: dict[str, np.ndarray], sizes: Any, timeout: float) -> Failure:
+        calls.append(dict(sizes))
+        return Failure(error="oracle timed out")
+
+    monkeypatch.setattr(kernel_module, "bounded_oracle", oracle)
+    monkeypatch.setattr(kernel_module, "make_inputs", lambda boundary, sizes, seed=0, bench=(): {})
+    prep, boundary = oracle_prep("def k(a, o):\n    o[:] = a"), oracle_boundary()
+
+    first = bounded_probe(prep, boundary, {"n": 100}, {"n": 4}, full=True)
+    second = bounded_probe(prep, boundary, {"n": 100}, {"n": 4}, full=False, known_failure=first.unchecked)
+
+    assert len(calls) == 1, "the retry spends no oracle budget on an oracle that already failed at check sizes"
+    assert first.unchecked and second.unchecked == first.unchecked and second.oracle == {}
+    verdict = measure_kernel(Path("never-built.a"), cast("KernelSource", None), second, 1, "strict-ieee")
+    assert verdict.unchecked == first.unchecked and not verdict.ok, "the kernel stays unchecked, never correct"
 
 
 def counting_form(calls: list[dict[str, int]]) -> KernelForm:

@@ -998,6 +998,7 @@ class Session:
         "sweep_cells",
         "check_sizes",
         "oracles_out_of_time",
+        "oracles_failed",
         "bench_inputs",
         "measured",
         "gpu_choices",
@@ -1119,6 +1120,9 @@ class Session:
         self.check_sizes: dict[str, SymbolValue] | None = None
         # the oracles (by source) that did not finish at ``sizes``, so a retry does not spend their budget again
         self.oracles_out_of_time: set[str] = set()
+        # the oracles (by source) that did not finish at the check sizes, with why, so a retry spends no oracle
+        # budget on them again: one out of time only at ``sizes`` is not here, it still checks at the check sizes
+        self.oracles_failed: dict[str, str] = {}
         # the bench's data for the whole program, one draw per set of sizes (by its arrays' shapes): a kernel's probe
         # takes the program's arguments from it (spcl/tactics#136)
         self.bench_inputs: dict[tuple[tuple[str, tuple[int, ...]], ...], dict[str, np.ndarray]] = {}
@@ -3394,8 +3398,11 @@ class Session:
             return full_probe(prep, src.boundary, sizes, bench)
         check = {**self.loop_values(name, self.check_sizes), **self.check_sizes}
         full = prep.numpy_source not in self.oracles_out_of_time
-        probe = bounded_probe(prep, src.boundary, sizes, check, full, bench)
-        if probe.checked is not probe.timed:
+        known_failure = self.oracles_failed.get(prep.numpy_source, "")
+        probe = bounded_probe(prep, src.boundary, sizes, check, full, bench, known_failure)
+        if probe.unchecked:
+            self.oracles_failed[prep.numpy_source] = probe.unchecked
+        elif probe.checked is not probe.timed:
             self.oracles_out_of_time.add(prep.numpy_source)
         return probe
 
@@ -3707,6 +3714,7 @@ class Session:
         copied.first_builds = PublishingCache(self.first_builds)
         copied.sweep_cells = {key: dict(cells) for key, cells in self.sweep_cells.items()}
         copied.check_sizes, copied.oracles_out_of_time = self.check_sizes, set(self.oracles_out_of_time)
+        copied.oracles_failed = dict(self.oracles_failed)
         copied.bench_inputs = self.bench_inputs  # read only: make_inputs copies what it takes
         copied.stopper = self.stopper
         copied.unplaced = copy.deepcopy(self.unplaced)

@@ -257,6 +257,71 @@ def test_an_oracle_too_slow_for_the_timed_sizes_checks_at_the_small_ones_and_tim
     assert all(value.shape[0] == SMALL for value in probe.oracle.values())
 
 
+# Reproducer (never remove): a retry through the session repaid the check-size oracle's whole timeout budget
+# (tactics/session.py kernel_probe, spcl/tactics#136).
+def test_a_session_does_not_repay_a_check_size_oracle_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session_of(scaled, tmp_path)
+    sut.default_scopes()
+    sut.check_sizes = {"N": SMALL}
+    name = only_kernel(sut)
+    calls: list[dict[str, SymbolValue]] = []
+
+    def timed_out(
+        prep: Prepared,
+        boundary: Boundary,
+        inputs: dict[str, np.ndarray],
+        at: Mapping[str, SymbolValue],
+        timeout_s: float,
+    ) -> Failure:
+        calls.append(dict(at))
+        return Failure(error="oracle timed out")
+
+    monkeypatch.setattr(kernel, "bounded_oracle", timed_out)
+    src = sut.default_kernel(name)
+
+    first = sut.kernel_probe(name, src)
+    again = sut.kernel_probe(name, src)
+
+    assert len(calls) == 1, "the retry spends no oracle budget on an oracle that failed at the check sizes"
+    assert first.unchecked and again.unchecked == first.unchecked and again.oracle == {}
+    assert sut.prepare_kernel(name).numpy_source in sut.oracles_failed
+    assert sut.prepare_kernel(name).numpy_source not in sut.oracles_out_of_time
+
+
+def test_a_session_still_checks_at_the_small_sizes_when_only_the_large_oracle_times_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sut = session_of(scaled, tmp_path)
+    sut.default_scopes()
+    sut.check_sizes = {"N": SMALL}
+    name = only_kernel(sut)
+    calls: list[dict[str, SymbolValue]] = []
+
+    def out_only_at_size(
+        prep: Prepared,
+        boundary: Boundary,
+        inputs: dict[str, np.ndarray],
+        at: Mapping[str, SymbolValue],
+        timeout_s: float,
+    ) -> tuple[dict[str, np.ndarray], float] | Failure:
+        calls.append(dict(at))
+        if at.get("N") == SIZE:
+            return Failure(error="oracle timed out")
+        return ({"c": np.zeros(SMALL)}, 0.0)
+
+    monkeypatch.setattr(kernel, "bounded_oracle", out_only_at_size)
+    src = sut.default_kernel(name)
+
+    first = sut.kernel_probe(name, src)
+    again = sut.kernel_probe(name, src)
+
+    assert not first.unchecked and first.checked.sizes == {"N": SMALL}
+    assert not again.unchecked and again.oracle, "the small oracle still runs on the retry"
+    assert sut.prepare_kernel(name).numpy_source in sut.oracles_out_of_time
+    assert sut.prepare_kernel(name).numpy_source not in sut.oracles_failed
+    assert calls.count({"N": SMALL}) == 2 and calls.count({"N": SIZE}) == 1
+
+
 class SteadyOracle:
     """An emitted module whose kernel takes the same time at every size."""
 
