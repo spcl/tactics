@@ -598,6 +598,11 @@ def unknown_kernel(missing: Sequence[str], kernels: Iterable[str]) -> Refused:
     return Refused(f"{', '.join(sorted(missing))} are no kernels; kernels are {listed}.", Refusal.UNKNOWN_LABEL)
 
 
+def same_objects(kept: tuple[object, ...], now: tuple[object, ...]) -> bool:
+    """Whether ``now`` holds the very objects ``kept`` holds, position by position."""
+    return len(kept) == len(now) and all(a is b for a, b in zip(kept, now, strict=True))
+
+
 def row_kind(obj: object) -> str:
     """What a tree row is, in the words of a hint: a kernel, an opaque library call (its node type), a map or a loop."""
     if isinstance(obj, ExternalCall):
@@ -993,6 +998,7 @@ class Session:
         "checkpoint",
         "history",
         "program_version",
+        "offered_memo",
         "focus",
         "disabled_families",
         "authored",
@@ -1122,6 +1128,8 @@ class Session:
         #: A clock on the program itself: every commit and every restore moves it forward, never back, so a stamp
         #: taken with a check bundle tells whether the program changed since (names and labels alone can repeat).
         self.program_version: int = 0
+        #: :meth:`origins` as last listed, with :attr:`program_version` and :meth:`listing_state` at that time.
+        self.offered_memo: tuple[int, tuple[object, ...], dict[str, Origin]] | None = None
         #: The rows the last applied move made, with that move's index in :attr:`applied`; any later change voids it.
         self.made_by_last: tuple[int, frozenset[str]] = (-1, frozenset())
         #: The kernel the agent's kernel work is scoped to (:meth:`focus_kernel`); ``None`` before the first.
@@ -3517,15 +3525,41 @@ class Session:
         return f"{done.kind} on {', '.join(done.labels)}" if done.labels else done.kind
 
     def origins(self) -> dict[str, Origin]:
-        """Every row of the program by label: what it is and the kinds of the moves offered on it (issue #88)."""
+        """Every row of the program by label: what it is and the kinds of the moves offered on it (issue #88). Listed
+        again only when :attr:`program_version` or anything in :meth:`listing_state` changed: on a large program the
+        listing is most of a ``get_performance`` call (fv3_dycore: 46 s of about 72 s at M)."""
+        state = self.listing_state()
+        memo = self.offered_memo
+        if memo is not None and memo[0] == self.program_version and same_objects(memo[1], state):
+            return dict(memo[2])
         offered: dict[str, set[str]] = {}
         for move in self.list_moves():
             for label in move.labels:
                 offered.setdefault(label, set()).add(move.kind)
-        return {
+        listed = {
             label: Origin(label, row_kind(obj), tuple(sorted(offered.get(label, set()))))
             for label, (obj, _) in self.row_index().items()
         }
+        self.offered_memo = (self.program_version, state, listed)
+        return dict(listed)
+
+    def listing_state(self) -> tuple[object, ...]:
+        """What :meth:`list_moves` reads of the session besides :attr:`program_version`. Each is replaced when it
+        changes, never changed in place (a move changes the program in place, but :meth:`bump` drops the rows), so
+        the same objects mean the same moves."""
+        return (
+            self.sdfg,
+            self.row_index(),
+            self.unplaced,
+            self.unlaid,
+            self.gpu_choices,
+            self.device_moves,
+            self.kernel_modes,
+            self.persistent,
+            self.applied,
+            self.authored,
+            self.disabled_families,
+        )
 
     def feedback(self, reps: int = TIMED_REPS) -> str:
         """A few lines of hints for the next round, most important first, from every kernel's current library:

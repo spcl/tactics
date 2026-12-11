@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import cast
 
 import dace
 import numpy as np
@@ -42,12 +43,15 @@ from tactics.stages.kernel import (
     GPU_FORMS,
     KernelSource,
     KernelVerdict,
+    Probe,
     Workload,
     build_kernel_library,
     checked_probe,
+    full_probe,
     gpu_schedule,
     kernel_runtime_libraries,
     kernel_text,
+    measure_kernel,
     schedule_kernel,
     split_kernel_text,
     unspecified_outputs,
@@ -93,6 +97,12 @@ def scaled(alpha: dace.float64, x: dace.float64[N], y: dace.float64[N]) -> None:
 def scaled_by_cell(alpha: dace.float64[1], x: dace.float64[N], y: dace.float64[N]) -> None:
     for i in dace.map[0:N]:
         y[i] = alpha[0] * x[i]
+
+
+@dace.program
+def gathered(x: dace.float64[N], cols: dace.int64[M], y: dace.float64[M]) -> None:
+    for i in dace.map[0:M]:
+        y[i] = x[cols[i]]
 
 
 KERNELS = [vadd, stencil_row_sum, axpy_in_place, scaled, scaled_by_cell]
@@ -325,6 +335,24 @@ def strict_verdict(tmp_path: Path, program: DaceProgram, sizes: dict[str, int]) 
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
     archive = build_kernel_library(src, "g++", None, tmp_path / "lib")
     return validate_kernel(archive, src, prepare(boundary, ext.name), sizes, reps=3)
+
+
+# Reproducer: a seeded index array longer than the array it subscripts made the uncapped oracle raise and fail the
+# whole get_performance call (tactics/stages/kernel.py full_probe; minife and edge_laplacian, T50-44).
+def test_an_oracle_that_raises_on_seeded_inputs_leaves_the_kernel_unchecked() -> None:
+    _, ext, boundary = lowered_kernel(gathered)
+
+    probe = full_probe(prepare(boundary, ext.name), boundary, {"N": 4, "M": 64})
+
+    assert probe.unchecked.startswith("its oracle did not finish (IndexError: ")
+    assert probe.unchecked.endswith("the whole program checks it")
+    assert probe.oracle == {} and probe.checked is probe.timed
+    assert verdict_of_unchecked(probe).unchecked == probe.unchecked, "the kernel goes unchecked, not failed"
+
+
+def verdict_of_unchecked(probe: Probe) -> KernelVerdict:
+    """:func:`measure_kernel` on a probe that names why it is unchecked: it never builds or runs the kernel."""
+    return measure_kernel(Path("never-built.a"), cast("KernelSource", None), probe, reps=1, fp_mode="strict-ieee")
 
 
 #: The kernels without a reduction: the strict rung evaluates them in the oracle's order.

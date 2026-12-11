@@ -340,22 +340,40 @@ def test_halving_refuses_a_fixed_constant_it_would_corrupt() -> None:
 
 
 # Reproducer: halving corrupted a fixed trip count (tactics/server.py halving_refusal, spcl/tactics#131).
-def test_halving_refuses_a_trip_cap_it_would_corrupt() -> None:
+def test_halving_leaves_a_fixed_trip_count_at_its_value() -> None:
     init = SimpleNamespace(constants={}, scalars={"niter": 50}, output_args=("a",))
     kernel = fake_kernel({"L": {"N": 100}}, init=init)
 
-    assert server.halving_refusal(kernel, "L") == (
-        "counts loop trips (niter), not problem sizes, which halving would change"
-    )
+    assert server.halving_refusal(kernel, "L") is None
+    assert server.half_preset_sizes(kernel, "L") == {"N": 50}, "the trip count stands, only the size halves"
 
 
 # Reproducer: halving silently changed a rung-table trip count (tactics/server.py halving_refusal, spcl/tactics#131).
-def test_halving_refuses_a_rung_table_trip_count_it_would_change() -> None:
-    kernel = fake_kernel({"L": {"N": 100, "nsteps": 40}})
+def test_halving_leaves_a_rung_table_trip_count_at_its_value() -> None:
+    kernel = fake_kernel({"L": {"N": 100, "nsteps": 40, "NSTEPS": 40, "ncycles": 3}})
 
-    assert server.halving_refusal(kernel, "L") == (
-        "counts loop trips (nsteps), not problem sizes, which halving would change"
-    )
+    assert server.halving_refusal(kernel, "L") is None
+    assert server.half_preset_sizes(kernel, "L") == {"N": 50}, "trip counts (any case) stand at the rung's value"
+
+
+# Reproducer: the fast timing refused poisson_cg_3d (niter), mg_vcycle (ncycles), fv3_dycore and minife (nsteps)
+# outright because a halved trip count stood among soundly halvable sizes (tactics/server.py halving_refusal).
+def test_halving_keeps_the_named_kernels_trip_counts_at_the_rung_value() -> None:
+    trips = {
+        "scientific_computing/structured_grids/poisson_cg_3d/poisson_cg_3d": "niter",
+        "scientific_computing/structured_grids/mg_vcycle/mg_vcycle": "ncycles",
+        "scientific_computing/structured_grids/fv3_dycore/fv3_dycore": "nsteps",
+        "scientific_computing/sparse_linear_algebra/minife/minife": "nsteps",
+    }
+
+    for short_name, trip in trips.items():
+        kernel = corpus_kernel(short_name)
+
+        assert kernel is not None
+        assert server.halving_refusal(kernel, "L") is None, short_name
+        half = server.half_preset_sizes(kernel, "L")
+        assert trip not in half, short_name
+        assert half, f"{short_name} halves its problem sizes"
 
 
 # Reproducer: halving scaled a kernel the bench never scales (tactics/server.py halving_refusal, spcl/tactics#131).
@@ -395,3 +413,100 @@ def test_a_fast_rollback_restores_the_program_a_full_timing_then_measures(tmp_pa
     assert sut.fastest is None, "the fast guard never touches the full version"
     assert sut.keep_fastest(ProgramReport(time_us=1000.0, correct=True), TIMING_FULL) is None
     assert sut.fastest is not None and sut.fastest[0] == 1000.0
+
+
+# Reproducer: a first fast timing left the session without check sizes, so its kernels were probed uncapped on seeded
+# inputs and minife's oracle failed the whole call (tactics/server.py fast_data, T50-44).
+def test_a_fast_bundle_gives_a_session_without_its_data_its_check_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server, "corpus_kernel", lambda name: fake_kernel({"L": {"N": 100}}))
+    monkeypatch.setattr(server, "size_rung", lambda preset: "L")
+    monkeypatch.setattr(server, "session_inputs", lambda setup, session, preset, override=None: ({}, None))
+    monkeypatch.setattr(server, "check_rung_sizes", lambda setup, session: {"N": 4})
+    session = SimpleNamespace(sizes={"N": 100}, sdfg=SimpleNamespace(free_symbols=set()), check_sizes=None)
+
+    _, _, sizes = server.fast_data(Setup("k", "L", "float64", False), cast("Session", session))
+
+    assert sizes == {"N": 50}
+    assert session.check_sizes == {"N": 4}, "the first fast timing probes its kernels at the check sizes"
+
+
+def test_a_fast_bundle_keeps_check_sizes_the_session_data_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server, "corpus_kernel", lambda name: fake_kernel({"L": {"N": 100}}))
+    monkeypatch.setattr(server, "size_rung", lambda preset: "L")
+    monkeypatch.setattr(server, "session_inputs", lambda setup, session, preset, override=None: ({}, None))
+    monkeypatch.setattr(server, "check_rung_sizes", lambda setup, session: {"N": 1})
+    session = SimpleNamespace(sizes={"N": 100}, sdfg=SimpleNamespace(free_symbols=set()), check_sizes={"N": 4})
+
+    server.fast_data(Setup("k", "L", "float64", False), cast("Session", session))
+
+    assert session.check_sizes == {"N": 4}
+
+
+def counted_listings(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """One entry per call of :meth:`Session.list_moves`, recorded around the real one."""
+    calls: list[int] = []
+    listing = Session.list_moves
+
+    def counted(self: Session, kind: str | None = None, scope: str | None = None) -> list[Any]:
+        calls.append(1)
+        return listing(self, kind, scope)
+
+    monkeypatch.setattr(Session, "list_moves", counted)
+    return calls
+
+
+# Reproducer: every get_performance listed every legal move again for its origins, 46 s a call on fv3_dycore
+# (tactics/session.py origins, T50-44).
+def test_origins_are_listed_once_while_the_program_stands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = doubled_session(tmp_path)
+    calls = counted_listings(monkeypatch)
+
+    first = sut.origins()
+    again = sut.origins()
+
+    assert len(calls) == 1
+    assert again == first and again is not first, "a copy, so a caller cannot change the kept origins"
+
+
+def test_origins_are_listed_again_after_a_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = doubled_session(tmp_path)
+    before = sut.origins()
+    calls = counted_listings(monkeypatch)
+
+    move = sut.list_moves("tile-doall")[0]
+    sut.apply_move("tile-doall", move.labels, tile_sizes=[8])
+    calls.clear()
+    after = sut.origins()
+
+    assert len(calls) == 1
+    assert after.keys() != before.keys(), "the tiled program has rows the first listing never saw"
+
+
+def test_origins_are_listed_again_after_an_undo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = doubled_session(tmp_path)
+    before = sut.origins()
+    move = sut.list_moves("tile-doall")[0]
+    sut.apply_move("tile-doall", move.labels, tile_sizes=[8])
+    tiled = sut.origins()
+    sut.undo()
+    calls = counted_listings(monkeypatch)
+
+    restored = sut.origins()
+
+    assert len(calls) == 1
+    assert restored.keys() == before.keys() and restored.keys() != tiled.keys()
+
+
+def test_origins_are_listed_again_when_state_the_listing_reads_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sut = doubled_session(tmp_path)
+    sut.origins()
+    calls = counted_listings(monkeypatch)
+
+    sut.gpu_choices = dict(sut.gpu_choices)
+    sut.origins()
+    sut.kernel_modes = frozenset({("extcall_doall0", "strict-ieee")})
+    sut.origins()
+
+    assert len(calls) == 2, "a GPU choice or a kernel mode can change which moves are offered"
