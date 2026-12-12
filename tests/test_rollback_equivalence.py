@@ -150,6 +150,8 @@ def outcomes(tmp_path_factory: pytest.TempPathFactory) -> list[Outcome]:
     return found
 
 
+# The fixtures apply every move kind, relayout's among them: its move reaches apply_requests, which takes Tactics' own
+# cast callback from relayout's next release, so both consumers of the outcomes fixture wait for that release.
 def test_rollback_after_any_move_gives_back_the_same_program_labels_and_tree(outcomes: list[Outcome]) -> None:
     broken = [(program, kind, labels, differs) for program, kind, labels, differs in outcomes if differs]
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## unreleased
+
+- The relayout SDFG cast adapter moves to Tactics (`tactics/stages/fp_arena.py`): `apply_requests` takes it as the
+  injected cast callback, so relayout itself no longer needs FP-Arena. The FP-Arena cast tests and the
+  `icon_vt_layout_precision` example move with it.
+- The blocked-FP composition joins relayout's record-aware zip/unzip with FP-Arena's blocked storage lowering
+  (`tactics/stages/blocked_fp.py`, `lower_blocked_fp`), with the Heat3D vertical slice as the working sample.
+- The wheel ships `reference_solutions/README.md` as package data.
+
 ## 0.1.4 (2026-11-27)
 
 - hpcagent-bench 1.0.5; the MCP families test stubs the call's post_judge_waiting (f58cc92)

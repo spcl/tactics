@@ -40,7 +40,8 @@ dependencies = [
 tactics-mcp = "tactics.mcp_server:main"
 
 [project.optional-dependencies]
-# The relayout move's SDFG cast needs FP-Arena (DaCe extended comes with tactics itself).
+# Tactics supplies the SDFG cast callback it injects into relayout's `apply_requests`, and the blocked-FP
+# composition over FP-Arena's lowering (DaCe extended comes with tactics itself).
 fparena = ["fp-arena>=0.1.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench.
@@ -76,6 +77,9 @@ override-dependencies = ["dace ; sys_platform == 'never'"]
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]
+
+[tool.setuptools.package-data]
+reference_solutions = ["README.md"]
 
 [tool.ruff]
 line-length = 120

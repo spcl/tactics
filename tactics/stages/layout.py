@@ -19,6 +19,8 @@ from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.passes.single_node import unapplied
 from relayout.requests import parse_operation, requests_json
 
+from tactics.stages.fp_arena import cast_array
+
 __all__ = [
     "LAYOUT_ACTIONS",
     "LOCAL_ACTIONS",
@@ -119,7 +121,7 @@ def apply(program: dace.SDFG, operations: Sequence[Operation]) -> dace.SDFG:
     if refusal is not None:
         raise ValueError(refusal)
     laid = copy.deepcopy(program)
-    apply_requests(laid, requests, convert=False)  # a LayoutError is a ValueError naming the use it cannot carry
+    apply_requests(laid, requests, convert=False, cast=cast_array)
     return laid
 
 

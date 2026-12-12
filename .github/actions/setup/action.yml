@@ -33,6 +33,15 @@ runs:
         if [ -e "$knob" ]; then echo 0 | sudo tee "$knob" > /dev/null; fi
     - run: uv pip install -e '.[bench]' --group dev
       shell: bash
+    # Temporary integration scaffolding: the sibling releases predate these PR APIs. Replace these branch installs
+    # with coordinated PyPI floors before undrafting; published dependency metadata never names a mutable branch.
+    - name: Install the blocked-FP integration PR dependencies
+      shell: bash
+      run: |
+        git clone --depth 1 --branch blocked-fp-storage https://github.com/spcl/FP-Arena "$RUNNER_TEMP/fp-arena"
+        git clone --depth 1 --branch blocked-fp-record-soa https://github.com/ThrudPrimrose/dace-relayout \
+          "$RUNNER_TEMP/dace-relayout"
+        uv pip install --force-reinstall --no-deps "$RUNNER_TEMP/fp-arena" "$RUNNER_TEMP/dace-relayout"
     # The bench emits each kernel's _dace.py once; its per-kernel caches restore them by fingerprint, so a warm runner
     # checks fingerprints instead of emitting the corpus (keyed by pyproject.toml, bench source included).
     - uses: actions/cache/restore@v4
