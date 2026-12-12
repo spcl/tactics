@@ -14,6 +14,9 @@ from dace.sdfg.graph import MultiConnectorEdge, SubgraphView
 from dace.sdfg.propagation import propagate_memlets_nested_sdfg, propagate_memlets_state
 from dace.sdfg.state import SDFGState
 from dace.transformation.helpers import nest_state_subgraph
+from dace.transformation.passes.assignment_and_copy_kernel_to_memset_and_memcpy import (
+    AssignmentAndCopyKernelToMemsetAndMemcpy,
+)
 from dace.transformation.passes.canonicalize.normalization.normalize_map_body import NormalizeMapBody
 from dace.transformation.passes.canonicalize.normalization.normalize_wcr import NormalizeWCR
 from dace.transformation.passes.canonicalize.pipeline import (
@@ -72,6 +75,7 @@ def canonicalize(sdfg: dace.SDFG, targets: Targets) -> dace.SDFG:
     dace_canonicalize(
         sdfg, target=targets.canon_target, stages=labels[: labels.index(FUSE_STAGE)], wavefront=targets.wavefront
     )
+    copy_maps_to_copies(sdfg)
     # the moves and the tree reach no nested SDFG at the top of a state: what canonicalization left there is inlined
     inline_top_level_nsdfgs(sdfg)
     structural_cleanup(sdfg)  # no stage after fusion runs, so nothing specializes
@@ -81,6 +85,29 @@ def canonicalize(sdfg: dace.SDFG, targets: Targets) -> dace.SDFG:
     # every communication row alone in its state: the motion rules and invariant I3 rely on it
     isolate_communication(sdfg)
     return sdfg
+
+
+def copy_maps_to_copies(sdfg: dace.SDFG) -> None:
+    """Every top-level map whose body is one copy tasklet becomes a copy library node again (the lift admits a pure
+    element-wise copy only). DaCe's canonicalization
+    expands each copy of more than one element to a map before fusion (``ExpandFillCopy``), so fusion can join it;
+    Tactics stops before fusion, and a copy is a row the ``lib-*`` moves place. A map that also computes stays."""
+    lift = AssignmentAndCopyKernelToMemsetAndMemcpy()
+    for state in sdfg.states():
+        copies = [
+            entry
+            for entry, children in state.scope_children().items()
+            if isinstance(entry, nodes.MapEntry)
+            and state.entry_node(entry) is None
+            and [one_to_one_tasklet(n) for n in children if n is not state.exit_node(entry)] == [True]
+        ]
+        for entry in copies:
+            lift.remove_memcpy_from_kernel(state, entry, verbose=False)
+
+
+def one_to_one_tasklet(node: nodes.Node) -> bool:
+    """Whether ``node`` is a tasklet of one input and one output, the shape of the expanded copy's ``_out = _in``."""
+    return isinstance(node, nodes.Tasklet) and len(node.in_connectors) == 1 and len(node.out_connectors) == 1
 
 
 def skew_wavefronts(sdfg: dace.SDFG, targets: Targets) -> int:

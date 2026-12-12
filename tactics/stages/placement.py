@@ -49,7 +49,7 @@ class OffloadKernels(OffloadToAccelerator):
     def __init__(
         self,
         taskloop_overrides: dict[str, bool] | None = None,
-        host_maps: HostMapSpec = False,
+        host_maps: HostMapSpec = None,
         *,
         host_kernels: list[str] | None = None,
     ) -> None:
