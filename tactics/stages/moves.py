@@ -672,6 +672,46 @@ def computations(body: dace.SDFG) -> int:
     return sum(1 if not isinstance(block, SDFGState) else len(statement_groups(block)) for block in body.nodes())
 
 
+def shared_load(state: SDFGState, node: nodes.Node) -> bool:
+    """Whether ``node`` is a load ``__out = __in`` into a transient scalar more than one statement reads: the one read
+    per element DaCe's ``MergeDuplicateReads`` makes of a fused body's repeated reads."""
+    if not isinstance(node, nodes.Tasklet) or len(node.in_connectors) != 1 or len(node.out_connectors) != 1:
+        return False
+    ((inp,), (out,)) = (list(node.in_connectors), list(node.out_connectors))
+    if node.code.as_string.strip() != f"{out} = {inp}" or state.in_degree(node) != 1 or state.out_degree(node) != 1:
+        return False
+    scalar = state.out_edges(node)[0].dst
+    if not isinstance(scalar, nodes.AccessNode) or state.in_degree(scalar) != 1:
+        return False
+    desc = scalar.desc(state.sdfg)
+    readers = state.out_edges(scalar)
+    return (
+        isinstance(desc, Scalar)
+        and desc.transient
+        and len(readers) > 1
+        and all(isinstance(e.dst, nodes.CodeNode) and not e.data.is_empty() for e in readers)
+    )
+
+
+def split_shared_loads(state: SDFGState) -> None:
+    """Every reader of a :func:`shared_load` in ``state`` but the first gets a load of its own, so each statement keeps
+    the element it reads and MapFission splits per statement, not the load off into an array of its own."""
+    body = state.sdfg
+    for load in [n for n in state.nodes() if shared_load(state, n)]:
+        (source,) = state.in_edges(load)
+        (stored,) = state.out_edges(load)
+        scalar = cast(nodes.AccessNode, stored.dst)
+        for reader in list(state.out_edges(scalar))[1:]:
+            name = body.add_scalar(scalar.data, scalar.desc(body).dtype, transient=True, find_new_name=True)[0]
+            clone = copy.deepcopy(load)
+            state.add_node(clone)
+            state.add_edge(source.src, source.src_conn, clone, source.dst_conn, copy.deepcopy(source.data))
+            access = state.add_access(name)
+            state.add_edge(clone, stored.src_conn, access, None, dace.Memlet(data=name, subset="0"))
+            state.add_edge(access, None, reader.dst, reader.dst_conn, dace.Memlet(data=name, subset="0"))
+            state.remove_edge(reader)
+
+
 def group_statements(body: dace.SDFG) -> None:
     """Nest every statement group of more than one code node, so MapFission splits per statement, not per tasklet
     (which would turn its locals into arrays)."""
@@ -740,13 +780,27 @@ def plan_map_fission(row: Row) -> Rewrite | str:
         nested_body = body.sdfg
 
         def split() -> None:
+            for nested_state in nested_body.states():
+                split_shared_loads(nested_state)
             group_statements(nested_body)
             nested.commit()
 
         return Rewrite(nested.name, split)
     outputs = dict.fromkeys(e.data.data for e in state.in_edges(state.exit_node(entry)) if not e.data.is_empty())
     move = pattern(MapFission, state.sdfg, {"map_entry": entry}, expr_index=0) if len(outputs) > 1 else None
-    return move or MAP_FISSION_REFUSED
+    if move is None:
+        return MAP_FISSION_REFUSED
+    flat = move
+
+    def split_flat() -> None:
+        split_shared_loads(state)
+        scopes = state.scope_dict()
+        for group in statement_groups(state):
+            if sum(isinstance(n, nodes.CodeNode) for n in group) > 1 and all(scopes[n] is entry for n in group):
+                nest_state_subgraph(state.sdfg, state, SubgraphView(state, group))
+        flat.commit()
+
+    return Rewrite(flat.name, split_flat)
 
 
 def split_point(entry: nodes.MapEntry, state: SDFGState, at: Mapping[str, str] | None) -> tuple[int, Any] | str:
