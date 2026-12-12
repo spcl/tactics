@@ -473,9 +473,9 @@ def test_a_nested_map_reusing_the_outer_map_parameter_keeps_both_iterators() -> 
     """A nest inside a map over ``__i0`` maps over ``__i0`` again (legal: map parameters are scoped). Emitted inline,
     the inner loop would overwrite the outer iterator, so the inner one is renamed."""
     inner = dace.SDFG("row")
+    inner.add_symbol("M", dace.int64)  # first: an array's shape declares an undeclared symbol int
     inner.add_array("x", [M], dace.float64)
     inner.add_array("y", [M], dace.float64)
-    inner.add_symbol("M", dace.int64)
     double = inner.add_state(is_start_block=True)
     double.add_mapped_tasklet(
         "double",

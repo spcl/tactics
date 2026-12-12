@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
@@ -31,10 +32,12 @@ from dace.libraries.standard.nodes.external_call import ExternalCall
 from helpers import extern_declaration_and_call
 
 import tactics.build.sdfg as build_sdfg
+import tactics.stages.kernel as kernel_stage
 from tactics.build import toolchain
+from tactics.build.arena import make_inputs
 from tactics.build.isolation import Result, run_isolated
 from tactics.build.sdfg import compile_linked_program
-from tactics.build.toolchain import COMPILE_TIMEOUT_S, needed_libraries, raw_signature, split_params
+from tactics.build.toolchain import COMPILE_TIMEOUT_S, SymbolValue, needed_libraries, raw_signature, split_params
 from tactics.corpus.translate import prepare
 from tactics.ir.extract import Boundary
 from tactics.paths import REPO_ROOT
@@ -339,8 +342,17 @@ def strict_verdict(tmp_path: Path, program: DaceProgram, sizes: dict[str, int]) 
 
 # Reproducer: a seeded index array longer than the array it subscripts made the uncapped oracle raise and fail the
 # whole get_performance call (tactics/stages/kernel.py full_probe; minife and edge_laplacian, T50-44).
-def test_an_oracle_that_raises_on_seeded_inputs_leaves_the_kernel_unchecked() -> None:
+def test_an_oracle_that_raises_on_seeded_inputs_leaves_the_kernel_unchecked(monkeypatch: pytest.MonkeyPatch) -> None:
     _, ext, boundary = lowered_kernel(gathered)
+    seeded = make_inputs
+
+    def past_x(boundary: Boundary, sizes: Mapping[str, SymbolValue], seed: int = 0) -> dict[str, np.ndarray]:
+        """The seeded inputs with ``cols`` past ``x``, as the fill before spcl/tactics#136 drew it."""
+        inputs = seeded(boundary, sizes, seed)
+        inputs["cols"] = np.arange(inputs["cols"].size, dtype=inputs["cols"].dtype)
+        return inputs
+
+    monkeypatch.setattr(kernel_stage, "make_inputs", past_x)
 
     probe = full_probe(prepare(boundary, ext.name), boundary, {"N": 4, "M": 64})
 
