@@ -19,10 +19,9 @@ from __future__ import annotations
 import copy
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import dace
-from dace.sdfg.state import reaches_entry_unwritten
 from dace.transformation.dataflow import (
     MapCollapse,
     MapFusion,
@@ -121,76 +120,35 @@ def prepare_pointwise(sdfg: dace.SDFG) -> None:
     sdfg.apply_transformations_repeated(RedundantSecondArray)
 
 
-def state_adjacency(state: dace.SDFGState) -> dict[int, set[int]]:
-    """The state's node graph by node id, plus a memory step through each transient container: a scope that
-    writes a transient and a scope that reads it back are sequential in the state, though no edge joins them."""
-    adjacency: dict[int, set[int]] = {}
-    for edge in state.edges():
-        adjacency.setdefault(id(edge.src), set()).add(id(edge.dst))
-    transients: dict[str, list[dace.nodes.AccessNode]] = {}
-    for node in state.data_nodes():
-        descriptor = state.sdfg.arrays.get(node.data)
-        if descriptor is not None and descriptor.transient:
-            transients.setdefault(node.data, []).append(node)
-    for group in transients.values():
-        writers = [node for node in group if node.has_writes(state)]
-        readers = [node for node in group if node.has_reads(state)]
-        for writer in writers:
-            for reader in readers:
-                adjacency.setdefault(id(writer), set()).add(id(reader))
-    return adjacency
+def memlet_range(edge: Any, shape: Sequence[object]) -> tuple[tuple[object, object, object], ...] | None:
+    """The range one non-empty access ``edge`` spans, as range triples; an unbounded memlet spans the whole
+    container, and a subset of another rank proves nothing (``None``)."""
+    subset = edge.data.subset
+    ranges = tuple((0, extent, 1) for extent in shape) if subset is None else tuple(subset.ranges)
+    return ranges if len(ranges) == len(shape) else None
 
 
-def reachable(adjacency: Mapping[int, set[int]], source: object, targets: set[int]) -> bool:
-    """Whether ``targets`` is reachable from ``source`` in ``adjacency``, following node ids."""
-    seen: set[int] = set()
-    stack = [id(source)]
-    while stack:
-        current = stack.pop()
-        if current in targets:
-            return True
-        if current in seen:
-            continue
-        seen.add(current)
-        stack.extend(adjacency.get(current, ()))
-    return False
-
-
-def scope_entry(node: object, scopes: Mapping[object, object]) -> object:
-    """The map entry governing ``node``: a map entry governs itself, every other scoped node its entry."""
-    if isinstance(node, dace.nodes.MapEntry):
-        return node
-    return scopes.get(node)
-
-
-def read_before_write(state: dace.SDFGState, name: str, reads: Sequence[object], writes: Sequence[object]) -> bool:
-    """Whether some read of ``name`` in ``state`` runs before some write of it: the read's consumer reaches the
-    write's producer in the state graph, or both sit in one map scope, whose iterations read before they write.
-    A read and a write no ordering joins are ambiguous and count for nothing."""
-    scopes = state.scope_dict()
-    adjacency = state_adjacency(state)
-    for read in reads:
-        consumers = [edge.dst for edge in state.out_edges(read) if not edge.data.is_empty()]
-        for write in writes:
-            producer_nodes = [edge.src for edge in state.in_edges(write) if not edge.data.is_empty()]
-            producers = {id(node) for node in producer_nodes}
-            for consumer in consumers:
-                entry = scope_entry(consumer, scopes)
-                if entry is not None and any(entry is scope_entry(node, scopes) for node in producer_nodes):
-                    return True
-                if reachable(adjacency, consumer, producers):
-                    return True
-    return False
-
-
-def initial_read_in_state(state: dace.SDFGState, name: str) -> bool:
-    """Whether a read of ``name`` in ``state`` consumes the values the state was entered with: there is no
-    write in the state, or a read runs before a write inside it (see :func:`read_before_write`)."""
-    reads = [node for node in state.data_nodes() if node.data == name and node.has_reads(state)]
-    if not reads:
-        return False
-    writes = [node for node in state.data_nodes() if node.data == name and node.has_writes(state)]
-    return not writes or read_before_write(state, name, reads, writes)
+def tasklet_endpoint(state: dace.SDFGState, edge: Any, reading: bool) -> dace.nodes.Tasklet | None:
+    """The tasklet at the far end of ``edge``'s memlet path in ``state``, through any scope entries or exits
+    on the path, or ``None`` when that end is no tasklet or the path DaCe traces is one of several: every
+    scope hop must be the only edge on its connector or the endpoint proves nothing."""
+    try:
+        path = state.memlet_path(edge)
+    except Exception:  # an ambiguous path has no provable tasklet endpoint
+        return None
+    for hop in path:
+        if reading and isinstance(hop.dst, dace.nodes.EntryNode):
+            if hop.dst_conn is None or not hop.dst_conn.startswith("IN_"):
+                return None
+            if len(list(state.out_edges_by_connector(hop.dst, "OUT_" + hop.dst_conn[3:]))) != 1:
+                return None
+        if not reading and isinstance(hop.src, dace.nodes.ExitNode):
+            if hop.src_conn is None or not hop.src_conn.startswith("OUT_"):
+                return None
+            if len(list(state.in_edges_by_connector(hop.src, "IN_" + hop.src_conn[4:]))) != 1:
+                return None
+    endpoint = path[-1].dst if reading else path[0].src
+    return endpoint if isinstance(endpoint, dace.nodes.Tasklet) else None
 
 
 def int_bound(value: object) -> int | None:
@@ -199,26 +157,6 @@ def int_bound(value: object) -> int | None:
         return int(str(value))
     except (TypeError, ValueError):
         return None
-
-
-def access_ranges(
-    state: dace.SDFGState, name: str, shape: Sequence[object], reading: bool
-) -> list[tuple[tuple[object, object, object], ...]]:
-    """The container ranges a state's reads (``reading``) or writes of ``name`` span, as range triples; an
-    unbounded memlet spans the whole container."""
-    found: list[tuple[tuple[object, object, object], ...]] = []
-    for node in state.data_nodes():
-        if node.data != name:
-            continue
-        edges = state.out_edges(node) if reading else state.in_edges(node)
-        for edge in edges:
-            if edge.data.is_empty():
-                continue
-            subset = edge.data.subset
-            ranges = tuple((0, extent, 1) for extent in shape) if subset is None else tuple(subset.ranges)
-            if len(ranges) == len(shape):
-                found.append(ranges)
-    return found
 
 
 def bound_misses(write: tuple[object, object, object], position: int, read_bound: int) -> bool:
@@ -236,9 +174,16 @@ def misses_every_write(
 ) -> bool:
     """Whether some cell of the ``read`` range is provably in no ``writes`` range: a dimension in which every
     write starts strictly after the read or stops strictly before it, by integer bounds alone. Symbolic
-    bounds prove nothing here and miss nothing."""
+    bounds prove nothing here and miss nothing, and a provably empty read (``A[0:-1]``, range ``(0, -2, 1)``)
+    contains no cell to miss."""
     if not writes:
         return False
+    for start, stop, step in read:
+        start_int, stop_int, step_int = int_bound(start), int_bound(stop), int_bound(step)
+        if start_int is None or stop_int is None or step_int is None or step_int == 0:
+            continue
+        if (step_int > 0 and start_int > stop_int) or (step_int < 0 and start_int < stop_int):
+            return False
     for dim, (start, stop, step) in enumerate(read):
         if int_bound(step) != 1:
             continue
@@ -248,50 +193,76 @@ def misses_every_write(
     return False
 
 
+def nested_touches_name(program: dace.SDFG, name: str) -> bool:
+    """Whether a nested graph of ``program`` accesses ``name`` itself: the outer memlet subsets alone then
+    do not bound what the nested graph reads or writes, so no proof below reaches inside it."""
+    return any(
+        graph is not program and any(node.data == name for state in graph.states() for node in state.data_nodes())
+        for graph in program.all_sdfgs_recursive()
+    )
+
+
 def needs_initial_values(program: dace.SDFG, name: str) -> bool:
-    """Whether the initial values of ``name`` are semantically needed: some read of it runs before any write
-    of it on a path from the program entry that DaCe can prove unwritten, or in the very first state that
-    touches it as a read-before-write in one map (the Heat3D loop state), or reads a cell no earlier write
-    writes (Heat3D's interior update leaves the boundary a later read in the same state consumes), or there
-    is no write of it at all. A full write in an earlier state, a write-only argument, and every ordering the
-    control flow leaves ambiguous -- a loop body read after a write outside the single-predecessor path, a
-    branch join -- do not count: the scale fitted from the initial values would then be fitted from values
-    no read uses."""
+    """Whether the initial values of ``name`` are semantically needed, by a proof that assumes no ordering:
+    there is a read but no write at all; or some read cell lies in no write range of the whole program
+    (Heat3D's boundary, which its interior update never writes); or every write is produced by a tasklet
+    that also consumes ``name`` through a real memlet path, so the first writer to run reads the initial
+    values before it writes. Everything else -- a separate tasklet writing before another reads, however
+    ordered, a view of ``name``, a nested graph touching ``name``, an ambiguous memlet path -- is refused:
+    the scale fitted from the initial values would then be fitted from values no read uses."""
     descriptor = program.arrays.get(name)
-    shape = tuple(descriptor.shape) if descriptor is not None else ()
-    states = [state for state in program.states() if state.sdfg is program]
-    read_states: list[tuple[int, dace.SDFGState]] = []
-    write_states: list[int] = []
-    earlier_writes: list[list[tuple[tuple[object, object, object], ...]]] = []
-    written: list[tuple[tuple[object, object, object], ...]] = []
-    for index, state in enumerate(states):
-        earlier_writes.append(list(written))
-        reads, writes = False, False
-        for node in state.data_nodes():
-            if node.data == name:
-                reads = reads or node.has_reads(state)
-                writes = writes or node.has_writes(state)
-        if reads:
-            read_states.append((index, state))
-        if writes:
-            write_states.append(index)
-            written.extend(access_ranges(state, name, shape, reading=False))
-    if not read_states:
+    if descriptor is None or isinstance(descriptor, dace.data.View) or nested_touches_name(program, name):
         return False
-    if not write_states:
+    shape = tuple(descriptor.shape)
+    reads = writes = viewed = False
+    tasklet_writes = True
+    unknown_write = False
+    read_ranges: list[tuple[tuple[object, object, object], ...]] = []
+    write_ranges: list[tuple[tuple[object, object, object], ...]] = []
+    consumers: set[int] = set()
+    producers: set[int] = set()
+    for state in program.states():
+        for node in state.data_nodes():
+            if isinstance(program.arrays.get(node.data), dace.data.View) and node.data != name:
+                neighbours = [edge.src for edge in state.in_edges(node)] + [edge.dst for edge in state.out_edges(node)]
+                viewed = viewed or any(
+                    isinstance(other, dace.nodes.AccessNode) and other.data == name for other in neighbours
+                )
+            if node.data != name:
+                continue
+            if node.has_reads(state):
+                reads = True
+                for edge in state.out_edges(node):
+                    if edge.data.is_empty():
+                        continue
+                    found = memlet_range(edge, shape)
+                    if found is not None:
+                        read_ranges.append(found)
+                    endpoint = tasklet_endpoint(state, edge, reading=True)
+                    if endpoint is not None:
+                        consumers.add(id(endpoint))
+            if node.has_writes(state):
+                writes = True
+                for edge in state.in_edges(node):
+                    if edge.data.is_empty():
+                        continue
+                    found = memlet_range(edge, shape)
+                    if found is None:
+                        unknown_write = True
+                    else:
+                        write_ranges.append(found)
+                    endpoint = tasklet_endpoint(state, edge, reading=False)
+                    if endpoint is None:
+                        tasklet_writes = False
+                    else:
+                        producers.add(id(endpoint))
+    if viewed or not reads:
+        return False
+    if not writes:
         return True
-    first_touch = min([index for index, _ in read_states] + write_states)
-    for index, state in read_states:
-        prior = earlier_writes[index] + access_ranges(state, name, shape, reading=False)
-        if any(misses_every_write(prior, read) for read in access_ranges(state, name, shape, reading=True)):
-            return True
-        if not initial_read_in_state(state, name):
-            continue
-        if reaches_entry_unwritten(state, name):
-            return True
-        if index == first_touch and index in write_states:
-            return True
-    return False
+    if tasklet_writes and producers and producers <= consumers:
+        return True
+    return not unknown_write and any(misses_every_write(write_ranges, read) for read in read_ranges)
 
 
 def checked_plan(name: str, spec: BlockedArraySpec, program: dace.SDFG) -> BlockedPlan:
@@ -492,14 +463,15 @@ def lower_blocked_fp(
     """A deep copy of ``program`` with every ``arrays`` argument lowered into FP-Arena's blocked storage: the
     pointwise map form, relayout's blocked tiling, the record pass that forms the canonical values/scales pair,
     and the checked encode and decode codecs FP-Arena's lowering inserts. The caller's program is never touched;
-    every pair keeps the scale fitted from its argument's initial values throughout, so every named argument must
-    be read before it is written (or never written): a write-only argument, or one a full write overwrites before
-    any read, would be fitted from values no read uses, and is refused before anything is rewritten. An empty
-    request follows FP-Arena's public refusal; it never returns an unprepared native graph.
+    every pair keeps the scale fitted from its argument's initial values throughout, so every named argument's
+    initial values must be provably needed (see :func:`needs_initial_values`): a write-only argument, or one whose
+    reads all follow writes by tasklets that never read it, would be fitted from values no read uses, and is refused
+    before anything is rewritten. An empty request follows FP-Arena's public refusal; it never returns an
+    unprepared native graph.
 
     :raises ValueError: ``arrays`` names no such argument, a transient or a source whose dtype disagrees with its
-        requested compute dtype, an argument no read reaches before a write, or a request's tile, dtypes or policy
-        are not one blocked storage takes, or the request's internal names -- values, scales or record, including
+        requested compute dtype, an argument whose initial values no read provably needs, or a request's tile,
+        dtypes or policy are not one blocked storage takes, or the request's internal names -- values, scales or record, including
         cross-source aliases -- collide; or ``preserve_interface`` is false, whose caller-supplied SoA interface
         is not implemented.
     """
@@ -519,14 +491,15 @@ def lower_blocked_fp(
     originals = {name: copy.deepcopy(program.arrays[name]) for name in arrays}
     work = copy.deepcopy(program)
     prepare_pointwise(work)
-    # The scale the lowering fits at the entry is fitted from the initial values, so refuse -- on the prepared
-    # copy, where the pointwise maps the lowering sees have taken shape -- every argument no read reaches its
-    # initial values before a write: fitting from those values would silently fix the wrong scale.
+    # The scale fitted at the entry comes from the initial values, so refuse -- on the prepared copy, where the
+    # pointwise maps the lowering sees have taken shape -- every argument whose initial values are not provably
+    # needed: fitting from values no read uses would silently fix the wrong scale.
     for name in plans:
         if not needs_initial_values(work, name):
             raise ValueError(
-                f"blocked storage fits {name!r}'s scales from its initial values, but no read of {name!r} reaches"
-                " those values before a write; name an argument that is read before it is written, or is never written"
+                f"blocked storage fits {name!r}'s scales from its initial values, but no read of {name!r} provably"
+                " needs those values; name an argument that is never written, is read in cells no write touches,"
+                " or is only written by tasklets that read it"
             )
     extents = {name: tile_working(work, plan) for name, plan in plans.items()}
     bindings: dict[str, BlockedBinding] = {}

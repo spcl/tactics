@@ -13,7 +13,6 @@ import pytest
 from fp_arena import (
     BlockedBinding,
     BlockedLoweringError,
-    blocked_array_metadata,
     check_blocked_status,
     rescale_blocked_array,
     rescale_blocked_map_outputs,
@@ -126,6 +125,75 @@ def overwritten_program() -> dace.SDFG:
     return sdfg
 
 
+def ordered_program() -> dace.SDFG:
+    """A rank-one argument written by one tasklet in a map and read by a second tasklet an explicit ordering
+    edge runs after it (``A[i] = B[i] + 1`` then ``C[i] = A[i] * 2`` in the same map iteration)."""
+    sdfg = dace.SDFG("blocked_fp_ordered")
+    for name in ("A", "B", "C"):
+        sdfg.add_array(name, (8,), dace.float64)
+    state = sdfg.add_state("one")
+    entry, exit_node = state.add_map("ordered", {"i": "0:8"})
+    first = state.add_tasklet("first", {"b"}, {"a"}, "a = b + 1.0")
+    second = state.add_tasklet("second", {"a_in"}, {"c"}, "c = a_in * 2.0")
+    for scope, connectors in (
+        (entry, ("IN_B", "OUT_B", "IN_A", "OUT_A")),
+        (exit_node, ("IN_A", "OUT_A", "IN_C", "OUT_C")),
+    ):
+        for connector in connectors:
+            if connector.startswith("IN"):
+                scope.add_in_connector(connector)
+            else:
+                scope.add_out_connector(connector)
+    state.add_edge(state.add_read("B"), None, entry, "IN_B", dace.Memlet("B[0:8]"))
+    state.add_edge(entry, "OUT_B", first, "b", dace.Memlet("B[i]"))
+    state.add_edge(first, "a", exit_node, "IN_A", dace.Memlet("A[i]"))
+    state.add_edge(exit_node, "OUT_A", state.add_write("A"), None, dace.Memlet("A[0:8]"))
+    state.add_edge(first, None, second, None, dace.Memlet())
+    state.add_edge(state.add_read("A"), None, entry, "IN_A", dace.Memlet("A[0:8]"))
+    state.add_edge(entry, "OUT_A", second, "a_in", dace.Memlet("A[i]"))
+    state.add_edge(second, "c", exit_node, "IN_C", dace.Memlet("C[i]"))
+    state.add_edge(exit_node, "OUT_C", state.add_write("C"), None, dace.Memlet("C[0:8]"))
+    return sdfg
+
+
+def index_order_program() -> dace.SDFG:
+    """A rank-one argument read and written in place in the state inserted first, but fully overwritten in
+    the entry state inserted second, which runs first (``states()`` order is not execution order)."""
+    sdfg = dace.SDFG("blocked_fp_index_order")
+    for name in ("A", "C"):
+        sdfg.add_array(name, (8,), dace.float64)
+    read_state = sdfg.add_state("read_state")
+    write_state = sdfg.add_state("write_state")
+    transfer(read_state, "A", "A", "result = value * 2.0", "read")
+    transfer(write_state, "C", "A", "result = value + 1.0", "write")
+    sdfg.add_edge(write_state, read_state, dace.InterstateEdge())
+    sdfg.start_block = sdfg.node_id(write_state)
+    return sdfg
+
+
+def empty_read_program() -> dace.SDFG:
+    """A rank-one argument written on ``A[4:8]`` and read only through the empty range ``A[0:-1]``, which
+    consumes no element (``C[0] = A[0:-1] * 2`` beside ``A[4:8] = B[4:8] + 1`` in one state)."""
+    sdfg = dace.SDFG("blocked_fp_empty_read")
+    for name in ("A", "B", "C"):
+        sdfg.add_array(name, (8,), dace.float64)
+    state = sdfg.add_state("one")
+    entry, exit_node = state.add_map("write", {"i": "4:8"})
+    entry.add_in_connector("IN_B")
+    entry.add_out_connector("OUT_B")
+    exit_node.add_in_connector("IN_A")
+    exit_node.add_out_connector("OUT_A")
+    writer = state.add_tasklet("write_task", {"b"}, {"a"}, "a = b + 1.0")
+    state.add_edge(state.add_read("B"), None, entry, "IN_B", dace.Memlet("B[4:8]"))
+    state.add_edge(entry, "OUT_B", writer, "b", dace.Memlet("B[i]"))
+    state.add_edge(writer, "a", exit_node, "IN_A", dace.Memlet("A[i]"))
+    state.add_edge(exit_node, "OUT_A", state.add_write("A"), None, dace.Memlet("A[4:8]"))
+    reader = state.add_tasklet("read_task", {"a_in"}, {"c"}, "c = a_in * 2.0")
+    state.add_edge(state.add_read("A"), None, reader, "a_in", dace.Memlet("A[0:-1]"))
+    state.add_edge(reader, "c", state.add_write("C"), None, dace.Memlet("C[0]"))
+    return sdfg
+
+
 def transient_program() -> dace.SDFG:
     """A transient rank-one argument read and written in one pointwise map: no native argument to preserve."""
     sdfg = dace.SDFG("blocked_fp_transient")
@@ -201,9 +269,8 @@ def test_lowering_leaves_the_caller_unchanged() -> None:
 
 
 def test_lowering_keeps_fp64_interfaces_and_blocked_storage() -> None:
-    """The lowered graph holds one int8 values pair, one FP64 scale store, and one int32 status array per
-    blocked source, the sources stay FP64 interfaces, no record reaches the arrays, and the metadata survives
-    serialization."""
+    """The lowered graph holds blocked values, scales and statuses, keeps native interfaces, and has no record.
+    Its values-to-scales binding stays in the returned lowering result and does not enter SDFG serialization."""
     result = lower_blocked_fp(native(), specifications("linear"))
     lowered = result.sdfg
     arrays = result.arrays
@@ -223,8 +290,7 @@ def test_lowering_keeps_fp64_interfaces_and_blocked_storage() -> None:
         isinstance(descriptor, dace.data.ContainerArray | dace.data.Structure) for descriptor in lowered.arrays.values()
     )
     restored = dace.SDFG.from_json(json.loads(json.dumps(lowered.to_json())))
-    for binding in arrays.values():
-        assert blocked_array_metadata(restored, binding.values) == binding.metadata
+    restored.validate()
 
 
 def test_lowering_places_paired_codecs_around_arithmetic() -> None:
@@ -340,6 +406,44 @@ def test_fully_overwritten_source_is_refused_without_mutation() -> None:
     assert snapshot(program) == before
 
 
+# Reproducer: a same-map tasklet writing A before a second, ordered tasklet reads it was accepted and lowered
+# to wrong values, the scale fitted from initial values no read uses (blocked-fp initial-values review).
+def test_same_map_ordered_write_then_read_is_refused_without_mutation() -> None:
+    """A write by one tasklet and a read by a different tasklet ordered after it in the same map never consume
+    ``A``'s initial values: refused before anything is rewritten, and the caller's serialized graph never changes."""
+    program = ordered_program()
+    before = snapshot(program)
+    with pytest.raises(ValueError, match="initial values"):
+        lower_blocked_fp(program, rank_one_request("A"))
+    assert snapshot(program) == before
+
+
+# Reproducer: states() insertion order was taken as execution order, accepting an in-place read that always
+# follows a full write in the entry state inserted second (blocked-fp initial-values review).
+def test_index_order_write_then_read_is_refused_without_mutation() -> None:
+    """A read that reaches ``A`` only after a full overwrite in the entry state never sees its initial values,
+    whatever ``states()`` order says: refused before anything is rewritten, and the caller's serialized graph
+    never changes."""
+    program = index_order_program()
+    before = snapshot(program)
+    with pytest.raises(ValueError, match="initial values"):
+        lower_blocked_fp(program, rank_one_request("A"))
+    assert snapshot(program) == before
+
+
+# Reproducer: an empty read range A[0:-1] (DaCe (0, -2, 1)) proved a clause-2 miss although it reads no cell,
+# leaving refusal to a later record LayoutError (blocked-fp initial-values review).
+def test_empty_read_is_refused_without_mutation() -> None:
+    """A read of the empty range ``A[0:-1]`` consumes no initial value, however the writes are placed:
+    refused at the initial-values guard, before anything is rewritten, and the caller's serialized graph
+    never changes."""
+    program = empty_read_program()
+    before = snapshot(program)
+    with pytest.raises(ValueError, match="initial values"):
+        lower_blocked_fp(program, rank_one_request("A"))
+    assert snapshot(program) == before
+
+
 # Reproducer: a transient source passed the plan checks and died later with a raw KeyError once preparation
 # removed the descriptor (blocked-fp review).
 def test_transient_source_is_refused_without_mutation() -> None:
@@ -395,6 +499,18 @@ def test_read_only_source_lowers() -> None:
     result.sdfg.validate()
 
 
+def test_in_place_tasklet_source_lowers() -> None:
+    """A source whose only writer is the tasklet that reads it keeps its initial values until that tasklet
+    runs, so its scale fits the values its reader consumes: it lowers, the caller's serialized graph never
+    changes, and the result validates."""
+    program, name = point_program()
+    before = snapshot(program)
+    result = lower_blocked_fp(program, rank_one_request(name))
+    assert snapshot(program) == before
+    assert set(result.arrays) == {name}
+    result.sdfg.validate()
+
+
 def test_direct_copies_are_refused_without_mutation() -> None:
     """A direct copy of blocked values between interfaces survives preparation, is refused by the composition's
     record pass or the lowering -- whichever sees the plain copy first -- and the refusal leaves the caller's
@@ -442,7 +558,7 @@ def test_explicit_whole_array_rescale_refits_and_refuses_missing_scales() -> Non
     lowered = result.sdfg
     lowered_array = result.arrays[name]
     before = snapshot(lowered)
-    refit = rescale_blocked_array(lowered, lowered_array.values)
+    refit = rescale_blocked_array(lowered, lowered_array)
     assert snapshot(lowered) == before
 
     initial = np.arange(GRID, dtype=np.float64) / (2 * GRID)
@@ -461,5 +577,5 @@ def test_explicit_whole_array_rescale_refits_and_refuses_missing_scales() -> Non
     np.testing.assert_array_equal(actual, expected)
 
     with pytest.raises(BlockedLoweringError, match="proposed scale descriptor is missing"):
-        rescale_blocked_array(lowered, lowered_array.values, new_scales="missing")
+        rescale_blocked_array(lowered, lowered_array, new_scales="missing")
     assert snapshot(lowered) == before
