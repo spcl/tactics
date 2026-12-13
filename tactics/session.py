@@ -116,6 +116,13 @@ from tactics.stages.canonicalize import (
     narrow_nested_memlets,
     skew_wavefronts,
 )
+from tactics.stages.compress_indices import (
+    NARROW_DTYPES,
+    IndexConstraint,
+    compress_index_arrays,
+    compression_refusal,
+    index_candidates,
+)
 from tactics.stages.expand import implementations, in_doall, set_default_implementations, settle
 from tactics.stages.families import DEFAULT_MOVES_FAMILY, WAVEFRONT_FAMILY, checked_families, switched_off
 from tactics.stages.feedback import Evidence, Origin
@@ -156,6 +163,7 @@ from tactics.stages.layout import (
 from tactics.stages.lib_motion import in_flight_refusal
 from tactics.stages.moves import (
     CHANGE_PRECISION,
+    COMPRESS_INDICES,
     DEFAULT_ISA,
     DEVICE_KINDS,
     FORCED_LOOP_TO_MAP,
@@ -445,6 +453,7 @@ LOCAL_MARK = "(internal)"
 #: The kinds that change the whole program, never a kernel's body, and what each changes.
 PROGRAM_ONLY = {
     CHANGE_PRECISION: "changes the whole program, not a kernel's body",
+    COMPRESS_INDICES: "compresses index arrays across the whole program, not a kernel's body",
     RELAYOUT: "lays out the program's arguments, not a kernel's body",
     PROPAGATE_CONFIG: "specializes the whole program, not a kernel's body",
 }
@@ -652,8 +661,10 @@ class Move(Record):
     container: str | None = None
     #: For ``set-fp-mode``, the floating-point mode every kernel is built in.
     fp_mode: str | None = None
-    #: For ``change-precision``, the element type the array takes.
+    #: For ``change-precision`` and ``compress-indices``, the element type the array takes.
     dtype: str | None = None
+    #: For ``compress-indices``, an optional symbolic boolean condition guarding the compressed branch.
+    guard: str | None = None
     #: The kernel whose body the move rewrites; ``None`` for the program.
     scope: str | None = None
 
@@ -1892,6 +1903,11 @@ class Session:
                 Move(kind=CHANGE_PRECISION, labels=(), container=name, dtype="float32")
                 for name in precision_candidates(self.sdfg)
             ]
+        if kind in (None, COMPRESS_INDICES) and program_wide:
+            moves += [
+                Move(kind=COMPRESS_INDICES, labels=(), container=name, dtype="uint16")
+                for name in index_candidates(self.sdfg)
+            ]
         if kind in (None, RELAYOUT) and program_wide and self.relayout_refusal() is None:
             listed = listed_operation(self.unlaid if self.unlaid is not None else self.sdfg, self.distributed)
             if listed is not None:
@@ -2236,6 +2252,23 @@ class Session:
 
         return self.program_change(CHANGE_PRECISION, f"{container} stored as {dtype}", change, PRECISION_WARNING)
 
+    def compress_indices(self, container: str | None, dtype: str | None, guard: str | None = None) -> MoveResult:
+        """Dispatch a body clone reading integer index array ``container`` at narrower ``dtype``."""
+        refused = compression_refusal(self.sdfg, container, dtype, guard)
+        if refused is not None:
+            return illegal(COMPRESS_INDICES, (), refused)
+        assert container is not None and dtype is not None, "compression_refusal requires both"
+        target_dtype, _, _ = NARROW_DTYPES[dtype]
+        constraints = (IndexConstraint(guard.strip()),) if guard else ()
+
+        def change() -> None:
+            compress_index_arrays(self.sdfg, (container,), target_dtype, constraints=constraints)
+            self.bump()
+            self.sdfg.validate()
+
+        detail = f"{container} as {dtype}" + (f" when {guard.strip()}" if guard else " (runtime range check)")
+        return self.program_change(COMPRESS_INDICES, detail, change)
+
     def relayout_refusal(self) -> str | None:
         """Why no argument can be laid out now, or None: the layouts come first, before every other change."""
         # an internal array's layout counts as another change: laying the arguments out again from the program before
@@ -2311,6 +2344,7 @@ class Session:
         container: str | None = None,
         fp_mode: str | None = None,
         dtype: str | None = None,
+        guard: str | None = None,
         depth: int = PROBE_PIPELINE_DEPTH,
         at: Mapping[str, str] | None = None,
     ) -> MoveResult:
@@ -2365,7 +2399,7 @@ class Session:
         undone = self.inverse_of_last(kind, names, scope, force)
         if undone is not None:
             return undone
-        program = self.apply_program_kind(kind, names, scope, container, dtype, operation, fp_mode)
+        program = self.apply_program_kind(kind, names, scope, container, dtype, guard, operation, fp_mode)
         if program is not None:
             return program
         refusal = self.where_refusal(kind, scope)
@@ -2407,17 +2441,21 @@ class Session:
         scope: str | None,
         container: str | None,
         dtype: str | None,
+        guard: str | None,
         operation: Mapping[str, object] | None,
         fp_mode: str | None,
     ) -> MoveResult | None:
         """The program-wide ``kind`` on ``names``, or ``None`` when ``kind`` is none of them: a persistent run, a
-        kernel's floating-point mode, an array's precision, or a relayout, each rewriting the whole program."""
+        kernel's floating-point mode, an array's precision, index-set compression, or a relayout, each rewriting the
+        whole program."""
         if kind == PERSISTENT_KERNEL:
             return self.make_persistent(names, scope)
         if kind == SET_FP_MODE:
             return self.set_fp_mode(scope, fp_mode)
         if kind == CHANGE_PRECISION:
             return self.change_precision(container, dtype)
+        if kind == COMPRESS_INDICES:
+            return self.compress_indices(container, dtype, guard)
         if kind == RELAYOUT:
             return self.relayout(operation or {})
         return None

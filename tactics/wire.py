@@ -280,15 +280,21 @@ class ApplyMove(Labeled):
     )
     container: str | None = pydantic.Field(
         None,
-        description="sink-invariant-code: the temporary whose statements move into the loop or doall, as list_moves "
-        "names it (the state's writes=[..] shows it).",
+        description="sink-invariant-code: the temporary whose statements move into the loop or doall; "
+        "change-precision: the internal float array; compress-indices: the read-only integer index array.",
     )
     fp_mode: str | None = pydantic.Field(
         None, description="set-fp-mode (labels [], scope: the kernel): strict-ieee, contract-fma or fast-math."
     )
     dtype: str | None = pydantic.Field(
         None,
-        description="change-precision (labels [], container): the element type the array takes, float32 or float64.",
+        description="change-precision (labels [], container): float32 or float64; "
+        "compress-indices (labels [], container): uint8, uint16, int8 or int16.",
+    )
+    guard: str | None = pydantic.Field(
+        None,
+        description="compress-indices (labels [], container, dtype): optional symbolic boolean condition guarding the "
+        'compressed branch, e.g. "N < 65536"; omitted: a runtime range check guards it.',
     )
     at: dict[str, str] = pydantic.Field(
         default_factory=dict,
@@ -463,7 +469,7 @@ TOOLS: dict[str, ToolDef] = {
         phases(Phase.STRUCTURED, Phase.SCOPED),
         ListMoves,
         "Every legal move right now: fusion, fission, interchange, tiling, unrolling, library expansion and "
-        "implementation, and propagate-config.",
+        "implementation, propagate-config, and compress-indices.",
         Effect.READ,
     ),
     "apply_moves": ToolDef(

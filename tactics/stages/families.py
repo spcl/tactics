@@ -21,7 +21,7 @@ FAMILIES: dict[str, frozenset[str]] = {
             "drop-implied-guard",
         }
     ),
-    "specialize": frozenset({"propagate-config", "unroll-for", "unroll-doall"}),
+    "specialize": frozenset({"propagate-config", "compress-indices", "unroll-for", "unroll-doall"}),
     "library": frozenset(
         {"lib-before", "lib-after", "lib-into", "split-blocking", "inline-library", "set-library-implementation"}
     ),

@@ -6,6 +6,7 @@
 # interstate import cycle only resolves when ``passes`` loads first.
 import dace.transformation.passes  # noqa: F401
 
+from tactics.recipes import IconVtConfig, RecipeReport, apply_icon_vt_recipe, optimize_icon_vt_sdfg
 from tactics.session import Session
 
-__all__ = ["Session"]
+__all__ = ["IconVtConfig", "RecipeReport", "Session", "apply_icon_vt_recipe", "optimize_icon_vt_sdfg"]

@@ -151,6 +151,9 @@ INLINE_LIBRARY = "inline-library"
 SET_IMPLEMENTATION = "set-library-implementation"
 #: The move kind, on no row, that specializes the program for argument values; it takes ``config_values``.
 PROPAGATE_CONFIG = "propagate-config"
+#: The move kind, on no row, that narrows a read-only integer index array under a runtime check or symbolic guard;
+#: it takes ``container``, ``dtype`` and optional ``guard``.
+COMPRESS_INDICES = "compress-indices"
 #: The move, on no row, that fixes the program's floating-point mode; it takes ``fp_mode``.
 SET_FP_MODE = "set-fp-mode"
 #: The move that runs consecutive rows of kernel ``scope`` (for loops, states, doalls for their states) as one
@@ -262,6 +265,7 @@ MOVE_SHAPES: dict[str, tuple[type | tuple[type, ...], ...]] = {
     LIB_INTO: (nodes.CodeNode, SDFGState),
     SPLIT_BLOCKING: (nodes.CodeNode,),
     PROPAGATE_CONFIG: (),
+    COMPRESS_INDICES: (),
     SET_FP_MODE: (),
     CHANGE_PRECISION: (),
     PERSISTENT_KERNEL: (RUN_ROW,),
@@ -2412,6 +2416,13 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     PROPAGATE_CONFIG: (
         "ConfigPropagation (config_values: the scalar arguments and free symbols you expect at run time)",
         ("the program becomes if (arguments == values) specialized, else as it was."),
+    ),
+    COMPRESS_INDICES: (
+        (
+            "compress_index_arrays (container: read-only integer index array; dtype: uint8, uint16, int8 or int16; "
+            "guard: optional runtime condition)"
+        ),
+        "dispatches a body clone reading container at a narrower integer dtype when its values fit.",
     ),
     VECTORIZE_DOALL: (
         "VectorizeMap (lanes: per vectorized dimension, innermost last; isa)",

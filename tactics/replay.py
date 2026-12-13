@@ -138,6 +138,7 @@ class AppliedMove(Record):
     fp_mode: str | None = None
     #: For ``change-precision``, the element type the array takes.
     dtype: str | None = None
+    guard: str | None = None
     #: The kernel whose body the move rewrites (``set-schedule-*`` take one); ``None`` for the program.
     scope: str | None = None
 

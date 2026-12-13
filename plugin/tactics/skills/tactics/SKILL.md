@@ -131,6 +131,7 @@ DaCe transformation behind each; [stages.md](../../../../docs/stages.md#move-cat
 
 **Specialization**
 - `propagate-config` `[]` with `config_values`: specializes on argument values, so bounds turn constant for unrolls.
+- `compress-indices` `[]` with `container`, `dtype` (`uint8`/`uint16`/`int8`/`int16`), optional `guard`: dispatches a body clone reading a read-only integer index array at a narrower dtype when its values fit.
 - `unroll-for` `[for]` / `unroll-doall` `[doall]` with `max_iterations`: one body copy per iteration; constant trip counts only.
 
 **Library calls**
