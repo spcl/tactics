@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""Session.default_builds: a session's kernels compiled at once, bound as the serial builds bind them (T49-06)."""
+"""Session.default_builds: a session's kernels compiled at once, bound as the serial builds bind them (T49-06). The
+feedback's compiler remarks also compile at once (issue #129)."""
 
 import threading
 import time
@@ -15,6 +16,7 @@ import pytest
 
 from tactics import session as session_module
 from tactics.session import Session
+from tactics.stages import feedback
 from tactics.stages.kernel import build_kernel_library
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -128,3 +130,34 @@ def test_a_second_pass_reuses_the_first_builds_the_serial_pass_reuses(tmp_path: 
     assert len(parallel.first_builds) == len(serial.first_builds)
     parallel.default_builds(names)
     assert_computes(parallel)
+
+
+def test_the_remarks_compilers_run_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue #129: on a GH200 replay the remarks compiles ran one after another, 392 of 593 s of a cold
+    ``get_performance`` on ``poisson_cg_3d``."""
+    session, names = scoped(tmp_path, "remarks")
+    session.default_builds(names)
+    running, most = 0, 0
+    lock = threading.Lock()
+    remarks = feedback.compiler_remarks
+
+    def slow_remarks(*args: Any) -> str:
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+        time.sleep(0.5)
+        try:
+            return remarks(*args)
+        finally:
+            with lock:
+                running -= 1
+
+    monkeypatch.setattr(feedback, "compiler_remarks", slow_remarks)
+    monkeypatch.setattr(session_module, "build_workers", lambda: 8)
+
+    evidence = session.kernel_evidence(reps=1)
+
+    assert most == len(names), f"{most} of {len(names)} remarks compilers ran at once"
+    assert sorted(e.kernel for e in evidence) == sorted(names)
+    assert all(e.verdict is not None and e.verdict.ok for e in evidence)

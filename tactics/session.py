@@ -3577,9 +3577,12 @@ class Session:
         return feedback.report(self.kernel_evidence(reps))
 
     def kernel_evidence(self, reps: int = TIMED_REPS) -> list[Evidence]:
-        """Every kernel's validation, time and compiler remarks, building the default library where none is bound."""
+        """Every kernel's validation, time and compiler remarks, building the default library where none is bound.
+
+        The remarks compiles run at once, all finished before the first kernel is timed (issue #129)."""
         evidence: list[Evidence] = []
         self.default_builds(ext.name for ext in external_calls(self.sdfg))
+        self.remarks_at_once([ext.name for ext in external_calls(self.sdfg)])
         for ext in external_calls(self.sdfg):
             build = self.builds[ext.name]
             if build.verdict is None:
@@ -3587,11 +3590,25 @@ class Session:
                     build.verdict = self.kernel_verdict(
                         ext.name, build.source, build.archive, reps, build.variant.fp_mode
                     )
-            if build.remarks is None:
-                variant = build.variant
-                build.remarks = feedback.compiler_remarks(build.source, variant.compiler, list(variant.flags))
+            assert build.remarks is not None, f"{ext.name}: remarks_at_once left no remarks"
             evidence.append(Evidence(ext.name, build.verdict, build.remarks))
         return evidence
+
+    def remarks_at_once(self, names: Sequence[str]) -> None:
+        """The compiler remarks of every kernel in ``names`` whose build has none, at most :func:`build_workers`
+        compilers at once: each is a separate compile of the kernel's units, like the builds of stage 5."""
+        todo = [self.builds[name] for name in names if self.builds[name].remarks is None]
+        if not todo:
+            return
+        with concurrent.futures.ThreadPoolExecutor(max(1, min(build_workers(), len(todo)))) as pool:
+            remarks = pool.map(
+                lambda build: feedback.compiler_remarks(
+                    build.source, build.variant.compiler, list(build.variant.flags)
+                ),
+                todo,
+            )
+            for build, text in zip(todo, remarks, strict=True):
+                build.remarks = text
 
     # Assembly
 
