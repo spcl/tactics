@@ -183,9 +183,10 @@ def drop_openmp_registration(pid: int) -> None:
 
 
 class Result(BaseModel):
-    """What a child sends back; a subclass names its fields."""
+    """What a child sends back; a subclass names its fields. An infinite or NaN float travels as ``Infinity`` or
+    ``NaN``: pydantic's default ``null`` fails the float field it came from, so the result read as malformed."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True, ser_json_inf_nan="constants")
 
 
 class Failure(Result):
