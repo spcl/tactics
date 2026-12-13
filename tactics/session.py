@@ -3579,7 +3579,7 @@ class Session:
     def kernel_evidence(self, reps: int = TIMED_REPS) -> list[Evidence]:
         """Every kernel's validation, time and compiler remarks, building the default library where none is bound.
 
-        The remarks compiles run at once, all finished before the first kernel is timed (issue #129)."""
+        The remarks compiles run at once, all finished before the first kernel is timed."""
         evidence: list[Evidence] = []
         self.default_builds(ext.name for ext in external_calls(self.sdfg))
         self.remarks_at_once([ext.name for ext in external_calls(self.sdfg)])

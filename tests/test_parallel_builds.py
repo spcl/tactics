@@ -3,7 +3,7 @@
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
 """Session.default_builds: a session's kernels compiled at once, bound as the serial builds bind them (T49-06). The
-feedback's compiler remarks also compile at once (issue #129)."""
+feedback's compiler remarks also compile at once."""
 
 import threading
 import time
@@ -132,9 +132,8 @@ def test_a_second_pass_reuses_the_first_builds_the_serial_pass_reuses(tmp_path: 
     assert_computes(parallel)
 
 
+# Reproducer (never remove): Session.kernel_evidence compiled the remarks one kernel after another (#129, Daint 5623157)
 def test_the_remarks_compilers_run_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Issue #129: on a GH200 replay the remarks compiles ran one after another, 392 of 593 s of a cold
-    ``get_performance`` on ``poisson_cg_3d``."""
     session, names = scoped(tmp_path, "remarks")
     session.default_builds(names)
     running, most = 0, 0
