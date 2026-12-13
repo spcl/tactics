@@ -1320,8 +1320,12 @@ def hoist_nested_scratch(sdfg: dace.SDFG) -> None:
         if nested is sdfg:
             continue
         local = names_of(nested).locals
+        # a connector binds the caller's array, whose descriptor bind_nested_data copied: transient when the kernel's
+        # own, but no scratch of the nest (renamed apart, the nest would read a zeroed buffer, spcl/tactics#136)
+        node, state = nested.parent_nsdfg_node, nested.parent
+        bound = {e.data.data for e in state.all_edges(node) if e.data.data} if node is not None else set()
         for name, desc in list(nested.arrays.items()):
-            if not desc.transient or name in local:
+            if not desc.transient or name in local or name in bound:
                 continue
             outer = sdfg.arrays.get(name)
             if outer is None:
