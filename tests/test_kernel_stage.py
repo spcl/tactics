@@ -13,7 +13,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -346,9 +346,14 @@ def test_an_oracle_that_raises_on_seeded_inputs_leaves_the_kernel_unchecked(monk
     _, ext, boundary = lowered_kernel(gathered)
     seeded = make_inputs
 
-    def past_x(boundary: Boundary, sizes: Mapping[str, SymbolValue], seed: int = 0) -> dict[str, np.ndarray]:
+    def past_x(
+        boundary: Boundary,
+        sizes: Mapping[str, SymbolValue],
+        seed: int = 0,
+        bench: Sequence[Mapping[str, np.ndarray]] = (),
+    ) -> dict[str, np.ndarray]:
         """The seeded inputs with ``cols`` past ``x``, as the fill before spcl/tactics#136 drew it."""
-        inputs = seeded(boundary, sizes, seed)
+        inputs = seeded(boundary, sizes, seed, bench)
         inputs["cols"] = np.arange(inputs["cols"].size, dtype=inputs["cols"].dtype)
         return inputs
 
