@@ -213,7 +213,7 @@ def rewrite_folded_expr(expr_str: str, targets: set[str], rule_expr: sympy.Expr)
                 remaining.add(arr_name)
     if not subs:
         return expr_str
-    return symbolic.symstr(parsed.xreplace(subs), arrayexprs=frozenset(remaining))
+    return str(symbolic.symstr(parsed.xreplace(subs), arrayexprs=frozenset(remaining)))
 
 
 def fold_interstate_and_guards(graph: SDFG, targets: set[str], rule_expr: sympy.Expr) -> int:
