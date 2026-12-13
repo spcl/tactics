@@ -463,9 +463,8 @@ def bench_data(
     :param params_override: Scalar parameters the data is drawn at instead of the preset's (a fast timing's half
         sizes); the preset's rung still decides the draw around them."""
     from hpcagent_bench.frameworks.test import kernel_tolerances
-    from hpcagent_bench.harness.grading import ReferenceUnavailable, contracted_extents
-    from hpcagent_bench.harness.scoring import grade_eps
     from hpcagent_bench.numerical_oracle import compiled_reference
+    from hpcagent_bench.plugin_api import ReferenceUnavailable, contracted_extents, grade_eps
     from hpcagent_bench.support.bindings.contract import graded_datatype
 
     kernel, data, inputs = bench_draw(setup, params_override)
@@ -518,8 +517,7 @@ def reference_source(kernel_name: str) -> str:
 def numpy_outputs(spec: Any, data: dict[str, Any]) -> dict[str, np.ndarray]:
     """The outputs of the kernel's own NumPy function (``<module>_numpy.py`` of the bench) on a copy of ``data``,
     by output name. Raises ``ReferenceUnavailable`` when the kernel has none or it does not run on ``data``."""
-    from hpcagent_bench.harness.grading import ReferenceUnavailable
-    from hpcagent_bench.harness.scoring import ieee_reference_data
+    from hpcagent_bench.plugin_api import ReferenceUnavailable, ieee_reference_data
     from hpcagent_bench.spec import numpy_reference_path
 
     path = numpy_reference_path(spec.relative_path, spec.module_name)
@@ -560,7 +558,7 @@ def reference_parameters(function: Callable[..., Any], data: Mapping[str, Any]) 
 def size_rung(preset: str) -> str:
     """The rung a session of the judge's ``preset`` token runs on: a fuzzed token (``XL+fuzz``, ``fuzzed``) draws its
     sizes around a rung, and a session measures on that rung."""
-    from hpcagent_bench.spec import parse_preset
+    from hpcagent_bench.plugin_api import parse_preset
 
     return str(parse_preset(preset).anchor.text)
 
@@ -572,7 +570,7 @@ def session_preset(preset: str) -> str:
     process, as the bench reads the rung of a fuzzed run (``hpcagent_bench.harness.service.profile_size``)."""
     from hpcagent_bench import config
     from hpcagent_bench.categories import Preset
-    from hpcagent_bench.spec import FUZZ_SUFFIX
+    from hpcagent_bench.plugin_api import FUZZ_SUFFIX
 
     if preset != Preset.FUZZED.text:
         return preset

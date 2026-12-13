@@ -8,7 +8,7 @@ import pickle
 import numpy as np
 from helpers import corpus_kernel
 from hpcagent_bench.harness.grading import grade_outputs
-from hpcagent_bench.harness.scoring import grade_eps
+from hpcagent_bench.plugin_api import grade_eps
 
 from tactics.build.grading import ProgramRule
 from tactics.server import Setup, bench_data

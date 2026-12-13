@@ -8,7 +8,7 @@ import hpcagent_bench.numerical_oracle as oracle_mod
 import numpy as np
 import pytest
 from helpers import corpus_kernel
-from hpcagent_bench.harness.grading import ReferenceUnavailable
+from hpcagent_bench.plugin_api import ReferenceUnavailable
 
 import tactics.server as server_mod
 from tactics.server import (

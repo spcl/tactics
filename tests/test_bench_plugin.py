@@ -40,14 +40,15 @@ from hpcagent_bench import config, packets, plugins
 from hpcagent_bench.api import RunConfig
 from hpcagent_bench.categories import Baseline, InputMode, Language, Oracle, Preset, SourceMode
 from hpcagent_bench.columns import FRAMEWORKS
-from hpcagent_bench.config import SubmitFeedback
+from hpcagent_bench.config_codes import SubmitFeedback
 from hpcagent_bench.harness import sandbox, tools
 from hpcagent_bench.harness.envelope import Submission
 from hpcagent_bench.harness.judge_scheduler import DeviceSlot
 from hpcagent_bench.harness.judge_wire import GradeAnswer, JudgeAnswer
 from hpcagent_bench.harness.plugin_records import FOLDER as RECORDS_FOLDER
 from hpcagent_bench.harness.routes import ROUTES, RouteRequest
-from hpcagent_bench.harness.service import JUDGE_FAULT_CAUSE, JudgeHandler, ServiceConfig, make_server
+from hpcagent_bench.harness.service import JUDGE_FAULT_CAUSE, JudgeHandler, ServiceConfig
+from hpcagent_bench.harness.service_server import make_server
 from hpcagent_bench.harness.task import Task
 from hpcagent_bench.skill_frontmatter import split_frontmatter
 from hpcagent_bench.vocabulary import PACKETS
