@@ -352,7 +352,7 @@ def counting_oracle(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[dic
         return ({"o": np.zeros(4)}, seconds)
 
     monkeypatch.setattr(kernel_module, "bounded_oracle", oracle)
-    monkeypatch.setattr(kernel_module, "make_inputs", lambda boundary, sizes, seed=0: {})
+    monkeypatch.setattr(kernel_module, "make_inputs", lambda boundary, sizes, seed=0, bench=(): {})
     return calls
 
 

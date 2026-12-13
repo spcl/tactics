@@ -66,7 +66,8 @@ def canonical_stencil() -> Session:
 def test_split_doall_is_listed_at_both_received_rows_and_two_cuts_leave_an_interior_with_plain_bounds() -> None:
     session = canonical_stencil()
     listed = session.list_moves(SPLIT_DOALL)
-    assert sorted(tuple(move.at.values()) for move in listed) == [("2",), ("N",)], listed
+    # the stencil's map 1:N+1 is normalized to 0:N, so the received rows ap[0] and ap[N+1] cut at 1 and N - 1
+    assert sorted(tuple(move.at.values()) for move in listed) == [("1",), ("N - 1",)], listed
 
     first = session.list_moves(SPLIT_DOALL)[0]
     assert session.apply_move(SPLIT_DOALL, first.labels, at=first.at).status is MoveStatus.APPLIED
@@ -78,4 +79,4 @@ def test_split_doall_is_listed_at_both_received_rows_and_two_cuts_leave_an_inter
         if isinstance(node, nodes.MapEntry)
         for bound in node.map.range[0][:2]
     ]
-    assert "2" in bounds and "N - 1" in bounds, bounds
+    assert "1" in bounds and "N - 2" in bounds, bounds

@@ -223,6 +223,28 @@ def test_a_nested_scratch_never_shares_a_kernel_argument_of_its_name() -> None:
     assert_oracle_matches_dace(outer, {"a": a, "b": np.zeros(3), "t": np.array([5.0, 7.0]), "c": np.zeros(1)}, {"N": 3})
 
 
+# Reproducer: hoist_nested_scratch took a nest's connector bound to a kernel transient for the nest's own scratch and
+# renamed it apart, so the oracle read a zeroed buffer (minife's CG, spcl/tactics#136).
+def test_a_nest_reads_the_kernel_transient_its_connector_binds() -> None:
+    inner = two_state_nest("sem_bound_inner", "o = p + q", dace.Memlet("y[i]"))
+    outer = dace.SDFG("sem_bound")
+    outer.add_array("a", [N], dace.float64)
+    outer.add_array("b", [N], dace.float64)
+    outer.add_array("u", [N], dace.float64, transient=True)
+    fill = outer.add_state(is_start_block=True)
+    fill.add_mapped_tasklet(
+        "triple", {"j": "0:N"}, {"v": dace.Memlet("a[j]")}, "o = 3 * v", {"o": dace.Memlet("u[j]")}, external_edges=True
+    )
+    state = outer.add_state_after(fill)
+    entry, exit_ = state.add_map("each", {"i": "0:N"})
+    node = state.add_nested_sdfg(inner, {"x"}, {"y"}, {"N": "N", "i": "i"})
+    state.add_memlet_path(state.add_read("u"), entry, node, dst_conn="x", memlet=dace.Memlet("u[0:N]"))
+    state.add_memlet_path(node, exit_, state.add_write("b"), src_conn="y", memlet=dace.Memlet("b[0:N]"))
+    a = np.array([1.0, 2.0, 3.0])
+
+    assert_oracle_matches_dace(outer, {"a": a, "b": np.zeros(3)}, {"N": 3})
+
+
 def test_a_nest_that_repeats_its_max_wcr_inside_is_inlined_with_the_bound_name() -> None:
     write = dace.Memlet("y[0]", wcr="lambda x, y: max(x, y)")
     inner = two_state_nest("sem_max_inner", "o = p + q", write)

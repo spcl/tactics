@@ -71,8 +71,9 @@ def test_a_kernel_inside_a_loop_gets_the_middle_iterator_value_and_the_sizes_win
 
     values = loop_symbol_values(find_state_of_node(session.sdfg, ext), SIZES)
 
-    assert values == {iterator: 3}, "range(1, 6) has 5 iterations and the middle one is t=3"
-    assert session.kernel_sizes(ext.name) == {**SIZES, iterator: 3}
+    # canonicalization normalizes the loop to start at 0: the iterator is t - 1
+    assert values == {iterator: 2}, "range(1, 6) has 5 iterations and the middle one is t=3, iterator 2"
+    assert session.kernel_sizes(ext.name) == {**SIZES, iterator: 2}
     session.sizes[iterator] = 4
     assert session.kernel_sizes(ext.name)[iterator] == 4
 

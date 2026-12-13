@@ -462,28 +462,14 @@ def bench_data(
 
     :param params_override: Scalar parameters the data is drawn at instead of the preset's (a fast timing's half
         sizes); the preset's rung still decides the draw around them."""
-    from hpcagent_bench.categories import Preset
-    from hpcagent_bench.frameworks.benchmark import Benchmark
     from hpcagent_bench.frameworks.test import kernel_tolerances
     from hpcagent_bench.harness.grading import ReferenceUnavailable, contracted_extents
     from hpcagent_bench.harness.scoring import grade_eps
     from hpcagent_bench.numerical_oracle import compiled_reference
     from hpcagent_bench.support.bindings.contract import graded_datatype
 
-    kernel = corpus_kernel(setup.kernel)
-    if kernel is None:
-        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load bench data from")
-    data: dict[str, Any] = Benchmark(kernel.short_name).get_data(
-        preset=Preset.parse(size_rung(setup.preset)), params_override=params_override
-    )
-    # the program names an argument the generator renamed by its new name; unmapped, it would run on zeros
+    kernel, data, inputs = bench_draw(setup, params_override)
     renames = kernel.renames()
-    # a scalar argument (cloudsc's timestep ptsphy) is a 0-d array; dropping it would zero it
-    inputs = {
-        renames.get(key, key): np.asarray(value)
-        for key, value in data.items()
-        if isinstance(value, (np.ndarray, np.generic, int, float, complex))
-    }
     source = BENCH_REFERENCE
     try:
         expected = compiled_reference(kernel.spec, dict(data))
@@ -630,6 +616,33 @@ def distributed_arguments(short_name: str) -> frozenset[str]:
     return frozenset(str(name) for name in arrays)
 
 
+def bench_draw(
+    setup: Setup, params_override: Mapping[str, SymbolValue] | None = None
+) -> tuple[CorpusKernel, dict[str, Any], dict[str, np.ndarray]]:
+    """The bench's data at ``setup``'s preset as the generator returns it, and the program's inputs from it, each
+    under the name the program gives it: no reference is run.
+
+    :param params_override: As :func:`bench_data`'s."""
+    from hpcagent_bench.categories import Preset
+    from hpcagent_bench.frameworks.benchmark import Benchmark
+
+    kernel = corpus_kernel(setup.kernel)
+    if kernel is None:
+        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load bench data from")
+    data: dict[str, Any] = Benchmark(kernel.short_name).get_data(
+        preset=Preset.parse(size_rung(setup.preset)), params_override=params_override
+    )
+    # the program names an argument the generator renamed by its new name; unmapped, it would run on zeros
+    renames = kernel.renames()
+    # a scalar argument (cloudsc's timestep ptsphy) is a 0-d array; dropping it would zero it
+    inputs = {
+        renames.get(key, key): np.asarray(value)
+        for key, value in data.items()
+        if isinstance(value, (np.ndarray, np.generic, int, float, complex))
+    }
+    return kernel, data, inputs
+
+
 def session_inputs(
     setup: Setup, session: Session, preset: str, params_override: Mapping[str, SymbolValue] | None = None
 ) -> tuple[dict[str, np.ndarray], Reference | None]:
@@ -645,6 +658,7 @@ def session_inputs(
     if kernel is None:
         raise LookupError(f"{setup.kernel!r} has no corpus kernel to load inputs from")
     inputs |= closure_inputs(kernel.program(), session.sdfg)
+    session.keep_bench_inputs(inputs)
     return inputs, reference
 
 
@@ -654,7 +668,14 @@ def session_data(setup: Setup, session: Session) -> tuple[dict[str, np.ndarray],
     inputs, reference = session_inputs(setup, session, setup.preset)
     session.sizes = session.sizes | symbol_inputs(session.sdfg, inputs)
     session.check_sizes = check_rung_sizes(setup, session)
+    keep_check_rung_inputs(setup, session)
     return inputs, reference
+
+
+def keep_check_rung_inputs(setup: Setup, session: Session) -> None:
+    """Keep the bench's inputs at :data:`CHECK_RUNG` on ``session``, where kernel probes check (no reference runs)."""
+    kernel, _, inputs = bench_draw(dataclasses.replace(setup, preset=CHECK_RUNG))
+    session.keep_bench_inputs(inputs | closure_inputs(kernel.program(), session.sdfg))
 
 
 def check_data(setup: Setup, session: Session) -> CheckData:
@@ -753,6 +774,7 @@ def fast_data(setup: Setup, session: Session) -> FastBundle:
     sizes = session.sizes | half | symbol_inputs(session.sdfg, inputs)
     if session.check_sizes is None:
         session.check_sizes = check_rung_sizes(setup, session)
+        keep_check_rung_inputs(setup, session)
     return inputs, reference, sizes
 
 

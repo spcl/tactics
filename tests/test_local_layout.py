@@ -49,6 +49,9 @@ def locals_of(sut: Session) -> list[str]:
     return sorted(n for n, d in sut.sdfg.arrays.items() if d.transient and isinstance(d, dace.data.Array))
 
 
+# The cast adapter relayout's apply_requests takes is Tactics' own (tactics/stages/fp_arena.py).
+
+
 def test_an_internal_array_is_permuted_in_place_and_the_program_computes_the_same(tmp_path: Path) -> None:
     sut = session(transposed, tmp_path)
     (t,) = locals_of(sut)

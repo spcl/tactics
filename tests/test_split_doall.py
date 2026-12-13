@@ -78,14 +78,15 @@ def test_two_splits_give_the_first_row_the_interior_and_the_last_row(tmp_path: P
     expected = stencil_result(session(stencil, tmp_path / "base"))
     label, i = only_doall(sut)
 
-    assert sut.apply_move(SPLIT_DOALL, [label], at={i: "2"}).status is MoveStatus.APPLIED
+    # canonicalization starts the doall at 0: i = 1 .. N - 2 runs as 0 .. N - 3
+    assert sut.apply_move(SPLIT_DOALL, [label], at={i: "1"}).status is MoveStatus.APPLIED
     second = next(
-        lab for lab, entry in doalls(sut).items() if dace.symbolic.evaluate(entry.map.range[0][0], {N: SIZE}) == 2
+        lab for lab, entry in doalls(sut).items() if dace.symbolic.evaluate(entry.map.range[0][0], {N: SIZE}) == 1
     )
     i = doalls(sut)[second].map.params[0]
-    assert sut.apply_move(SPLIT_DOALL, [second], at={i: "N - 2"}).status is MoveStatus.APPLIED
+    assert sut.apply_move(SPLIT_DOALL, [second], at={i: "N - 3"}).status is MoveStatus.APPLIED
 
-    assert ranges(sut) == [((1, 1),), ((2, 9),), ((10, 10),)]
+    assert ranges(sut) == [((0, 0),), ((1, 8),), ((9, 9),)]
     np.testing.assert_array_equal(stencil_result(sut), expected)
 
 
@@ -96,7 +97,7 @@ def test_a_cut_outside_the_range_leaves_one_empty_part_and_the_same_output(tmp_p
 
     assert sut.apply_move(SPLIT_DOALL, [label], at={i: "N + 5"}).status is MoveStatus.APPLIED
 
-    assert ranges(sut) == [((1, 10),), ((11, 10),)]
+    assert ranges(sut) == [((0, 9),), ((10, 9),)]
     np.testing.assert_array_equal(stencil_result(sut), expected)
 
 

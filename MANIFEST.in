@@ -2,4 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The bench unpacks the sdist and loads the plugin from plugin/tactics (HPCAGENT_BENCH_USER_PLUGIN_DIRS)
 graft plugin
+# reference_solutions is a package the wheel ships; its README is package data, not source
+include reference_solutions/README.md
 global-exclude __pycache__ *.py[cod]

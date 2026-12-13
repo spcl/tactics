@@ -163,18 +163,23 @@ def overlapped_program(name: str) -> tuple[dace.SDFG, list[tuple[str, dace.SDFG]
     return base, [("overlap", copy.deepcopy(session.sdfg))]
 
 
-@pytest.mark.parametrize(("name", "first"), [("halo_stencil", 2), ("halo_rows", 2)])
-def test_an_overlapped_stencil_runs_only_its_interior_before_the_wait(name: str, first: int) -> None:
+@pytest.mark.parametrize(("name", "last"), [("halo_stencil", LENGTH), ("halo_rows", ROWS)])
+def test_an_overlapped_stencil_runs_only_its_interior_before_the_wait(name: str, last: int) -> None:
+    """Before the wait the stencil reads ``ap`` only between the ghost cells (rows) ``0`` and ``last + 1``: in array
+    coordinates, so the check holds however the map numbers its iterations."""
     _, [(_, sdfg)] = overlapped_program(name)
     order = [s for s in sdfg.bfs_nodes(sdfg.start_block) if isinstance(s, dace.SDFGState)]
     wait = next(i for i, s in enumerate(order) if any(comm_class(n) is CommClass.WAIT for n in s.nodes()))
-    ranges = [
-        int(dace.symbolic.evaluate(n.map.range[0][0], {"N": LENGTH, "K": ROWS}))
+    symbols = {"N": LENGTH, "K": ROWS}
+    reads = [
+        tuple(int(dace.symbolic.evaluate(bound, symbols)) for bound in edge.data.subset.ranges[0][:2])
         for s in order[:wait]
         for n in s.nodes()
         if isinstance(n, nodes.MapEntry) and s.entry_node(n) is None
+        for edge in s.in_edges(n)
+        if edge.data.data == "ap"
     ]
-    assert ranges == [first], ranges
+    assert reads == [(1, last)], reads
 
 
 @pytest.mark.parametrize("name", ["halo_stencil", "halo_rows"])

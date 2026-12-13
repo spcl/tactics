@@ -13,7 +13,7 @@ import dace
 import sympy
 from dace import SDFG
 from dace.subsets import Range
-from dace.transformation.passes.canonicalize import canonicalize
+from dace.transformation.passes.canonicalize.pipeline import canonicalize
 from helpers import corpus_kernel
 
 

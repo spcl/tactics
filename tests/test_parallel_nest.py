@@ -12,7 +12,7 @@ FMA) emit as nested ``for`` loops instead of raising. Both are pure/emit-level -
 import dace
 import numpy as np
 from dace.sdfg import nodes
-from dace.transformation.passes.canonicalize import canonicalize
+from dace.transformation.passes.canonicalize.pipeline import canonicalize
 from helpers import corpus_kernel, extract_nest_to_sdfg, sdfg_to_python
 
 from tactics.ir.emit_python import load_emitted

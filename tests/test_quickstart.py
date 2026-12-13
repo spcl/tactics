@@ -21,8 +21,9 @@ pytestmark = pytest.mark.integration
 TREE_GUIDE = re.compile(r"^[|` -]*")
 #: A map nest's line: label, bracketed domain, then its reads.
 MAP_LINE = re.compile(r"^\S+  \[\w+=[^\]]+\]  reads=")
-#: A loop nest's line: label and a ``var=start:end`` domain, then its annotations (a state's ``doalls=N`` has no range).
-LOOP_LINE = re.compile(r"^\S+  \w+=\S*:\S+(  |$)")
+#: A loop nest's line: label and a ``var=start:end`` domain (single spaces inside, as in ``0:TSTEPS - 1``), then its
+#: annotations after two spaces (a state's ``doalls=N`` has no range).
+LOOP_LINE = re.compile(r"^\S+  \w+=\S*:(?:\S| (?! ))+(  |$)")
 
 
 def nest_kinds(tree: str) -> dict[str, int]:

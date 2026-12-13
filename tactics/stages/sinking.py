@@ -40,7 +40,7 @@ from dace.transformation.interstate.move_if_into_map import (
     single_body_nsdfg,
     single_meaningful_state,
 )
-from dace.transformation.passes.normalize_wcr import NormalizeWCR
+from dace.transformation.passes.canonicalize.normalization.normalize_wcr import NormalizeWCR
 
 
 def match_if_over_maps(cond_block: ConditionalBlock) -> GuardMatch | None:

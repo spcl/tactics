@@ -30,10 +30,8 @@ dependencies = [
     # DaCe's einsum of three or more operands imports it, but DaCe lists it only under its testing extras.
     "opt-einsum>=3.0",
     # DaCe extended (import dace), released from the ThrudPrimrose/dace fork; never also install spcl's PyPI `dace`.
-    # Below 1.0.6, which shifts loops to start at 0 and fails 11 tests on this branch (spcl/tactics#123).
-    # Revisit when 1.0.6+ lands: unpin once Tactics handles the shift (spcl/tactics#131).
-    "dace-extended>=1.0.5,<1.0.6",
-    "dace-relayout>=0.1.2",
+    "dace-extended>=1.1.1",
+    "dace-relayout>=0.3.0",
     # tactics.mcp_server: the tools as an MCP server (the low-level Server of the 2.x SDK).
     "mcp>=2.3",
 ]
@@ -42,16 +40,17 @@ dependencies = [
 tactics-mcp = "tactics.mcp_server:main"
 
 [project.optional-dependencies]
-# The relayout move's SDFG cast needs FP-Arena (DaCe extended comes with tactics itself).
-fparena = ["fp-arena>=0.1.0"]
+# Tactics supplies the SDFG cast callback it injects into relayout's `apply_requests`, and the blocked-FP
+# composition over FP-Arena's lowering (DaCe extended comes with tactics itself).
+fparena = ["fp-arena>=0.3.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench.
 # tree-sitter-language-pack 2.x dropped get_parser, which bench 1.0.5 imports.
-bench = ["hpcagent-bench>=1.0.5", "tree-sitter-language-pack<2"]
+bench = ["hpcagent-bench>=1.0.6", "tree-sitter-language-pack<2"]
 
 [dependency-groups]
 dev = [
-    "fp-arena>=0.1.0",
+    "fp-arena>=0.3.0",
     "pre-commit",
     "mypy",
     "pyright[nodejs]",
@@ -78,6 +77,9 @@ override-dependencies = ["dace ; sys_platform == 'never'"]
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]
+
+[tool.setuptools.package-data]
+reference_solutions = ["README.md"]
 
 [tool.ruff]
 line-length = 120

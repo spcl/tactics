@@ -422,6 +422,7 @@ def test_a_fast_bundle_gives_a_session_without_its_data_its_check_sizes(monkeypa
     monkeypatch.setattr(server, "size_rung", lambda preset: "L")
     monkeypatch.setattr(server, "session_inputs", lambda setup, session, preset, override=None: ({}, None))
     monkeypatch.setattr(server, "check_rung_sizes", lambda setup, session: {"N": 4})
+    monkeypatch.setattr(server, "keep_check_rung_inputs", lambda setup, session: None)
     session = SimpleNamespace(sizes={"N": 100}, sdfg=SimpleNamespace(free_symbols=set()), check_sizes=None)
 
     _, _, sizes = server.fast_data(Setup("k", "L", "float64", False), cast("Session", session))
@@ -435,6 +436,7 @@ def test_a_fast_bundle_keeps_check_sizes_the_session_data_set(monkeypatch: pytes
     monkeypatch.setattr(server, "size_rung", lambda preset: "L")
     monkeypatch.setattr(server, "session_inputs", lambda setup, session, preset, override=None: ({}, None))
     monkeypatch.setattr(server, "check_rung_sizes", lambda setup, session: {"N": 1})
+    monkeypatch.setattr(server, "keep_check_rung_inputs", lambda setup, session: None)
     session = SimpleNamespace(sizes={"N": 100}, sdfg=SimpleNamespace(free_symbols=set()), check_sizes={"N": 4})
 
     server.fast_data(Setup("k", "L", "float64", False), cast("Session", session))
