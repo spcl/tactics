@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: CI
 
-# uv installs released packages from pyproject.toml; setup temporarily overlays the two sibling integration PRs.
+# uv installs from pyproject.toml: hpcagent-bench, DaCe extended, dace-relayout and FP-Arena come from PyPI.
 # Must stay credential-free so CI runs on fork PRs. Every job sets up through .github/actions/setup.
 
 on:
