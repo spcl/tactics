@@ -120,7 +120,7 @@ def assemble(
     ``out_dir``. On a GPU target with device code the form is a C++ host unit and a device unit in the GPU backend's
     language (CUDA or HIP), built into one library as the judge builds a two-unit GPU submission; without device code it is the CPU form. ``kernels`` maps each kernel to the variant that built it,
     for the answer only; ``requests`` lays out the arguments the program works on laid out."""
-    from hpcagent_bench import languages
+    from hpcagent_bench import languages, languages_build
     from hpcagent_bench.categories import Language
     from hpcagent_bench.cpf.bridge import render_canonical
     from hpcagent_bench.cpf.cache import DEFAULT_HINTS, Target
@@ -151,10 +151,12 @@ def assemble(
         # nvcc rejects -Wl, and takes the same comma list as -Xlinker=; hipcc is clang and takes -Wl,
         nvcc = dialect is Language.CUDA
         link = [f"-Xlinker={f.removeprefix('-Wl,')}" if nvcc and f.startswith("-Wl,") else f for f in form.link]
-        commands = languages.build_shared_lib_commands(dialect, device, lib, extra_link=link, extra_sources=[host])
+        commands = languages_build.build_shared_lib_commands(
+            dialect, device, lib, extra_link=link, extra_sources=[host]
+        )
     else:
-        commands = languages.build_shared_lib_commands(Language.CPP, host, lib, extra_link=list(form.link))
-    failed, log = languages.run_build_commands(commands, out_dir)
+        commands = languages_build.build_shared_lib_commands(Language.CPP, host, lib, extra_link=list(form.link))
+    failed, log = languages_build.run_build_commands(commands, out_dir)
     if failed or not lib.exists():
         raise RuntimeError(f"the assembled program did not build:\n{log}")
     return Final(

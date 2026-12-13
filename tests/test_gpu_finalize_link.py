@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
 from helpers import dace_gpu_backend
-from hpcagent_bench import languages
+from hpcagent_bench import languages_build, languages_offload
 
 from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.session import Session
@@ -34,12 +34,12 @@ def gpu_backend(api: str, monkeypatch: pytest.MonkeyPatch, bench_api: str = "") 
     monkeypatch.setenv("HPCAGENT_BENCH_GFX", "gfx90a")
     monkeypatch.setattr(kernel_stage, "cudart_dir", lambda nvcc: RUNTIME_DIR)
     monkeypatch.setattr(kernel_stage, "hip_runtime_dir", lambda hipcc: RUNTIME_DIR)
-    languages.gpu_backend.cache_clear()  # the bench decides its backend once per process
+    languages_offload.gpu_backend.cache_clear()  # the bench decides its backend once per process
     try:
         with dace_gpu_backend(api):
             yield
     finally:
-        languages.gpu_backend.cache_clear()
+        languages_offload.gpu_backend.cache_clear()
 
 
 def assembled(
@@ -68,7 +68,7 @@ def assembled(
             src = kernel_stage.schedule_kernel(ext, session.default_kernel(ext.name).boundary, tmp_path / "gen")
             archive = tmp_path / "lib" / f"lib{ext.name}.a"
             kernel_stage.use_kernel_library(ext, archive, src, kernel_stage.kernel_runtime_libraries(src, compiler))
-        monkeypatch.setattr(languages, "run_build_commands", record)
+        monkeypatch.setattr(languages_build, "run_build_commands", record)
         final = assemble(session.sdfg, BenchTarget(kernel.short_name, "float64", True), {}, tmp_path / "final")
     return final, commands, sorted(devices)
 
@@ -104,6 +104,7 @@ def test_a_hip_finalize_hands_hipcc_the_kernel_link_flags_as_wl(
     assert [arg for arg in link if arg.startswith("-Xlinker")] == []
 
 
+# Reproducer: finalize built through hpcagent_bench.languages, whose build functions bench 1.1.0 moved (spcl/tactics#139)
 @pytest.mark.parametrize("api", sorted(BACKENDS))
 def test_a_gpu_finalize_is_a_host_unit_and_a_device_unit_in_the_backends_dialect_linking_every_kernel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: str
