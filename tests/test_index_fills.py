@@ -112,7 +112,10 @@ def test_an_input_the_bench_drew_is_the_benchs_array() -> None:
     _, ext, boundary = lowered_kernel(csr_row_sums)
     sizes = {"R": 4, "E": 6}
     offsets = np.array([0, 1, 3, 3, 6], dtype=np.int64)
-    bench = [{"row_offsets": offsets, "values": np.arange(1.0, 7.0)}, {"row_offsets": np.zeros(9, dtype=np.int64)}]
+    bench: list[dict[str, np.ndarray]] = [
+        {"row_offsets": offsets, "values": np.arange(1.0, 7.0)},
+        {"row_offsets": np.zeros(9, dtype=np.int64)},
+    ]
     inputs = make_inputs(boundary, sizes, seed=0, bench=bench)
     np.testing.assert_array_equal(inputs["row_offsets"], offsets)
     assert inputs["row_offsets"] is not offsets, "the kernel may write its input: the probe takes a copy"
