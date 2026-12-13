@@ -156,14 +156,15 @@ def test_a_loop_of_symbolic_trip_count_is_refused(tmp_path: Path) -> None:
 
 def test_a_constant_doall_unrolls_into_one_body_copy_per_iteration(tmp_path: Path) -> None:
     sut = session(short_scale, tmp_path)
-    tasklets = count(sut.sdfg, nodes.Tasklet)
+    body = statements(sut.sdfg)
     (doall,) = labels_of(sut, nodes.MapEntry)
 
     result = sut.apply_move("unroll-doall", [doall])
 
     assert (result.status, result.reason) == (MoveStatus.APPLIED, "MapUnroll"), result
     assert count(sut.sdfg, nodes.MapEntry) == 0
-    assert count(sut.sdfg, nodes.Tasklet) == 4 * tasklets
+    # each copy stores its element through a one-element copy, which statements() does not count
+    assert body > 0 and statements(sut.sdfg) == 4 * body
     a, b = np.random.default_rng(1).random(4), np.zeros(4)
     sut.sdfg(a=a, b=b)
     np.testing.assert_allclose(b, 2.0 * a, rtol=0, atol=0)

@@ -568,7 +568,8 @@ def test_generated_temporaries_print_as_tmp_and_arguments_keep_their_names(tmp_p
 
     assert {"A", "T", "B"} <= names
     assert not [name for name in names if "_slice" in name or name.startswith("_")], names
-    assert re.search(r": tmp\d+ = A\[_loop_it_0 - 1\] \+ A\[_loop_it_0\]", tree), tree
+    # canonicalization starts the doall at 0, so A[i - 1] reads A[_loop_it_0]
+    assert re.search(r": tmp\d+ = A\[_loop_it_0\] \+ A\[_loop_it_0 \+ 1\]", tree), tree
 
 
 def test_after_a_fusion_no_rename_line_is_printed_and_no_name_means_two_containers(tmp_path: Path) -> None:
@@ -583,7 +584,7 @@ def test_after_a_fusion_no_rename_line_is_printed_and_no_name_means_two_containe
 
     assert "_loop_it_1 = _loop_it_0" not in python, python
     stores = [line for line in c.splitlines() if re.search(r": T\[", line)]
-    assert len(stores) == 1 and re.search(r"T\[_loop_it_0\] = tmp\d+\[0\];", stores[0]), c
+    assert len(stores) == 1 and re.search(r"T\[\(_loop_it_0 \+ 1\)\] = tmp\d+\[0\];", stores[0]), c
 
 
 def test_a_generated_local_shortens_to_v_and_an_index_read_to_its_array() -> None:

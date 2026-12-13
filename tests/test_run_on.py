@@ -20,7 +20,9 @@ from tactics.stages.placement import has_device_memory
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 32
-STEPS = 3
+# More steps than canonicalization's unroll_limit (10): a shorter time loop over a doall unrolls (ShortLoopUnroll)
+# and leaves no loop to run as a persistent kernel
+STEPS = 12
 
 
 @dace.program

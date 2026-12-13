@@ -6,6 +6,7 @@
 labels, and a GPU kernel's body can stage its reads through shared memory. Neither touches the program around the
 kernel or another kernel."""
 
+import re
 from pathlib import Path
 
 import dace
@@ -240,7 +241,8 @@ def test_a_cpu_schedule_reaches_the_pragma_of_the_built_kernel(tmp_path: Path) -
     built = session.default_kernel(first).unit.read_text()
 
     # the kernel build runs DaCe's CPU specialization, which may hand the team to another map
-    assert built.count("schedule(dynamic, 16) num_threads(4)") == 1, built
+    # the pragma may carry the runtime size test (if(...)) between the schedule and the team size
+    assert len(re.findall(r"schedule\(dynamic, 16\)(?: if\(.*\))? num_threads\(4\)", built)) == 1, built
 
 
 def test_a_cpu_schedule_needs_a_scope_and_a_cpu_kernel(tmp_path: Path) -> None:
