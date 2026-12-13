@@ -50,7 +50,10 @@ def test_the_task_prompt_delivers_finalizes_library_and_drops_the_coding_guides(
     assert "### Build flags per compiler family" not in sut
 
 
-@pytest.mark.parametrize("packet", ["tactics", "tactics-full", "tactics-full-no-moves", "tactics-subagents"])
+@pytest.mark.parametrize(
+    "packet",
+    ["tactics", "tactics-cpu-structured", "tactics-gpu", "tactics-full", "tactics-full-no-moves", "tactics-subagents"],
+)
 def test_a_packets_prompt_carries_the_guide_of_the_first_phase_its_agent_runs(registered: None, packet: str) -> None:
     resolved = packets.resolve(packet, "cpp")
     names = [n for n in dict(resolved.env).get("TACTICS_AGENT_PHASES", "").split(",") if n]

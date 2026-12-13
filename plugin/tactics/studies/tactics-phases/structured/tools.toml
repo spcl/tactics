@@ -1,0 +1,7 @@
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# MCP tool description overrides for tactics-phases Arm 2 (CPU structured).
+
+list_moves = "Every legal structured move right now (precision moves are off): fusion, fission, interchange, tiling, wavefront skew, hoisting, unrolling, library expansion, relayout, vectorization, schedules, and propagate-config."
+
+get_performance = "Check or time the CPU program: default (timing check) checks correctness at small sizes; timing fast times each kernel at half sizes; timing full times the graded sizes. Unchanged kernels are reused. A correct program more than 3% slower than the fastest measured at the same timing rolls back automatically."

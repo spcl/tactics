@@ -7,11 +7,13 @@ only, so the agent image (no DaCe, no Tactics) runs it."""
 import contextlib
 import functools
 import json
+import os
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 __all__ = [
+    "PHASE_GUIDES_ENV",
     "RENDERED",
     "agent_answer",
     "batch_answer",
@@ -23,6 +25,7 @@ __all__ = [
     "moves_answer",
     "performance_answer",
     "phase_answer",
+    "phase_guides_dir",
     "profile_answer",
     "result_line",
     "results_answer",
@@ -416,8 +419,21 @@ RENDERED: dict[str, Callable[[dict[str, Any], Mapping[str, object]], dict[str, A
 
 #: The guides of the phases, one file each; a phase tool's answer carries the guide of the phase it reached.
 PHASE_GUIDES = Path(__file__).resolve().parent / "prompt" / "phases"
+#: Optional directory of ``<phase>.md`` files overriding :data:`PHASE_GUIDES` for a study run.
+PHASE_GUIDES_ENV = "TACTICS_PHASE_GUIDES"
 #: The tools that move between phases.
 PHASE_TOOLS = frozenset({"advance_phase", "undo_phase", "return_to_phase"})
+
+
+def phase_guides_dir() -> Path:
+    """The phase-guide folder named by :data:`PHASE_GUIDES_ENV`, or the shipped :data:`PHASE_GUIDES`."""
+    configured = os.environ.get(PHASE_GUIDES_ENV, "").strip()
+    if not configured:
+        return PHASE_GUIDES
+    directory = Path(configured)
+    if not directory.is_dir():
+        raise FileNotFoundError(f"{PHASE_GUIDES_ENV}: {directory} is not a directory")
+    return directory
 
 
 def with_guide(answer: dict[str, Any]) -> dict[str, Any]:
@@ -431,10 +447,20 @@ def with_guide(answer: dict[str, Any]) -> dict[str, Any]:
 
 
 @functools.lru_cache
-def guide_text(phase: str) -> str | None:
-    """The guide of the phase a phase tool moved to: its prompt file, or ``None`` when none is shipped."""
-    guide = PHASE_GUIDES / f"{phase}.md"
+def read_guide(directory: Path, phase: str) -> str | None:
+    """Read ``<directory>/<phase>.md``, or ``None`` when that file is absent."""
+    guide = directory / f"{phase}.md"
     return guide.read_text(encoding="utf-8") if guide.is_file() else None
+
+
+def guide_text(phase: str) -> str | None:
+    """The guide of the phase a phase tool moved to: its override file when :data:`PHASE_GUIDES_ENV` ships one,
+    otherwise the default prompt file, or ``None`` when none is shipped."""
+    directory = phase_guides_dir()
+    text = read_guide(directory, phase)
+    if text is not None or directory == PHASE_GUIDES:
+        return text
+    return read_guide(PHASE_GUIDES, phase)
 
 
 def agent_answer(name: str, answer: dict[str, Any], defaults: Mapping[str, object]) -> dict[str, Any]:

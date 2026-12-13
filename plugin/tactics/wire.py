@@ -4,7 +4,10 @@
 (no DaCe, no Tactics) and the judge route read the same table."""
 
 import enum
+import os
+import tomllib
 from collections.abc import Collection
+from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 import pydantic
@@ -18,6 +21,7 @@ __all__ = [
     "MOVE_DEFAULTS",
     "ROUTE",
     "TOOLS",
+    "TOOL_TEXTS_ENV",
     "TUNE_SIZES_MAX",
     "TUNE_SIZES_MIN",
     "Args",
@@ -26,7 +30,9 @@ __all__ = [
     "Phase",
     "Timing",
     "ToolDef",
+    "load_tool_texts",
     "mcp_tools",
+    "tool_texts",
 ]
 
 #: The judge route every tool posts to, as ``/tactics/<tool>``.
@@ -52,6 +58,8 @@ CALL_REPORT = frozenset(
 #: The packet setting naming the phases its agent runs, comma-separated; unset, every phase. Like the families, a
 #: packet's ``env`` reaches only the agent's side, so every call carries it to the judge, which fixes it at the first.
 AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
+#: Optional TOML file overriding MCP tool (and argument) descriptions served by ``tools/list``.
+TOOL_TEXTS_ENV = "TACTICS_TOOL_TEXTS"
 
 #: The pipeline stages ``set-pipeline-depth`` applies when ``depth`` is not given; mirrors ``PROBE_PIPELINE_DEPTH``.
 DEFAULT_PIPELINE_DEPTH = 2
@@ -616,21 +624,80 @@ TOOLS: dict[str, ToolDef] = {
 ApplyMoves.model_rebuild()
 
 
+def parse_tool_override(name: str, raw: object) -> tuple[str | None, dict[str, str]]:
+    """One entry of a ``TACTICS_TOOL_TEXTS`` TOML file: a description string, or a table with ``description`` and
+    optional ``args`` mapping argument names to description strings."""
+    if name not in TOOLS:
+        raise ValueError(f"{TOOL_TEXTS_ENV}: unknown tool {name!r}; tools: {sorted(TOOLS)}")
+    if isinstance(raw, str):
+        return raw, {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{TOOL_TEXTS_ENV}: entry for {name!r} must be a string or table, got {type(raw).__name__}")
+    unknown = sorted(set(raw) - {"description", "args"})
+    if unknown:
+        raise ValueError(f"{TOOL_TEXTS_ENV}: unknown keys {unknown} for tool {name!r}")
+    description = raw.get("description")
+    if description is not None and not isinstance(description, str):
+        raise ValueError(f"{TOOL_TEXTS_ENV}: {name!r}.description must be a string")
+    raw_args = raw.get("args") or {}
+    if not isinstance(raw_args, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in raw_args.items()
+    ):
+        raise ValueError(f"{TOOL_TEXTS_ENV}: {name!r}.args must map argument names to strings")
+    return description, dict(raw_args)
+
+
+def load_tool_texts(path: Path) -> dict[str, tuple[str | None, dict[str, str]]]:
+    """Read tool description overrides from ``path`` (TOML)."""
+    if not path.is_file():
+        raise FileNotFoundError(f"{TOOL_TEXTS_ENV}: {path} does not exist")
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    return {name: parse_tool_override(name, raw) for name, raw in data.items()}
+
+
+def tool_texts() -> dict[str, tuple[str | None, dict[str, str]]]:
+    """Tool description overrides named by :data:`TOOL_TEXTS_ENV`, or empty when unset."""
+    configured = os.environ.get(TOOL_TEXTS_ENV, "").strip()
+    return load_tool_texts(Path(configured)) if configured else {}
+
+
+def overridden_schema(name: str, tool: ToolDef, arg_texts: dict[str, str]) -> dict[str, Any]:
+    """``tool.args`` JSON schema with any argument descriptions in ``arg_texts`` replaced."""
+    schema = tool.args.model_json_schema()
+    if not arg_texts:
+        return schema
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        raise ValueError(f"{TOOL_TEXTS_ENV}: {name!r} has no arguments to override")
+    unknown = sorted(set(arg_texts) - set(properties))
+    if unknown:
+        raise ValueError(f"{TOOL_TEXTS_ENV}: unknown arguments {unknown} for tool {name!r}")
+    for arg, text in arg_texts.items():
+        properties[arg] = {**properties[arg], "description": text}
+    return schema
+
+
 def mcp_tools(served: Collection[str]) -> list[dict[str, Any]]:
     """The tools of ``served`` as MCP lists them: the input schema from the arguments' pydantic model, the hints from
     the effect. Every call reaches only the caller's own session, so no tool is open-world."""
-    return [
-        {
-            "name": name,
-            "description": f"[{tool.label}] {tool.description}",
-            "inputSchema": tool.args.model_json_schema(),
-            "annotations": {
-                "readOnlyHint": tool.effect is Effect.READ,
-                "destructiveHint": tool.effect is Effect.REPLACE,
-                "idempotentHint": tool.effect is Effect.READ,
-                "openWorldHint": False,
-            },
-        }
-        for name, tool in TOOLS.items()
-        if name in served
-    ]
+    overrides = tool_texts()
+    listed: list[dict[str, Any]] = []
+    for name, tool in TOOLS.items():
+        if name not in served:
+            continue
+        desc_override, arg_texts = overrides.get(name, (None, {}))
+        description = tool.description if desc_override is None else desc_override
+        listed.append(
+            {
+                "name": name,
+                "description": f"[{tool.label}] {description}",
+                "inputSchema": overridden_schema(name, tool, arg_texts),
+                "annotations": {
+                    "readOnlyHint": tool.effect is Effect.READ,
+                    "destructiveHint": tool.effect is Effect.REPLACE,
+                    "idempotentHint": tool.effect is Effect.READ,
+                    "openWorldHint": False,
+                },
+            }
+        )
+    return listed

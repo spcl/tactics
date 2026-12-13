@@ -1,0 +1,7 @@
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# MCP tool description overrides for tactics-phases Arm 3 (GPU structured + scopes + scoped).
+
+advance_phase = "Move to the next phase (structured -> scopes -> scoped) and return its guide. This setup stops after scoped; Tactics builds the HIP/C++ kernels on defaults."
+
+get_performance = "Check or time the GPU/CPU program: default (timing check) checks correctness at small sizes; timing fast times kernels and host/device transfers at half sizes; timing full times the graded sizes. Cold GPU builds take minutes on the first call, while unchanged kernels are reused. A correct program more than 3% slower than the fastest measured at the same timing rolls back automatically."

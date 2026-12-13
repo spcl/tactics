@@ -1,0 +1,6 @@
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Prompt overlay for tactics-phases Arm 2 (structured moves on CPU, defaults for scopes and codegen).
+agent:
+  set:
+    tactics_phase: {text: "file:phase.md"}
