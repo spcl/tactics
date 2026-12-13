@@ -94,6 +94,32 @@ def test_an_index_array_longer_than_the_array_it_subscripts_stays_in_its_bounds(
     run_oracle(prepare(boundary, ext.name), boundary, inputs, {s: sizes[s] for s in boundary.symbols})
 
 
+R = dace.symbol("R")
+
+
+@dace.program
+def csr_row_sums(row_offsets: dace.int64[R + 1], values: dace.float64[E], out: dace.float64[R]) -> None:
+    for r in dace.map[0:R]:
+        acc = 0.0
+        for k in range(row_offsets[r], row_offsets[r + 1]):
+            acc += values[k]
+        out[r] = acc
+
+
+# Reproducer: a kernel's probe drew a CSR row_offsets as a shuffle, whose ranges run backwards and past values, so
+# minife's CG crashed (signal 11) instead of being checked (tactics/build/arena.py make_inputs, spcl/tactics#136).
+def test_an_input_the_bench_drew_is_the_benchs_array() -> None:
+    _, ext, boundary = lowered_kernel(csr_row_sums)
+    sizes = {"R": 4, "E": 6}
+    offsets = np.array([0, 1, 3, 3, 6], dtype=np.int64)
+    bench = [{"row_offsets": offsets, "values": np.arange(1.0, 7.0)}, {"row_offsets": np.zeros(9, dtype=np.int64)}]
+    inputs = make_inputs(boundary, sizes, seed=0, bench=bench)
+    np.testing.assert_array_equal(inputs["row_offsets"], offsets)
+    assert inputs["row_offsets"] is not offsets, "the kernel may write its input: the probe takes a copy"
+    oracle = run_oracle(prepare(boundary, ext.name), boundary, inputs, {s: sizes[s] for s in boundary.symbols})
+    np.testing.assert_array_equal(oracle["out"], [1.0, 5.0, 0.0, 15.0])
+
+
 @dace.program
 def hoisted_gather(x: dace.float64[N], idx: dace.int64[N], out: dace.float64[N]) -> None:
     for i in dace.map[0:N]:

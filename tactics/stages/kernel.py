@@ -580,13 +580,19 @@ def unfinished_oracle(error: str) -> str:
     return f"its oracle did not finish ({error}); the whole program checks it"
 
 
-def full_probe(prep: Prepared, boundary: Boundary, sizes: Mapping[str, SymbolValue]) -> Probe:
+def full_probe(
+    prep: Prepared,
+    boundary: Boundary,
+    sizes: Mapping[str, SymbolValue],
+    bench: Sequence[Mapping[str, np.ndarray]] = (),
+) -> Probe:
     """A probe at ``sizes`` with no timeout: the oracle runs interpreted in this process (:func:`run_oracle`),
     however long that takes. Only callers without a time budget use this (``Session.kernel_probe`` when the session
     names no ``check_sizes``); everywhere else :func:`bounded_probe` caps the oracle at :data:`ORACLE_TIMEOUT_S`. An
     oracle that raises leaves the kernel unchecked, as in :func:`bounded_probe`: the seeded inputs can be outside its
-    domain (an index array filled as a permutation of its own length subscripts a shorter array)."""
-    timed = Workload(make_inputs(boundary, sizes), sizes)
+    domain (an intermediate index array filled as a permutation of its own length subscripts a shorter array).
+    ``bench`` is the bench's data :func:`make_inputs` takes the program's arguments from."""
+    timed = Workload(make_inputs(boundary, sizes, bench=bench), sizes)
     try:
         oracle = run_oracle(prep, boundary, timed.inputs, sizes)
     except CRASHES as err:
@@ -600,14 +606,16 @@ def bounded_probe(
     sizes: Mapping[str, SymbolValue],
     check_sizes: Mapping[str, SymbolValue],
     full: bool,
+    bench: Sequence[Mapping[str, np.ndarray]] = (),
 ) -> Probe:
     """A probe whose oracle takes at most :data:`ORACLE_TIMEOUT_S` per size. The oracle runs at ``check_sizes``, and at
     ``sizes`` too (the probe then compares there) when ``full`` and it should finish in time: a loop scales from the
     first run; a library call's time at small sizes says nothing, and one call costs little, so it is always tried.
 
-    :param full: Whether ``sizes`` may be tried; an oracle known to be out of time there is not tried again."""
-    timed = Workload(make_inputs(boundary, sizes), sizes)
-    checked = Workload(make_inputs(boundary, check_sizes), check_sizes)
+    :param full: Whether ``sizes`` may be tried; an oracle known to be out of time there is not tried again.
+    :param bench: The bench's data :func:`make_inputs` takes the program's arguments from."""
+    timed = Workload(make_inputs(boundary, sizes, bench=bench), sizes)
+    checked = Workload(make_inputs(boundary, check_sizes, bench=bench), check_sizes)
     small = bounded_oracle(prep, boundary, checked.inputs, check_sizes, ORACLE_TIMEOUT_S)
     if isinstance(small, Failure):
         return Probe(timed, checked, {}, unfinished_oracle(small.error))

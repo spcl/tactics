@@ -46,9 +46,18 @@ INPUT_HIGH = 0.25
 BOOL_TRUE_PROB = 0.5
 
 
-def make_inputs(boundary: Boundary, sizes: Mapping[str, SymbolValue], seed: int = 0) -> dict[str, np.ndarray]:
+def make_inputs(
+    boundary: Boundary,
+    sizes: Mapping[str, SymbolValue],
+    seed: int = 0,
+    bench: Sequence[Mapping[str, np.ndarray]] = (),
+) -> dict[str, np.ndarray]:
     """Seeded random inputs, and zeroed outputs and scratch buffers, all allocated by the caller. A bool input takes
-    both truth values; an integer input is filled as the bench fills it (:func:`index_fill`)."""
+    both truth values; an integer input is filled as the bench fills it (:func:`index_fill`).
+
+    :param bench: The bench's data for the whole program, at the sizes it was drawn at. An input the program takes
+        as an argument is a copy of the bench's array of the same name and shape when one is there: only the bench
+        knows its domain (a CSR ``row_offsets`` rises, a ``cols`` subscripts a shorter ``x``, spcl/tactics#136)."""
     sdfg = oracle_sdfg(boundary)  # the raw nest's scratch is too small
     rng = np.random.default_rng(seed)
     arrays: dict[str, np.ndarray] = {}
@@ -57,8 +66,11 @@ def make_inputs(boundary: Boundary, sizes: Mapping[str, SymbolValue], seed: int 
     shapes = {name: resolve_shape(sdfg.arrays[name].shape, sizes) for name in list(boundary.inputs) + zero_filled}
     for name, shape in shapes.items():
         dt = np.dtype(sdfg.arrays[name].dtype.type)
+        drawn = next((d[name] for d in bench if name in d and d[name].shape == shape), None)
         if name in zero_filled:
             arrays[name] = np.zeros(shape, dt)
+        elif drawn is not None and drawn.dtype.kind == dt.kind:
+            arrays[name] = drawn.astype(dt, copy=True)
         elif dt.kind == "b":
             arrays[name] = rng.random(shape) < BOOL_TRUE_PROB
         elif dt.kind in "iu":

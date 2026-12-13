@@ -985,6 +985,7 @@ class Session:
         "sweep_cells",
         "check_sizes",
         "oracles_out_of_time",
+        "bench_inputs",
         "measured",
         "gpu_choices",
         "device_moves",
@@ -1104,6 +1105,9 @@ class Session:
         self.check_sizes: dict[str, SymbolValue] | None = None
         # the oracles (by source) that did not finish at ``sizes``, so a retry does not spend their budget again
         self.oracles_out_of_time: set[str] = set()
+        # the bench's data for the whole program, one draw per set of sizes (by its arrays' shapes): a kernel's probe
+        # takes the program's arguments from it (spcl/tactics#136)
+        self.bench_inputs: dict[tuple[tuple[str, tuple[int, ...]], ...], dict[str, np.ndarray]] = {}
         # :meth:`performance` of the current program, dropped by every change to it
         self.measured: Measured | None = None
         #: Per GPU kernel, what set-schedule-gpu chose for its doalls, by label; set again after every placement.
@@ -3335,15 +3339,21 @@ class Session:
             self.prepared[name] = prepare(self.default_kernel(name).boundary, name)
         return self.prepared[name]
 
+    def keep_bench_inputs(self, inputs: Mapping[str, np.ndarray]) -> None:
+        """Keep the bench's data ``inputs`` for kernel probes; a draw at the same shapes replaces the one before."""
+        key = tuple(sorted((name, np.shape(value)) for name, value in inputs.items()))
+        self.bench_inputs[key] = {name: np.asarray(value) for name, value in inputs.items()}
+
     def kernel_probe(self, name: str, src: KernelSource) -> Probe:
         """What builds of the kernel are measured on; without :attr:`check_sizes` the oracle runs at the kernel's sizes
         however long it takes."""
         prep, sizes = self.prepare_kernel(name), self.kernel_sizes(name)
+        bench = list(self.bench_inputs.values())
         if self.check_sizes is None:
-            return full_probe(prep, src.boundary, sizes)
+            return full_probe(prep, src.boundary, sizes, bench)
         check = {**self.loop_values(name, self.check_sizes), **self.check_sizes}
         full = prep.numpy_source not in self.oracles_out_of_time
-        probe = bounded_probe(prep, src.boundary, sizes, check, full)
+        probe = bounded_probe(prep, src.boundary, sizes, check, full, bench)
         if probe.checked is not probe.timed:
             self.oracles_out_of_time.add(prep.numpy_source)
         return probe
@@ -3634,6 +3644,7 @@ class Session:
         copied.first_builds = PublishingCache(self.first_builds)
         copied.sweep_cells = {key: dict(cells) for key, cells in self.sweep_cells.items()}
         copied.check_sizes, copied.oracles_out_of_time = self.check_sizes, set(self.oracles_out_of_time)
+        copied.bench_inputs = self.bench_inputs  # read only: make_inputs copies what it takes
         copied.stopper = self.stopper
         copied.unplaced = copy.deepcopy(self.unplaced)
         copied.unlaid, copied.layout = self.unlaid, self.layout
