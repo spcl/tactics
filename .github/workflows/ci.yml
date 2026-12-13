@@ -102,7 +102,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      BENCH_TAG: v1.0.5
+      BENCH_TAG: v1.0.6
       PYTHON_VERSION: '3.14'
       PYTHONHASHSEED: '0'
     steps:
@@ -115,6 +115,10 @@ jobs:
         with:
           path: tactics
       - uses: ./.github/actions/setup
+      # The bench's lock can predate the floors tactics needs (dace-extended, dace-relayout): install tactics with its
+      # dependencies first, so the plugin's --no-deps install below finds them.
+      - name: Raise the bench's environment to tactics' floors
+        run: uv pip install --python "$(command -v python)" ./tactics
       - name: Install the plugin and check that it loads
         run: |
           dirs="$GITHUB_WORKSPACE/tactics/plugin/tactics"

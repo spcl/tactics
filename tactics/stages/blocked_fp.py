@@ -134,7 +134,7 @@ def tasklet_endpoint(state: dace.SDFGState, edge: Any, reading: bool) -> dace.no
     scope hop must be the only edge on its connector or the endpoint proves nothing."""
     try:
         path = state.memlet_path(edge)
-    except Exception:  # an ambiguous path has no provable tasklet endpoint
+    except ValueError:  # DaCe raises it for a path it cannot trace (no connector, a cycle): no provable endpoint
         return None
     for hop in path:
         if reading and isinstance(hop.dst, dace.nodes.EntryNode):
