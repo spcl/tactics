@@ -15,7 +15,7 @@ import pytest
 
 from tactics.build import arena, isolation, pipelines, toolchain
 from tactics.build.grading import output_precision
-from tactics.build.isolation import Failure, Result, run_spawned
+from tactics.build.isolation import Failure, Result, one_spawned_child, run_spawned
 from tactics.build.pass_moves import argument_text, made_move
 from tactics.build.pipelines import PipelineError, run_step
 from tactics.build.sdfg import BuiltSDFG, promoted_names
@@ -41,6 +41,32 @@ def make_spawn_answer(payload: Any) -> SpawnAnswer:
 def make_other_answer(payload: Any) -> OtherAnswer:
     """A spawned child's answer of an unexpected type."""
     return OtherAnswer(name=str(payload))
+
+
+def spawned_pid(payload: Any) -> SpawnAnswer:
+    """The spawned child's process id; a payload of ``"raise"`` raises instead."""
+    if payload == "raise":
+        raise RuntimeError("asked to fail")
+    return SpawnAnswer(value=os.getpid())
+
+
+# Reproducer (never remove): every GPU kernel check spawned a fresh interpreter, seconds each (#129, Daint 5623357)
+def test_calls_inside_one_spawned_child_share_its_interpreter() -> None:
+    with one_spawned_child():
+        first = run_spawned(spawned_pid, None, result=SpawnAnswer, timeout=300.0)
+        second = run_spawned(spawned_pid, None, result=SpawnAnswer, timeout=300.0)
+    assert isinstance(first, SpawnAnswer) and isinstance(second, SpawnAnswer)
+    assert first.value == second.value != os.getpid()
+
+
+def test_a_failed_call_ends_the_shared_child_and_the_next_call_gets_a_new_one() -> None:
+    with one_spawned_child():
+        before = run_spawned(spawned_pid, None, result=SpawnAnswer, timeout=300.0)
+        failed = run_spawned(spawned_pid, "raise", result=SpawnAnswer, timeout=300.0)
+        after = run_spawned(spawned_pid, None, result=SpawnAnswer, timeout=300.0)
+    assert isinstance(failed, Failure) and "asked to fail" in failed.error
+    assert isinstance(before, SpawnAnswer) and isinstance(after, SpawnAnswer)
+    assert before.value != after.value
 
 
 # Reproducer: run_spawned trusted the pickled payload while run_isolated validates JSON (isolation.py)

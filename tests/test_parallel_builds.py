@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from tactics import session as session_module
+from tactics.build import isolation
 from tactics.session import Session
 from tactics.stages import feedback
 from tactics.stages.kernel import build_kernel_library
@@ -160,3 +161,42 @@ def test_the_remarks_compilers_run_at_once(tmp_path: Path, monkeypatch: pytest.M
     assert most == len(names), f"{most} of {len(names)} remarks compilers ran at once"
     assert sorted(e.kernel for e in evidence) == sorted(names)
     assert all(e.verdict is not None and e.verdict.ok for e in evidence)
+
+
+# Reproducer (never remove): kernel_evidence spawned one interpreter per GPU kernel check (#129, Daint 5623357)
+def test_the_kernel_checks_share_one_spawned_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session, names = scoped(tmp_path, "one-child")
+    children: list[object] = []
+    verdict = Session.kernel_verdict
+
+    def recorded(self: Session, *args: Any) -> Any:
+        children.append(isolation.SPAWNED_CHILD.get())
+        return verdict(self, *args)
+
+    monkeypatch.setattr(Session, "kernel_verdict", recorded)
+
+    session.kernel_evidence(reps=1)
+
+    assert len(children) == len(names)
+    assert children[0] is not None and all(child is children[0] for child in children)
+    assert isolation.SPAWNED_CHILD.get() is None
+
+
+# Reproducer (never remove): kept() copied each file's times and extended attributes, two metadata round trips per
+# file that cost 210 s of one cold get_performance on capstor (#129, Daint 5623357)
+def test_a_kept_build_copies_only_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session, names = scoped(tmp_path, "kept")
+    session.default_builds(names)
+    build = session.builds[names[0]]
+
+    def refused(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("kept() copied file metadata")
+
+    monkeypatch.setattr(session_module.shutil, "copystat", refused)
+    monkeypatch.setattr(session_module.shutil, "copymode", refused)
+
+    copy = session_module.kept(build, tmp_path / "kept-copy")
+
+    assert copy.archive.read_bytes() == build.archive.read_bytes()
+    assert copy.source.unit.read_text() == build.source.unit.read_text()
+    assert copy.archive.parent == tmp_path / "kept-copy"

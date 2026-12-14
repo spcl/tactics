@@ -37,7 +37,7 @@ from dace.transformation.passes.megakernel.discovery import linear_chain
 from relayout.ops import Operation
 
 from tactics.build.arena import TIMED_BUDGET_S, TIMED_REPS
-from tactics.build.isolation import run_limit, timeout_reached
+from tactics.build.isolation import one_spawned_child, run_limit, timeout_reached
 from tactics.build.pass_moves import (
     KINDS,
     PassProgram,
@@ -792,11 +792,12 @@ FirstBuildKey = tuple[str, tuple[str, ...], tuple[tuple[str, SymbolValue], ...],
 
 def kept(build: KernelBuild, folder: Path) -> KernelBuild:
     """``build`` with its units, archive and shared twin copied into ``folder``, so it outlives the work directory it
-    was built in."""
+    was built in. Only the bytes are copied: no reader needs the files' times, modes or extended attributes, each a
+    metadata round trip on a parallel file system."""
     folder.mkdir(parents=True, exist_ok=True)
     shared = build.archive.with_suffix(".so")
     paths = [*build.source.units, build.archive, *([shared] if shared.exists() else [])]
-    copies = {path: Path(shutil.copy2(path, folder / path.name)) for path in paths}
+    copies = {path: Path(shutil.copyfile(path, folder / path.name)) for path in paths}
     device = build.source.device_unit
     source = dataclasses.replace(
         build.source, unit=copies[build.source.unit], device_unit=copies[device] if device is not None else None
@@ -3617,19 +3618,22 @@ class Session:
     def kernel_evidence(self, reps: int = TIMED_REPS) -> list[Evidence]:
         """Every kernel's validation, time and compiler remarks, building the default library where none is bound.
 
-        The remarks compiles run at once, all finished before the first kernel is timed."""
+        The remarks compiles run at once, all finished before the first kernel is timed. The GPU kernels are measured
+        one after another in one spawned interpreter (:func:`~tactics.build.isolation.one_spawned_child`): every
+        kernel's library has its own path, and none is rebuilt while they are measured."""
         evidence: list[Evidence] = []
         self.default_builds(ext.name for ext in external_calls(self.sdfg))
         self.remarks_at_once([ext.name for ext in external_calls(self.sdfg)])
-        for ext in external_calls(self.sdfg):
-            build = self.builds[ext.name]
-            if build.verdict is None:
-                with self.stopper.armed():
-                    build.verdict = self.kernel_verdict(
-                        ext.name, build.source, build.archive, reps, build.variant.fp_mode
-                    )
-            assert build.remarks is not None, f"{ext.name}: remarks_at_once left no remarks"
-            evidence.append(Evidence(ext.name, build.verdict, build.remarks))
+        with one_spawned_child():
+            for ext in external_calls(self.sdfg):
+                build = self.builds[ext.name]
+                if build.verdict is None:
+                    with self.stopper.armed():
+                        build.verdict = self.kernel_verdict(
+                            ext.name, build.source, build.archive, reps, build.variant.fp_mode
+                        )
+                assert build.remarks is not None, f"{ext.name}: remarks_at_once left no remarks"
+                evidence.append(Evidence(ext.name, build.verdict, build.remarks))
         return evidence
 
     def remarks_at_once(self, names: Sequence[str]) -> None:

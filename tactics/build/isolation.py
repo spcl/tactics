@@ -256,6 +256,9 @@ def run_spawned[T: Result](
     and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force. ``result`` checks the
     child's answer is that :class:`Result` (as :func:`run_isolated` parses it); ``None`` trusts it, as before."""
     timeout = child_timeout(timeout)
+    shared = SPAWNED_CHILD.get()
+    if shared is not None:
+        return shared.call(target, payload, timeout, result)
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
     # a spawned interpreter starts from this process's mask, which an initialized libomp may have narrowed
@@ -292,6 +295,125 @@ def spawned_result(receiver: Any, child: Any, timeout: float) -> Any:
         return Failure(error=f"crashed (exit code {child.exitcode})")
     child.join()
     return result
+
+
+class SpawnedChild:
+    """One spawned interpreter that makes the calls of :func:`run_spawned` in turn, started at the first call: a
+    spawn imports DaCe and makes a device context, seconds a call. A call that fails ends the child, as a device
+    context may not survive it; the next call starts a new one."""
+
+    def __init__(self) -> None:
+        self.child: Any = None
+        self.requests: Any = None
+        self.answers: Any = None
+
+    def call[T: Result](
+        self, target: Callable[[Any], T], payload: Any, timeout: float, result: type[T] | None
+    ) -> T | Failure:
+        """``target(payload)`` in the child, or a :class:`Failure` on an exception, crash, timeout or bad result."""
+        if self.child is None:
+            self.start()
+        try:
+            self.requests.send((target, payload))
+            answer = next_answer(self.answers, self.child, timeout, result)
+        except BaseException:  # the caller was stopped: its child must not stay on the device
+            self.stop()
+            raise
+        if isinstance(answer, Failure):
+            self.stop()
+        return answer
+
+    def start(self) -> None:
+        context = multiprocessing.get_context("spawn")
+        request_end, self.requests = context.Pipe(duplex=False)
+        self.answers, answer_end = context.Pipe(duplex=False)
+        # a spawned interpreter starts from this process's mask, which an initialized libomp may have narrowed
+        self.child = context.Process(
+            target=spawned_calls_entry,
+            args=(request_end, answer_end, set(CHILD_CPUS.cpus), set(CHILD_MEMORY.nodes)),
+        )
+        self.child.start()
+        assert self.child.pid is not None, "a started process has a pid"
+        request_end.close()
+        answer_end.close()
+
+    def stop(self) -> None:
+        """End the child: it leaves when its request pipe closes, and is killed if it does not."""
+        if self.child is None:
+            return
+        self.requests.close()
+        self.child.join(STOP_GRACE_S)
+        if self.child.is_alive():
+            self.child.kill()
+            self.child.join()
+        self.answers.close()
+        drop_openmp_registration(self.child.pid)
+        self.child = self.requests = self.answers = None
+
+
+#: How long a :class:`SpawnedChild` may take to leave once its request pipe closes before it is killed.
+STOP_GRACE_S = 10.0
+
+#: The :class:`SpawnedChild` that :func:`run_spawned` calls through inside :func:`one_spawned_child`.
+SPAWNED_CHILD: contextvars.ContextVar[SpawnedChild | None] = contextvars.ContextVar("spawned_child", default=None)
+
+
+@contextlib.contextmanager
+def one_spawned_child() -> Iterator[None]:
+    """Inside, :func:`run_spawned` makes its calls in one :class:`SpawnedChild`. A library a call loads stays loaded
+    in the child, so a library rebuilt at the same path inside must not be called again."""
+    child = SpawnedChild()
+    token = SPAWNED_CHILD.set(child)
+    try:
+        yield
+    finally:
+        SPAWNED_CHILD.reset(token)
+        child.stop()
+
+
+def next_answer[T: Result](receiver: Any, child: Any, timeout: float, result: type[T] | None) -> T | Failure:
+    """A :class:`SpawnedChild`'s answer to its last request; on a timeout, crash or bad result the child is killed
+    and the answer is a :class:`Failure` worded as :func:`spawned_result` words it."""
+    if not receiver.poll(timeout):
+        child.kill()
+        child.join()
+        return timeout_failure(timeout)
+    try:
+        answer: T | Failure = receiver.recv()
+    except EOFError:  # the child exited, or was killed by a signal, without sending
+        child.join()
+        return Failure(error=f"crashed (exit code {child.exitcode})")
+    if result is not None and not isinstance(answer, Failure) and not isinstance(answer, result):
+        child.kill()
+        child.join()
+        return Failure(error=f"child produced {type(answer).__name__}, not {result.__name__}")
+    return answer
+
+
+def spawned_calls_entry(requests: Any, answers: Any, cpus: set[int], nodes: set[int]) -> None:
+    """A :class:`SpawnedChild`'s body: :func:`spawned_entry` for each request in turn, until the request pipe closes
+    or a call fails."""
+    faulthandler.disable()  # a child's segfault must not dump the parent's stack
+    try:
+        pin_cpus(cpus)
+        bind_memory(nodes)
+        enter_seal()
+    except BaseException as e:
+        requests.recv()
+        answers.send(error_result(e))
+        return
+    while True:
+        try:
+            target, payload = requests.recv()
+        except EOFError:
+            return
+        try:
+            answer: Result = target(payload)
+        except BaseException as e:
+            answer = error_result(e)
+        answers.send(answer)
+        if isinstance(answer, Failure):
+            return
 
 
 def spawned_entry(target: Callable[[Any], Result], payload: Any, sender: Any, cpus: set[int], nodes: set[int]) -> None:
