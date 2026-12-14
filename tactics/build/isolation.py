@@ -272,7 +272,10 @@ def run_spawned[T: Result](
     sender.close()
     try:
         outcome = next_answer(receiver, child, timeout, result)
-        child.join()
+        child.join(STOP_GRACE_S)  # it answered: a child hanging in its exit (a device runtime's teardown) is killed
+        if child.is_alive():
+            child.kill()
+            child.join()
         return outcome
     except BaseException:  # the caller was stopped: its child must not stay on the device
         child.kill()
@@ -444,7 +447,12 @@ def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: 
         warnings.filterwarnings(
             "ignore", message=".*use of fork\\(\\) may lead to deadlocks", category=DeprecationWarning
         )
-        pid = os.fork()
+        try:
+            pid = os.fork()
+        except OSError:  # no process to give the pipe to (EAGAIN, ENOMEM): its ends must not outlive the call
+            os.close(r)
+            os.close(w)
+            raise
     if pid == 0:
         try:  # the child never returns into the caller's code, whatever raises
             try:

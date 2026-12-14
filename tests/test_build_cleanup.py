@@ -306,3 +306,18 @@ def test_a_captured_command_that_times_out_takes_its_children_with_it(tmp_path: 
         time.sleep(0.02)
     else:
         pytest.fail(f"the child {child} outlived its timed-out parent")
+
+
+def test_a_fork_that_fails_leaves_no_pipe_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Reproducer (never remove): run_isolated opened its pipe before the fork and left both ends open when the fork
+    # failed (EAGAIN under a process limit), one more pair of descriptors per failed call.
+    def no_fork() -> int:
+        raise BlockingIOError("fork: Resource temporarily unavailable")
+
+    monkeypatch.setattr(isolation.os, "fork", no_fork)
+    before = set(os.listdir("/proc/self/fd"))
+
+    with pytest.raises(BlockingIOError):
+        isolation.run_isolated(lambda: Result(), Result)
+
+    assert set(os.listdir("/proc/self/fd")) == before
