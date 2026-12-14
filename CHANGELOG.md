@@ -51,6 +51,7 @@
 
 ### Fixed
 
+- **Request leak check**: a request example is also checked against the C and C++ references staged in the agent's folder and against every body the tree can print (as Python and as C), so an example copied from them is refused.
 - A study folder without a phase's guide raises instead of showing the shipped guide in its place.
 - A recorded `request_transformation` is journaled and repeated on a rebuild, so a session rebuilt in `scoped` keeps the agent's requests and the requests gate does not ask again.
 - `apply_move` and `apply_moves` take `scope` through the wire (`ApplyMove` is `InScope`), so both work in the `scoped` phase.

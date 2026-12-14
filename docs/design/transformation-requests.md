@@ -30,7 +30,7 @@ Checks, all without an LLM (`tactics/stages/requests.py`), each refusing with it
 |---|---|
 | every row is in the current tree | `unknown-label` |
 | at least `MIN_EXAMPLES` (3) pairs | `argument` |
-| no example holds `LEAK_LINES` (3) consecutive lines of the task's NumPy reference | `argument` |
+| no example holds `LEAK_LINES` (3) consecutive lines of the task's NumPy reference, the C and C++ references staged in the agent's folder, or any body the tree can print (as Python and as C) | `argument` |
 | each Python `before` and `after` runs and defines one `@dace.program` | `argument` |
 | no pair is the same program after canonicalization (it would ask for nothing) | `argument` |
 | each pair leaves the same values in every argument on random inputs (symbols at 7) | `argument` |

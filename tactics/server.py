@@ -248,7 +248,9 @@ def request_named_transformation(
         description,
         rows,
         examples,
-        reference=reference_source(session.bench.kernel) if session.bench is not None else "",
+        reference="\n".join(
+            [*(reference_sources(session.bench.kernel) if session.bench is not None else ()), session.printed_bodies()]
+        ),
     )
 
 
@@ -514,14 +516,18 @@ def bench_data(
     return inputs, Reference({renames.get(k, k): v for k, v in expected.items()}, rtol, atol, rule=rule)
 
 
-def reference_source(kernel_name: str) -> str:
-    """The text of the kernel's NumPy reference (``<module>_numpy.py``), which no example of a request may copy;
-    empty when the kernel has none."""
+def reference_sources(kernel_name: str) -> tuple[str, ...]:
+    """The kernel's references an agent can read, which no example of a request may copy: the NumPy reference
+    (``<module>_numpy.py``, when the kernel has one) and the C and C++ ``*_reference.<ext>`` staged in the agent's
+    folder."""
+    from hpcagent_bench.categories import Language as BenchLanguage
+    from hpcagent_bench.harness.agent import starting_source
     from hpcagent_bench.spec import numpy_reference_path
 
     kernel = corpus_kernel(kernel_name)
     path = None if kernel is None else numpy_reference_path(kernel.spec.relative_path, kernel.spec.module_name)
-    return "" if path is None else path.read_text()
+    staged = tuple(starting_source(kernel_name, language) for language in (BenchLanguage.C, BenchLanguage.CPP))
+    return staged if path is None else (path.read_text(), *staged)
 
 
 def size_rung(preset: str) -> str:

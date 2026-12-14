@@ -9,10 +9,13 @@ import os
 from pathlib import Path
 
 import dace
+from hpcagent_bench.categories import Language
+from hpcagent_bench.harness.agent import starting_source
 
 from tactics.records import Refusal
-from tactics.server import answer, applied
+from tactics.server import answer, applied, request_named_transformation
 from tactics.session import REQUESTS_QUESTION, Session
+from tactics.stages.finalize import BenchTarget
 from tactics.stages.requests import MIN_EXAMPLES, Example
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -96,6 +99,29 @@ def test_an_example_that_copies_the_reference_source_is_refused(tmp_path: Path) 
     reference = "\n".join(examples[2].before.splitlines()[2:5])
 
     result = sut.request_transformation("r", "d", [a_row(sut)], examples, reference=reference)
+
+    assert result.status == "refused" and "copies the task's reference" in result.reason
+
+
+# Reproducer (never remove): an example copied from the tree's printed bodies or from the staged C reference passed
+# the leak check, which compared only the NumPy reference (tactics/server.py request_named_transformation).
+def test_an_example_copied_from_the_printed_tree_is_refused(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    examples = [*c_division_by_reciprocal()[:4], Example(before=sut.printed_bodies(), after=c_loop("0"), language="c")]
+
+    result = request_named_transformation(sut, "r", "d", [a_row(sut)], examples)
+
+    assert result.status == "refused" and "copies the task's reference" in result.reason
+    assert sut.requests == []
+
+
+def test_an_example_copied_from_the_staged_c_reference_is_refused(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    sut.bench = BenchTarget(kernel="jacobi_1d", datatype="float64", gpu=False)
+    staged = starting_source("jacobi_1d", Language.C)
+    examples = [*c_division_by_reciprocal()[:4], Example(before=staged, after=c_loop("0"), language="c")]
+
+    result = request_named_transformation(sut, "r", "d", [a_row(sut)], examples)
 
     assert result.status == "refused" and "copies the task's reference" in result.reason
 

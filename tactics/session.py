@@ -1663,6 +1663,15 @@ class Session:
         self.shown_options = bodies, deps
         return self.shown
 
+    def printed_bodies(self) -> str:
+        """Every row with its body, once printed as Python and once as C: all that ``get_cpf`` and ``view_tree``
+        can show of the program, which no example of a request may copy."""
+        rows = self.row_index()
+        return "\n".join(
+            describe_graph(self.sdfg, bodies=True, costs={}, languages=dict.fromkeys(rows, language))
+            for language in (PYTHON, C)
+        )
+
     def changed_tree(self) -> str:
         """What changed in the tree since the agent last read it: the rewritten subtree under the rows around it, or
         the whole tree; the agent holds the new tree after it."""
