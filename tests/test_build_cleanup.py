@@ -7,6 +7,7 @@ from __future__ import annotations
 import ctypes
 import os
 import subprocess
+import tempfile
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -273,7 +274,7 @@ def test_bool_true_prob_names_the_old_magic_half() -> None:
 def test_outputs_travel_as_npy_files_in_the_temporary_directory_and_vanish_after(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(arena.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     with arena.output_files(["a"]) as files:
         assert files["a"].startswith(str(tmp_path))
         np.save(files["a"], np.arange(4.0), allow_pickle=False)
@@ -318,7 +319,7 @@ def test_a_fork_that_fails_leaves_no_pipe_open(monkeypatch: pytest.MonkeyPatch) 
     def no_fork() -> int:
         raise BlockingIOError("fork: Resource temporarily unavailable")
 
-    monkeypatch.setattr(isolation.os, "fork", no_fork)
+    monkeypatch.setattr(os, "fork", no_fork)
     before = set(os.listdir("/proc/self/fd"))
 
     with pytest.raises(BlockingIOError):
