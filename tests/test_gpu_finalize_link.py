@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
 from helpers import dace_gpu_backend
-from hpcagent_bench import languages
+from hpcagent_bench import languages_build as languages
 
 from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.session import Session

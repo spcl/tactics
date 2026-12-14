@@ -120,7 +120,7 @@ def assemble(
     ``out_dir``. On a GPU target with device code the form is a C++ host unit and a device unit in the GPU backend's
     language (CUDA or HIP), built into one library as the judge builds a two-unit GPU submission; without device code it is the CPU form. ``kernels`` maps each kernel to the variant that built it,
     for the answer only; ``requests`` lays out the arguments the program works on laid out."""
-    from hpcagent_bench import languages
+    from hpcagent_bench import languages_build as languages
     from hpcagent_bench.categories import Language
     from hpcagent_bench.cpf.bridge import render_canonical
     from hpcagent_bench.cpf.cache import DEFAULT_HINTS, Target

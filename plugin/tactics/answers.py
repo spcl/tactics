@@ -447,20 +447,17 @@ def with_guide(answer: dict[str, Any]) -> dict[str, Any]:
 
 
 @functools.lru_cache
-def read_guide(directory: Path, phase: str) -> str | None:
-    """Read ``<directory>/<phase>.md``, or ``None`` when that file is absent."""
-    guide = directory / f"{phase}.md"
-    return guide.read_text(encoding="utf-8") if guide.is_file() else None
-
-
 def guide_text(phase: str) -> str | None:
     """The guide of the phase a phase tool moved to: its override file when :data:`PHASE_GUIDES_ENV` ships one,
     otherwise the default prompt file, or ``None`` when none is shipped."""
     directory = phase_guides_dir()
-    text = read_guide(directory, phase)
-    if text is not None or directory == PHASE_GUIDES:
-        return text
-    return read_guide(PHASE_GUIDES, phase)
+    guide = directory / f"{phase}.md"
+    if guide.is_file():
+        return guide.read_text(encoding="utf-8")
+    if directory != PHASE_GUIDES:
+        fallback = PHASE_GUIDES / f"{phase}.md"
+        return fallback.read_text(encoding="utf-8") if fallback.is_file() else None
+    return None
 
 
 def agent_answer(name: str, answer: dict[str, Any], defaults: Mapping[str, object]) -> dict[str, Any]:

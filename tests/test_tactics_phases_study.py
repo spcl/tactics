@@ -97,17 +97,24 @@ def test_phase_guides_env_overrides_phase_tool_guides(
 ) -> None:
     folder = STUDIES_DIR / arm / "phases"
     monkeypatch.setenv(plugin_answers.PHASE_GUIDES_ENV, str(folder))
-
-    for phase in phases:
-        expected = (folder / f"{phase}.md").read_text(encoding="utf-8")
-        assert plugin_answers.guide_text(phase) == expected
-        answered = plugin_answers.with_guide({"result": {"status": "moved", "phase": phase}})
-        assert answered["guide"] == expected
+    plugin_answers.guide_text.cache_clear()
+    try:
+        for phase in phases:
+            expected = (folder / f"{phase}.md").read_text(encoding="utf-8")
+            assert plugin_answers.guide_text(phase) == expected
+            answered = plugin_answers.with_guide({"result": {"status": "moved", "phase": phase}})
+            assert answered["guide"] == expected
+    finally:
+        plugin_answers.guide_text.cache_clear()
 
 
 def test_phase_guides_env_fails_loudly_on_missing_directory(
     plugin_answers: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv(plugin_answers.PHASE_GUIDES_ENV, str(tmp_path / "no-such-dir"))
-    with pytest.raises(FileNotFoundError):
-        plugin_answers.guide_text("scopes")
+    plugin_answers.guide_text.cache_clear()
+    try:
+        with pytest.raises(FileNotFoundError):
+            plugin_answers.guide_text("scopes")
+    finally:
+        plugin_answers.guide_text.cache_clear()
