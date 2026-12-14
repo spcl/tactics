@@ -62,7 +62,15 @@ def test_the_task_prompt_delivers_finalizes_library_and_drops_the_coding_guides(
 
 @pytest.mark.parametrize(
     "packet",
-    ["tactics", "tactics-cpu-structured", "tactics-gpu", "tactics-full", "tactics-full-no-moves", "tactics-subagents"],
+    [
+        "tactics",
+        "tactics-cpu-structured",
+        "tactics-gpu",
+        "tactics-full",
+        "tactics-full-no-moves",
+        "tactics-full-manual-sync",
+        "tactics-subagents",
+    ],
 )
 def test_a_packets_prompt_carries_the_guide_of_the_first_phase_its_agent_runs(registered: None, packet: str) -> None:
     resolved = packets.resolve(packet, "cpp")

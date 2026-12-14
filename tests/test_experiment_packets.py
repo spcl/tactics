@@ -30,10 +30,7 @@ PHASES = ("advance_phase", "undo_phase", "return_to_phase")
 SCOPES = ("set_scope", "unset_scope", "list_scope_moves", "apply_scope_move", "finalize_scope")
 #: The tools of the kernels phase.
 KERNELS = ("list_kernels", "focus_kernel", "write_kernel", "time_kernel", "done_kernel")
-#: The schedule phase's tools, which tactics-full offers (TACTICS_SYNC_MODE=manual adds the phase).
-SCHEDULE = ("list_schedule_moves", "apply_schedule_move")
-
-#: Every study and experiment arm may ask for a transformation no move offers; arm 4 asks before its kernels phase
+#: Every study packet may ask for a transformation no move offers. tactics-full asks before its kernels phase
 #: (design 12).
 REQUESTS = ("request_transformation",)
 
@@ -49,7 +46,7 @@ ARMS = {
     "tactics-gpu": ("hip", {*COMMON, *MOVES, *PHASES, *SCOPES, *REQUESTS}, "structured,scopes,scoped", "precision", ""),
     "tactics-full": (
         "hip",
-        {*COMMON, *MOVES, *PHASES, *SCOPES, *SCHEDULE, *KERNELS, *REQUESTS},
+        {*COMMON, *MOVES, *PHASES, *SCOPES, *KERNELS, *REQUESTS},
         "",
         "precision",
         "kernels",

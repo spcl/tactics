@@ -138,7 +138,7 @@ def lifetime_refusals(sdfg: dace.SDFG, container: str, lifetime: str, reasons: d
 
 def lifetime_refusal(sdfg: dace.SDFG, container: str | None, lifetime: str | None) -> Refused | None:
     """Why ``set-lifetime`` refuses ``container`` at ``lifetime``, or ``None``."""
-    if container is None or lifetime not in LIFETIMES:
+    if container is None or lifetime is None or lifetime not in LIFETIMES:
         return Refused(f"{SET_LIFETIME} takes container and lifetime, one of {list(LIFETIMES)}.", Refusal.ARGUMENT)
     reasons = None if lifetime == "scope" else shape_symbol_reasons(sdfg)
     refused = lifetime_refusals(sdfg, container, lifetime, reasons)

@@ -41,8 +41,8 @@ from tactics.stages.schedule import (
     violations_text,
 )
 from tactics.stages.scopes import node_boundary
-from tactics.stages.stress import STRESS_RUNS, program_digests
-from tactics.wire import SCHEDULE_STREAMS
+from tactics.stages.stress import program_digests
+from tactics.wire import SCHEDULE_STREAMS, STRESS_RUNS
 
 #: ``apply_schedule_move``'s check: ``stress`` runs the program :data:`STRESS_RUNS` times against the serial schedule.
 StressMode = Literal["stress", "none"]
@@ -169,9 +169,8 @@ def apply_schedule_move(
         )
         return refused(kind, names, scope, why, MoveStatus.NOT_FOUND)
     edit = ScheduleEdit(scope, kind, names[0], item_text(item), stream, sync)
-    why = apply_edit(body, edit, items)
-    if why is not None:
-        return refused(kind, names, scope, why)
+    if (broken := apply_edit(body, edit, items)) is not None:
+        return refused(kind, names, scope, broken)
     if found := check_happens_before(body):
         return refused(
             kind, names, scope, Refused(f"the schedule would race: {violations_text(found)}", Refusal.DEPENDENCE)
@@ -204,6 +203,8 @@ def program_runs(session: Session, edits: tuple[ScheduleEdit, ...], check: Check
     trial; or why it did not build or run."""
     trial = session.trial()
     trial.schedule, trial.sizes, trial.codegen = edits, dict(check.sizes), "first"
+    # the trial links the session's prebuilt kernels otherwise, so both schedules would run the same libraries
+    trial.sources, trial.builds = {}, {}
     try:
         devices, _, inputs, _ = trial.whole_program_run(check.inputs, None)
         trial.default_builds(ext.name for ext in external_calls(trial.sdfg))
@@ -217,13 +218,17 @@ def stress_refusal(session: Session, edits: tuple[ScheduleEdit, ...], check: Che
     """Why the program with the schedule ``edits`` is refused by the stress check, or ``""``: it must build, run and
     match the serial schedule (no schedule move, DaCe's syncs on stream 0) bit for bit in every one of
     :data:`STRESS_RUNS` runs."""
-    serial = program_runs(session, (), check, 1)
-    if isinstance(serial, str):
-        return f"the serial schedule does not build or run at the check sizes: {serial}"
+    key = (session.program_version, session.persistent, tuple(sorted(check.sizes.items())))
+    if session.serial_digest is None or session.serial_digest[0] != key:
+        serial = program_runs(session, (), check, 1)
+        if isinstance(serial, str):
+            return f"the serial schedule does not build or run at the check sizes: {serial}"
+        session.serial_digest = (key, serial[0])
+    want = session.serial_digest[1]
     manual = program_runs(session, edits, check, STRESS_RUNS)
     if isinstance(manual, str):
         return f"the program does not build or run with this schedule: {manual}"
-    differing = [run for run, got in enumerate(manual) if got != serial[0]]
+    differing = [run for run, got in enumerate(manual) if got != want]
     if differing:
         return (
             f"runs {differing} of {STRESS_RUNS} differ bit for bit from the serial schedule at the check sizes: "

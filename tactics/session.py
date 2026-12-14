@@ -31,13 +31,13 @@ import dace
 import numpy as np
 import pydantic
 from dace.libraries.standard.nodes.external_call import ExternalCall, data_name, external_calls
-from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.performance_evaluation.helpers import get_uuid
 from dace.sdfg.state import ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
 from dace.transformation.passes.megakernel.discovery import linear_chain
 from dace.transformation.passes.privatize_transients import privatize_transient
 from dace.transformation.passes.set_lifetime import shape_symbol_reasons
+from ordered_set import OrderedSet
 from relayout.ops import Operation
 
 from tactics.build.arena import TIMED_BUDGET_S, TIMED_REPS
@@ -156,6 +156,7 @@ from tactics.stages.kernel import (
     measure_kernel,
     persistent_loops,
     schedule_kernel,
+    scheduled_kernel,
     split_kernel_text,
     unchecked_verdict,
     use_kernel_library,
@@ -250,7 +251,14 @@ from tactics.stages.precision import (
 )
 from tactics.stages.requests import Example, Request, RequestResult, example_refusal
 from tactics.stages.requests import refused as request_refused
-from tactics.stages.schedule import ScheduleEdit, SyncMode, checked_sync_mode
+from tactics.stages.schedule import (
+    SCHEDULE_KINDS,
+    ScheduleEdit,
+    SyncMode,
+    check_happens_before,
+    checked_sync_mode,
+    violations_text,
+)
 from tactics.stages.scopes import (
     is_parallel_kernel,
     lower_default_scopes,
@@ -1113,6 +1121,7 @@ class Session:
         "agent_phases",
         "sync_mode",
         "schedule",
+        "serial_digest",
         "phase",
         "phase_exits",
         "phase_starts",
@@ -1158,6 +1167,9 @@ class Session:
         self.sync_mode = checked_sync_mode(sync_mode)
         #: The schedule phase's edits of the kernels' scheduled bodies, in the order they were applied.
         self.schedule: tuple[ScheduleEdit, ...] = ()
+        #: The serial schedule's output digest at the check sizes, keyed by what its build depends on (program
+        #: version, persistent kernels, sizes): the stress check of every schedule move compares against it.
+        self.serial_digest: tuple[tuple[object, ...], str] | None = None
         #: The phases the agent runs, in order; the session starts in the first (:meth:`enter_first_phase`).
         self.agent_phases = checked_phases(agent_phases, self.sync_mode is SyncMode.MANUAL)
         #: The phase the agent is in.
@@ -1383,7 +1395,12 @@ class Session:
         del self.history[:-UNDO_DEPTH]
 
     def recorded(self, done: MoveResult) -> MoveResult:
-        """``done`` on :attr:`applied`, and the program before it kept for :meth:`undo`."""
+        """``done`` on :attr:`applied`, and the program before it kept for :meth:`undo`.
+
+        :raises ValueError: ``done`` is no schedule move and breaks one of :attr:`schedule` (the caller's
+            :meth:`atomic` block takes it back), so the refusal comes on the move that broke it, not at a later build."""
+        if self.schedule and done.kind not in SCHEDULE_KINDS:
+            self.check_schedule(done.kind)
         self.applied.append(done)
         self.program_version += 1
         self.made_by_last = (-1, frozenset())
@@ -3373,6 +3390,27 @@ class Session:
     def persistent_of(self, name: str) -> frozenset[str]:
         """The blocks of kernel ``name`` that run as its one persistent kernel."""
         return frozenset(loop for kernel, loop in self.persistent if kernel == name)
+
+    def check_schedule(self, kind: str) -> None:
+        """Every schedule edit still applies to its kernel's scheduled body, and the body still passes
+        :func:`check_happens_before`.
+
+        :raises ValueError: Naming the move ``kind`` and the schedule edit it breaks."""
+        kernels = self.kernels()
+        for name in sorted({edit.kernel for edit in self.schedule}):
+            if name not in kernels:
+                edit = self.schedule_of(name)[0]
+                raise ValueError(
+                    f"{kind} removes kernel {name}, which the schedule move {edit.kind} {edit.label} ({edit.what}) "
+                    "orders: return_to_phase schedule first"
+                )
+            ext = kernels[name]
+            try:
+                body = scheduled_kernel(ext, node_boundary(ext), self.persistent_of(name), self.schedule_of(name))
+            except ValueError as err:
+                raise ValueError(f"{kind} breaks {err}") from err
+            if found := check_happens_before(body):
+                raise ValueError(f"{kind} makes the schedule of {name} race: {violations_text(found)}")
 
     def schedule_of(self, name: str) -> tuple[ScheduleEdit, ...]:
         """The schedule phase's edits of kernel ``name``, in order."""
