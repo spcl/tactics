@@ -10,7 +10,6 @@ isolated session the HPCAgent-Bench judge runs too. ``tactics-mcp KERNEL`` serve
 from __future__ import annotations
 
 import argparse
-import json
 from collections.abc import Sequence
 from importlib.metadata import version
 
@@ -44,8 +43,10 @@ def tool_result(reply: Reply) -> types.CallToolResult:
         return failed(reply.error)
     if reply.stopped or reply.ended:
         return failed(reply.error or ("stopped" if reply.stopped else "the session ended"))
-    payload = reply.model_dump(mode="json", include={"result", "performance"}, exclude_none=True)
-    return types.CallToolResult(content=[types.TextContent(text=json.dumps(payload))], structured_content=payload)
+    fields = {"result", "performance"}
+    payload = reply.model_dump(mode="json", include=fields, exclude_none=True)
+    text = reply.model_dump_json(include=fields, exclude_none=True)
+    return types.CallToolResult(content=[types.TextContent(text=text)], structured_content=payload)
 
 
 def checked_call(name: str, arguments: dict[str, object] | None) -> tuple[str, dict[str, object]] | str:

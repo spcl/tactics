@@ -11,10 +11,11 @@ folders given.
 """
 
 import argparse
-import json
 import pathlib
 from collections.abc import Iterator
 from urllib.parse import unquote
+
+import pydantic
 
 from tactics.stages.canonicalize import Targets
 from tactics.stages.requests import Asked, Cluster, Request, cluster_requests
@@ -32,19 +33,45 @@ def recorded(folders: list[pathlib.Path]) -> Iterator[Asked]:
                 raise SystemExit(f"not a request file: {path} (want requests-<episode>@<kernel>.jsonl)")
             for line in path.read_text("utf-8").splitlines():
                 if line.strip():
-                    yield Asked(episode, kernel, Request.model_validate(json.loads(line)))
+                    yield Asked(episode, kernel, Request.model_validate_json(line))
 
 
-def summary(cluster: Cluster) -> dict[str, object]:
-    return {
-        "kernels": sorted(cluster.kernels),
-        "episodes": len(cluster.episodes),
-        "requests": [
-            {"episode": a.episode, "kernel": a.kernel, "name": a.request.name, "description": a.request.description}
+class AskedSummary(pydantic.BaseModel):
+    """One request of a cluster: where it was asked, and what."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
+
+    episode: str
+    kernel: str
+    name: str
+    description: str
+
+
+class ClusterSummary(pydantic.BaseModel):
+    """A cluster of requests as the script writes it."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
+
+    kernels: list[str]
+    episodes: int
+    requests: list[AskedSummary]
+    failed_examples: list[list[str]]
+
+
+#: The script's output file.
+SUMMARIES: pydantic.TypeAdapter[list[ClusterSummary]] = pydantic.TypeAdapter(list[ClusterSummary])
+
+
+def summary(cluster: Cluster) -> ClusterSummary:
+    return ClusterSummary(
+        kernels=sorted(cluster.kernels),
+        episodes=len(cluster.episodes),
+        requests=[
+            AskedSummary(episode=a.episode, kernel=a.kernel, name=a.request.name, description=a.request.description)
             for a in cluster.asked
         ],
-        "failed_examples": [list(failure) for failure in cluster.failed],
-    }
+        failed_examples=[list(failure) for failure in cluster.failed],
+    )
 
 
 def main() -> None:
@@ -53,7 +80,7 @@ def main() -> None:
     parser.add_argument("--out", type=pathlib.Path, required=True)
     args = parser.parse_args()
     clusters = cluster_requests(recorded(args.folders), Targets())
-    args.out.write_text(json.dumps([summary(c) for c in clusters], indent=2) + "\n")
+    args.out.write_text(SUMMARIES.dump_json([summary(c) for c in clusters], indent=2).decode() + "\n")
     print(f"{sum(len(c.asked) for c in clusters)} requests in {len(clusters)} clusters -> {args.out}")
 
 

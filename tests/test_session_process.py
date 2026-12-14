@@ -303,7 +303,7 @@ def report_memory(connection: Connection, setup: Setup) -> None:
         except EOFError:
             return
         server.pin(slot, setup.gpu, cores, environment)
-        children = (isolation.run_isolated(memory_policy, Policy), isolation.run_spawned(memory_policy, None))
+        children = (isolation.run_isolated(memory_policy, Policy), isolation.run_spawned(memory_policy, None, Policy))
         connection.send(
             Reply(result=(memory_policy().policy, *(c.policy if isinstance(c, Policy) else str(c) for c in children)))
         )

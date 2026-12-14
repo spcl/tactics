@@ -9,7 +9,6 @@ of these loses one, nor does a judge restart; a journal that cannot be read or r
 program without the agent's moves."""
 
 import contextlib
-import json
 import sys
 import threading
 from collections.abc import Iterator, Mapping
@@ -19,6 +18,7 @@ from typing import Any
 from urllib.parse import quote
 
 import pydantic
+from hpcagent_bench.harness.sandbox import shared_dir
 from hpcagent_bench.plugin_api import (
     JUDGE_FAULT_CAUSE,
     DeviceSlot,
@@ -36,7 +36,17 @@ from hpcagent_bench.plugin_api import (
 from hpcagent_bench_plugins.tactics.mcp_endpoint import Outcome, mcp_answer
 from hpcagent_bench_plugins.tactics.wire import CALL_REPORT, IDENTITY, MCP_PATH, ROUTE, TOOLS
 
-from tactics.plugin_record import PLUGIN, SCHEMA, episode_record, journal_entry, keep_capped
+from tactics.plugin_record import (
+    JOURNAL_LINE,
+    PLUGIN,
+    SCHEMA,
+    CallEntry,
+    JournalCall,
+    LoggedCall,
+    episode_record,
+    journal_entry,
+    keep_capped,
+)
 from tactics.server import (
     CALLS,
     CHANGING,
@@ -88,21 +98,39 @@ class Episode:
 
 
 #: A tool and its validated arguments.
-Call = tuple[str, dict[str, Any]]
+Call = JournalCall
 
 EPISODES: EpisodeStore[Episode] = EpisodeStore(lambda episode: Episode(), idle_seconds=SESSION_IDLE_S)
+
+
+#: Why an episode without a folder of its own is refused: its journals and call logs would sit in the shared root, where
+#: every other episode's agent reads them (owner ruling, 2026-12-14).
+SHARED_ROOT_REFUSAL = (
+    "Tactics serves only runs with per-agent folders (RUN_DIR holding the agent folder log): in the shared root one "
+    "episode's journal reaches every other agent"
+)
+
+
+def episode_root(episode_id: str) -> Path:
+    """The folder ``episode_id`` writes, never the shared root; an empty id passes, for the store to refuse.
+
+    :raises ValueError: The episode has no folder of its own."""
+    root = agent_root(episode_id)
+    if episode_id and root.resolve() == Path(shared_dir()).resolve():
+        raise ValueError(SHARED_ROOT_REFUSAL)
+    return root
 
 
 def episode_of(episode_id: str) -> Episode:
     """The state of ``episode_id``'s attempt: a relaunched attempt has a new folder and starts anew. An empty id stays
     empty, for the store to refuse."""
-    return EPISODES.get(episode_id and f"{episode_id}@{agent_root(episode_id)}")
+    return EPISODES.get(episode_id and f"{episode_id}@{episode_root(episode_id)}")
 
 
 def journal_file(episode_id: str, kernel: str, log: str = "journal") -> Path:
     """Where the journal of ``kernel`` lives (or its ``log``, ``calls``): beside its library. The folder may be shared,
     so the name says whose."""
-    return agent_root(episode_id) / "tactics" / f"{log}-{quote(f'{episode_id}@{kernel}', safe='')}.jsonl"
+    return episode_root(episode_id) / "tactics" / f"{log}-{quote(f'{episode_id}@{kernel}', safe='')}.jsonl"
 
 
 def journal_of(episode_id: str, kernel: str) -> list[Call]:
@@ -111,14 +139,14 @@ def journal_of(episode_id: str, kernel: str) -> list[Call]:
     :raises LookupError: There is a journal and it cannot be read."""
     file = journal_file(episode_id, kernel)
     try:
-        return [(tool, arguments) for tool, arguments in map(json.loads, file.read_text("utf-8").splitlines())]
+        return [JOURNAL_LINE.validate_json(line) for line in file.read_text("utf-8").splitlines()]
     except FileNotFoundError:
         return []
-    except (OSError, TypeError, ValueError) as err:
+    except (OSError, ValueError) as err:
         raise LookupError(f"the journal {file} cannot be read: {err}") from err
 
 
-def call_entry(name: str, arguments: dict[str, Any], reply: Reply, tokens: object) -> dict[str, Any]:
+def call_entry(name: str, arguments: dict[str, Any], reply: Reply, tokens: object) -> CallEntry:
     """One call as the plugin record counts it, without its arguments: its outcome, the refusal's class, whether
     the agent forced a move past the compiler's check, and the agent's cumulative tokens when it made the call (the
     bench sends them with every call)."""
@@ -137,19 +165,19 @@ def call_entry(name: str, arguments: dict[str, Any], reply: Reply, tokens: objec
     else:
         status = "applied" if name in CHANGING else "ok"
     kind = arguments.get("kind")
-    return {
-        "tool": name,
-        "kind": kind,
-        "family": family_of(kind) if isinstance(kind, str) else None,
-        "status": status,
-        "refusal": outcome.get("refusal") or "",
-        "forced": bool(outcome.get("forced", False)),
-        "phase": TOOLS[name].label,
-        "tokens": tokens if isinstance(tokens, int) else None,
-    }
+    return CallEntry(
+        tool=name,
+        kind=kind if isinstance(kind, str) else None,
+        family=family_of(kind) if isinstance(kind, str) else None,
+        status=status,
+        refusal=str(outcome.get("refusal") or ""),
+        forced=bool(outcome.get("forced", False)),
+        phase=TOOLS[name].label,
+        tokens=tokens if isinstance(tokens, int) else None,
+    )
 
 
-def log_call(episode_id: str, kernel: str, entry: dict[str, Any]) -> None:
+def log_call(episode_id: str, kernel: str, entry: CallEntry) -> None:
     """Append ``entry`` to the episode's call log with its index. A log that cannot be written costs the record a
     line, never the agent its call; :data:`DROPPED` counts what was lost."""
     try:
@@ -157,10 +185,10 @@ def log_call(episode_id: str, kernel: str, entry: dict[str, Any]) -> None:
         file.parent.mkdir(parents=True, exist_ok=True)
         index = len(file.read_text("utf-8").splitlines()) if file.exists() else 0
         with file.open("a", encoding="utf-8") as log:
-            log.write(json.dumps({"index": index, **entry}) + "\n")
+            log.write(LoggedCall(index=index, **entry.model_dump()).model_dump_json() + "\n")
     except OSError as err:
         DROPPED["calls"] += 1
-        print(f"tactics: call {entry.get('tool')} not logged: {err}", file=sys.stderr)
+        print(f"tactics: call {entry.tool} not logged: {err}", file=sys.stderr)
 
 
 #: What the plugin failed to write because the disk refused it, by kind: dropped call-log lines and dropped
@@ -173,14 +201,15 @@ def keep_episode_record(episode_id: str, kernel: str, final: object, families: t
     submission always follows one; a later write replaces it."""
     try:
         file = journal_file(episode_id, kernel, "calls")
-        calls = [json.loads(line) for line in file.read_text("utf-8").splitlines()] if file.exists() else []
+        lines = file.read_text("utf-8").splitlines() if file.exists() else []
+        calls = [LoggedCall.model_validate_json(line) for line in lines]
         dumped = final.model_dump(mode="json") if isinstance(final, pydantic.BaseModel) else final
         kernels = dumped.get("kernels") if isinstance(dumped, dict) else None
         journal = [journal_entry(*call) for call in journal_of(episode_id, kernel)]
-        data = episode_record(
+        kept = episode_record(
             kernel, calls, journal, len(kernels) if isinstance(kernels, dict) else 0, families=families
         )
-        keep_capped(lambda record: keep_record(agent_root(episode_id), PLUGIN, SCHEMA, record), data)
+        keep_capped(lambda data: keep_record(episode_root(episode_id), PLUGIN, SCHEMA, data), kept)
     except (LookupError, OSError, ValueError) as err:
         DROPPED["records"] += 1
         print(f"tactics: the plugin record of {episode_id} was not written: {err}", file=sys.stderr)
@@ -226,7 +255,11 @@ def record(episode_id: str, kernel: str, call: Call) -> None:
     file = journal_file(episode_id, kernel)
     file.parent.mkdir(parents=True, exist_ok=True)
     with file.open("a", encoding="utf-8") as journal:
-        journal.write(json.dumps(call) + "\n")
+        journal.write(JOURNAL_LINE.dump_json(call).decode() + "\n")
+
+
+#: A recorded transformation request's arguments as one line of the requests file.
+REQUEST_LINE: pydantic.TypeAdapter[dict[str, Any]] = pydantic.TypeAdapter(dict[str, Any])
 
 
 def record_request(episode_id: str, kernel: str, arguments: dict[str, Any]) -> None:
@@ -235,7 +268,7 @@ def record_request(episode_id: str, kernel: str, arguments: dict[str, Any]) -> N
     file = journal_file(episode_id, kernel, "requests")
     file.parent.mkdir(parents=True, exist_ok=True)
     with file.open("a", encoding="utf-8") as requests:
-        requests.write(json.dumps(arguments) + "\n")
+        requests.write(REQUEST_LINE.dump_json(arguments).decode() + "\n")
 
 
 class ToolAnswer(JudgeAnswer):
@@ -326,7 +359,7 @@ def session_of(
     episode.sessions.pop(kernel, None)  # its finalizer ends what a dead session left running
     journal = journal_of(episode_id, kernel)
     gpu = canonical_parallel_form_target() is Target.GPU
-    root, families, phases = str(agent_root(episode_id)), episode.families or (), episode.phases or ()
+    root, families, phases = str(episode_root(episode_id)), episode.families or (), episode.phases or ()
     preset = session_preset(judge.cfg.preset.text)
     setup = Setup(kernel, preset, judge.cfg.datatype, gpu, root, disabled_families=families, agent_phases=phases)
     session = SessionProcess(setup)
@@ -413,6 +446,10 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
     if name not in CALLS:
         error = f"{name} ({entry.label} phase) is not implemented yet; this run serves {sorted(CALLS)}"
         return HTTPStatus.NOT_IMPLEMENTED, JudgeError(error=error, cause="not-implemented")
+    try:
+        episode_root(episode_id)
+    except ValueError as err:
+        return HTTPStatus.INTERNAL_SERVER_ERROR, JudgeError(error=f"{name}: {err}", cause=JUDGE_FAULT_CAUSE)
     kernel = str(body.get("kernel") or "")
     tokens = body.get("tokens")
     try:

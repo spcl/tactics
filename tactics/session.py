@@ -38,11 +38,12 @@ from dace.transformation.passes.megakernel.discovery import linear_chain
 from relayout.ops import Operation
 
 from tactics.build.arena import TIMED_BUDGET_S, TIMED_REPS
-from tactics.build.isolation import run_limit, timeout_reached
+from tactics.build.isolation import one_spawned_child, run_limit, timeout_reached
 from tactics.build.pass_moves import (
     KINDS,
     PassProgram,
     build_pass_moves,
+    ir_text,
     llvm_after,
     llvm_outline,
     made_move,
@@ -793,11 +794,12 @@ FirstBuildKey = tuple[str, tuple[str, ...], tuple[tuple[str, SymbolValue], ...],
 
 def kept(build: KernelBuild, folder: Path) -> KernelBuild:
     """``build`` with its units, archive and shared twin copied into ``folder``, so it outlives the work directory it
-    was built in."""
+    was built in. Only the bytes are copied: no reader needs the files' times, modes or extended attributes, each a
+    metadata round trip on a parallel file system."""
     folder.mkdir(parents=True, exist_ok=True)
     shared = build.archive.with_suffix(".so")
     paths = [*build.source.units, build.archive, *([shared] if shared.exists() else [])]
-    copies = {path: Path(shutil.copy2(path, folder / path.name)) for path in paths}
+    copies = {path: Path(shutil.copyfile(path, folder / path.name)) for path in paths}
     device = build.source.device_unit
     source = dataclasses.replace(
         build.source, unit=copies[build.source.unit], device_unit=copies[device] if device is not None else None
@@ -997,6 +999,7 @@ class Session:
         "sweep_cells",
         "check_sizes",
         "oracles_out_of_time",
+        "oracles_failed",
         "bench_inputs",
         "measured",
         "gpu_choices",
@@ -1060,8 +1063,9 @@ class Session:
         #: The move families switched off for the whole run.
         self.disabled_families = checked_families(disabled_families)
         #: The authored moves this session offers, by kind (family ``authored``).
+        # a copy: the caller may drop entries from its own catalogue, and the session's listing must not change with it
         self.authored: Mapping[str, AuthoredMove] = (
-            catalogue if catalogue is not None else load_catalogue(catalogue_dir())
+            dict(catalogue) if catalogue is not None else load_catalogue(catalogue_dir())
         )
         self.sdfg: dace.SDFG = sdfg
         self.targets = targets if targets is not None else Targets()
@@ -1117,6 +1121,9 @@ class Session:
         self.check_sizes: dict[str, SymbolValue] | None = None
         # the oracles (by source) that did not finish at ``sizes``, so a retry does not spend their budget again
         self.oracles_out_of_time: set[str] = set()
+        # the oracles (by source) that did not finish at the check sizes, with why, so a retry spends no oracle
+        # budget on them again: one out of time only at ``sizes`` is not here, it still checks at the check sizes
+        self.oracles_failed: dict[str, str] = {}
         # the bench's data for the whole program, one draw per set of sizes (by its arrays' shapes): a kernel's probe
         # takes the program's arguments from it (spcl/tactics#136)
         self.bench_inputs: dict[tuple[tuple[str, tuple[int, ...]], ...], dict[str, np.ndarray]] = {}
@@ -3289,7 +3296,7 @@ class Session:
             if program.phase == "mlir":
                 out[name] = mlir_after(copy_of, compiler, program.of("mlir")).read_text()
             else:
-                out[name] = llvm_after(copy_of, compiler, program).read_text()
+                out[name] = ir_text(llvm_after(copy_of, compiler, program))
         return out
 
     def list_pass_moves(self) -> str:
@@ -3392,8 +3399,11 @@ class Session:
             return full_probe(prep, src.boundary, sizes, bench)
         check = {**self.loop_values(name, self.check_sizes), **self.check_sizes}
         full = prep.numpy_source not in self.oracles_out_of_time
-        probe = bounded_probe(prep, src.boundary, sizes, check, full, bench)
-        if probe.checked is not probe.timed:
+        known_failure = self.oracles_failed.get(prep.numpy_source, "")
+        probe = bounded_probe(prep, src.boundary, sizes, check, full, bench, known_failure)
+        if probe.unchecked:
+            self.oracles_failed[prep.numpy_source] = probe.unchecked
+        elif probe.checked is not probe.timed:
             self.oracles_out_of_time.add(prep.numpy_source)
         return probe
 
@@ -3598,6 +3608,8 @@ class Session:
         the same objects mean the same moves."""
         return (
             self.sdfg,
+            self.targets,
+            self.distributed,
             self.row_index(),
             self.unplaced,
             self.unlaid,
@@ -3618,19 +3630,22 @@ class Session:
     def kernel_evidence(self, reps: int = TIMED_REPS) -> list[Evidence]:
         """Every kernel's validation, time and compiler remarks, building the default library where none is bound.
 
-        The remarks compiles run at once, all finished before the first kernel is timed."""
+        The remarks compiles run at once, all finished before the first kernel is timed. The GPU kernels are measured
+        one after another in one spawned interpreter (:func:`~tactics.build.isolation.one_spawned_child`): every
+        kernel's library has its own path, and none is rebuilt while they are measured."""
         evidence: list[Evidence] = []
         self.default_builds(ext.name for ext in external_calls(self.sdfg))
         self.remarks_at_once([ext.name for ext in external_calls(self.sdfg)])
-        for ext in external_calls(self.sdfg):
-            build = self.builds[ext.name]
-            if build.verdict is None:
-                with self.stopper.armed():
-                    build.verdict = self.kernel_verdict(
-                        ext.name, build.source, build.archive, reps, build.variant.fp_mode
-                    )
-            assert build.remarks is not None, f"{ext.name}: remarks_at_once left no remarks"
-            evidence.append(Evidence(ext.name, build.verdict, build.remarks))
+        with one_spawned_child():
+            for ext in external_calls(self.sdfg):
+                build = self.builds[ext.name]
+                if build.verdict is None:
+                    with self.stopper.armed():
+                        build.verdict = self.kernel_verdict(
+                            ext.name, build.source, build.archive, reps, build.variant.fp_mode
+                        )
+                assert build.remarks is not None, f"{ext.name}: remarks_at_once left no remarks"
+                evidence.append(Evidence(ext.name, build.verdict, build.remarks))
         return evidence
 
     def remarks_at_once(self, names: Sequence[str]) -> None:
@@ -3700,6 +3715,7 @@ class Session:
         copied.first_builds = PublishingCache(self.first_builds)
         copied.sweep_cells = {key: dict(cells) for key, cells in self.sweep_cells.items()}
         copied.check_sizes, copied.oracles_out_of_time = self.check_sizes, set(self.oracles_out_of_time)
+        copied.oracles_failed = dict(self.oracles_failed)
         copied.bench_inputs = self.bench_inputs  # read only: make_inputs copies what it takes
         copied.stopper = self.stopper
         copied.unplaced = copy.deepcopy(self.unplaced)

@@ -29,6 +29,8 @@ import dace
 import numpy as np
 from dace.frontend.python.parser import DaceProgram
 
+from tactics.build.isolation import Failure, Result, run_spawned
+from tactics.build.toolchain import captured
 from tactics.records import Record, Refusal, RefusalOutcome
 from tactics.stages.canonicalize import Targets, canonicalize
 
@@ -218,7 +220,7 @@ def c_refusal(example: Example, where: str) -> str:
     for side, source in (("before", example.before), ("after", example.after)):
         command = [compiler, "-std=c11", "-fsyntax-only", "-x", "c", "-"]
         try:
-            done = subprocess.run(command, input=source, capture_output=True, text=True, timeout=C_COMPILE_TIMEOUT_S)
+            done = captured(command, input_text=source, timeout=C_COMPILE_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             return f"{where} ({side}) takes over {C_COMPILE_TIMEOUT_S} s to compile"
         if done.returncode != 0:
@@ -318,14 +320,47 @@ def copied_lines(text: str, reference: str) -> bool:
     return any(tuple(ours[i : i + LEAK_LINES]) in windows for i in range(len(ours) - LEAK_LINES + 1))
 
 
+class ExampleCheck(Result):
+    """What a spawned child needs to run the examples: the examples and the targets, never the task's reference."""
+
+    examples: list[Example]
+    gpu: bool
+    max_statements: int
+    wavefront: bool
+
+
+class ExampleVerdict(Result):
+    """Why the examples are refused, empty when they pass."""
+
+    reason: str
+
+
 def example_refusal(examples: Sequence[Example], targets: Targets, reference: str) -> str:
-    """Empty when every example passes the checks of the module docstring; else the first failure."""
+    """Empty when every example passes the checks of the module docstring; else the first failure. The examples are
+    agent code: they run in a spawned child (sealed once the session holds agent code), which holds only the
+    examples, so neither the session's memory nor the task's reference is in reach of them."""
     if len(examples) < MIN_EXAMPLES:
         return f"a request takes at least {MIN_EXAMPLES} examples; it has {len(examples)}"
     for index, example in enumerate(examples):
-        where = f"example {index}"
         if reference and (copied_lines(example.before, reference) or copied_lines(example.after, reference)):
-            return f"{where} copies the task's reference source; write small programs of your own"
+            return f"example {index} copies the task's reference source; write small programs of your own"
+    check = ExampleCheck(
+        examples=list(examples), gpu=targets.gpu, max_statements=targets.max_statements, wavefront=targets.wavefront
+    )
+    verdict = run_spawned(checked_examples, check, ExampleVerdict)
+    return f"the examples could not be checked: {verdict.error}" if isinstance(verdict, Failure) else verdict.reason
+
+
+def checked_examples(check: ExampleCheck) -> ExampleVerdict:
+    """The spawned child's side of :func:`example_refusal`: the examples run and compared."""
+    targets = Targets(gpu=check.gpu, max_statements=check.max_statements, wavefront=check.wavefront)
+    return ExampleVerdict(reason=examples_reason(check.examples, targets))
+
+
+def examples_reason(examples: Sequence[Example], targets: Targets) -> str:
+    """Empty when every example compiles or runs, differs before and after, and keeps its results; else why not."""
+    for index, example in enumerate(examples):
+        where = f"example {index}"
         if example.language == "c":
             reason = c_refusal(example, where)
             if reason:

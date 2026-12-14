@@ -13,7 +13,6 @@ A catalogue entry is a folder ``<kind>/move.py`` defining:
 """
 
 import importlib.util
-import os
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +24,7 @@ from dace.transformation import transformation as xf
 from dace.transformation.passes.pattern_matching import match_patterns
 
 from tactics.paths import REPO_ROOT
+from tactics.settings import TacticsSettings
 
 #: The family every authored move belongs to; a run switches them off together.
 AUTHORED_FAMILY = "authored"
@@ -69,7 +69,7 @@ class CatalogueError(ValueError):
 
 
 def catalogue_dir() -> Path:
-    return Path(os.environ.get(CATALOGUE_ENV) or REPO_ROOT / "catalogue")
+    return TacticsSettings().catalogue or REPO_ROOT / "catalogue"
 
 
 def load_move(folder: Path) -> AuthoredMove:

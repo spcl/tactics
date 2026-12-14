@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import ctypes
 import os
+import subprocess
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -15,7 +17,7 @@ import pytest
 
 from tactics.build import arena, isolation, pipelines, toolchain
 from tactics.build.grading import output_precision
-from tactics.build.isolation import Failure, Result, run_spawned
+from tactics.build.isolation import Failure, Result, one_spawned_child, run_spawned
 from tactics.build.pass_moves import argument_text, made_move
 from tactics.build.pipelines import PipelineError, run_step
 from tactics.build.sdfg import BuiltSDFG, promoted_names
@@ -43,9 +45,52 @@ def make_other_answer(payload: Any) -> OtherAnswer:
     return OtherAnswer(name=str(payload))
 
 
-# Reproducer: run_spawned trusted the pickled payload while run_isolated validates JSON (isolation.py)
-def test_run_spawned_without_expected_type_trusts_the_child() -> None:
-    assert run_spawned(make_other_answer, 1, timeout=300.0) == OtherAnswer(name="1")
+class PlantedAnswer(SpawnAnswer):
+    """An answer that writes the file its payload names when the parent unpickles it."""
+
+    marker: str
+
+    def __reduce__(self) -> tuple[Any, tuple[str, str]]:
+        return (open, (self.marker, "w"))
+
+
+def make_planted_answer(payload: Any) -> PlantedAnswer:
+    """A sealed child's answer that runs code in a parent that unpickles it."""
+    return PlantedAnswer(value=7, marker=str(payload))
+
+
+def spawned_pid(payload: Any) -> SpawnAnswer:
+    """The spawned child's process id; a payload of ``"raise"`` raises instead."""
+    if payload == "raise":
+        raise RuntimeError("asked to fail")
+    return SpawnAnswer(value=os.getpid())
+
+
+# Reproducer (never remove): every GPU kernel check spawned a fresh interpreter, seconds each (#129, Daint 5623357)
+def test_calls_inside_one_spawned_child_share_its_interpreter() -> None:
+    with one_spawned_child():
+        first = run_spawned(spawned_pid, None, result=SpawnAnswer, timeout=300.0)
+        second = run_spawned(spawned_pid, None, result=SpawnAnswer, timeout=300.0)
+    assert isinstance(first, SpawnAnswer) and isinstance(second, SpawnAnswer)
+    assert first.value == second.value != os.getpid()
+
+
+def test_a_failed_call_ends_the_shared_child_and_the_next_call_gets_a_new_one() -> None:
+    with one_spawned_child():
+        before = run_spawned(spawned_pid, None, result=SpawnAnswer, timeout=300.0)
+        failed = run_spawned(spawned_pid, "raise", result=SpawnAnswer, timeout=300.0)
+        after = run_spawned(spawned_pid, None, result=SpawnAnswer, timeout=300.0)
+    assert isinstance(failed, Failure) and "asked to fail" in failed.error
+    assert isinstance(before, SpawnAnswer) and isinstance(after, SpawnAnswer)
+    assert before.value != after.value
+
+
+# Reproducer (never remove): run_spawned unpickled the sealed child's answer, so the child ran code in the parent
+def test_a_spawned_answer_never_runs_code_in_the_parent(tmp_path: Path) -> None:
+    marker = tmp_path / "planted"
+    outcome = run_spawned(make_planted_answer, marker, result=SpawnAnswer, timeout=300.0)
+    assert isinstance(outcome, Failure)  # the strict schema refuses the extra field
+    assert not marker.exists()
 
 
 # Reproducer: run_spawned trusted the pickled payload while run_isolated validates JSON (isolation.py)
@@ -221,3 +266,62 @@ def test_output_precision_grades_integer_outputs_at_fp64() -> None:
 
 def test_bool_true_prob_names_the_old_magic_half() -> None:
     assert arena.BOOL_TRUE_PROB == 0.5
+
+
+# Reproducer (never remove): GPU outputs travelled through /dev/shm, which the seal hides, and a killed session
+# group left the segments behind (arena.py output_files)
+def test_outputs_travel_as_npy_files_in_the_temporary_directory_and_vanish_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(arena.tempfile, "tempdir", str(tmp_path))
+    with arena.output_files(["a"]) as files:
+        assert files["a"].startswith(str(tmp_path))
+        np.save(files["a"], np.arange(4.0), allow_pickle=False)
+        np.testing.assert_array_equal(arena.read_output(files["a"], np.zeros(4)), np.arange(4.0))
+        with pytest.raises(ValueError, match="expected"):
+            arena.read_output(files["a"], np.zeros(3))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_output_file_holding_a_pickle_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "a.npy"
+    np.save(path, np.array([object()], dtype=object), allow_pickle=True)
+    with pytest.raises(ValueError, match="pickle"):
+        arena.read_output(str(path), np.zeros(1))
+
+
+def test_a_captured_command_that_times_out_takes_its_children_with_it(tmp_path: Path) -> None:
+    # Reproducer (never remove): subprocess.run killed only the tool on a timeout, so a compiler driver's children
+    # (cc1, ld) kept running and holding the cores after every timed-out remarks compile, probe or C example check.
+    pid_file = tmp_path / "child.pid"
+    script = f"sleep 30 & echo $! > {pid_file}; wait"
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        toolchain.captured(["sh", "-c", script], timeout=2)
+
+    child = int(pid_file.read_text())
+    for _ in range(100):  # SIGKILL lands asynchronously, and reaping by init may lag
+        try:
+            state = Path(f"/proc/{child}/stat").read_text().split()[2]
+        except (FileNotFoundError, ProcessLookupError):  # reaped, or exiting
+            break
+        if state == "Z":
+            break
+        time.sleep(0.02)
+    else:
+        pytest.fail(f"the child {child} outlived its timed-out parent")
+
+
+def test_a_fork_that_fails_leaves_no_pipe_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Reproducer (never remove): run_isolated opened its pipe before the fork and left both ends open when the fork
+    # failed (EAGAIN under a process limit), one more pair of descriptors per failed call.
+    def no_fork() -> int:
+        raise BlockingIOError("fork: Resource temporarily unavailable")
+
+    monkeypatch.setattr(isolation.os, "fork", no_fork)
+    before = set(os.listdir("/proc/self/fd"))
+
+    with pytest.raises(BlockingIOError):
+        isolation.run_isolated(lambda: Result(), Result)
+
+    assert set(os.listdir("/proc/self/fd")) == before

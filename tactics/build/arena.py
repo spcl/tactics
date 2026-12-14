@@ -5,13 +5,15 @@ that binds its arguments once and times repeated calls (the grade itself is :mod
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import math
 import mmap
 import os
+import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
@@ -390,13 +392,33 @@ class DeviceCall:
     inputs: dict[str, np.ndarray]
     sizes: Mapping[str, SymbolValue]
     reps: int
+    #: Per output, the ``.npy`` path (:func:`output_files`) the child writes it to.
+    output_files: dict[str, str] = field(default_factory=dict)
 
 
 class DeviceResult(Result):
-    """A device measurement: the kernel's outputs, read back once, and its time per call."""
+    """A device measurement's time per call; its outputs are in the call's output files."""
 
-    outputs: dict[str, np.ndarray]
     time_us: float
+
+
+@contextlib.contextmanager
+def output_files(names: Sequence[str]) -> Iterator[dict[str, str]]:
+    """An ``.npy`` path per output in ``names``, in a folder under the temporary directory that is removed on exit: a
+    spawned child writes its outputs there and answers in JSON, never in a pickle the parent would have to load. The
+    temporary directory is the one a sealed child keeps (``TACTICS_SEAL_KEEP``); the seal hides ``/dev/shm``."""
+    with tempfile.TemporaryDirectory(prefix="tactics-outputs-") as folder:
+        yield {name: os.path.join(folder, f"{index}.npy") for index, name in enumerate(names)}
+
+
+def read_output(path: str, like: np.ndarray) -> np.ndarray:
+    """The output a child wrote to ``path``, refused unless it has ``like``'s shape and dtype; never unpickled.
+
+    :raises ValueError: The file holds another shape or dtype."""
+    array: np.ndarray = np.load(path, allow_pickle=False)
+    if array.shape != like.shape or array.dtype != like.dtype:
+        raise ValueError(f"{path}: {array.dtype}{array.shape}, expected {like.dtype}{like.shape}")
+    return array
 
 
 def call_device(call: DeviceCall) -> DeviceResult:
@@ -417,7 +439,9 @@ def call_device(call: DeviceCall) -> DeviceResult:
         outputs, time_us = time_device_reps(fn, args, memory, call.output_names, call.restore, host, call.reps)
     finally:
         memory.free()
-    return DeviceResult(outputs=outputs, time_us=time_us)
+    for name, array in outputs.items():
+        np.save(call.output_files[name], array, allow_pickle=False)
+    return DeviceResult(time_us=time_us)
 
 
 def diff_stats(a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> tuple[float, float]:

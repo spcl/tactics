@@ -17,9 +17,19 @@
 - **Requires `dace-relayout>=0.3.0` and `fp-arena>=0.3.0`** from PyPI (dropped git sources).
 - **Parallel compiler remarks compiles (#129)**: `Session.kernel_evidence` now compiles remarks in parallel via `Session.remarks_at_once` before kernel timing, cutting cold GPU `get_performance` time substantially (e.g., `poisson_cg_3d` 593 s -> 252 s on GH200).
 - `apply_moves` checks the batch once; `default_builds` builds a session's kernels at once; `list_moves` origins for `get_performance` are cached per program; `vectorize-doall auto` targets the widest ISA with tile functions; GPU-only move kinds are omitted when no GPU target is active.
+- **JSON and settings through pydantic**: tool texts, journals, call logs, plugin records and the request-cluster and gate reports are validated pydantic models. `TACTICS_*` and `TOOLCHAIN_*` are read by pydantic-settings (`tactics.settings`, `tactics.build.toolchain.ToolchainSettings`). pyyaml moves to the dev group.
+- **GPU kernel checks in one spawned child**: a session's GPU kernels are measured in one shared spawned process, their outputs travel as `.npy` files in a temporary folder (no shared memory, which the seal hides), and kept builds are copied by bytes.
+- `timing=fast` keeps a kernel's manifest trip counts at their rung values and halves only the problem sizes. The first `get_cpf` answer says whether `timing=fast` is available for the kernel.
+- An oracle that failed at the check sizes is not run again in the same session.
+- Agent-facing prompt and skill text: no benchmark names, no repository links, the 3% rollback guard stated once, no semicolons.
 
 ### Fixed
 
+- **Answer isolation**: a spawned child answers in JSON only, never a pickle, and a request's examples run in a spawned, sealed child rather than in the session's process.
+- **Shared root refused**: the judge route refuses an episode without a per-agent folder, so its journal and call log never sit where other agents read them.
+- **Process cleanup**: a timed-out probe, remarks compile or C example check kills the tool's children too, a failed fork closes its pipe, and an answered child that hangs on exit is killed after a grace period.
+- **MLIR and LLVM pass moves**: a no-op LLVM move is refused instead of recorded (opt's `ModuleID` line no longer counts as a change), a string argument must be one word so it cannot append a pass, and the `apply_pass_move` example names `tile_sizes`.
+- `tactics.build.toolchain` is importable again without loading DaCe.
 - Attach cloned `ControlFlowRegion` to root SDFG before `prepend_convert_state` in `compress_indices` on GPU-offloaded SDFGs.
 - Kernel correctness checks keep index arrays in bounds, preserve infinite/NaN float values from child processes, pass bench arguments to kernel probes, report untimed/SIGKILLed kernels as unchecked, and compare outputs in place (#136, #137).
 - Nested atomic blocks keep independent undo checkpoints; `rewind` bumps `program_version`; `write_kernel` persists the seal; `Session` of a fuzzed judge runs at the fuzz anchor.

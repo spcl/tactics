@@ -30,6 +30,7 @@ __all__ = [
     "Phase",
     "Timing",
     "ToolDef",
+    "ToolText",
     "load_tool_texts",
     "mcp_tools",
     "tool_texts",
@@ -188,7 +189,7 @@ class ApplyPassMove(Args):
     kind: str = pydantic.Field(description="A move list_pass_moves lists, or rollback to take the last change back.")
     arguments: dict[str, str | int | bool | list[int]] = pydantic.Field(
         default_factory=dict,
-        description='The move\'s arguments as list_pass_moves names them, e.g. {"sizes": [32, 32]}.',
+        description='The move\'s arguments as list_pass_moves names them, e.g. {"tile_sizes": [32, 32]}.',
     )
 
 
@@ -382,9 +383,9 @@ class GetPerformance(Args):
         default="check",
         description=(
             "check (default): build and run the program once at the small check sizes, answering only whether it "
-            "is correct; fast: correctness plus the whole-program, offloading and per-kernel times at half this "
-            "run's sizes, refused when halving is unsound for the kernel; full: the same at this run's sizes, as "
-            "score grades it."
+            "is correct. fast: correctness plus the whole-program, offloading and per-kernel times at half this "
+            "run's sizes, refused when halving is unsound for the kernel (the get_cpf answer says whether fast is "
+            "available for this kernel, and why not). full: the same at this run's sizes, as score grades it."
         ),
     )
 
@@ -603,7 +604,8 @@ TOOLS: dict[str, ToolDef] = {
         "Check the program as it stands, or time it: by default (timing check) it is built and run once at the "
         "small check sizes, answering only whether it is correct; timing fast adds the whole-program time, "
         "offloading and per-kernel times at half this run's sizes, refused when halving is unsound for the "
-        "kernel; timing full times them at this run's sizes, as score grades it. Kernels are built with one fixed "
+        "kernel (whether it is available for this kernel was stated in the get_cpf answer); timing full times "
+        "them at this run's sizes, as score grades it. Kernels are built with one fixed "
         "configuration, so two measurements with the same timing "
         "and sizes compare; finalize's compiler sweep makes the graded library faster than any of them. A fast call "
         "waits for a device slot but stays fast; a full call takes minutes on the first one. Kernels a move left "
@@ -630,38 +632,39 @@ TOOLS: dict[str, ToolDef] = {
 ApplyMoves.model_rebuild()
 
 
-def parse_tool_override(name: str, raw: object) -> tuple[str | None, dict[str, str]]:
-    """One entry of a ``TACTICS_TOOL_TEXTS`` TOML file: a description string, or a table with ``description`` and
-    optional ``args`` mapping argument names to description strings."""
-    if name not in TOOLS:
-        raise ValueError(f"{TOOL_TEXTS_ENV}: unknown tool {name!r}; tools: {sorted(TOOLS)}")
-    if isinstance(raw, str):
-        return raw, {}
-    if not isinstance(raw, dict):
-        raise ValueError(f"{TOOL_TEXTS_ENV}: entry for {name!r} must be a string or table, got {type(raw).__name__}")
-    unknown = sorted(set(raw) - {"description", "args"})
-    if unknown:
-        raise ValueError(f"{TOOL_TEXTS_ENV}: unknown keys {unknown} for tool {name!r}")
-    description = raw.get("description")
-    if description is not None and not isinstance(description, str):
-        raise ValueError(f"{TOOL_TEXTS_ENV}: {name!r}.description must be a string")
-    raw_args = raw.get("args") or {}
-    if not isinstance(raw_args, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) for k, v in raw_args.items()
-    ):
-        raise ValueError(f"{TOOL_TEXTS_ENV}: {name!r}.args must map argument names to strings")
-    return description, dict(raw_args)
+class ToolText(pydantic.BaseModel):
+    """One entry of a ``TACTICS_TOOL_TEXTS`` TOML file as a table: the tool's description and descriptions of its
+    arguments by name."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    description: str | None = None
+    args: dict[str, str] = pydantic.Field(default_factory=dict)
 
 
-def load_tool_texts(path: Path) -> dict[str, tuple[str | None, dict[str, str]]]:
-    """Read tool description overrides from ``path`` (TOML)."""
+#: A ``TACTICS_TOOL_TEXTS`` file: per tool, a description string or a :class:`ToolText` table.
+TOOL_TEXTS_FILE: pydantic.TypeAdapter[dict[str, str | ToolText]] = pydantic.TypeAdapter(dict[str, str | ToolText])
+
+
+def load_tool_texts(path: Path) -> dict[str, ToolText]:
+    """Read tool description overrides from ``path`` (TOML).
+
+    :raises FileNotFoundError: ``path`` does not exist.
+    :raises ValueError: The file names an unknown tool or holds an entry of another shape."""
     if not path.is_file():
         raise FileNotFoundError(f"{TOOL_TEXTS_ENV}: {path} does not exist")
     data = tomllib.loads(path.read_text(encoding="utf-8"))
-    return {name: parse_tool_override(name, raw) for name, raw in data.items()}
+    unknown = sorted(set(data) - set(TOOLS))
+    if unknown:
+        raise ValueError(f"{TOOL_TEXTS_ENV}: unknown tool {unknown}; tools: {sorted(TOOLS)}")
+    try:
+        entries = TOOL_TEXTS_FILE.validate_python(data)
+    except pydantic.ValidationError as err:
+        raise ValueError(f"{TOOL_TEXTS_ENV}: {path}: {err}") from err
+    return {name: ToolText(description=entry) if isinstance(entry, str) else entry for name, entry in entries.items()}
 
 
-def tool_texts() -> dict[str, tuple[str | None, dict[str, str]]]:
+def tool_texts() -> dict[str, ToolText]:
     """Tool description overrides named by :data:`TOOL_TEXTS_ENV`, or empty when unset."""
     configured = os.environ.get(TOOL_TEXTS_ENV, "").strip()
     return load_tool_texts(Path(configured)) if configured else {}
@@ -691,8 +694,9 @@ def mcp_tools(served: Collection[str]) -> list[dict[str, Any]]:
     for name, tool in TOOLS.items():
         if name not in served:
             continue
-        desc_override, arg_texts = overrides.get(name, (None, {}))
-        description = tool.description if desc_override is None else desc_override
+        override = overrides.get(name, ToolText())
+        arg_texts = override.args
+        description = tool.description if override.description is None else override.description
         listed.append(
             {
                 "name": name,

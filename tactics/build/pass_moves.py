@@ -12,12 +12,13 @@ end then compiles what the moves left."""
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+
+from pydantic import TypeAdapter
 
 from tactics.build.pipelines import (
     ERROR_TAIL,
@@ -121,19 +122,18 @@ class PassProgram:
         return tuple(move for move in self.moves if move.ir == ir)
 
 
+#: :class:`PassProgram` to and from the JSON pipeline string the session keeps.
+PROGRAM_JSON: TypeAdapter[PassProgram] = TypeAdapter(PassProgram)
+
+
 def spec_text(program: PassProgram) -> str:
     """``program`` as the pipeline string the session keeps."""
-    moves = [[move.ir, move.kind, [list(pair) for pair in move.arguments]] for move in program.moves]
-    return json.dumps({"phase": program.phase, "moves": moves}, separators=(",", ":"))
+    return PROGRAM_JSON.dump_json(program).decode()
 
 
 def parsed(spec: str) -> PassProgram:
     """The program :func:`spec_text` wrote."""
-    raw = json.loads(spec)
-    moves = tuple(
-        PassMove(ir, kind, tuple((str(k), str(v)) for k, v in arguments)) for ir, kind, arguments in raw["moves"]
-    )
-    return PassProgram(str(raw["phase"]), moves)
+    return PROGRAM_JSON.validate_json(spec)
 
 
 def integer_text(value: object) -> str:
@@ -146,13 +146,21 @@ def integer_text(value: object) -> str:
     return str(int(value))
 
 
+#: What a string argument may hold: one word of a pass option or knob, so no brace or comma closes the option and
+#: appends a pass of the agent's own (the column offers named moves only).
+ARGUMENT_WORD = re.compile(r"[\w.-]+")
+
+
 def argument_text(value: object) -> str:
     """An argument as its pass option or knob spells it: a list joined by ``,``."""
     if isinstance(value, (list, tuple)):
         return ",".join(integer_text(item) for item in value)
     if isinstance(value, bool):
         return "true" if value else "false"
-    return str(value)
+    text = str(value)
+    if ARGUMENT_WORD.fullmatch(text) is None:
+        raise ValueError(f"an argument is one word of letters, digits, '.', '-' or '_', not {text!r}")
+    return text
 
 
 def made_move(ir: str, kind: str, arguments: dict[str, object]) -> PassMove | str:
@@ -204,6 +212,15 @@ def mlir_after(unit: Path, compiler: str, moves: Sequence[PassMove]) -> Path:
         "MLIR moves", [found["polygeist-opt"], str(affine), f"--pass-pipeline={mlir_pipeline(moves)}", "-o", str(moved)]
     )
     return moved
+
+
+#: The comment ``opt`` heads its output with, naming the file it read: two runs in different folders differ there only.
+MODULE_ID = re.compile(r"^; ModuleID = .*\n", re.MULTILINE)
+
+
+def ir_text(path: Path) -> str:
+    """The IR at ``path`` without its ``; ModuleID`` line, so the IR of two folders compares equal when the code is."""
+    return MODULE_ID.sub("", path.read_text(), count=1)
 
 
 def llvm_after(unit: Path, compiler: str, program: PassProgram) -> Path:

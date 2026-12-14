@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from dace.ordered import OrderedSet
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,25 @@ C_PTR: dict[str, type[ctypes._SimpleCData[Any]]] = {
     "std::complex<double>": ctypes.c_double,
 }
 
-DEFAULT_COMPILER = os.environ.get("TOOLCHAIN_CXX", "g++")
+
+#: The build tools and the compile ceiling, from the environment as this module is imported.
+# Here and not in tactics.settings: importing this module must not load the tactics package, which loads DaCe.
+class ToolchainSettings(BaseSettings):
+    """``TOOLCHAIN_*``: the build tools when not the ones on PATH, and ``NF_COMPILE_TIMEOUT``, the wall-clock
+    ceiling in seconds of one compile, link or archive command."""
+
+    model_config = SettingsConfigDict(env_prefix="TOOLCHAIN_", env_ignore_empty=True, extra="ignore", frozen=True)
+
+    cxx: str = "g++"
+    ar: str = "ar"
+    readelf: str = "readelf"
+    llvm_config: str = "llvm-config"
+    compile_timeout: float = Field(default=900.0, validation_alias="NF_COMPILE_TIMEOUT", gt=0)
+
+
+TOOLCHAIN = ToolchainSettings()
+
+DEFAULT_COMPILER = TOOLCHAIN.cxx
 
 #: Records a shared library in DT_NEEDED only when something references it; every link passes it explicitly.
 AS_NEEDED = "-Wl,--as-needed"
@@ -62,10 +81,10 @@ CXX_STD = "c++20"
 DEFAULT_FLAGS = ["-O3", "-march=native", f"-std={CXX_STD}", "-fPIC", "-shared"]
 
 #: The archiver; no build uses -flto, so no plugin-aware gcc-ar is needed. ``TOOLCHAIN_AR`` names another one.
-AR = os.environ.get("TOOLCHAIN_AR", "ar")
+AR = TOOLCHAIN.ar
 
 #: Wall-clock ceiling for one compile, link or archive command.
-COMPILE_TIMEOUT_S: float = float(os.environ.get("NF_COMPILE_TIMEOUT", "900"))
+COMPILE_TIMEOUT_S: float = TOOLCHAIN.compile_timeout
 
 #: Ceiling on asking a driver something; an unbounded probe hangs the sweep.
 PROBE_TIMEOUT_S: float = 15.0
@@ -81,10 +100,10 @@ COMMAND_WORDS = 2
 LIBOMP = "omp"
 
 #: ``readelf``, which names the runtimes a kernel library links; ``TOOLCHAIN_READELF`` names another reader.
-READELF = os.environ.get("TOOLCHAIN_READELF", "readelf")
+READELF = TOOLCHAIN.readelf
 
 #: ``llvm-config``, which locates an LLVM runtime off the default search path; ``TOOLCHAIN_LLVM_CONFIG`` names another.
-LLVM_CONFIG = os.environ.get("TOOLCHAIN_LLVM_CONFIG", "llvm-config")
+LLVM_CONFIG = TOOLCHAIN.llvm_config
 
 
 class ToolchainMissing(RuntimeError):
@@ -130,9 +149,7 @@ def sealed_probe(
     from tactics.build.isolation import sealed_argv  # the package loads DaCe, and this module must not
 
     try:
-        return subprocess.run(
-            sealed_argv(cmd), input=input_text, capture_output=True, text=True, timeout=timeout, check=False
-        )
+        return captured(sealed_argv(cmd), input_text=input_text, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -387,11 +404,11 @@ class CudaToolchain:
 
 def path_executables(exe: str) -> list[str]:
     """Every distinct ``exe`` on PATH, resolved through symlinks, in PATH order."""
-    found: OrderedSet[str] = OrderedSet()
+    found: dict[str, None] = {}  # an ordered set without dace.ordered: this module must import without dace
     for directory in os.environ.get("PATH", "").split(os.pathsep):
         candidate = Path(directory) / exe
         if candidate.is_file() and os.access(candidate, os.X_OK):
-            found.add(str(candidate.resolve()))
+            found[str(candidate.resolve())] = None
     return list(found)
 
 
@@ -521,15 +538,15 @@ class WarningLedger:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.kinds: dict[str, OrderedSet[str]] = {}
+        self.kinds: dict[str, dict[str, None]] = {}  # ordered sets, dace-free as above
 
     def first_report(self, tool: str, kinds: str) -> bool:
         """Record ``kinds`` for ``tool``; whether it is new and within :data:`WARN_BUDGET`."""
         with self.lock:
-            seen = self.kinds.setdefault(tool, OrderedSet())
+            seen = self.kinds.setdefault(tool, {})
             if kinds in seen or len(seen) >= WARN_BUDGET:
                 return False
-            seen.add(kinds)
+            seen[kinds] = None
             return True
 
     def clear(self) -> None:
@@ -641,6 +658,26 @@ def run(cmd: list[str], timeout: float | None = COMPILE_TIMEOUT_S) -> None:
         raise RuntimeError(f"command failed: {' '.join(cmd[:COMMAND_WORDS])} ...\n{stderr[-ERROR_TAIL:]}")
     if stderr.strip():
         warn_once(Path(cmd[0]).name, stderr)
+
+
+def captured(
+    cmd: list[str], *, input_text: str | None = None, timeout: float | None
+) -> subprocess.CompletedProcess[str]:
+    """``cmd``'s exit code and output, as :func:`subprocess.run` gives them, but in a process group of its own: a
+    timeout or an interrupt kills the tool's children too (a compiler driver's cc1, ld), where ``subprocess.run``
+    kills the driver only and leaves them running.
+
+    :raises subprocess.TimeoutExpired: ``cmd`` ran past ``timeout``."""
+    stdin = subprocess.DEVNULL if input_text is None else subprocess.PIPE
+    with subprocess.Popen(
+        cmd, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
+    ) as p:
+        try:
+            out, err = p.communicate(input_text, timeout=timeout)
+        except BaseException:
+            kill_group(p)
+            raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
 def kill_group(p: subprocess.Popen[str]) -> None:

@@ -24,6 +24,8 @@ from typing import Any
 from dace.ordered import OrderedSet
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from tactics.settings import TacticsSettings
+
 #: OpenMP runtimes whose thread pool must be torn down before a fork.
 OMP_RUNTIME_SONAMES = ("libgomp.so.1", "libomp.so.5", "libomp.so", "libiomp5.so", "libomp.dylib")
 
@@ -130,7 +132,7 @@ def bind_memory(nodes: set[int]) -> None:
 
 def sealed_argv(argv: list[str]) -> list[str]:
     """``argv`` as a session holding agent code runs it: an agent's compile could ``#include`` the judge's secrets."""
-    keep = os.environ.get(SEAL_KEEP_ENV)
+    keep = TacticsSettings().seal_keep
     if keep is None:
         return argv
     from hpcagent_bench import seal
@@ -140,7 +142,7 @@ def sealed_argv(argv: list[str]) -> list[str]:
 
 def enter_seal() -> None:
     """Seal this child of a session holding agent code, as the bench seals a graded child."""
-    keep = os.environ.get(SEAL_KEEP_ENV)
+    keep = TacticsSettings().seal_keep
     if keep is None:
         return
     from hpcagent_bench import seal
@@ -251,25 +253,30 @@ def timeout_reached(error: str, limit: float) -> bool:
 
 
 def run_spawned[T: Result](
-    target: Callable[[Any], T], payload: Any, timeout: float | None = None, result: type[T] | None = None
+    target: Callable[[Any], T], payload: Any, result: type[T], timeout: float | None = None
 ) -> T | Failure:
     """:func:`run_isolated` in a freshly spawned interpreter: a CUDA context does not survive a fork. ``target``
-    and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force. ``result`` checks the
-    child's answer is that :class:`Result` (as :func:`run_isolated` parses it); ``None`` trusts it, as before."""
+    and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force. The child answers in JSON,
+    parsed as ``result`` as :func:`run_isolated` parses it: a child running agent code must not send a pickle."""
     timeout = child_timeout(timeout)
+    shared = SPAWNED_CHILD.get()
+    if shared is not None:
+        return shared.call(target, payload, timeout, result)
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
     # a spawned interpreter starts from this process's mask, which an initialized libomp may have narrowed
     child = context.Process(
-        target=spawned_entry, args=(target, payload, sender, set(CHILD_CPUS.cpus), set(CHILD_MEMORY.nodes))
+        target=spawned_entry, args=(target, payload, result, sender, set(CHILD_CPUS.cpus), set(CHILD_MEMORY.nodes))
     )
     child.start()
     assert child.pid is not None, "a started process has a pid"
     sender.close()
     try:
-        outcome: T | Failure = spawned_result(receiver, child, timeout)
-        if result is not None and not isinstance(outcome, Failure) and not isinstance(outcome, result):
-            return Failure(error=f"child produced {type(outcome).__name__}, not {result.__name__}")
+        outcome = next_answer(receiver, child, timeout, result)
+        child.join(STOP_GRACE_S)  # it answered: a child hanging in its exit (a device runtime's teardown) is killed
+        if child.is_alive():
+            child.kill()
+            child.join()
         return outcome
     except BaseException:  # the caller was stopped: its child must not stay on the device
         child.kill()
@@ -280,22 +287,131 @@ def run_spawned[T: Result](
         drop_openmp_registration(child.pid)
 
 
-def spawned_result(receiver: Any, child: Any, timeout: float) -> Any:
-    """The spawned child's result, or a :class:`Failure` when it runs past ``timeout`` or dies before sending one."""
+class SpawnedChild:
+    """One spawned interpreter that makes the calls of :func:`run_spawned` in turn, started at the first call: a
+    spawn imports DaCe and makes a device context, seconds a call. A call that fails ends the child, as a device
+    context may not survive it; the next call starts a new one."""
+
+    def __init__(self) -> None:
+        self.child: Any = None
+        self.requests: Any = None
+        self.answers: Any = None
+
+    def call[T: Result](self, target: Callable[[Any], T], payload: Any, timeout: float, result: type[T]) -> T | Failure:
+        """``target(payload)`` in the child, or a :class:`Failure` on an exception, crash, timeout or bad result."""
+        if self.child is None:
+            self.start()
+        try:
+            self.requests.send((target, payload, result))
+            answer = next_answer(self.answers, self.child, timeout, result)
+        except BaseException:  # the caller was stopped: its child must not stay on the device
+            self.stop()
+            raise
+        if isinstance(answer, Failure):
+            self.stop()
+        return answer
+
+    def start(self) -> None:
+        context = multiprocessing.get_context("spawn")
+        request_end, self.requests = context.Pipe(duplex=False)
+        self.answers, answer_end = context.Pipe(duplex=False)
+        # a spawned interpreter starts from this process's mask, which an initialized libomp may have narrowed
+        self.child = context.Process(
+            target=spawned_calls_entry,
+            args=(request_end, answer_end, set(CHILD_CPUS.cpus), set(CHILD_MEMORY.nodes)),
+        )
+        self.child.start()
+        assert self.child.pid is not None, "a started process has a pid"
+        request_end.close()
+        answer_end.close()
+
+    def stop(self) -> None:
+        """End the child: it leaves when its request pipe closes, and is killed if it does not."""
+        if self.child is None:
+            return
+        self.requests.close()
+        self.child.join(STOP_GRACE_S)
+        if self.child.is_alive():
+            self.child.kill()
+            self.child.join()
+        self.answers.close()
+        drop_openmp_registration(self.child.pid)
+        self.child = self.requests = self.answers = None
+
+
+#: How long a :class:`SpawnedChild` may take to leave once its request pipe closes before it is killed.
+STOP_GRACE_S = 10.0
+
+#: The :class:`SpawnedChild` that :func:`run_spawned` calls through inside :func:`one_spawned_child`.
+SPAWNED_CHILD: contextvars.ContextVar[SpawnedChild | None] = contextvars.ContextVar("spawned_child", default=None)
+
+
+@contextlib.contextmanager
+def one_spawned_child() -> Iterator[None]:
+    """Inside, :func:`run_spawned` makes its calls in one :class:`SpawnedChild`. A library a call loads stays loaded
+    in the child, so a library rebuilt at the same path inside must not be called again."""
+    child = SpawnedChild()
+    token = SPAWNED_CHILD.set(child)
+    try:
+        yield
+    finally:
+        SPAWNED_CHILD.reset(token)
+        child.stop()
+
+
+def next_answer[T: Result](receiver: Any, child: Any, timeout: float, result: type[T]) -> T | Failure:
+    """A spawned child's next answer, its JSON parsed as ``result``; on a timeout the child is killed. A child that
+    dies before answering fails as a crash."""
     if not receiver.poll(timeout):
         child.kill()
         child.join()
         return timeout_failure(timeout)
     try:
-        result = receiver.recv()
+        buf = receiver.recv_bytes()
     except EOFError:  # the child exited, or was killed by a signal, without sending
         child.join()
         return Failure(error=f"crashed (exit code {child.exitcode})")
-    child.join()
-    return result
+    return parse_result(buf, result)
 
 
-def spawned_entry(target: Callable[[Any], Result], payload: Any, sender: Any, cpus: set[int], nodes: set[int]) -> None:
+def typed_answer(answer: object, result: type[Result]) -> Result:
+    """``answer`` when it is a ``result`` or a :class:`Failure`, else the failure that names both types."""
+    if isinstance(answer, (result, Failure)):
+        return answer
+    return Failure(error=f"child produced {type(answer).__name__}, not {result.__name__}")
+
+
+def spawned_calls_entry(requests: Any, answers: Any, cpus: set[int], nodes: set[int]) -> None:
+    """A :class:`SpawnedChild`'s body: :func:`spawned_entry` for each request in turn, until the request pipe closes
+    or a call fails."""
+    faulthandler.disable()  # a child's segfault must not dump the parent's stack
+    try:
+        pin_cpus(cpus)
+        bind_memory(nodes)
+        enter_seal()
+    except BaseException as e:
+        requests.recv()
+        answers.send_bytes(error_result(e).model_dump_json().encode())
+        return
+    while True:
+        try:
+            target, payload, result = requests.recv()
+        except EOFError:
+            return
+        try:
+            answer = typed_answer(target(payload), result)
+            text = answer.model_dump_json()
+        except BaseException as e:
+            answer = error_result(e)
+            text = answer.model_dump_json()
+        answers.send_bytes(text.encode())
+        if isinstance(answer, Failure):
+            return
+
+
+def spawned_entry(
+    target: Callable[[Any], Result], payload: Any, result: type[Result], sender: Any, cpus: set[int], nodes: set[int]
+) -> None:
     """The spawned child's body, on the CPUs Tactics chose (``cpus``) and with its memory on ``nodes``; a Python
     exception comes back as an error."""
     faulthandler.disable()  # a child's segfault must not dump the parent's stack
@@ -303,10 +419,10 @@ def spawned_entry(target: Callable[[Any], Result], payload: Any, sender: Any, cp
         pin_cpus(cpus)
         bind_memory(nodes)
         enter_seal()
-        result = target(payload)
+        text = typed_answer(target(payload), result).model_dump_json()
     except BaseException as e:
-        result = error_result(e)
-    sender.send(result)
+        text = error_result(e).model_dump_json()
+    sender.send_bytes(text.encode())
     sender.close()
 
 
@@ -332,7 +448,12 @@ def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: 
         warnings.filterwarnings(
             "ignore", message=".*use of fork\\(\\) may lead to deadlocks", category=DeprecationWarning
         )
-        pid = os.fork()
+        try:
+            pid = os.fork()
+        except OSError:  # no process to give the pipe to (EAGAIN, ENOMEM): its ends must not outlive the call
+            os.close(r)
+            os.close(w)
+            raise
     if pid == 0:
         try:  # the child never returns into the caller's code, whatever raises
             try:

@@ -39,6 +39,8 @@ from tactics.build.arena import (
     call_native,
     diff_stats,
     make_inputs,
+    output_files,
+    read_output,
     run_oracle,
 )
 from tactics.build.flags import cuda_base_flags, hip_base_flags
@@ -344,23 +346,27 @@ def measure_on_gpu(
 ) -> KernelNumbers | Failure:
     """The GPU twin, called in a freshly spawned interpreter: a child forked from a process that already holds a
     device context cannot use the device. The comparison runs here, so this process never touches the device."""
-    call = DeviceCall(
-        str(shared),
-        src.symbol,
-        list(src.abi_order),
-        raw_signature(src.unit.read_text(), src.symbol),
-        # without a comparison there is nothing to grade: leave the outputs on the device, as the CPU path skips
-        # its snapshot when there is nothing to compare.
-        list(src.boundary.outputs) if expected is not None else [],
-        accumulating_outputs(src.boundary, inputs),
-        inputs,
-        sizes,
-        reps,
-    )
-    res = run_spawned(call_device, call, result=DeviceResult)
-    if isinstance(res, Failure):
-        return res
-    return kernel_numbers(expected, res.outputs, res.time_us)
+    # without a comparison there is nothing to grade: leave the outputs on the device, as the CPU path skips its
+    # snapshot when there is nothing to compare.
+    names = list(src.boundary.outputs) if expected is not None else []
+    with output_files(names) as files:
+        call = DeviceCall(
+            str(shared),
+            src.symbol,
+            list(src.abi_order),
+            raw_signature(src.unit.read_text(), src.symbol),
+            names,
+            accumulating_outputs(src.boundary, inputs),
+            inputs,
+            sizes,
+            reps,
+            files,
+        )
+        res = run_spawned(call_device, call, DeviceResult)
+        if isinstance(res, Failure):
+            return res
+        outputs = {name: read_output(path, inputs[name]) for name, path in files.items()}
+    return kernel_numbers(expected, outputs, res.time_us)
 
 
 @dataclass(frozen=True, slots=True)
@@ -607,15 +613,20 @@ def bounded_probe(
     check_sizes: Mapping[str, SymbolValue],
     full: bool,
     bench: Sequence[Mapping[str, np.ndarray]] = (),
+    known_failure: str = "",
 ) -> Probe:
     """A probe whose oracle takes at most :data:`ORACLE_TIMEOUT_S` per size. The oracle runs at ``check_sizes``, and at
     ``sizes`` too (the probe then compares there) when ``full`` and it should finish in time: a loop scales from the
     first run; a library call's time at small sizes says nothing, and one call costs little, so it is always tried.
 
     :param full: Whether ``sizes`` may be tried; an oracle known to be out of time there is not tried again.
-    :param bench: The bench's data :func:`make_inputs` takes the program's arguments from."""
+    :param bench: The bench's data :func:`make_inputs` takes the program's arguments from.
+    :param known_failure: Why this oracle already did not finish at ``check_sizes`` (empty when it did or never
+        ran). The probe is then unchecked without spending its budget again (spcl/tactics#136)."""
     timed = Workload(make_inputs(boundary, sizes, bench=bench), sizes)
     checked = Workload(make_inputs(boundary, check_sizes, bench=bench), check_sizes)
+    if known_failure:
+        return Probe(timed, checked, {}, known_failure)
     small = bounded_oracle(prep, boundary, checked.inputs, check_sizes, ORACLE_TIMEOUT_S)
     if isinstance(small, Failure):
         return Probe(timed, checked, {}, unfinished_oracle(small.error))

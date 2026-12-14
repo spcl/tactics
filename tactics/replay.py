@@ -21,7 +21,6 @@ import argparse
 import datetime
 import importlib.metadata
 import importlib.util
-import json
 import os
 import resource
 import subprocess
@@ -32,12 +31,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from dace.sdfg.state import ControlFlowBlock
+from pydantic import BaseModel, ConfigDict
 
 from tactics.ir.introspect import Row, nest_reads_writes
 from tactics.paths import REPO_ROOT
 from tactics.records import MoveStatus, Record
 from tactics.server import Setup, start
 from tactics.session import Move, Session
+from tactics.settings import TacticsSettings
 from tactics.stages.moves import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL
 from tactics.stages.performance import Reference
 
@@ -398,6 +399,22 @@ def with_speedups(variants: list[VariantRecord]) -> tuple[VariantRecord, ...]:
     )
 
 
+class VcsInfo(BaseModel):
+    """The ``vcs_info`` of a ``direct_url.json`` (PEP 610): the commit pip installed from."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    commit_id: str
+
+
+class DirectUrl(BaseModel):
+    """A distribution's ``direct_url.json`` (PEP 610), read for its ``vcs_info`` only."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    vcs_info: VcsInfo | None = None
+
+
 def distribution_commit(name: str) -> str:
     """The git commit pip installed ``name`` from, or its version when it was not installed from git."""
     try:
@@ -405,13 +422,14 @@ def distribution_commit(name: str) -> str:
     except importlib.metadata.PackageNotFoundError:
         return "not installed"
     raw = dist.read_text("direct_url.json")
-    commit = json.loads(raw).get("vcs_info", {}).get("commit_id") if raw else None
-    return commit or dist.version
+    vcs = DirectUrl.model_validate_json(raw).vcs_info if raw else None
+    return vcs.commit_id if vcs is not None else dist.version
 
 
 def tactics_commit() -> str:
-    if os.environ.get(COMMIT_ENV):
-        return os.environ[COMMIT_ENV]
+    commit = TacticsSettings().commit
+    if commit is not None:
+        return commit
     try:
         head = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
@@ -472,7 +490,7 @@ def report_path(solution: Solution, ctx: Context) -> Path:
 
 def write_report(report: ReplayReport, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report.model_dump(mode="json"), indent=JSON_INDENT) + "\n")
+    path.write_text(report.model_dump_json(indent=JSON_INDENT) + "\n")
 
 
 def read_reports(folder: Path) -> list[ReplayReport]:
