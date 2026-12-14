@@ -18,7 +18,6 @@ from typing import Any
 from urllib.parse import quote
 
 import pydantic
-from hpcagent_bench.harness.sandbox import shared_dir
 from hpcagent_bench.plugin_api import (
     JUDGE_FAULT_CAUSE,
     DeviceSlot,
@@ -116,7 +115,14 @@ def episode_root(episode_id: str) -> Path:
 
     :raises ValueError: The episode has no folder of its own."""
     root = agent_root(episode_id)
-    if episode_id and root.resolve() == Path(shared_dir()).resolve():
+    if not episode_id:
+        return root
+    try:
+        shared = agent_root(None)
+    except ValueError:
+        # the bench refuses the shared root itself, so the folder it gave this episode is the episode's own
+        return root
+    if root.resolve() == shared.resolve():
         raise ValueError(SHARED_ROOT_REFUSAL)
     return root
 

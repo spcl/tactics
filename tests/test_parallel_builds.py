@@ -5,6 +5,7 @@
 """Session.default_builds: a session's kernels compiled at once, bound as the serial builds bind them (T49-06). The
 feedback's compiler remarks also compile at once."""
 
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -192,8 +193,8 @@ def test_a_kept_build_copies_only_bytes(tmp_path: Path, monkeypatch: pytest.Monk
     def refused(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("kept() copied file metadata")
 
-    monkeypatch.setattr(session_module.shutil, "copystat", refused)
-    monkeypatch.setattr(session_module.shutil, "copymode", refused)
+    monkeypatch.setattr(shutil, "copystat", refused)
+    monkeypatch.setattr(shutil, "copymode", refused)
 
     copy = session_module.kept(build, tmp_path / "kept-copy")
 
