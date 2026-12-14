@@ -134,9 +134,7 @@ def sealed_probe(
     from tactics.build.isolation import sealed_argv  # the package loads DaCe, and this module must not
 
     try:
-        return subprocess.run(
-            sealed_argv(cmd), input=input_text, capture_output=True, text=True, timeout=timeout, check=False
-        )
+        return captured(sealed_argv(cmd), input_text=input_text, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -645,6 +643,26 @@ def run(cmd: list[str], timeout: float | None = COMPILE_TIMEOUT_S) -> None:
         raise RuntimeError(f"command failed: {' '.join(cmd[:COMMAND_WORDS])} ...\n{stderr[-ERROR_TAIL:]}")
     if stderr.strip():
         warn_once(Path(cmd[0]).name, stderr)
+
+
+def captured(
+    cmd: list[str], *, input_text: str | None = None, timeout: float | None
+) -> subprocess.CompletedProcess[str]:
+    """``cmd``'s exit code and output, as :func:`subprocess.run` gives them, but in a process group of its own: a
+    timeout or an interrupt kills the tool's children too (a compiler driver's cc1, ld), where ``subprocess.run``
+    kills the driver only and leaves them running.
+
+    :raises subprocess.TimeoutExpired: ``cmd`` ran past ``timeout``."""
+    stdin = subprocess.DEVNULL if input_text is None else subprocess.PIPE
+    with subprocess.Popen(
+        cmd, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
+    ) as p:
+        try:
+            out, err = p.communicate(input_text, timeout=timeout)
+        except BaseException:
+            kill_group(p)
+            raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
 def kill_group(p: subprocess.Popen[str]) -> None:

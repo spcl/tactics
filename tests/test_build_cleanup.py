@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import ctypes
 import os
+import subprocess
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -286,3 +288,21 @@ def test_an_output_file_holding_a_pickle_is_refused(tmp_path: Path) -> None:
     np.save(path, np.array([object()], dtype=object), allow_pickle=True)
     with pytest.raises(ValueError, match="pickle"):
         arena.read_output(str(path), np.zeros(1))
+
+
+def test_a_captured_command_that_times_out_takes_its_children_with_it(tmp_path: Path) -> None:
+    # Reproducer (never remove): subprocess.run killed only the tool on a timeout, so a compiler driver's children
+    # (cc1, ld) kept running and holding the cores after every timed-out remarks compile, probe or C example check.
+    pid_file = tmp_path / "child.pid"
+    script = f"sleep 30 & echo $! > {pid_file}; wait"
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        toolchain.captured(["sh", "-c", script], timeout=2)
+
+    child = int(pid_file.read_text())
+    for _ in range(50):  # the kill is sent before the raise, reaping by init may lag
+        if not Path(f"/proc/{child}").exists() or "Z" in Path(f"/proc/{child}/stat").read_text().split()[2]:
+            break
+        time.sleep(0.02)
+    else:
+        pytest.fail(f"the child {child} outlived its timed-out parent")

@@ -30,6 +30,7 @@ import numpy as np
 from dace.frontend.python.parser import DaceProgram
 
 from tactics.build.isolation import Failure, Result, run_spawned
+from tactics.build.toolchain import captured
 from tactics.records import Record, Refusal, RefusalOutcome
 from tactics.stages.canonicalize import Targets, canonicalize
 
@@ -219,7 +220,7 @@ def c_refusal(example: Example, where: str) -> str:
     for side, source in (("before", example.before), ("after", example.after)):
         command = [compiler, "-std=c11", "-fsyntax-only", "-x", "c", "-"]
         try:
-            done = subprocess.run(command, input=source, capture_output=True, text=True, timeout=C_COMPILE_TIMEOUT_S)
+            done = captured(command, input_text=source, timeout=C_COMPILE_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             return f"{where} ({side}) takes over {C_COMPILE_TIMEOUT_S} s to compile"
         if done.returncode != 0:

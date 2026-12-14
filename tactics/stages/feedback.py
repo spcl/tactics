@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tactics.build.isolation import sealed_argv
-from tactics.build.toolchain import COMPILE_TIMEOUT_S, compiler_family, openmp_compile_flags
+from tactics.build.toolchain import COMPILE_TIMEOUT_S, captured, compiler_family, openmp_compile_flags
 from tactics.stages.kernel import KernelSource, KernelVerdict
 from tactics.stages.scopes import KERNEL_PREFIX
 
@@ -104,10 +104,7 @@ def compiler_remarks(src: KernelSource, compiler: str, flags: list[str]) -> str:
             for unit in src.units
         ]
         try:
-            done = [
-                subprocess.run(sealed_argv(cmd), capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-                for cmd in cmds
-            ]
+            done = [captured(sealed_argv(cmd), timeout=COMPILE_TIMEOUT_S) for cmd in cmds]
         except subprocess.TimeoutExpired as err:
             return str(err)
     return "".join(d.stderr for d in done)
