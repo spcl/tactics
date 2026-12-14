@@ -64,6 +64,7 @@ from tactics.stages.moves import ROLLBACK, size_argument
 from tactics.stages.performance import Performance
 from tactics.stages.phases import checked_phases
 from tactics.stages.requests import RequestResult
+from tactics.stages.schedule import SyncMode, checked_sync_mode
 
 #: What a tool that needs no device holds instead of a slot.
 NO_SLOT = contextlib.nullcontext(object())
@@ -83,13 +84,15 @@ class Episode:
     measuring calls queue for a device slot. ``orphans`` keeps, per kernel, a finished change whose client had left, so
     that the client's retry reads the answer instead of repeating the change."""
 
-    __slots__ = ("families", "lock", "measuring", "orphans", "phases", "sessions")
+    __slots__ = ("families", "lock", "measuring", "orphans", "phases", "sessions", "sync_mode")
 
     def __init__(self) -> None:
         #: The move families the episode switches off, fixed by its first call; ``None`` before it.
         self.families: tuple[str, ...] | None = None
         #: The phases the episode's agent runs, fixed by its first call; ``None`` before it.
         self.phases: tuple[str, ...] | None = None
+        #: How the episode makes streams and syncs (``TACTICS_SYNC_MODE``), fixed by its first call; ``None`` before it.
+        self.sync_mode: str | None = None
         self.lock = threading.Lock()
         self.measuring = threading.Lock()
         self.sessions: dict[str, SessionProcess] = {}
@@ -240,7 +243,8 @@ def fix_phases(episode: Episode, sent: object) -> str | None:
     """Fix the phases the episode's agent runs at its first call; why a call is refused, or ``None``. A call naming
     other phases than the first did is refused: a packet fixes them for the whole run."""
     try:
-        fixed = tuple(p.value for p in checked_phases(str(name) for name in first_call(sent)))
+        manual = episode.sync_mode == SyncMode.MANUAL  # fixed before the phases, which depend on it
+        fixed = tuple(p.value for p in checked_phases((str(name) for name in first_call(sent)), manual))
     except ValueError as err:
         return str(err)
     if episode.phases is None:
@@ -248,6 +252,24 @@ def fix_phases(episode: Episode, sent: object) -> str | None:
         return None
     if episode.phases != fixed:
         return f"this episode's agent runs the phases {list(episode.phases)}, fixed at its first call"
+    return None
+
+
+def fix_sync_mode(episode: Episode, sent: object) -> str | None:
+    """Fix the episode's synchronization mode at its first call; why a call is refused, or ``None``. A call naming
+    another mode than the first did is refused: a packet fixes it for the whole run, and the phases with it."""
+    names = [str(name) for name in first_call(sent)]  # the meta map sends every setting as a comma list
+    if len(names) > 1:
+        return f"TACTICS_SYNC_MODE names one mode, not {names}"
+    try:
+        fixed = checked_sync_mode(names[0] if names else "").value
+    except ValueError as err:
+        return str(err)
+    if episode.sync_mode is None:
+        episode.sync_mode = fixed
+        return None
+    if episode.sync_mode != fixed:
+        return f"this episode synchronizes {episode.sync_mode}, fixed at its first call"
     return None
 
 
@@ -363,7 +385,16 @@ def session_of(
     gpu = canonical_parallel_form_target() is Target.GPU
     root, families, phases = str(episode_root(episode_id)), episode.families or (), episode.phases or ()
     preset = session_preset(judge.cfg.preset.text)
-    setup = Setup(kernel, preset, judge.cfg.datatype, gpu, root, disabled_families=families, agent_phases=phases)
+    setup = Setup(
+        kernel,
+        preset,
+        judge.cfg.datatype,
+        gpu,
+        root,
+        disabled_families=families,
+        agent_phases=phases,
+        sync_mode=episode.sync_mode or "",
+    )
     session = SessionProcess(setup)
     for tool, arguments in journal:
         repeated = session.call(tool, arguments, gone, slot=slot, timed=False)
@@ -460,7 +491,11 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
         log_call(episode_id, kernel, call_entry(name, dict(body), Reply(error=str(err)), tokens))
         return HTTPStatus.BAD_REQUEST, JudgeError(error=f"{name}: {err}")
     episode = episode_of(episode_id)
-    refused = fix_families(episode, body.get("disabled_families")) or fix_phases(episode, body.get("agent_phases"))
+    refused = (
+        fix_families(episode, body.get("disabled_families"))
+        or fix_sync_mode(episode, body.get("sync_mode"))
+        or fix_phases(episode, body.get("agent_phases"))
+    )
     if refused is not None:
         log_call(episode_id, kernel, call_entry(name, args.model_dump(), Reply(error=refused), tokens))
         return HTTPStatus.BAD_REQUEST, JudgeError(error=f"{name}: {refused}")
