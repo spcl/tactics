@@ -497,11 +497,14 @@ TOOLS: dict[str, ToolDef] = {
     "tune_move": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
         TuneMove,
-        "Try a tiling, vectorize-doall or set-schedule-gpu move at several sizes in one call, each measured as "
-        "get_performance measures. The fastest "
-        "size that beats the program now is kept (status kept); if none does, the program stays as it was. A size "
-        "far slower than the program now is stopped (status stopped), and sizes past the call's time budget are not "
-        "measured (status skipped): call it again with those. Use it instead of tiling, untiling and tiling again.",
+        "Try a tiling, vectorize-doall or set-schedule-gpu move at several sizes in one call. Each size is applied, "
+        "timed at this run's full sizes (as get_performance with timing full: a build and a timed run per size, "
+        "minutes on a GPU) and taken back. The fastest correct size more than "
+        f"{ROLLBACK_SLOWDOWN}% faster than the program now is kept (status kept) and the answer carries the subtree it "
+        "rewrote; if none is, the program stays as it was. A size the move refuses, or whose program fails "
+        "validation, is illegal; a size far slower than the program now is stopped (status stopped), and sizes past "
+        "the call's time budget are not measured (status skipped): call it again with those. Your rollbacks and the "
+        "labels are as if you had applied only the kept size. Use it instead of tiling, untiling and tiling again.",
     ),
     "set_llvm_passes": ToolDef(
         phases(Phase.ANY),

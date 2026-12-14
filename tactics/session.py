@@ -535,8 +535,9 @@ def stopped_reason(limit: float, now: TunedValue, budget_bound: bool) -> str:
 
 
 def fastest_beating(tried: Sequence[TunedValue]) -> int | None:
-    """The index of the fastest correct measured value that is faster than the program as it stands (``tried[0]``),
-    or ``None``: an incorrect or failed program never wins, and neither does a tie."""
+    """The index of the fastest correct measured value that is faster than the program as it stands (``tried[0]``) by
+    more than :data:`GUARD_MARGIN`, or ``None``: an incorrect or failed program never wins, and neither does a win
+    within the timing noise."""
     now = tried[0]
     if now.time_us is None or now.correct is not True:
         return None
@@ -548,7 +549,7 @@ def fastest_beating(tried: Sequence[TunedValue]) -> int | None:
     if not timed:
         return None
     time_us, index = min(timed)
-    return index if time_us < now.time_us else None
+    return index if time_us * GUARD_MARGIN < now.time_us else None
 
 
 class TuneResult(Record):
@@ -558,6 +559,8 @@ class TuneResult(Record):
     kind: str
     labels: tuple[str, ...]
     values: list[TunedValue]
+    #: After a kept value, the subtree it rewrote (or the whole tree), as :attr:`MoveResult.tree`.
+    tree: str = ""
 
 
 class MoveResult(Record):
@@ -2680,9 +2683,13 @@ class Session:
     ) -> TuneResult:
         """Measure the program with the move ``kind`` on ``labels`` (in kernel ``scope``, as :meth:`apply_move`) at
         each of ``values`` (the sizes argument the kind takes: tile sizes, lanes, or a block), and as it
-        stands: each value is applied, measured as :meth:`performance` measures, and rolled back. The fastest correct
-        value that beats the program as it stands is then applied again and marked ``kept``; with none, the program
-        and its labels end as they were. One rule, no argument: the agent reads what was kept."""
+        stands: each value is applied, measured at the full size (as ``get_performance`` with timing full), and taken
+        back. A value the move refuses, or whose program fails validation, is reported and the others still run. The
+        fastest correct value that beats the program as it stands by more than :data:`GUARD_MARGIN` is then applied
+        again and marked ``kept``; with none, the program ends as it was. Either way the labels are those a session
+        that applies only the kept value hands out, and the rollback history is the agent's own.
+
+        :raises RuntimeError: The kept value, which applied and was taken back, does not apply again."""
         names = tuple(labels)
         if kind not in TUNABLE or not 1 <= len(values) <= MAX_TUNED_VALUES:
             reason = f"tune_move takes one of {sorted(TUNABLE)} and 1 to {MAX_TUNED_VALUES} values of its sizes"
@@ -2692,6 +2699,8 @@ class Session:
         now = self.performance(inputs, reference, codegen=codegen).structured
         tried = [TunedValue(status=TunedValueStatus.NOW, time_us=now.time_us, correct=now.correct, reason=now.error)]
         own_limit = size_limit(tried[0])
+        # a trial is no change of the agent's: it neither takes a rollback away nor moves a label counter on
+        history = list(self.history)
         started = time.monotonic()
         with run_limit(TUNE_BUDGET_S):
             for sizes in values:
@@ -2702,7 +2711,15 @@ class Session:
                     )
                     tried.append(TunedValue(sizes=tuple(sizes), status=TunedValueStatus.SKIPPED, reason=reason))
                     continue
-                result = self.apply_move(kind, names, scope=scope, **size_arguments(kind, sizes))
+                before = self.saved()
+                try:
+                    result = self.apply_move(kind, names, scope=scope, **size_arguments(kind, sizes))
+                except dace.sdfg.InvalidSDFGError as err:
+                    self.restore(before)
+                    self.history[:] = history
+                    reason = f"the program fails validation: {err}"
+                    tried.append(TunedValue(sizes=tuple(sizes), status=TunedValueStatus.ILLEGAL, reason=reason))
+                    continue
                 if result.status is not MoveStatus.APPLIED:
                     tried.append(
                         TunedValue(
@@ -2717,13 +2734,18 @@ class Session:
                     with run_limit(limit):
                         report = self.performance(inputs, reference, codegen=codegen).structured
                 finally:
-                    self.undo()
+                    self.restore(before)
+                    self.history[:] = history
                     self.forget_stopped_verdicts(limit)
                 tried.append(self.tuned_value(sizes, report, limit, tried[0], budget_bound=limit == left))
         best = fastest_beating(tried)
         if best is not None:
             result = self.apply_move(kind, names, scope=scope, **size_arguments(kind, tried[best].sizes))
-            assert result.status is MoveStatus.APPLIED, "a size that applied and was rolled back applies again"
+            if result.status is not MoveStatus.APPLIED:
+                raise RuntimeError(
+                    f"tune_move: {kind} at {list(tried[best].sizes)} applied and was taken back, but does not apply "
+                    f"again: {result.reason}"
+                )
             tried[best] = tried[best].model_copy(update={"status": TunedValueStatus.KEPT})
         return TuneResult(kind=kind, labels=names, values=tried)
 

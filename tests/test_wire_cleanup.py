@@ -6,7 +6,7 @@ import tactics.wire as wire
 from tactics.mcp_server import checked_call
 from tactics.session import MAX_TUNED_VALUES
 from tactics.stages.moves import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL
-from tactics.wire import ApplyMove, TuneMove
+from tactics.wire import TOOLS, ApplyMove, TuneMove
 
 
 def test_wire_defaults_match_the_session_probes() -> None:
@@ -38,3 +38,11 @@ def test_run_defaults_has_no_round_stage() -> None:
 
 def test_agent_phases_env_is_exported() -> None:
     assert "AGENT_PHASES_ENV" in wire.__all__
+
+
+# Reproducer (never remove): tune_move said it measured "as get_performance measures", whose default times nothing
+def test_tune_move_says_it_times_each_size_at_full_size() -> None:
+    text = TOOLS["tune_move"].description
+
+    assert "timing full" in text and "full sizes" in text
+    assert "as get_performance measures" not in text

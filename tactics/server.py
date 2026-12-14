@@ -196,12 +196,14 @@ def may_have_changed(result: object) -> bool:
     return isinstance(result, (Sweep, TuneResult, Restored))
 
 
-def with_tree(call: Callable[..., MoveResult | BatchResult]) -> Callable[..., MoveResult | BatchResult]:
+def with_tree(
+    call: Callable[..., MoveResult | BatchResult | TuneResult],
+) -> Callable[..., MoveResult | BatchResult | TuneResult]:
     """``call``, whose applied answer carries the subtree it rewrote, so the agent need not read the whole tree again;
     it keeps ``call``'s signature, which the tool's arguments are checked against."""
 
     @functools.wraps(call)
-    def answered(session: Session, **arguments: object) -> MoveResult | BatchResult:
+    def answered(session: Session, **arguments: object) -> MoveResult | BatchResult | TuneResult:
         result = call(session, **arguments)
         return result.model_copy(update={"tree": session.changed_tree()}) if may_have_changed(result) else result
 
@@ -279,7 +281,7 @@ CALLS: dict[str, Callable[..., object]] = {
     "write_kernel": focused(Session.set_kernel_source),
     "tune_kernel": focused(Session.sweep),
     "get_performance": unmeasured,
-    "tune_move": Session.tune_move,
+    "tune_move": with_tree(Session.tune_move),
     "set_llvm_passes": set_llvm_pipeline,
     "set_mlir_passes": set_mlir_pipeline,
     "view_ir": Session.view_ir,
