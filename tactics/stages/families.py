@@ -113,7 +113,8 @@ LEGALITY: dict[str, Legality] = {
     "inline-library": Legality.CHECKED,
     "set-library-implementation": Legality.CHECKED,
     "relayout": Legality.CHECKED,
-    # the results change within rounding: that they stay within the task's tolerance is a fact about the inputs
+    # the results change within rounding and nothing checks them when the move applies (only a later oracle check at
+    # the check sizes does): staying within the task's tolerance is a fact about the inputs the agent states
     "set-fp-mode": Legality.ASSUMED,
     "change-precision": Legality.ASSUMED,
     "vectorize-doall": Legality.CHECKED,

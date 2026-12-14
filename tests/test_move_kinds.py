@@ -48,7 +48,8 @@ def test_every_move_kind_is_listed_with_the_tree_rows_it_takes_in_order() -> Non
 def test_the_skill_page_names_every_move_kind() -> None:
     page = PAGE.read_text()
 
-    unnamed = [kind for kind in MOVE_SHAPES if f"`{kind}`" not in page]
+    # the prose names a kind in backticks, the generated table at the start of a line
+    unnamed = [kind for kind in MOVE_SHAPES if f"`{kind}`" not in page and f"\n{kind}(" not in page]
 
     assert not unnamed
 

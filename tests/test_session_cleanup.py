@@ -28,6 +28,9 @@ from tactics.session import (
 from tactics.stages.kernel import failed_verdict
 from tactics.stages.performance import Performance, Reference
 
+#: Why the assumed precision moves of these tests keep results correct.
+ROUNDING = "the outputs stay within the check tolerance"
+
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 16
 
@@ -87,7 +90,7 @@ def test_moves_with_an_unknown_scope_are_not_found(tmp_path: Path) -> None:
 
     structured = sut.apply_move("tile-doall", ["doall0"], scope="no_such_kernel")
     persistent = sut.apply_move("persistent-kernel", ["doall0"], scope="no_such_kernel")
-    mode = sut.apply_move("set-fp-mode", [], fp_mode="fast-math", scope="no_such_kernel")
+    mode = sut.apply_move("set-fp-mode", [], fp_mode="fast-math", scope="no_such_kernel", because=ROUNDING)
 
     assert structured.status is MoveStatus.NOT_FOUND and "no_such_kernel" in structured.reason
     assert persistent.status is MoveStatus.NOT_FOUND and "no_such_kernel" in persistent.reason
@@ -101,7 +104,7 @@ def test_moves_without_a_scope_stay_argument_refusals(tmp_path: Path) -> None:
     sut = session(tmp_path)
 
     persistent = sut.apply_move("persistent-kernel", ["doall0"])
-    mode = sut.apply_move("set-fp-mode", [], fp_mode="fast-math")
+    mode = sut.apply_move("set-fp-mode", [], fp_mode="fast-math", because=ROUNDING)
 
     assert (persistent.status, persistent.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
     assert (mode.status, mode.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
@@ -271,7 +274,7 @@ def test_unknown_kernel_answers_agree(tmp_path: Path) -> None:
 
     scoped = sut.apply_move("tile-doall", ["doall0"], scope=missing)
     persistent = sut.apply_move("persistent-kernel", ["doall0"], scope=missing)
-    mode = sut.apply_move("set-fp-mode", [], fp_mode="fast-math", scope=missing)
+    mode = sut.apply_move("set-fp-mode", [], fp_mode="fast-math", scope=missing, because=ROUNDING)
     placed = sut.apply_move("run-on-cpu", [missing])
     unset = sut.unset_scope(missing)
 

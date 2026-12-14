@@ -11,6 +11,7 @@
 - **Strict typing gate**: `pyright` added alongside `mypy --strict` across the codebase and tests.
 - The wheel ships `reference_solutions/README.md` as package data.
 - **Move API reference**: `list_moves labels=[...]` lists only the legal moves whose rows hold every label (an unknown label is refused by name). `list_move_kinds` answers one compact line per kind with its arguments (`MOVE_ARGS`), family, legality and inverse. `LEGALITY` labels every kind `checked` or `assumed` and `INVERSE` names exact inverse pairs (`tactics/stages/families.py`; `INVERSE` replaces the session's `UNDONE_BY`). `scripts/gen_moves_doc.py` generates `docs/moves.md` and the skill page's table, and a test keeps both in step.
+- **`because` for assumed moves**: `apply_move` (and `apply_scope_move`, `apply_moves`) takes `because`. A kind `LEGALITY` marks assumed (today `set-fp-mode` and `change-precision`, which nothing checks numerically when they apply) is refused without one before anything changes, and its answer repeats it as `assumes: <because>`.
 - **Skill page in the prompt**: every packet that names the tactics skill inserts `SKILL.md` into both prompts (`prompt/skill.yaml`), with a "Checked and assumed moves" section.
 
 ### Changed

@@ -14,6 +14,7 @@ import concurrent.futures
 import copy
 import dataclasses
 import enum
+import functools
 import re
 import shutil
 import tempfile
@@ -129,7 +130,9 @@ from tactics.stages.expand import implementations, in_doall, set_default_impleme
 from tactics.stages.families import (
     DEFAULT_MOVES_FAMILY,
     INVERSE,
+    LEGALITY,
     WAVEFRONT_FAMILY,
+    Legality,
     checked_families,
     switched_off,
 )
@@ -588,6 +591,31 @@ def illegal(kind: str, labels: tuple[str, ...], reason: str, status: MoveStatus 
     return MoveResult(status=status, kind=kind, labels=labels, reason=reason)
 
 
+def stated_assumption[F: Callable[..., "MoveResult"]](apply: F) -> F:
+    """``apply`` (:meth:`Session.apply_move`) for a kind :data:`~tactics.stages.families.LEGALITY` marks assumed:
+    refused before anything changes when ``because`` is empty, and an applied one answers ``assumes: <because>``."""
+
+    @functools.wraps(apply)
+    def run(
+        session: Session, kind: str, labels: Sequence[str], *args: Any, because: str = "", **kwargs: Any
+    ) -> MoveResult:
+        if LEGALITY.get(kind) is not Legality.ASSUMED:
+            return apply(session, kind, labels, *args, because=because, **kwargs)
+        stated = because.strip()
+        if not stated:
+            why = Refused(f"{kind} is an assumed move: say why it stays correct (because).", Refusal.ARGUMENT)
+            return illegal(kind, tuple(labels), why)
+        result = apply(session, kind, labels, *args, because=because, **kwargs)
+        if result.status is not MoveStatus.APPLIED:
+            return result
+        assumes = f"assumes: {stated}"
+        return result.model_copy(
+            update={"warning": assumes if result.warning is None else f"{assumes}. {result.warning}"}
+        )
+
+    return cast(F, run)
+
+
 def unknown_kernel(missing: Sequence[str], kernels: Iterable[str]) -> Refused:
     """Why names that are no kernel change nothing: one name, or several, with the kernels there are."""
     names = sorted(kernels)
@@ -657,6 +685,8 @@ class Move(Record):
     guard: str | None = None
     #: The kernel whose body the move rewrites; ``None`` for the program.
     scope: str | None = None
+    #: For an assumed kind, the fact about the inputs the move rests on; a listed move leaves it to the agent.
+    because: str = ""
 
 
 class KernelScope(Record):
@@ -2331,6 +2361,7 @@ class Session:
 
         return self.program_change(RELAYOUT, f"relayout {op.action.value}", change)
 
+    @stated_assumption
     def apply_move(
         self,
         kind: str,
@@ -2354,6 +2385,7 @@ class Session:
         guard: str | None = None,
         depth: int = PROBE_PIPELINE_DEPTH,
         at: Mapping[str, str] | None = None,
+        because: str = "",
     ) -> MoveResult:
         """Apply one fusion, fission or interchange to the tree rows ``labels`` name; their labels retire, and the rows
         the move makes are named afresh. Inside a kernel (``scope``), a structured move rewrites its body before
@@ -2380,9 +2412,12 @@ class Session:
         :param container: For ``sink-invariant-code``, the temporary whose statements sink into the row.
         :param depth: For ``set-pipeline-depth``, the stages of the loop's pipeline (2 or more).
         :param at: For ``split-doall``, the parameter to cut and the expression it is cut at, e.g. ``{"i": "2"}``.
+        :param because: For an assumed kind, the fact about the inputs the move rests on; :func:`stated_assumption`
+            refuses the move without one and repeats it in the answer.
         :returns: The outcome; nothing but ``applied`` touches the program, and a move that raises leaves it as it was.
         :raises ValueError: ``kind`` is unknown or ``labels`` has the wrong count.
         """
+        del because  # checked and repeated by stated_assumption
         names = tuple(labels)
         if kind in self.authored:
             missing = self.unknown_scope(kind, names, scope)

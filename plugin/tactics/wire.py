@@ -315,6 +315,11 @@ class ApplyMove(Labeled):
         '"array": "A", "digit": "i1", "factor": "8", "into": ["ib", "ii"]}; digits are named i0, i1, ... before any '
         "operation renames them.",
     )
+    because: str = pydantic.Field(
+        "",
+        description="Required for an assumed move (list_move_kinds marks it): the fact about the inputs it rests on, "
+        "which you assert. The answer repeats it as assumes: <because>.",
+    )
     # list_moves' note on a listed move, so the move is sent back as listed; never passed to the session
     current: str | None = pydantic.Field(
         None, exclude=True, description="Ignored: the implementation or schedule list_moves said the row has now."

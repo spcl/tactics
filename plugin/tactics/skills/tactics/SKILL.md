@@ -169,53 +169,27 @@ set-schedule-gpu(doall) scope block? schedule? chunk? [schedule] checked
   body for any other value. Take config values from the task prompt's public section, which lists each one's
   possible values. Sizes are ranges, drawn fresh per input: never specialize a size.
 
-Below, each move: the rows it takes, its arguments, what it does, when it pays or is refused.
+### When each pays, and pitfalls
 
-**Fusion and fission**
-- `for-fusion` `[for, for]`: adjacent loops over one range become one. It pays when the second reads what the first wrote.
-- `doall-fusion` `[doall, doall]`: producer and consumer become one (the array between a scalar, recomputed, or shared).
-- `snapshot-reads` `[doall]`: copies the slice another doall writes, so the two fuse.
-- `for-fission` `[for]`, `doall-fission` `[doall]`: one loop or doall per independent group, fuse the pieces onwards.
-- `subgraph-fission` `[doall, state]`: cuts the doall's body after the named state, and values between the parts become arrays.
-- `split-doall` `[doall]` with `at`: cuts the range in two side by side. Split off halo iterations, then `lib-after` the wait past the rest.
-
-**Interchange**
-- `interchange-doall-doall` `[outer, inner]`: contiguous index innermost (also the one map in a nested body).
-- `interchange-for-doall` `[for, doall]`: the loop goes inside one doall over a shared axis. Fuse first, because carried reads refuse it.
-- `interchange-doall-for` `[doall, for]`: the inverse, where the loop must be the whole body.
-
-**Shape**
-- `flatten-doalls` `[outer, inner]` / `unflatten-doall` `[doall]`: one parallel space and back.
-- `doall-to-for` `[doall]`: outer runs in order, inner stays parallel (fuse with a loop over levels).
-- `for-to-doall` `[for]`: a proven-independent loop becomes a doall, and `force=true` waives write checks with a warning.
-
-**Tiling** (`tile_sizes`)
-- `tile-doall` `[doall]` / `tile-for` `[for]`: one size per dimension, found with `tune_move`. `untile-doall` and `untile-for` undo it.
-- `skew-wavefront` `[for]` (+ `tile_sizes`): diagonals become doalls, and the move is refused where diagonals are not independent.
-
-**Hoisting**
-- `hoist-invariant-code` / `sink-invariant-code` (with `container`): invariant statements out of / into the loop (to fuse).
-- `hoist-invariant-guard` / `sink-invariant-guard` `[if]`: an invariant `if` out of / into the loop (to fuse).
-- `drop-implied-guard` `[doall]`: drops `if count != 0` where an earlier doall counted it, so the two fuse (a GPU trade).
-
-**Specialization**
-- `propagate-config` `[]` with `config_values`: specializes on argument values, so bounds turn constant for unrolls.
-- `compress-indices` `[]` with `container`, `dtype` (`uint8`/`uint16`/`int8`/`int16`), optional `guard`: dispatches a body clone reading a read-only integer index array at a narrower dtype when its values fit.
-- `unroll-for` `[for]` / `unroll-doall` `[doall]` with `max_iterations`: one body copy per iteration, for constant trip counts only.
-
-**Library calls**
-- `lib-before` / `lib-after` `[lib, block]` (or `[lib, doall]`), and `lib-into` `[lib, state]`: move the call out of a loop or between loops so they fuse.
-- `split-blocking` `[lib]`: a blocking `Send`/`Recv`/collective becomes start + `Wait`, and separating them overlaps the exchange.
-- `inline-library` `[lib]`: the call becomes its doalls, so moves reach inside. Keep the call when the vendor library is faster.
-- `set-library-implementation` `[lib]` with `implementation`: another build (`pure`, host or device library). A device library puts the kernel on the GPU.
-
-**Layout, vectorization, schedules**
-- `relayout` `[]` with `operation`, first: store an argument as the loops read it (permute, block, split, pad, shuffle, cast, zip/unzip). `finalize` refuses a `cast`.
-- `set-fp-mode` `[]` with `scope`, `fp_mode` / `change-precision` `[]` with `container`, `dtype`: per-kernel FP flags / internal precision, both checked within rounding.
-- `persistent-kernel` `[for|state|doall ...]` with `scope`: consecutive rows run as one persistent kernel, with one run per kernel.
-- `vectorize-doall` `[doall]` with `lanes`, `isa`: outermost doall as SIMD tiles with a masked tail. Apply it last and read it with `c=`.
-- `set-schedule-cpu` `[doall]` with `schedule`, `chunk`, `threads` / `set-schedule-gpu` `[doall]` with `block` or `schedule`: OpenMP schedule / GPU block and sharing.
-- `stage-loads-shared` `[doall]` with `block`, `copy-to-tma` `[doall]`, `set-pipeline-depth` `[for]` with `depth`: shared tiles, TMA moves, pipelined loads (GPU, last).
+- Fusion pays when the second reads what the first wrote. Doalls of different states never fuse: `for-fusion` the
+  loops around them first. A slice read (`a[:, k]`) of what the other writes refuses `doall-fusion`: `snapshot-reads`
+  first. After `doall-fission` or `for-fission`, fuse back the pieces that share data. `subgraph-fission` turns the
+  values between its parts into arrays.
+- `split-doall`: split off halo iterations, then `lib-after` the wait past the rest.
+- `interchange-for-doall`: fuse first, because carried reads refuse it. `interchange-doall-for` needs the loop to be
+  the whole body. `interchange-doall-doall` also reaches the one map in a nested body.
+- `doall-to-for`: the outer runs in order and the inner stays parallel (fuse with a loop over levels).
+  `for-to-doall force=true` waives the write checks with a warning.
+- Find tile sizes and lanes with `tune_move`. `skew-wavefront` is refused where diagonals are not independent.
+- Hoist and sink moves exist to make a fusion legal. `drop-implied-guard` is a GPU trade.
+- `propagate-config` turns bounds constant for unrolls. Unroll only constant trip counts. `compress-indices` takes
+  `uint8`, `uint16`, `int8` or `int16`.
+- `lib-before`, `lib-after`, `lib-into`: move a call out of a loop or between loops so they fuse. Separating
+  `split-blocking`'s start and `Wait` overlaps the exchange.
+- `inline-library` lets moves reach inside the call: keep the call when the vendor library is faster. A device
+  library (`set-library-implementation`) puts the kernel on the GPU.
+- `relayout` first, `finalize` refuses a `cast`. `vectorize-doall` last, read it with `c=`. The GPU staging moves
+  (`stage-loads-shared`, `copy-to-tma`, `set-pipeline-depth`) last. `persistent-kernel`: one run per kernel.
 
 ## Scopes and kernels (when your tool list has them)
 
