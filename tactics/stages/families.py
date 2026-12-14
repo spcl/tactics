@@ -26,7 +26,7 @@ FAMILIES: dict[str, frozenset[str]] = {
     "library": frozenset(
         {"lib-before", "lib-after", "lib-into", "split-blocking", "inline-library", "set-library-implementation"}
     ),
-    "layout": frozenset({"relayout"}),
+    "layout": frozenset({"relayout", "lift-transient", "privatize-transient", "set-lifetime"}),
     "precision": frozenset({"set-fp-mode", "change-precision"}),
     "vectorize": frozenset({"vectorize-doall"}),
     "schedule": frozenset(
@@ -73,9 +73,8 @@ class Legality(enum.StrEnum):
 
 #: The legality label of every move kind; a test keeps the keys those of the move kinds. The moves of the ``authored``
 #: family are assumed: a run tests them on examples, nothing checks them on the program.
-#: Kinds other branches add, with their intended labels: checked: lift-transient, privatize-transient, set-lifetime,
-#: the schedule-phase set-* moves; assumed: assign-stream, insert-sync, remove-sync, mark-nowait, specialize-symbol
-#: (one value, no body for any other). specialize-array waits for the bench's constant_inputs.
+#: Kinds still to come, with their intended labels: assumed: specialize-symbol (one value, no body for any other).
+#: specialize-array waits for the bench's constant_inputs.
 LEGALITY: dict[str, Legality] = {
     "for-fusion": Legality.CHECKED,
     "doall-fusion": Legality.CHECKED,
@@ -113,6 +112,9 @@ LEGALITY: dict[str, Legality] = {
     "inline-library": Legality.CHECKED,
     "set-library-implementation": Legality.CHECKED,
     "relayout": Legality.CHECKED,
+    "lift-transient": Legality.CHECKED,
+    "privatize-transient": Legality.CHECKED,
+    "set-lifetime": Legality.CHECKED,
     # the results change within rounding and nothing checks them when the move applies (only a later oracle check at
     # the check sizes does): staying within the task's tolerance is a fact about the inputs the agent states
     "set-fp-mode": Legality.ASSUMED,
@@ -148,6 +150,8 @@ INVERSE: dict[str, str] = {
     "doall-to-for": "for-to-doall",
     "for-to-doall": "doall-to-for",
     "hoist-invariant-guard": "sink-invariant-guard",
+    "lift-transient": "privatize-transient",
+    "privatize-transient": "lift-transient",
     "sink-invariant-guard": "hoist-invariant-guard",
 }
 

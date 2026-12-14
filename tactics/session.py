@@ -36,6 +36,8 @@ from dace.sdfg import nodes
 from dace.sdfg.performance_evaluation.helpers import get_uuid
 from dace.sdfg.state import ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
 from dace.transformation.passes.megakernel.discovery import linear_chain
+from dace.transformation.passes.privatize_transients import privatize_transient
+from dace.transformation.passes.set_lifetime import shape_symbol_reasons
 from relayout.ops import Operation
 
 from tactics.build.arena import TIMED_BUDGET_S, TIMED_REPS
@@ -254,6 +256,17 @@ from tactics.stages.scopes import (
     lower_default_scopes,
     lower_group_to_external_call,
     node_boundary,
+)
+from tactics.stages.storage import (
+    LIFT_TRANSIENT,
+    PRIVATIZE_TRANSIENT,
+    SET_LIFETIME,
+    change_lifetime,
+    lifetime_options,
+    lifetime_refusal,
+    liftable,
+    privatization_refusal,
+    privatize_candidates,
 )
 from tactics.stages.variants import Variant, VariantCell, build_workers, device_variants, select_variant
 from tactics.stages.vectorize import VECTORIZE_DOALL
@@ -679,12 +692,15 @@ class Move(Record):
     schedule: str | None = None
     chunk: int | None = None
     threads: int | None = None
-    #: For ``sink-invariant-code``, the temporary whose statements sink; for ``change-precision``, the array.
+    #: For ``sink-invariant-code``, the temporary whose statements sink; for ``change-precision``, the array; for
+    #: ``lift-transient``, ``privatize-transient`` and ``set-lifetime``, the temporary.
     container: str | None = None
     #: For ``set-fp-mode``, the floating-point mode every kernel is built in.
     fp_mode: str | None = None
     #: For ``change-precision`` and ``compress-indices``, the element type the array takes.
     dtype: str | None = None
+    #: For ``set-lifetime``, when ``container`` is allocated: ``scope``, ``program`` or ``persistent``.
+    lifetime: str | None = None
     #: For ``compress-indices``, an optional symbolic boolean condition guarding the compressed branch.
     guard: str | None = None
     #: The kernel whose body the move rewrites; ``None`` for the program.
@@ -1983,6 +1999,13 @@ class Session:
                 Move.model_validate({"kind": kind, "labels": labels, "container": name, **scoped})
                 for name in sinkable_containers(rows[labels[0]])
             ]
+        if kind == LIFT_TRANSIENT:
+            entry, state = rows[labels[0]]
+            assert state is not None, "lift-transient is listed on a doall"
+            return [
+                Move.model_validate({"kind": kind, "labels": labels, "container": name, **scoped})
+                for name in liftable(state, cast(nodes.MapEntry, entry), shape_symbol_reasons(state.sdfg.root_sdfg))
+            ]
         if kind == SPLIT_DOALL:
             entry, state = rows[labels[0]]
             assert state is not None, "split-doall is listed on a doall"
@@ -2023,6 +2046,15 @@ class Session:
             moves += [
                 Move(kind=COMPRESS_INDICES, labels=(), container=name, dtype="uint16")
                 for name in index_candidates(self.sdfg)
+            ]
+        if kind in (None, PRIVATIZE_TRANSIENT) and program_wide:
+            moves += [
+                Move(kind=PRIVATIZE_TRANSIENT, labels=(), container=name) for name in privatize_candidates(self.sdfg)
+            ]
+        if kind in (None, SET_LIFETIME) and program_wide:
+            moves += [
+                Move(kind=SET_LIFETIME, labels=(), container=name, lifetime=lifetime)
+                for name, lifetime in lifetime_options(self.sdfg)
             ]
         if kind in (None, RELAYOUT) and program_wide and self.relayout_refusal() is None:
             listed = listed_operation(self.unlaid if self.unlaid is not None else self.sdfg, self.distributed)
@@ -2385,6 +2417,34 @@ class Session:
         detail = f"{container} as {dtype}" + (f" when {guard.strip()}" if guard else " (runtime range check)")
         return self.program_change(COMPRESS_INDICES, detail, change)
 
+    def privatize_transient(self, container: str | None) -> MoveResult:
+        """Move the program's temporary ``container`` into the one doall body that uses it."""
+        refused = privatization_refusal(self.sdfg, container)
+        if refused is not None:
+            return illegal(PRIVATIZE_TRANSIENT, (), refused)
+        assert container is not None, "privatization_refusal requires one"
+
+        def change() -> None:
+            privatize_transient(self.sdfg, container)
+            self.bump()
+            self.sdfg.validate()
+
+        return self.program_change(PRIVATIZE_TRANSIENT, f"{container} moved into the doall that uses it", change)
+
+    def set_lifetime(self, container: str | None, lifetime: str | None) -> MoveResult:
+        """Allocate the temporary ``container`` per ``lifetime``; refused with :func:`lifetime_refusal`'s reason."""
+        refused = lifetime_refusal(self.sdfg, container, lifetime)
+        if refused is not None:
+            return illegal(SET_LIFETIME, (), refused)
+        assert container is not None and lifetime is not None, "lifetime_refusal requires both"
+
+        def change() -> None:
+            change_lifetime(self.sdfg, container, lifetime)
+            self.bump()
+            self.sdfg.validate()
+
+        return self.program_change(SET_LIFETIME, f"{container} has lifetime {lifetime}", change)
+
     def relayout_refusal(self) -> str | None:
         """Why no argument can be laid out now, or None: the layouts come first, before every other change."""
         # an internal array's layout counts as another change: laying the arguments out again from the program before
@@ -2465,6 +2525,7 @@ class Session:
         depth: int = PROBE_PIPELINE_DEPTH,
         at: Mapping[str, str] | None = None,
         because: str = "",
+        lifetime: str | None = None,
     ) -> MoveResult:
         """Apply one fusion, fission or interchange to the tree rows ``labels`` name; their labels retire, and the rows
         the move makes are named afresh. Inside a kernel (``scope``), a structured move rewrites its body before
@@ -2488,7 +2549,9 @@ class Session:
         :param isa: For ``vectorize-doall``, the ISA the tiles are for.
         :param force: For ``for-to-doall``, apply past a refused dependence check: the caller vouches for the arrays.
         :param schedule: For ``set-schedule-cpu``, the OpenMP schedule; ``chunk`` and ``threads`` go with it.
-        :param container: For ``sink-invariant-code``, the temporary whose statements sink into the row.
+        :param container: For ``sink-invariant-code``, the temporary whose statements sink into the row; for
+            ``lift-transient``, ``privatize-transient`` and ``set-lifetime``, the temporary.
+        :param lifetime: For ``set-lifetime``: ``scope``, ``program`` or ``persistent``.
         :param depth: For ``set-pipeline-depth``, the stages of the loop's pipeline (2 or more).
         :param at: For ``split-doall``, the parameter to cut and the expression it is cut at, e.g. ``{"i": "2"}``.
         :param because: For an assumed kind, the fact about the inputs the move rests on; :func:`stated_assumption`
@@ -2520,7 +2583,7 @@ class Session:
         undone = self.inverse_of_last(kind, names, scope, force)
         if undone is not None:
             return undone
-        program = self.apply_program_kind(kind, names, scope, container, dtype, guard, operation, fp_mode)
+        program = self.apply_program_kind(kind, names, scope, container, dtype, guard, operation, fp_mode, lifetime)
         if program is not None:
             return program
         refusal = self.where_refusal(kind, scope)
@@ -2565,6 +2628,7 @@ class Session:
         guard: str | None,
         operation: Mapping[str, object] | None,
         fp_mode: str | None,
+        lifetime: str | None,
     ) -> MoveResult | None:
         """The program-wide ``kind`` on ``names``, or ``None`` when ``kind`` is none of them: a persistent run, a
         kernel's floating-point mode, an array's precision, index-set compression, or a relayout, each rewriting the
@@ -2579,6 +2643,10 @@ class Session:
             return self.compress_indices(container, dtype, guard)
         if kind == RELAYOUT:
             return self.relayout(operation or {})
+        if kind == PRIVATIZE_TRANSIENT:
+            return self.privatize_transient(container)
+        if kind == SET_LIFETIME:
+            return self.set_lifetime(container, lifetime)
         return None
 
     def commit_structured(self, move: Move) -> MoveResult:

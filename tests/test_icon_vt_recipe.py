@@ -2,14 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""Unit and execution tests for the compress-indices move and the ICON velocity_tendencies recipe."""
+"""Unit and execution tests for the compress-indices move and the ICON velocity_tendencies recipe, which casts no
+array: it lifts temporaries and sets their lifetime with the storage moves instead."""
 
 from __future__ import annotations
 
 import dace
 import numpy as np
+from test_storage_moves import transient_in_a_doall_body
 
 from tactics import IconVtConfig, Session, apply_icon_vt_recipe, optimize_icon_vt_sdfg
+from tactics.recipes.icon_vt import run_storage_moves
 from tactics.records import MoveStatus
 from tactics.stages.compress_indices import (
     IndexConstraint,
@@ -18,6 +21,7 @@ from tactics.stages.compress_indices import (
     index_candidates,
 )
 from tactics.stages.moves import COMPRESS_INDICES
+from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
 
 N = dace.symbol("N")
 NLEV = dace.symbol("NLEV")
@@ -131,22 +135,17 @@ def test_fold_index_accesses_guards_and_folds_interstate_subscripts() -> None:
     assert int(out[0]) == 7
 
 
-def test_optimize_icon_vt_sdfg_runs_config_prop_tiling_and_index_compression_end_to_end() -> None:
+def test_optimize_icon_vt_sdfg_runs_config_prop_and_tiling_end_to_end_and_casts_no_array() -> None:
     sdfg = icon_vt_mini.to_sdfg(simplify=True)
-    cfg = IconVtConfig(
-        target="cpu",
-        config_values={"lvn_only": 0},
-        tile_sizes=(16,),
-        compress_indices=True,
-        index_arrays_uint16=("edge_idx",),
-        idx_uint16_guard="NPROMA < 65536",
-    )
-    optimized, report = optimize_icon_vt_sdfg(sdfg, cfg)
-    applied = set(report.applied())
-    assert {"config-prop", "parallelize-and-fuse", "tile", "compress-indices"} <= applied
-    assert "edge_idx_uint16" in optimized.arrays
-    assert optimized.arrays["edge_idx_uint16"].dtype == dace.uint16
+    dtypes_before = {name: desc.dtype for name, desc in sdfg.arrays.items() if not desc.transient}
+    cfg = IconVtConfig(target="cpu", config_values={"lvn_only": 0}, tile_sizes=(16,))
 
+    optimized, report = optimize_icon_vt_sdfg(sdfg, cfg)
+
+    assert {"config-prop", "parallelize-and-fuse", "tile"} <= set(report.applied())
+    kept = {name: desc.dtype for name, desc in optimized.arrays.items() if name in dtypes_before}
+    assert kept == {name: dtypes_before[name] for name in kept} and "edge_idx" in kept
+    assert not [name for name in optimized.arrays if name not in sdfg.arrays and not optimized.arrays[name].transient]
     nlev, nproma = 8, 64
     rng = np.random.default_rng(0)
     vn = rng.standard_normal((nlev, nproma))
@@ -160,39 +159,43 @@ def test_optimize_icon_vt_sdfg_runs_config_prop_tiling_and_index_compression_end
     np.testing.assert_allclose(out, expected)
 
 
-def test_apply_icon_vt_recipe_drives_session_moves() -> None:
+def test_apply_icon_vt_recipe_drives_session_moves_and_compresses_no_index() -> None:
     sdfg = icon_vt_mini.to_sdfg(simplify=True)
     session = Session(sdfg, sizes={"NLEV": 8, "NPROMA": 64})
-    cfg = IconVtConfig(
-        target="cpu",
-        config_values={"lvn_only": 0},
-        tile_sizes=(16,),
-        compress_indices=True,
-        index_arrays_uint16=("edge_idx",),
-        idx_uint16_guard="NPROMA < 65536",
-    )
+    cfg = IconVtConfig(target="cpu", config_values={"lvn_only": 0}, tile_sizes=(16,))
+
     report = apply_icon_vt_recipe(session, cfg)
+
     applied = set(report.applied())
-    assert "config-prop" in applied
-    assert "compress-indices" in applied
-    assert "scopes-and-placement" in applied
-    assert any(move.kind == COMPRESS_INDICES for move in session.applied)
+    assert {"config-prop", "scopes-and-placement"} <= applied
+    assert "lift-transients" in [step.name for step in report.steps]
+    assert "compress-indices" not in [step.name for step in report.steps]
     assert any(move.kind == "propagate-config" for move in session.applied)
+    assert not [move for move in session.applied if move.kind == COMPRESS_INDICES]
     assert session.kernels()
+
+
+def test_the_recipe_lifts_a_body_temporary_and_keeps_it_across_calls_with_the_storage_moves() -> None:
+    session = Session(transient_in_a_doall_body(), sizes={"N": 5, "K": 4})
+
+    steps = run_storage_moves(session, persistent=True)
+
+    assert [(step.name, step.status) for step in steps] == [("lift-transients", "applied"), ("set-lifetime", "applied")]
+    assert [move.kind for move in session.applied] == [LIFT_TRANSIENT, SET_LIFETIME]
+    assert session.sdfg.arrays["tmp"].lifetime is dace.AllocationLifetime.Persistent
 
 
 # Reproducer (never remove): prepend_convert_state passed region.sdfg=None after deepcopy on GPU-offloaded SDFGs (ault job 937207).
 def test_optimize_icon_vt_sdfg_gpu_target_attaches_sdfg_before_convert_state() -> None:
     sdfg = icon_vt_mini.to_sdfg(simplify=True)
-    cfg = IconVtConfig(
-        target="gpu",
-        config_values={"lvn_only": 0},
-        compress_indices=True,
-        index_arrays_uint16=("edge_idx",),
-        idx_uint16_guard="NPROMA < 65536",
-    )
+    cfg = IconVtConfig(target="gpu", config_values={"lvn_only": 0})
     optimized, report = optimize_icon_vt_sdfg(sdfg, cfg)
-    applied = set(report.applied())
-    assert {"config-prop", "gpu-offload", "compress-indices"} <= applied
+    assert {"config-prop", "gpu-offload"} <= set(report.applied())
+    # the recipe casts no array: the compress-indices move on the offloaded copy is what reached prepend_convert_state
+    name = next(name for name in optimized.arrays if name.endswith("edge_idx"))
+
+    count = compress_index_arrays(optimized, (name,), dace.uint16, constraints=(IndexConstraint("NPROMA < 65536"),))
+
+    assert count == 1
     assert any(name.endswith("edge_idx_uint16") for name in optimized.arrays)
     optimized.validate()

@@ -147,6 +147,9 @@ run-on-gpu(...) checked
 run-on-cpu-persistent(...) checked
 run-on-gpu-persistent(...) checked
 relayout() operation [layout] checked
+lift-transient(doall) container [layout] checked inverse=privatize-transient
+privatize-transient() container [layout] checked inverse=lift-transient
+set-lifetime() container lifetime [layout] checked
 rollback() checked
 stage-loads-shared(doall) block [schedule] checked
 copy-to-tma(doall) [schedule] checked
@@ -190,6 +193,8 @@ set-schedule-gpu(doall) scope block? schedule? chunk? [schedule] checked
   library (`set-library-implementation`) puts the kernel on the GPU.
 - `relayout` first, `finalize` refuses a `cast`. `vectorize-doall` last, read it with `c=`. The GPU staging moves
   (`stage-loads-shared`, `copy-to-tma`, `set-pipeline-depth`) last. `persistent-kernel`: one run per kernel.
+- `lift-transient` then `set-lifetime persistent` keeps a body temporary across calls; `privatize-transient` undoes
+  the lift. `program` and `persistent` lifetimes are refused when the shape uses a symbol the program assigns.
 
 ## Scopes and kernels (when your tool list has them)
 

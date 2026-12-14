@@ -24,6 +24,7 @@ import test_session_moves
 import test_sink_invariant_code
 import test_skew_wavefront
 import test_split_doall
+import test_storage_moves
 import test_unroll_config_moves
 import test_vectorize_doall_and_c_view as vectorize_fixtures
 from dace.frontend.python.parser import DaceProgram
@@ -95,6 +96,7 @@ def fixture_programs() -> list[tuple[str, dace.SDFG]]:
     programs += [
         ("product_in_a_loop", hoist_fixtures.product_in_a_loop(rewrites_a=False)),
         ("product_in_a_doall", hoist_fixtures.product_in_a_doall()),
+        ("transient_in_a_doall_body", test_storage_moves.transient_in_a_doall_body()),
     ]
     return programs
 

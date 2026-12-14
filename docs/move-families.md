@@ -18,7 +18,7 @@ states), and `INVERSE` names the kind that takes a move back; [moves.md](moves.m
 | `hoisting` | `hoist-invariant-code`, `sink-invariant-code`, `hoist-invariant-guard`, `sink-invariant-guard`, `drop-implied-guard` |
 | `specialize` | `propagate-config`, `compress-indices`, `unroll-for`, `unroll-doall` |
 | `library` | `lib-before`, `lib-after`, `lib-into`, `split-blocking`, `inline-library`, `set-library-implementation` |
-| `layout` | `relayout` |
+| `layout` | `relayout`, `lift-transient`, `privatize-transient`, `set-lifetime` |
 | `precision` | `set-fp-mode`, `change-precision` |
 | `vectorize` | `vectorize-doall` |
 | `schedule` | `set-schedule-cpu`, `set-schedule-gpu`, `stage-loads-shared`, `copy-to-tma`, `set-pipeline-depth`, `persistent-kernel` |

@@ -129,6 +129,14 @@ from tactics.stages.sinking import (
 )
 from tactics.stages.snapshot import REFUSED as SNAPSHOT_REFUSED
 from tactics.stages.snapshot import reads_another_doalls_write, snapshot, snapshot_applies
+from tactics.stages.storage import (
+    LIFT_TRANSIENT,
+    PRIVATIZE_TRANSIENT,
+    SET_LIFETIME,
+    lift,
+    lift_rows,
+    plan_lift,
+)
 from tactics.stages.vectorize import (
     DEFAULT_LANES,
     VECTORIZE_DOALL,
@@ -275,6 +283,9 @@ MOVE_SHAPES: dict[str, tuple[type | tuple[type, ...], ...]] = {
     RUN_ON_CPU_PERSISTENT: (),
     RUN_ON_GPU_PERSISTENT: (),
     RELAYOUT: (),
+    LIFT_TRANSIENT: (nodes.MapEntry,),
+    PRIVATIZE_TRANSIENT: (),
+    SET_LIFETIME: (),
     ROLLBACK: (),
     "stage-loads-shared": (nodes.MapEntry,),
     COPY_TO_TMA: (nodes.MapEntry,),
@@ -402,6 +413,9 @@ MOVE_ARGS: dict[str, tuple[str, ...]] = {
     RELAYOUT: ("operation",),
     FOR_TO_DOALL: ("force?",),
     SINK_INVARIANT_CODE: ("container",),
+    LIFT_TRANSIENT: ("container",),
+    PRIVATIZE_TRANSIENT: ("container",),
+    SET_LIFETIME: ("container", "lifetime"),
     SPLIT_DOALL: ("at",),
     SET_PIPELINE_DEPTH: ("depth?",),
     PERSISTENT_KERNEL: ("scope",),
@@ -2220,6 +2234,16 @@ def sinkable_containers(row: Row) -> list[str]:
     return [name for name in sorted(names) if isinstance(plan_sink_map(state, entry, name), SinkPlan)]
 
 
+def plan_lift_transient(row: Row, container: str | None) -> Rewrite | str:
+    """``lift_one`` of dace-extended's LiftTransients on ``container`` of the doall ``row``'s body."""
+    refused = plan_lift(row, container)
+    if refused is not None:
+        return refused
+    assert container is not None, "plan_lift requires one"
+    entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
+    return Rewrite("LiftTransients", lambda: lift(state, entry, container))
+
+
 def plan_hoist_invariant_for(row: Row) -> Rewrite | str:
     loop = cast(LoopRegion, row[0])
     if not loop_has_invariant_code(loop):
@@ -2484,6 +2508,18 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
         "a new element type of one internal array (container; dtype: float32, float64)",
         "an internal array is stored, read and written in dtype.",
     ),
+    LIFT_TRANSIENT: (
+        "lift_one of LiftTransients (container: the temporary of the doall's body)",
+        "a temporary the doall's body allocates moves out to the program, one slab per iteration.",
+    ),
+    PRIVATIZE_TRANSIENT: (
+        "privatize_transient of PrivatizeTransients (container: the program's temporary)",
+        "the inverse of lift-transient: the temporary moves into the one doall body that uses it.",
+    ),
+    SET_LIFETIME: (
+        "set_lifetime (container; lifetime: scope, program or persistent)",
+        "the temporary is allocated per scope, once per call, or once across calls.",
+    ),
     RELAYOUT: (
         "relayout's apply_requests (operation: one operation of the bench's requests on an array argument)",
         "the program works on the argument as the operation lays it out.",
@@ -2554,6 +2590,8 @@ def dispatch_shaped_move(
         return plan_for_to_doall(rows[0], force=force)
     if kind == SINK_INVARIANT_CODE:
         return plan_sink_invariant_code(rows[0], container=container)
+    if kind == LIFT_TRANSIENT:
+        return plan_lift_transient(rows[0], container=container)
     if kind == SET_PIPELINE_DEPTH:
         return plan_set_pipeline_depth(rows[0], depth=depth)
     if kind == SPLIT_DOALL:
@@ -2904,6 +2942,7 @@ CANDIDATES: dict[str, Callable[[dace.SDFG], Iterator[tuple[Row, ...]]]] = {
         row for row in for_rows(sdfg) if in_gpu_kernel(row[0][0]) and find_staged_buffers(row[0][0], row[0][0].sdfg)[0]
     ),
     SKEW_WAVEFRONT: for_rows,
+    LIFT_TRANSIENT: lift_rows,
     FOR_TO_DOALL: for_rows,
     SET_SCHEDULE_CPU: lambda sdfg: (((e, st),) for st, e in map_rows(sdfg) if not in_parallel_doall(st, e)),
     SET_SCHEDULE_GPU: lambda sdfg: (((e, st),) for st, e in map_rows(sdfg) if gpu_role(st, e) is not None),
@@ -2928,6 +2967,7 @@ def legal_moves(sdfg: dace.SDFG, kind: str | None = None, target: str = "cpu") -
                 SET_SCHEDULE_CPU,
                 SET_SCHEDULE_GPU,
                 SINK_INVARIANT_CODE,
+                LIFT_TRANSIENT,
                 SPLIT_DOALL,
             ):  # no values to probe with, or too costly, or probed by its candidates: judged when applied
                 found[(name, labels)] = None
