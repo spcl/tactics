@@ -577,3 +577,28 @@ def test_guides_are_read_once_and_as_utf8(tactics_plugin: tuple[Plugin, ...]) ->
     assert answers.guide_text("structured") == first
     assert answers.guide_text.cache_info().hits >= 1
     assert answers.guide_text("no-such-phase") is None
+
+
+# Reproducer (never remove): check_settings checked requests_at in the automatic mode, so a manual-sync packet with
+# TACTICS_REQUESTS_AT=schedule was refused at its first call.
+def test_a_manual_packet_may_ask_for_requests_at_schedule(tactics_plugin: tuple[Plugin, ...]) -> None:
+    routes = load_routes(tactics_plugin)
+    episode = routes.Episode()
+
+    refused = routes.fix_first_call(episode, {"sync_mode": ["manual"], "requests_at": ["schedule"]})
+
+    assert refused is None
+    assert (episode.sync_mode, episode.settings["requests_at"]) == ("manual", "schedule")
+
+
+# Reproducer (never remove): fix_sync_mode pinned the episode's mode before the other first-call checks, so a refused
+# first call fixed the mode and every later call naming another mode was refused.
+def test_a_refused_first_call_fixes_no_setting(tactics_plugin: tuple[Plugin, ...]) -> None:
+    routes = load_routes(tactics_plugin)
+    episode = routes.Episode()
+
+    refused = routes.fix_first_call(episode, {"sync_mode": ["manual"], "agent_phases": ["no-such-phase"]})
+    later = routes.fix_first_call(episode, {"sync_mode": ["auto"]})
+
+    assert refused is not None and "no phase" in refused
+    assert later is None and episode.sync_mode == "auto"

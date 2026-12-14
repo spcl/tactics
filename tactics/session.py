@@ -942,9 +942,9 @@ VERIFY_MODES: tuple[str, ...] = get_args(VerifyMode)
 class BatchResult(Record):
     """What ``apply_moves`` did: every move ``applied``, checked as ``verify`` asked; or ``refused``, the program as
     before the batch. A refusal names the move (``failed_at``, from 0), the substep that failed (``apply``: the move
-    was refused; ``check``: the program it left computes wrong at the small check sizes) and why. An expected
-    contract refusal (``ValueError``, ``InvalidSDFGError``) is refused; any other exception, a check that cannot build
-    or run the program included, rolls the batch back and propagates to the caller.
+    was refused; ``check``: the program it left computes wrong, or does not build or run, at the small check sizes) and
+    why. A contract refusal (``ValueError``, ``InvalidSDFGError``) and a failed build or run (``RuntimeError``) of a
+    move or check are refused. Any other exception rolls the batch back and propagates to the caller.
     ``unchecked`` says why no numerical check ran (verify none or no reference)."""
 
     status: Literal["applied", "refused"]
@@ -1811,17 +1811,27 @@ class Session:
                 return refused(index, "apply", f"{type(err).__name__}: {err}", Refusal.ARGUMENT)
             except dace.sdfg.InvalidSDFGError as err:
                 return refused(index, "apply", f"{type(err).__name__}: {err}", Refusal.OTHER)
+            except (NotImplementedError, RecursionError):
+                raise  # a bug of Tactics or DaCe, as any other exception: restored and propagated
+            except RuntimeError as err:  # a build or run of the move failed: the move is refused
+                return refused(index, "apply", f"{type(err).__name__}: {err}", Refusal.OTHER)
             if result.status is not MoveStatus.APPLIED:
                 return refused(index, "apply", str(result.reason) or result.status.name.lower(), result.refusal)
             results.append(result)
             if checked is not None and verify == "each":
-                wrong = self.check_numerics(checked)
+                try:
+                    wrong = self.check_numerics(checked)
+                except RuntimeError as err:
+                    return refused(index, "check", str(err))
                 if wrong:
                     return refused(index, "check", wrong)
             elif checked is not None and index < len(moves) - 1:
                 after.append(self.saved())
         if checked is not None and verify == "batch":
-            wrong = self.check_numerics(checked)
+            try:
+                wrong = self.check_numerics(checked)
+            except RuntimeError as err:  # the program the whole batch leaves: the check after its last move
+                return refused(len(moves) - 1, "check", str(err))
             if wrong:
                 first, reason = self.first_wrong(after, checked, wrong)
                 return refused(first, "check", reason)
@@ -1837,7 +1847,10 @@ class Session:
         monotone and only a forward scan can name the first. The caller restores the pre-batch program afterwards."""
         for index, checkpoint in enumerate(after):
             self.restore(checkpoint)
-            wrong = self.check_numerics(check)
+            try:
+                wrong = self.check_numerics(check)
+            except RuntimeError as err:  # the prefix through this move does not build or run
+                return index, str(err)
             if wrong:
                 return index, wrong
         return len(after), last_wrong
