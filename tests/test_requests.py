@@ -5,6 +5,7 @@
 """``request_transformation``: an agent names a transformation no move offers, with pairs of small programs before
 and after it. The request is checked, kept, and changes nothing in the program."""
 
+import os
 from pathlib import Path
 
 import dace
@@ -131,3 +132,15 @@ def test_a_c_pair_that_does_not_compile_or_does_not_change_is_refused(tmp_path: 
     assert not_c.status == "refused" and "does not compile as C" in not_c.reason
     assert unchanged.status == "refused" and "asks for nothing" in unchanged.reason
     assert sut.requests == []
+
+
+# Reproducer (never remove): a request's examples ran by exec in the session process itself, unsealed, so an example
+# could read the session's memory (the reference outputs) or the judge's files and return them in its error
+def test_a_request_example_runs_outside_the_session_process() -> None:
+    from tactics.stages.canonicalize import Targets
+    from tactics.stages.requests import example_refusal
+
+    probe = Example(before="import os\nraise RuntimeError(f'pid={os.getpid()}')\n", after="x = 1\n")
+    reason = example_refusal([probe] * MIN_EXAMPLES, Targets(), "")
+    assert "pid=" in reason, reason
+    assert f"pid={os.getpid()}" not in reason

@@ -462,6 +462,10 @@ class Reply(Record):
     ended: bool = False
 
 
+#: The tools that hand the session agent code (a kernel, or a request's examples): every child from then on is sealed.
+AGENT_CODE_TOOLS = frozenset({"write_kernel", "request_transformation"})
+
+
 def bench_data(
     setup: Setup, params_override: Mapping[str, SymbolValue] | None = None
 ) -> tuple[dict[str, np.ndarray], Reference | None]:
@@ -1090,7 +1094,7 @@ def serve(connection: Connection, setup: Setup) -> None:
             continue
         tool, arguments, slot, timed = received
         session.stopper.clear()
-        if tool == "write_kernel":
+        if tool in AGENT_CODE_TOOLS:
             environment[SEAL_KEEP_ENV] = tempfile.gettempdir()  # the session holds agent code from here on
         try:
             pin(slot, setup.gpu, cores, environment)
