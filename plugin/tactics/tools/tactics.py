@@ -35,6 +35,8 @@ DISABLED_FAMILIES_ENV = "TACTICS_DISABLED_FAMILIES"
 #: transformation request (``tactics.stages.authored.CATALOGUE_ENV``, ``tactics.session.Session.requests_at``).
 CATALOGUE_ENV = "TACTICS_CATALOGUE"
 REQUESTS_AT_ENV = "TACTICS_REQUESTS_AT"
+#: The packet setting choosing how streams and syncs are made (``tactics.wire.SYNC_MODE_ENV``).
+SYNC_MODE_ENV = "TACTICS_SYNC_MODE"
 
 
 def csv_env(var: str) -> list[str]:
@@ -49,6 +51,11 @@ def disabled_families() -> list[str]:
 def agent_phases() -> list[str]:
     """The packet's phases for the agent (``TACTICS_AGENT_PHASES``), which every call carries like the families."""
     return csv_env(AGENT_PHASES_ENV)
+
+
+def sync_mode() -> list[str]:
+    """The packet's synchronization mode (``TACTICS_SYNC_MODE``), which every call carries like the phases."""
+    return csv_env(SYNC_MODE_ENV)
 
 
 def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, Any]]:
@@ -66,6 +73,7 @@ def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, A
                 "agent_phases": agent_phases(),
                 "catalogue": csv_env(CATALOGUE_ENV),
                 "requests_at": csv_env(REQUESTS_AT_ENV),
+                "sync_mode": sync_mode(),
             },
         )
         # only finalize posts here, and its answer takes no move defaults

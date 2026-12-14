@@ -13,8 +13,10 @@ from tactics.server import (
     KERNELBENCH_DIR_VAR,
     Setup,
     bench_data,
+    check_data,
     session_preset,
     size_rung,
+    started_session,
 )
 
 
@@ -54,6 +56,27 @@ def test_a_missing_kernelbench_reference_raises_and_names_the_setting_that_point
 
     with pytest.raises(ReferenceUnavailable, match=KERNELBENCH_DIR_VAR):
         bench_data(Setup("conv3d_gn_mean", "S", "float64", False))
+
+
+# Reproducer (never remove): every apply_moves batch ran the bench's reference again at the check rung, because its
+# check bundle was keyed on the program version that every batch moves forward
+def test_the_check_reference_is_computed_once_per_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    runs: list[object] = []
+
+    def counted(spec: object, data: object) -> dict[str, object]:
+        runs.append(spec)
+        return {}
+
+    monkeypatch.setattr(oracle_mod, "compiled_reference", counted)
+    setup = Setup("tsvc_2_s000", "S", "float64", False)
+    session = started_session(setup, codegen="first")
+    first = check_data(setup, session)
+    session.program_version += 1  # what an applied batch does
+
+    second = check_data(setup, session)
+
+    assert len(runs) == 1
+    assert second.reference is first.reference and second.sizes == first.sizes
 
 
 def test_a_fuzzed_token_runs_a_session_on_its_rung() -> None:

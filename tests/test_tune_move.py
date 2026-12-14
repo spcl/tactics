@@ -17,11 +17,13 @@ from dace.sdfg import nodes
 
 from tactics.build import isolation
 from tactics.build.arena import TIMED_BUDGET_S
+from tactics.server import answer
 from tactics.session import (
     MAX_TUNED_VALUES,
     TUNE_BUDGET_S,
     TUNE_SLOWER_STOP,
     TUNE_START_MARGIN_S,
+    UNDO_DEPTH,
     Session,
     TunedValue,
     TunedValueStatus,
@@ -323,3 +325,104 @@ def test_a_child_stopped_by_the_remaining_call_budget_is_not_a_failure(tmp_path:
 
     assert value.status == "stopped"
     assert "tune_move's 600 s for its sizes ran out" in value.reason
+
+
+def tuned_in_server_block(sut: Session, values: list[list[int]]) -> list[str]:
+    """``tune_move`` on the one tiling of ``sut``, under the session's atomic block as the server runs it; the
+    statuses of the values."""
+    (move,) = sut.list_moves("tile-doall")
+    with sut.atomic():
+        result = sut.tune_move("tile-doall", move.labels, values, *data())
+    return [value.status for value in result.values]
+
+
+# Reproducer (never remove): a kept tune_move left the label counters at their trial maximum, so a session replaying
+# the kept move named its rows differently and a resumed episode lost its labels
+def test_a_kept_tune_replays_to_the_same_labels(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session(tmp_path / "live")
+    (move,) = sut.list_moves("tile-doall")
+    timed_by_tile_size(monkeypatch, {0: 30.0, 4: 40.0, 16: 10.0, 64: 20.0})
+    statuses = tuned_in_server_block(sut, [[4], [16], [64]])
+    replay = session(tmp_path / "replay")
+
+    replay.apply_move("tile-doall", move.labels, tile_sizes=[16])
+
+    assert statuses == ["now", "measured", "kept", "measured"]
+    assert sorted(sut.row_index()) == sorted(replay.row_index())
+
+
+# Reproducer (never remove): one size whose program failed validation aborted the whole tune and lost every
+# measurement
+def test_a_size_that_fails_validation_is_reported_and_the_others_still_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sut = session(tmp_path)
+    tree = sut.describe()
+    timed_by_tile_size(monkeypatch, {0: 10.0, 16: 20.0})
+    validate = dace.SDFG.validate
+
+    def refusing_tiles_of_4(sdfg: dace.SDFG, *args: Any, **kwargs: Any) -> None:
+        if tile_size(sdfg) == 4:
+            raise dace.sdfg.InvalidSDFGError("tiles of 4 break an invariant", sdfg, None)
+        validate(sdfg, *args, **kwargs)
+
+    monkeypatch.setattr(dace.SDFG, "validate", refusing_tiles_of_4)
+    (move,) = sut.list_moves("tile-doall")
+
+    with sut.atomic():
+        result = sut.tune_move("tile-doall", move.labels, [[4], [16]], *data())
+
+    assert [v.status for v in result.values] == ["now", "illegal", "measured"]
+    assert "tiles of 4 break an invariant" in result.values[1].reason
+    assert sut.describe() == tree, "the failed size left nothing behind"
+
+
+# Reproducer (never remove): every tried size pushed a change and trimmed the undo history, taking the agent's oldest
+# rollbacks away
+def test_tune_move_keeps_the_agents_rollback_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session(tmp_path)
+    first = sut.describe()
+    for _ in range(UNDO_DEPTH):
+        *_, innermost = sut.list_moves("tile-doall")
+        assert sut.apply_move("tile-doall", innermost.labels, tile_sizes=[2]).status == "applied"
+    *_, innermost = sut.list_moves("tile-doall")
+    same = Performance(
+        structured=ProgramReport(time_us=10.0, correct=True),
+        offloading=OffloadReport(devices={}, transfers=[], transfer_bytes=0),
+        kernels=[],
+        hints="",
+    )
+    monkeypatch.setattr(Session, "performance", lambda self, *args, **kwargs: same)
+
+    with sut.atomic():
+        result = sut.tune_move("tile-doall", innermost.labels, [[4], [16]], *data())
+    for _ in range(UNDO_DEPTH):
+        sut.apply_move("rollback", [])
+
+    assert "kept" not in [v.status for v in result.values]
+    assert sut.describe() == first, "every one of the agent's rollbacks is still there"
+
+
+def test_a_win_within_the_noise_margin_is_not_kept() -> None:
+    now = TunedValue(status=TunedValueStatus.NOW, time_us=100.0, correct=True)
+
+    def tried(time_us: float) -> list[TunedValue]:
+        return [now, TunedValue(sizes=(8,), status=TunedValueStatus.MEASURED, time_us=time_us, correct=True)]
+
+    assert fastest_beating(tried(98.0)) is None, "2% is timing noise"
+    assert fastest_beating(tried(96.0)) == 1
+
+
+# Reproducer (never remove): a kept tune answered without the rewritten tree, though its rows carry new labels
+def test_a_kept_tune_answers_with_the_rewritten_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session(tmp_path)
+    (move,) = sut.list_moves("tile-doall")
+    before = set(sut.row_index())
+    timed_by_tile_size(monkeypatch, {0: 30.0, 16: 10.0})
+    arguments = {"kind": "tile-doall", "labels": list(move.labels), "values": [[16]]}
+
+    reply = answer(sut, "tune_move", arguments, data())
+
+    assert [v.status for v in reply.result.values] == ["now", "kept"]
+    made = set(sut.row_index()) - before
+    assert made and all(label in reply.result.tree for label in made)

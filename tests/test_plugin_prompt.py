@@ -18,6 +18,13 @@ from tactics.stages.phases import checked_phases
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
 ABOUT = (PLUGIN / "prompt" / "about.md").read_text(encoding="utf-8")
+SKILL = (PLUGIN / "skills" / "tactics" / "SKILL.md").read_text(encoding="utf-8")
+#: The plugin's packets that name the tactics skill.
+SKILLED = [
+    name
+    for name, packet in tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))["packets"].items()
+    if packet.get("skills", ["tactics"]) == ["tactics"]
+]
 TASK = Task("jacobi_1d", SourceMode.ANY, Language.CPP)
 
 
@@ -89,3 +96,17 @@ def test_packets_with_kernel_tools_prefer_moves(registered: None) -> None:
 
     assert {"tactics-full", "tactics-full-no-moves", "tactics-subagents"} <= set(with_kernels)
     assert all(PREFER_MOVES in texts for texts in told.values()), told.keys()
+
+
+@pytest.mark.parametrize("packet", SKILLED)
+def test_every_packet_naming_the_tactics_skill_carries_the_page_in_both_prompts(registered: None, packet: str) -> None:
+    """The bench only offers a packet's skills; the overlay inserts the page so the agent cannot skip it."""
+    heading = next(line for line in SKILL.splitlines() if line.startswith("## "))
+
+    with config.overridden("record.packet", packet):
+        sut = build_prompt(TASK)
+    inserted = [i.block.text for overlay in prompt_build.overlays_for((), packet) for i in overlay.agent.insert]
+
+    assert "tactics" in packets.resolve(packet, "cpp").skills
+    assert heading in sut
+    assert SKILL in inserted

@@ -97,6 +97,7 @@ from tactics.ir.introspect import Row
 from tactics.ir.names import in_order, is_call, top_level_map_entries
 from tactics.records import CRASHES, Record, Refusal, Refused
 from tactics.stages.expand import expand_library, expansion, set_implementation
+from tactics.stages.families import INVERSE, LEGALITY, Legality, family_of
 from tactics.stages.layout import RELAYOUT
 from tactics.stages.lib_motion import (
     LIB_AFTER,
@@ -128,6 +129,14 @@ from tactics.stages.sinking import (
 )
 from tactics.stages.snapshot import REFUSED as SNAPSHOT_REFUSED
 from tactics.stages.snapshot import reads_another_doalls_write, snapshot, snapshot_applies
+from tactics.stages.storage import (
+    LIFT_TRANSIENT,
+    PRIVATIZE_TRANSIENT,
+    SET_LIFETIME,
+    lift,
+    lift_rows,
+    plan_lift,
+)
 from tactics.stages.vectorize import (
     DEFAULT_LANES,
     VECTORIZE_DOALL,
@@ -274,6 +283,9 @@ MOVE_SHAPES: dict[str, tuple[type | tuple[type, ...], ...]] = {
     RUN_ON_CPU_PERSISTENT: (),
     RUN_ON_GPU_PERSISTENT: (),
     RELAYOUT: (),
+    LIFT_TRANSIENT: (nodes.MapEntry,),
+    PRIVATIZE_TRANSIENT: (),
+    SET_LIFETIME: (),
     ROLLBACK: (),
     "stage-loads-shared": (nodes.MapEntry,),
     COPY_TO_TMA: (nodes.MapEntry,),
@@ -384,6 +396,32 @@ def journaled_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
 UNROLLS = frozenset({"unroll-for", "unroll-doall"})
 #: The cap an unroll is checked at when it is listed; the agent passes its own to apply it.
 PROBE_UNROLL = 16
+
+#: Kind -> the ``apply_move`` arguments it takes besides its labels, in the names ``apply_move`` validates (sizes by
+#: :func:`size_argument`); ``?`` marks one the kind may leave out. A test keeps the keys those of :data:`MOVE_SHAPES`
+#: and every name a parameter of ``Session.apply_move``.
+MOVE_ARGS: dict[str, tuple[str, ...]] = {
+    **dict.fromkeys(MOVE_SHAPES, ()),
+    **{kind: (size_argument(kind),) for kind in ("tile-doall", "tile-for", "stage-loads-shared", SKEW_WAVEFRONT)},
+    **dict.fromkeys(UNROLLS, ("max_iterations?",)),
+    VECTORIZE_DOALL: ("lanes", "isa?"),
+    SET_IMPLEMENTATION: ("implementation",),
+    PROPAGATE_CONFIG: ("config_values",),
+    COMPRESS_INDICES: ("container", "dtype", "guard?"),
+    CHANGE_PRECISION: ("container", "dtype"),
+    SET_FP_MODE: ("scope", "fp_mode"),
+    RELAYOUT: ("operation",),
+    FOR_TO_DOALL: ("force?",),
+    SINK_INVARIANT_CODE: ("container",),
+    LIFT_TRANSIENT: ("container",),
+    PRIVATIZE_TRANSIENT: ("container",),
+    SET_LIFETIME: ("container", "lifetime"),
+    SPLIT_DOALL: ("at",),
+    SET_PIPELINE_DEPTH: ("depth?",),
+    PERSISTENT_KERNEL: ("scope",),
+    SET_SCHEDULE_CPU: ("scope", "schedule", "chunk?", "threads?"),
+    SET_SCHEDULE_GPU: ("scope", "block?", "schedule?", "chunk?"),
+}
 
 
 def probe_sizes(kind: str, rows: Sequence[Row]) -> tuple[int, ...]:
@@ -2196,6 +2234,16 @@ def sinkable_containers(row: Row) -> list[str]:
     return [name for name in sorted(names) if isinstance(plan_sink_map(state, entry, name), SinkPlan)]
 
 
+def plan_lift_transient(row: Row, container: str | None) -> Rewrite | str:
+    """``lift_one`` of dace-extended's LiftTransients on ``container`` of the doall ``row``'s body."""
+    refused = plan_lift(row, container)
+    if refused is not None:
+        return refused
+    assert container is not None, "plan_lift requires one"
+    entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
+    return Rewrite("LiftTransients", lambda: lift(state, entry, container))
+
+
 def plan_hoist_invariant_for(row: Row) -> Rewrite | str:
     loop = cast(LoopRegion, row[0])
     if not loop_has_invariant_code(loop):
@@ -2254,13 +2302,17 @@ PLANNERS: dict[str, Callable[..., Rewrite | str]] = {
 
 
 class MoveKind(Record):
-    """One move kind as the agent is told it: the tree rows it takes in order, the DaCe transformation it runs and
-    what it does."""
+    """One move kind as the agent is told it: the tree rows it takes in order, its arguments, its family, legality and
+    inverse, the DaCe transformation it runs and what it does."""
 
     kind: str
     rows: tuple[str, ...]
     runs: str
     does: str
+    args: tuple[str, ...] = ()
+    family: str | None = None
+    legality: Legality = Legality.CHECKED
+    inverse: str | None = None
 
 
 #: The tree keyword of each row type a move takes.
@@ -2456,6 +2508,18 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
         "a new element type of one internal array (container; dtype: float32, float64)",
         "an internal array is stored, read and written in dtype.",
     ),
+    LIFT_TRANSIENT: (
+        "lift_one of LiftTransients (container: the temporary of the doall's body)",
+        "a temporary the doall's body allocates moves out to the program, one slab per iteration.",
+    ),
+    PRIVATIZE_TRANSIENT: (
+        "privatize_transient of PrivatizeTransients (container: the program's temporary)",
+        "the inverse of lift-transient: the temporary moves into the one doall body that uses it.",
+    ),
+    SET_LIFETIME: (
+        "set_lifetime (container; lifetime: scope, program or persistent)",
+        "the temporary is allocated per scope, once per call, or once across calls.",
+    ),
     RELAYOUT: (
         "relayout's apply_requests (operation: one operation of the bench's requests on an array argument)",
         "the program works on the argument as the operation lays it out.",
@@ -2480,6 +2544,10 @@ def move_kinds() -> list[MoveKind]:
             rows=tuple(ROW_KEYWORDS[t] for t in shape) + (("...",) if kind in VARIADIC else ()),
             runs=MOVE_TEXT[kind][0],
             does=MOVE_TEXT[kind][1],
+            args=MOVE_ARGS[kind],
+            family=family_of(kind),
+            legality=LEGALITY[kind],
+            inverse=INVERSE.get(kind),
         )
         for kind, shape in MOVE_SHAPES.items()
     ]
@@ -2522,6 +2590,8 @@ def dispatch_shaped_move(
         return plan_for_to_doall(rows[0], force=force)
     if kind == SINK_INVARIANT_CODE:
         return plan_sink_invariant_code(rows[0], container=container)
+    if kind == LIFT_TRANSIENT:
+        return plan_lift_transient(rows[0], container=container)
     if kind == SET_PIPELINE_DEPTH:
         return plan_set_pipeline_depth(rows[0], depth=depth)
     if kind == SPLIT_DOALL:
@@ -2872,6 +2942,7 @@ CANDIDATES: dict[str, Callable[[dace.SDFG], Iterator[tuple[Row, ...]]]] = {
         row for row in for_rows(sdfg) if in_gpu_kernel(row[0][0]) and find_staged_buffers(row[0][0], row[0][0].sdfg)[0]
     ),
     SKEW_WAVEFRONT: for_rows,
+    LIFT_TRANSIENT: lift_rows,
     FOR_TO_DOALL: for_rows,
     SET_SCHEDULE_CPU: lambda sdfg: (((e, st),) for st, e in map_rows(sdfg) if not in_parallel_doall(st, e)),
     SET_SCHEDULE_GPU: lambda sdfg: (((e, st),) for st, e in map_rows(sdfg) if gpu_role(st, e) is not None),
@@ -2896,6 +2967,7 @@ def legal_moves(sdfg: dace.SDFG, kind: str | None = None, target: str = "cpu") -
                 SET_SCHEDULE_CPU,
                 SET_SCHEDULE_GPU,
                 SINK_INVARIANT_CODE,
+                LIFT_TRANSIENT,
                 SPLIT_DOALL,
             ):  # no values to probe with, or too costly, or probed by its candidates: judged when applied
                 found[(name, labels)] = None

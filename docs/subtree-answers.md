@@ -11,7 +11,7 @@ is most of the tokens of a run.
 
 ## What the agent gets
 
-- `apply_move` and `apply_moves` answer, once applied, with a `tree` field: the **rewritten subtree** and the rows
+- `apply_move` and `apply_moves` answer, once applied, and `tune_move`, once it kept a size, with a `tree` field: the **rewritten subtree** and the rows
   around it (one line each, outermost first), headed `Rows outside <root> are unchanged; <root> now reads, under the
   rows around it:`. The agent replaces that row's lines, and the lines of the rows around it, in the tree it holds.
 - When the change reaches the top level, or the agent never read a whole tree, the field is `The whole tree:` and the

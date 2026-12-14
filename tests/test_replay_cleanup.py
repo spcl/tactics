@@ -33,7 +33,6 @@ def test_data_loads_only_for_calls_that_measure_or_check() -> None:
     assert needs_data("tune_move", {}, True)
     assert needs_data("get_performance", {}, True)
     assert needs_data("write_kernel", {}, True)
-    assert needs_data("tune_kernel", {}, True)
     assert needs_data("apply_moves", {}, True)
     assert needs_data("apply_moves", {"verify": "each"}, True)
     assert not needs_data("apply_moves", {"verify": "none"}, True)

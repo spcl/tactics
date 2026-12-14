@@ -5,10 +5,16 @@ name: CI
 # uv installs from pyproject.toml: hpcagent-bench, DaCe extended, dace-relayout and FP-Arena come from PyPI.
 # Must stay credential-free so CI runs on fork PRs. Every job sets up through .github/actions/setup.
 
+# Docs-only changes skip CI. Agent-facing markdown under plugin/ (SKILL.md, prompts) still runs it: tests read it.
 on:
   push:
     branches: [main]
+    paths-ignore: &docs-only
+      - "docs/**"
+      - "*.md"
+      - "LICENSE"
   pull_request:
+    paths-ignore: *docs-only
   workflow_dispatch:
 
 concurrency:
@@ -64,7 +70,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
+      # A pip install of the bench ships no KernelBench submodule, which the PyTorch reference of the machine_learning
+      # kernels (conv2d_gn_scale_maxpool_clamp) reads; the commit is the bench's submodule pin (v1.1.0).
+      - uses: actions/checkout@v4
+        with:
+          repository: ScalingIntelligence/KernelBench
+          ref: 423217d9fda91e0c2d67e4a43bf62f96f6d104f1
+          path: kernelbench
       - name: replay
+        env:
+          HPCAGENT_BENCH_ML_KERNELBENCH_DIR: ${{ github.workspace }}/kernelbench/KernelBench
         # One reference solution per worker: each replay builds the baseline and the reference (#42).
         run: |
           ulimit -s "$(ulimit -H -s)"
@@ -128,5 +143,6 @@ jobs:
       - name: Stub episodes and every packet's prompts
         timeout-minutes: 40
         run: |
-          python -m pytest -p no:cacheprovider -p tests.no_silent_skips -rfEs -v --timeout=1800 --durations=0 \
+          # ci_agent_folders gives each episode the per-agent folder layout the Tactics route requires
+          PYTHONPATH="$GITHUB_WORKSPACE/tactics/scripts" python -m pytest -p no:cacheprovider -p tests.no_silent_skips -p ci_agent_folders -rfEs -v --timeout=1800 --durations=0 \
             -m user_plugins tests/test_user_plugin_episodes.py

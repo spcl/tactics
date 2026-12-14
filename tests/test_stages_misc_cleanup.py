@@ -64,7 +64,7 @@ from tactics.stages.kernel import (
 )
 from tactics.stages.layout import layout_operation, local_operation
 from tactics.stages.performance import array_bytes, kernel_reports, offload_report
-from tactics.stages.phases import PHASE_ORDER, checked_phases
+from tactics.stages.phases import AUTO_PHASE_ORDER, PHASE_ORDER, checked_phases
 from tactics.stages.placement import Placement, edge_copies, place
 from tactics.stages.precision import nested_arrays, set_precision, use_refusal
 from tactics.stages.requests import (
@@ -298,7 +298,8 @@ def test_checked_names_refuse_unknown_names() -> None:
     with pytest.raises(ValueError, match="no phase"):
         checked_phases(["nope"])
     assert checked_families([ALL]) == frozenset(FAMILIES)
-    assert checked_phases([]) == PHASE_ORDER
+    assert checked_phases([]) == AUTO_PHASE_ORDER
+    assert checked_phases([], manual=True) == PHASE_ORDER
     assert [p.value for p in checked_phases(["scopes", "structured"])] == ["structured", "scopes"]
 
 

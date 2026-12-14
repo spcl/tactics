@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""A rebuilt session repeats a written kernel and a sweep as the journal records them: the source and the winner are
-built and linked again, nothing is checked or timed, so a check near its tolerance cannot end the episode."""
+"""A rebuilt session repeats a written kernel as the journal records it: the source is built and linked again,
+nothing is checked or timed, so a check near its tolerance cannot end the episode."""
 
 from pathlib import Path
 from typing import Any
@@ -56,22 +56,3 @@ def test_a_journaled_kernel_source_is_linked_again_even_where_its_check_would_no
     assert (reply.result.status, reply.result.reason) == (KernelStatus.UNCHECKED, REPEATED)
     assert sut.kernel_source(name) == source
     assert [move.kind for move in sut.applied] == ["write-kernel"]
-
-
-def test_a_journaled_sweep_links_its_winner_again_without_timing_a_variant(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    live, name = one_kernel_session(tmp_path / "live")
-    winner = live.sweep(name).winner
-    assert winner is not None
-    sut, _ = one_kernel_session(tmp_path / "rebuilt")
-    monkeypatch.setattr(session_module, "select_variant", never)
-    monkeypatch.setattr(session_module, "measure_kernel", never)
-
-    reply = answer(sut, "tune_kernel", {"name": name, "variant": winner}, NO_DATA, timed=False)
-
-    assert applied(reply), reply
-    assert reply.result.winner == winner
-    assert sut.builds[name].variant.label == winner
-    verdict = sut.builds[name].verdict
-    assert verdict is not None and verdict.unchecked == REPEATED

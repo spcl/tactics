@@ -39,6 +39,13 @@ def test_the_cpu_structured_packet_runs_structured_moves_only(
     assert "advance_phase" not in cpu.tools
     assert "write_kernel" not in cpu.tools
 
+    gpu = packets.resolve("tactics-gpu", "hip")
+    gpu_env = dict(gpu.env)
+    assert gpu_env["TACTICS_AGENT_PHASES"] == "structured,scopes,scoped"
+    assert gpu_env["TACTICS_DISABLED_FAMILIES"] == "precision"
+    assert {"advance_phase", "set_scope", "apply_scope_move", "finalize_scope"} <= set(gpu.tools)
+    assert not ({"list_kernels", "focus_kernel", "write_kernel", "time_kernel", "done_kernel"} & set(gpu.tools))
+
 
 @pytest.mark.parametrize("arm", ["structured", "gpu", "full-gpu"])
 def test_study_prompt_overlays_load_cleanly_through_prompt_build(tactics_plugin: tuple[Plugin, ...], arm: str) -> None:

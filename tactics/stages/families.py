@@ -3,6 +3,7 @@
 """Move families: fixed sets of move kinds a run can switch off as a whole, and the unit the replay attribution sums
 a run's speedup by. The table is the single source; a test keeps it in step with the move kinds."""
 
+import enum
 from collections.abc import Iterable
 
 #: Every family and its move kinds. ``rollback`` belongs to none and is never switched off.
@@ -25,7 +26,7 @@ FAMILIES: dict[str, frozenset[str]] = {
     "library": frozenset(
         {"lib-before", "lib-after", "lib-into", "split-blocking", "inline-library", "set-library-implementation"}
     ),
-    "layout": frozenset({"relayout"}),
+    "layout": frozenset({"relayout", "lift-transient", "privatize-transient", "set-lifetime"}),
     "precision": frozenset({"set-fp-mode", "change-precision"}),
     "vectorize": frozenset({"vectorize-doall"}),
     "schedule": frozenset(
@@ -60,6 +61,99 @@ GPU_ONLY: frozenset[str] = frozenset(
         "set-pipeline-depth",
     }
 )
+
+
+class Legality(enum.StrEnum):
+    """Who answers for a move's validity: Tactics' legality check (DaCe's ``can_be_applied``, a dependence analysis or
+    a refusal rule) for every input, or a fact about the inputs the agent states and Tactics cannot check."""
+
+    CHECKED = "checked"
+    ASSUMED = "assumed"
+
+
+#: The legality label of every move kind; a test keeps the keys those of the move kinds. The moves of the ``authored``
+#: family are assumed: a run tests them on examples, nothing checks them on the program.
+#: Kinds still to come, with their intended labels: assumed: specialize-symbol (one value, no body for any other).
+#: specialize-array waits for the bench's constant_inputs.
+LEGALITY: dict[str, Legality] = {
+    "for-fusion": Legality.CHECKED,
+    "doall-fusion": Legality.CHECKED,
+    "snapshot-reads": Legality.CHECKED,
+    "for-fission": Legality.CHECKED,
+    "doall-fission": Legality.CHECKED,
+    "subgraph-fission": Legality.CHECKED,
+    "split-doall": Legality.CHECKED,
+    "interchange-doall-doall": Legality.CHECKED,
+    "interchange-doall-for": Legality.CHECKED,
+    "interchange-for-doall": Legality.CHECKED,
+    "flatten-doalls": Legality.CHECKED,
+    "unflatten-doall": Legality.CHECKED,
+    "doall-to-for": Legality.CHECKED,
+    # force=true skips the write checks with a warning; the kind is checked without it
+    "for-to-doall": Legality.CHECKED,
+    "tile-doall": Legality.CHECKED,
+    "tile-for": Legality.CHECKED,
+    "untile-doall": Legality.CHECKED,
+    "untile-for": Legality.CHECKED,
+    "hoist-invariant-code": Legality.CHECKED,
+    "sink-invariant-code": Legality.CHECKED,
+    "hoist-invariant-guard": Legality.CHECKED,
+    "sink-invariant-guard": Legality.CHECKED,
+    "drop-implied-guard": Legality.CHECKED,
+    # both dispatch at run time between the rewritten body and the program as it was
+    "propagate-config": Legality.CHECKED,
+    "compress-indices": Legality.CHECKED,
+    "unroll-for": Legality.CHECKED,
+    "unroll-doall": Legality.CHECKED,
+    "lib-before": Legality.CHECKED,
+    "lib-after": Legality.CHECKED,
+    "lib-into": Legality.CHECKED,
+    "split-blocking": Legality.CHECKED,
+    "inline-library": Legality.CHECKED,
+    "set-library-implementation": Legality.CHECKED,
+    "relayout": Legality.CHECKED,
+    "lift-transient": Legality.CHECKED,
+    "privatize-transient": Legality.CHECKED,
+    "set-lifetime": Legality.CHECKED,
+    # the results change within rounding and nothing checks them when the move applies (only a later oracle check at
+    # the check sizes does): staying within the task's tolerance is a fact about the inputs the agent states
+    "set-fp-mode": Legality.ASSUMED,
+    "change-precision": Legality.ASSUMED,
+    "vectorize-doall": Legality.CHECKED,
+    "set-schedule-cpu": Legality.CHECKED,
+    "set-schedule-gpu": Legality.CHECKED,
+    "stage-loads-shared": Legality.CHECKED,
+    "copy-to-tma": Legality.CHECKED,
+    "set-pipeline-depth": Legality.CHECKED,
+    "persistent-kernel": Legality.CHECKED,
+    "skew-wavefront": Legality.CHECKED,
+    "rollback": Legality.CHECKED,
+    "run-on-cpu": Legality.CHECKED,
+    "run-on-gpu": Legality.CHECKED,
+    "run-on-cpu-persistent": Legality.CHECKED,
+    "run-on-gpu-persistent": Legality.CHECKED,
+}
+
+#: Move kind -> the kind that takes it back on the rows it made; symmetric, and a kind may be its own inverse. Left
+#: out, as no exact inverse: fusion and fission (a fission splits by groups, not where a fusion joined), and
+#: hoist-invariant-code and sink-invariant-code (a hoist moves every invariant statement, a sink one temporary's).
+INVERSE: dict[str, str] = {
+    "tile-doall": "untile-doall",
+    "untile-doall": "tile-doall",
+    "tile-for": "untile-for",
+    "untile-for": "tile-for",
+    "flatten-doalls": "unflatten-doall",
+    "unflatten-doall": "flatten-doalls",
+    "interchange-for-doall": "interchange-doall-for",
+    "interchange-doall-for": "interchange-for-doall",
+    "interchange-doall-doall": "interchange-doall-doall",
+    "doall-to-for": "for-to-doall",
+    "for-to-doall": "doall-to-for",
+    "hoist-invariant-guard": "sink-invariant-guard",
+    "lift-transient": "privatize-transient",
+    "privatize-transient": "lift-transient",
+    "sink-invariant-guard": "hoist-invariant-guard",
+}
 
 #: The name that stands for every family.
 ALL = "all"

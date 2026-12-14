@@ -16,7 +16,17 @@ from tactics.records import MoveStatus, Refusal
 from tactics.server import CALLS
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
-from tactics.stages.families import ALL, FAMILIES, FAMILY_FREE, GPU_ONLY, checked_families, family_of
+from tactics.stages.families import (
+    ALL,
+    FAMILIES,
+    FAMILY_FREE,
+    GPU_ONLY,
+    INVERSE,
+    LEGALITY,
+    Legality,
+    checked_families,
+    family_of,
+)
 from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, MoveKind, move_kinds
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -48,6 +58,18 @@ def test_every_move_kind_but_the_family_free_ones_is_in_exactly_one_family() -> 
     assert {kind: names for kind, names in placed.items() if len(names) != (kind not in FAMILY_FREE)} == {}
     assert set().union(*FAMILIES.values()) <= set(MOVE_SHAPES), "a family names a kind that does not exist"
     assert FAMILY_FREE <= set(MOVE_SHAPES) and family_of(ROLLBACK) is None
+
+
+def test_every_move_kind_has_exactly_one_legality_label() -> None:
+    assert sorted(LEGALITY) == sorted(MOVE_SHAPES)
+    assert LEGALITY["doall-fusion"] is Legality.CHECKED and LEGALITY["rollback"] is Legality.CHECKED
+    assert LEGALITY["change-precision"] is Legality.ASSUMED
+
+
+def test_inverse_pairs_are_symmetric_and_name_real_kinds() -> None:
+    assert {kind: INVERSE.get(inverse) for kind, inverse in INVERSE.items() if INVERSE.get(inverse) != kind} == {}
+    assert set(INVERSE) <= set(MOVE_SHAPES)
+    assert INVERSE["tile-doall"] == "untile-doall" and "doall-fusion" not in INVERSE
 
 
 def test_all_stands_for_every_family_and_an_unknown_name_refuses_the_session() -> None:

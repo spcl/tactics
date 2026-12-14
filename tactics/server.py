@@ -39,6 +39,7 @@ from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, bind_children_mem
 from tactics.build.toolchain import SymbolValue
 from tactics.corpus.bench import CorpusKernel, corpus_kernel, preset_sizes
 from tactics.records import CRASHES, KernelStatus, MoveStatus, Record
+from tactics.schedule_phase import apply_schedule_move, list_schedule_moves
 from tactics.session import (
     TIMING_DEFAULT,
     TIMING_FAST,
@@ -57,13 +58,12 @@ from tactics.session import (
     Session,
     Stage,
     Stopped,
-    Sweep,
     TuneResult,
     VerifyMode,
 )
 from tactics.stages.authored import AUTHORED_FAMILY, load_catalogue
 from tactics.stages.canonicalize import Targets
-from tactics.stages.families import GPU_ONLY, switched_off
+from tactics.stages.families import GPU_ONLY, Legality, switched_off
 from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.moves import (
     PERSISTENT_KERNEL,
@@ -146,7 +146,14 @@ def authored_kinds(session: Session) -> list[MoveKind]:
     if AUTHORED_FAMILY in session.disabled_families:
         return []
     return [
-        MoveKind(kind=m.kind, rows=m.row_kinds(), runs=m.transformation.__name__, does=m.text)
+        MoveKind(
+            kind=m.kind,
+            rows=m.row_kinds(),
+            runs=m.transformation.__name__,
+            does=m.text,
+            family=AUTHORED_FAMILY,
+            legality=Legality.ASSUMED,
+        )
         for m in session.authored.values()
     ]
 
@@ -162,20 +169,6 @@ def offered_kinds(session: Session) -> list[MoveKind]:
     ]
 
 
-def focused(call: Callable[..., object]) -> Callable[..., object]:
-    """``call`` on the kernel ``name``, refused unless :func:`Session.focus_kernel` scoped the kernel work to it."""
-
-    @functools.wraps(call)
-    def run(session: Session, name: str, **arguments: object) -> object:
-        if session.focus is None:
-            raise ValueError("no kernel is in focus: call focus_kernel first")
-        if name != session.focus:
-            raise ValueError(f"{name} is not the kernel in focus ({session.focus}): call focus_kernel {name} first")
-        return call(session, name=name, **arguments)
-
-    return run
-
-
 #: Statuses of serialized records that changed the program. Live results go through :func:`may_have_changed`; dicts
 #: from older journals go through this set in :func:`applied`.
 APPLIED_STATUSES = frozenset({"applied", "moved", "ok", "unchecked", "kept"})
@@ -183,8 +176,8 @@ APPLIED_STATUSES = frozenset({"applied", "moved", "ok", "unchecked", "kept"})
 
 def may_have_changed(result: object) -> bool:
     """Whether a call's result may have changed the program: an applied move, scope, kernel source or phase step did,
-    and a sweep, tuning or restore may have (its record does not say, so :func:`repeats_of` filters the ones without
-    a winner). Any other shape (a tree, a listing, an error's payload) did not."""
+    and a tuning or restore may have (:func:`repeats_of` repeats only a kept size or a rollback). Any other shape (a
+    tree, a listing, an error's payload) did not."""
     if isinstance(result, MoveResult):
         return result.status is MoveStatus.APPLIED
     if isinstance(result, PlaceResult):
@@ -196,15 +189,17 @@ def may_have_changed(result: object) -> bool:
     if isinstance(result, BatchResult):
         return result.status == "applied"
     # a focus or a done kernel changes where the kernel phase stands, which a rebuild repeats
-    return isinstance(result, (Sweep, TuneResult, Restored, KernelFocus, KernelDone))
+    return isinstance(result, (TuneResult, Restored, KernelFocus, KernelDone))
 
 
-def with_tree(call: Callable[..., MoveResult | BatchResult]) -> Callable[..., MoveResult | BatchResult]:
+def with_tree(
+    call: Callable[..., MoveResult | BatchResult | TuneResult],
+) -> Callable[..., MoveResult | BatchResult | TuneResult]:
     """``call``, whose applied answer carries the subtree it rewrote, so the agent need not read the whole tree again;
     it keeps ``call``'s signature, which the tool's arguments are checked against."""
 
     @functools.wraps(call)
-    def answered(session: Session, **arguments: object) -> MoveResult | BatchResult:
+    def answered(session: Session, **arguments: object) -> MoveResult | BatchResult | TuneResult:
         result = call(session, **arguments)
         return result.model_copy(update={"tree": session.changed_tree()}) if may_have_changed(result) else result
 
@@ -281,14 +276,15 @@ CALLS: dict[str, Callable[..., object]] = {
     "return_to_phase": Session.goto_phase,
     "apply_scope_move": with_tree(Session.apply_move),
     "finalize_scope": Session.finalize_scope,
+    "list_schedule_moves": list_schedule_moves,
+    "apply_schedule_move": apply_schedule_move,
     "list_kernels": Session.list_kernels,
     "focus_kernel": Session.focus_kernel,
     "write_kernel": Session.write_kernel,
     "time_kernel": Session.time_kernel,
     "done_kernel": Session.done_kernel,
-    "tune_kernel": focused(Session.sweep),
     "get_performance": unmeasured,
-    "tune_move": Session.tune_move,
+    "tune_move": with_tree(Session.tune_move),
     "set_llvm_passes": set_llvm_pipeline,
     "set_mlir_passes": set_mlir_pipeline,
     "view_ir": Session.view_ir,
@@ -306,8 +302,11 @@ VERIFY_NONE: VerifyMode = "none"
 
 
 def wants_check(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
-    """Whether the call checks the program at the check sizes: an ``apply_moves`` whose ``verify`` is not
-    :data:`VERIFY_NONE`, unless the call is a rebuild's repeat (``timed`` false), which never checks."""
+    """Whether the call checks the program at the check sizes: an ``apply_moves`` or ``apply_schedule_move`` whose
+    ``verify`` is not :data:`VERIFY_NONE`, unless the call is a rebuild's repeat (``timed`` false), which never
+    checks."""
+    if tool == "apply_schedule_move":
+        return timed and arguments.get("verify", "stress") != VERIFY_NONE
     return tool == "apply_moves" and timed and arguments.get("verify", VERIFY_DEFAULT) != VERIFY_NONE
 
 
@@ -332,12 +331,12 @@ def wants_fast(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
 #: ``loads_data`` calls measure on the bench's data the session keeps, so it must be loaded first.
 TOOL_DATA: dict[str, frozenset[str]] = {
     "write_kernel": frozenset({"timed", "measuring"}),
-    "tune_kernel": frozenset({"timed", "measuring"}),
     "get_performance": frozenset({"timed", "measuring"}),
     "finalize": frozenset({"measuring"}),
     "tune_move": frozenset({"measuring", "takes_data"}),
     "time_kernel": frozenset({"measuring", "loads_data"}),
     "apply_moves": frozenset({"measuring"}),
+    "apply_schedule_move": frozenset({"measuring"}),
 }
 
 #: Tools whose answer carries :meth:`Session.performance`; a move answers at once and is measured on request.
@@ -374,8 +373,8 @@ def loads_session_data(tool: str, arguments: Mapping[str, Any], timed: bool) -> 
 
 
 #: Tools whose calls change the session's program; one that fails, its timed answer included, leaves it as it was.
-#: A fresh session repeats them to be the program the agent left: a sweep too, finalize sweeps no written kernel, and a
-#: tune_move as the move it kept, and a get_performance as the rollbacks that restored the fastest version.
+#: A fresh session repeats them to be the program the agent left: a tune_move as the move it kept, and a
+#: get_performance as the rollbacks that restored the fastest version.
 CHANGING = frozenset(
     {
         "advance_phase",
@@ -388,10 +387,10 @@ CHANGING = frozenset(
         "unset_scope",
         "apply_scope_move",
         "finalize_scope",
+        "apply_schedule_move",
         "focus_kernel",
         "write_kernel",
         "done_kernel",
-        "tune_kernel",
         "tune_move",
         "get_performance",
         "set_llvm_passes",
@@ -460,6 +459,8 @@ class Setup:
     catalogue: str = ""
     #: The phase entered only after a transformation request (``TACTICS_REQUESTS_AT``); empty: never asked.
     requests_at: str = ""
+    #: How streams and synchronization are made (:mod:`tactics.stages.schedule`): ``auto`` (empty) or ``manual``.
+    sync_mode: str = ""
 
 
 class Reply(Record):
@@ -494,7 +495,8 @@ def bench_data(
     kernel, data, inputs = bench_draw(setup, params_override)
     renames = kernel.renames()
     try:
-        expected = compiled_reference(kernel.spec, dict(data))
+        # the bench ships no type information (its names are Unknown); the declared return type is this one
+        expected: dict[str, np.ndarray] = compiled_reference(kernel.spec, dict(data))
     except ReferenceUnavailable as err:
         hint = f"; set {KERNELBENCH_DIR_VAR} to a KernelBench checkout" if "KernelBench" in str(err) else ""
         raise ReferenceUnavailable(f"{setup.kernel}: the bench has no reference outputs: {err}{hint}") from err
@@ -565,6 +567,7 @@ def started_session(setup: Setup, codegen: Codegen = "sweep") -> Session:
         agent_phases=setup.agent_phases,
         catalogue=load_catalogue(Path(setup.catalogue)) if setup.catalogue else None,
         requests_at=setup.requests_at,
+        sync_mode=setup.sync_mode,
     )
     session.bench = BenchTarget(kernel.short_name, setup.datatype, setup.gpu)
     session.distributed = distributed_arguments(kernel.short_name)
@@ -620,11 +623,19 @@ def session_inputs(
     :param params_override: Scalar parameters the data is drawn at instead of the preset's (a fast timing's half
         sizes)."""
     scoped = setup if setup.preset == preset else dataclasses.replace(setup, preset=preset)
-    inputs, reference = bench_data(scoped, params_override)
+    return with_closure(setup, session, bench_data(scoped, params_override))
+
+
+def with_closure(
+    setup: Setup, session: Session, drawn: tuple[dict[str, np.ndarray], Reference]
+) -> tuple[dict[str, np.ndarray], Reference]:
+    """``drawn``, the bench's inputs and reference, with the program's closure arrays added to a copy of the inputs;
+    the inputs are kept on ``session`` for kernel probes."""
+    inputs, reference = drawn
     kernel = corpus_kernel(setup.kernel)
     if kernel is None:
         raise LookupError(f"{setup.kernel!r} has no corpus kernel to load inputs from")
-    inputs |= closure_inputs(kernel.program(), session.sdfg)
+    inputs = inputs | closure_inputs(kernel.program(), session.sdfg)
     session.keep_bench_inputs(inputs)
     return inputs, reference
 
@@ -646,8 +657,12 @@ def keep_check_rung_inputs(setup: Setup, session: Session) -> None:
 
 
 def check_data(setup: Setup, session: Session) -> CheckData:
-    """What ``apply_moves`` checks its program on: the bench's data at :data:`CHECK_RUNG`, and the sizes it binds."""
-    inputs, reference = session_inputs(setup, session, CHECK_RUNG)
+    """What ``apply_moves`` checks its program on: the bench's data at :data:`CHECK_RUNG`, and the sizes it binds.
+    The draw and its reference are made once per session (:attr:`Session.check_draw`); the closure arrays and the
+    sizes follow the program."""
+    if session.check_draw is None:
+        session.check_draw = bench_data(dataclasses.replace(setup, preset=CHECK_RUNG))
+    inputs, reference = with_closure(setup, session, session.check_draw)
     kernel = corpus_kernel(setup.kernel)
     if kernel is None:
         raise LookupError(f"{setup.kernel!r} has no corpus kernel to load check sizes from")

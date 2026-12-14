@@ -3,10 +3,7 @@
 """Named transformation recipes composed from Tactics moves and DaCe passes."""
 
 from tactics.recipes.icon_vt import (
-    ICON_VT_BLK_MULTI,
-    ICON_VT_BLK_SINGLE,
     ICON_VT_FIXED_CONFIG,
-    ICON_VT_IDX_ARRAYS,
     IconVtConfig,
     RecipeReport,
     RecipeStep,
@@ -15,10 +12,7 @@ from tactics.recipes.icon_vt import (
 )
 
 __all__ = [
-    "ICON_VT_BLK_MULTI",
-    "ICON_VT_BLK_SINGLE",
     "ICON_VT_FIXED_CONFIG",
-    "ICON_VT_IDX_ARRAYS",
     "IconVtConfig",
     "RecipeReport",
     "RecipeStep",

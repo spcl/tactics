@@ -97,7 +97,6 @@ SLOT_CALLS: dict[str, dict[str, Any]] = {
     "get_performance": {},
     "finalize": {},
     "write_kernel": {"files": {"kernel_0.cpp": "x"}},
-    "tune_kernel": {"name": "kernel_0"},
 }
 
 
@@ -466,6 +465,7 @@ def test_the_full_packet_serves_every_tool_and_lists_reads_as_read_only(over_mcp
         "list_move_kinds",
         "list_moves",
         "list_scope_moves",
+        "list_schedule_moves",
         "list_kernels",
         "time_kernel",
         "applied_moves",
@@ -813,9 +813,7 @@ def test_an_unused_episode_ends_its_session_within_the_hour_and_never_under_a_ru
 def test_a_read_and_a_move_take_no_device_slot_and_what_runs_code_takes_one(stub: Stub) -> None:
     slots = {tool: post(tool, "episode-slots", **body).slots for tool, body in SLOT_CALLS.items()}
 
-    assert slots == {
-        tool: int(tool in {"get_performance", "finalize", "write_kernel", "tune_kernel"}) for tool in slots
-    }
+    assert slots == {tool: int(tool in {"get_performance", "finalize", "write_kernel"}) for tool in slots}
 
 
 def test_only_the_finalize_of_a_submission_queues_as_the_submission_does(
@@ -850,17 +848,15 @@ def test_a_measuring_call_reaches_its_session_with_its_slot_and_a_read_with_none
 def written_then_lost(episode: str) -> None:
     """``episode``'s journal holds a written kernel, and its session is gone."""
     post("write_kernel", episode, **SLOT_CALLS["write_kernel"])
-    post("tune_kernel", episode, name="kernel_0")
     restart_judge()
 
 
-def test_a_written_kernel_and_a_sweep_are_journaled_as_their_unchecked_untimed_repeats(stub: Stub) -> None:
+def test_a_written_kernel_is_journaled_as_its_unchecked_untimed_repeat(stub: Stub) -> None:
     written_then_lost("episode-repeats")
 
     route = sys.modules[ROUTES["tactics"].handler.__module__]
     assert route.journal_of("episode-repeats", KERNEL) == [
         ("write_kernel", {**SLOT_CALLS["write_kernel"], "checked": False}),
-        ("tune_kernel", {"name": "kernel_0", "compilers": None, "variant": "gcc-O3"}),
     ]
 
 
@@ -906,10 +902,8 @@ def test_a_read_that_rebuilds_a_written_kernel_takes_a_slot_measures_nothing_and
     judge = post("view_tree", "episode-rebuild")
 
     assert judge.slots == 1
-    assert [tool for tool, _ in stub.calls[before:]] == ["write_kernel", "tune_kernel", "view_tree"], (
-        "a tuning is replayed: finalize never sweeps a kernel that already has a build"
-    )
-    assert stub.held[before:] == [(SLOT, False, True), (SLOT, False, True), (SLOT, True, True)]
+    assert [tool for tool, _ in stub.calls[before:]] == ["write_kernel", "view_tree"]
+    assert stub.held[before:] == [(SLOT, False, True), (SLOT, True, True)]
 
 
 def test_a_read_after_a_rebuild_takes_no_slot(stub: Stub) -> None:
@@ -1050,15 +1044,12 @@ def test_the_full_packet_goes_from_structured_to_each_kernel_and_returns_to_the_
         focused = post("focus_kernel", episode=episode, name=name).answer["result"]
         units = {file: text for file, text in focused["files"].items() if file not in focused["read_only"]}
         written.append(post("write_kernel", episode=episode, files=units))
-    post("focus_kernel", episode=episode, name=names[0])
-    tuned = post("tune_kernel", episode=episode, name=names[0], compilers=["gcc"])
     last = step("advance_phase")
     back = step("return_to_phase", phase="structured")
 
     assert (scopes["phase"], scoped["phase"], kernels["phase"]) == ("scopes", "scoped", "kernels")
     assert names and closed.code == HTTPStatus.BAD_REQUEST and "phase scopes" in closed.answer["error"]
     assert [answer.answer["result"]["status"] for answer in written] == ["ok"] * len(names)
-    assert tuned.code == HTTPStatus.OK
     assert (last["status"], back["status"], back["phase"]) == ("refused", "moved", "structured")
     assert post("list_moves", episode=episode).answer["result"] == moves
 
@@ -1185,9 +1176,7 @@ def decoy(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> pathlib.Pa
 # One kernel round serves every write, as starting one costs about a minute: the writes the judge refuses or that
 # break the build change nothing, then a kernel that tries to read the judge's secret, then the source written back.
 @pytest.mark.integration
-def test_a_written_kernel_is_checked_sealed_from_what_the_judge_hides_and_tuned(
-    loaded: None, decoy: pathlib.Path
-) -> None:
+def test_a_written_kernel_is_checked_sealed_from_what_the_judge_hides(loaded: None, decoy: pathlib.Path) -> None:
     name, unit, source = kernel_round("episode-kernel")
     entry = re.search(rf"void {name}\([^)]*\)\s*\{{", source)
     assert entry is not None, source
@@ -1200,7 +1189,6 @@ def test_a_written_kernel_is_checked_sealed_from_what_the_judge_hides_and_tuned(
     refused = post("write_kernel", episode="episode-kernel", files={unit: renamed}).answer
     opening = post("write_kernel", "episode-kernel", files={unit: spying}).answer
     written = post("write_kernel", episode="episode-kernel", files={unit: source}).answer
-    tuned = post("tune_kernel", episode="episode-kernel", name=name, compilers=["gcc"]).answer
 
     assert including["result"]["status"] == "build-failed", including
     assert "the-decoy-secret" not in including["result"]["reason"]
@@ -1208,8 +1196,6 @@ def test_a_written_kernel_is_checked_sealed_from_what_the_judge_hides_and_tuned(
     assert refused["result"]["status"] == "refused", refused
     assert opening["result"]["status"] == "ok" and opening["performance"]["structured"]["correct"] is True, opening
     assert written["result"]["status"] == "ok" and written["performance"]["structured"]["correct"] is True, written
-    assert tuned["result"]["cells"] > 1 and tuned["result"]["winner"] is not None, tuned
-    assert tuned["performance"]["structured"]["correct"] is True
 
 
 def serve_judge(ports: "multiprocessing.Queue[int]") -> None:
@@ -1586,8 +1572,6 @@ def test_a_finalized_program_is_a_library_the_judge_grades_correct(
 ) -> None:
     episode = f"episode-final-{kernel}"
     name, _, _ = kernel_round(episode, kernel)
-    post("tune_kernel", episode=episode, kernel=kernel, name=name, compilers=["gcc"])
-
     final = post("finalize", episode=episode, kernel=kernel).answer["result"]
 
     assert pathlib.Path(final["library"]).is_relative_to(tmp_path), final

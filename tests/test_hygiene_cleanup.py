@@ -25,7 +25,7 @@ SCOPED = (
     "scripts/check_headers.py",
     "tests/test_hygiene_cleanup.py",
     "examples/quickstart.py",
-    "plugin/tactics/wire.py",
+    "plugin/tactics/answers.py",
     "reference_solutions/__init__.py",
     "conftest.py",
 )

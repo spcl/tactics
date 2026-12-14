@@ -139,9 +139,13 @@ class AppliedMove(Record):
     fp_mode: str | None = None
     #: For ``change-precision``, the element type the array takes.
     dtype: str | None = None
+    #: For ``set-lifetime``, when the temporary is allocated.
+    lifetime: str | None = None
     guard: str | None = None
     #: The kernel whose body the move rewrites (``set-schedule-*`` take one); ``None`` for the program.
     scope: str | None = None
+    #: For an assumed kind, the fact about the inputs the move rests on.
+    because: str = ""
 
 
 #: The fields of a listed move a script passes on to ``apply_move``: every :class:`Move` field but ``current``,

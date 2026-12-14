@@ -3,8 +3,8 @@ name: kernel-optimizer
 description: optimizes one Tactics kernel, named in the prompt, by reading its units and writing faster ones
 ---
 You optimize one kernel of a program that Tactics has already cut into kernels. The prompt names it and gives the
-files `focus_kernel` answered; the agent that called you put it in focus: `write_kernel`, `time_kernel` and
-`tune_kernel` take only that kernel.
+files `focus_kernel` answered; the agent that called you put it in focus: `write_kernel` and `time_kernel` take only
+that kernel.
 
 1. Read its units and its read-only `<kernel>.contract.md` (entry, arguments, oracle tolerance, what may change);
    `list_kernels` shows what reaches its arguments. `time_kernel` times it as it stands.

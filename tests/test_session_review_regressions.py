@@ -5,7 +5,6 @@
 """Regressions of a review of the session, its server, the replay and the corpus loader, each on a tiny kernel."""
 
 import sys
-from http import HTTPStatus
 from pathlib import Path
 from typing import Never
 
@@ -13,8 +12,6 @@ import dace
 import numpy as np
 import pytest
 from helpers import corpus_kernel
-from hpcagent_bench.harness.routes import ROUTES
-from stub_session import Stub
 from test_bench_plugin import (  # noqa: F401 -- the route tests' fixtures
     KERNEL,
     SLOT_CALLS,
@@ -138,17 +135,3 @@ def test_a_variant_that_raises_is_recorded_and_the_replay_goes_on(tmp_path: Path
     record = run_variant(session, Context("cpu", 1, "S"), "broken", broken, ({}, None), 1)
 
     assert record.error == "ValueError: no such schedule" and record.time_ms is None
-
-
-def test_a_tuned_kernel_is_journaled_and_repeated_by_a_fresh_session(stub: Stub) -> None:  # noqa: F811
-    """finalize sweeps no written kernel, so a sweep lost with its session would be lost for good."""
-    post("write_kernel", "episode-tuned", **SLOT_CALLS["write_kernel"])
-    assert post("tune_kernel", "episode-tuned", name="kernel_0").code == HTTPStatus.OK
-    restart_judge()
-    before = len(stub.calls)
-
-    post("view_tree", "episode-tuned")
-
-    route = sys.modules[ROUTES["tactics"].handler.__module__]
-    assert [tool for tool, _ in route.journal_of("episode-tuned", KERNEL)] == ["write_kernel", "tune_kernel"]
-    assert [tool for tool, _ in stub.calls[before:]] == ["write_kernel", "tune_kernel", "view_tree"]

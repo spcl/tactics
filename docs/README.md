@@ -5,7 +5,7 @@
 
 [Overview](../README.md). What each stage decides is in [stages.md](stages.md); the tree the agent reads is in
 [ir.md](ir.md), and what an episode's record holds in [plugin-record.md](plugin-record.md). Tactics' own phases
-are in [phases.md](phases.md), and how a move answers with the subtree it rewrote in
+are in [phases.md](phases.md), every move kind in [moves.md](moves.md), and how a move answers with the subtree it rewrote in
 [subtree-answers.md](subtree-answers.md). This page is the map of the code: the layers, the phases an agent walks through, and where to add a
 move, a tool, a phase or a packet. Features that are designed and not yet built have one page each in
 [design/](design/README.md).
@@ -51,8 +51,10 @@ harness that takes the packet: `claude`, `anthropic` and `openai`.
 
 **A move.** In `tactics/stages/moves.py`: add the kind to `MOVE_SHAPES` with the row types it takes, a planner to
 `PLANNERS` that returns a `Rewrite` or the reason it is illegal, candidate rows to `CANDIDATES`, and the transformation
-and its effect to the table `move_kinds` reads. A planner mutates nothing; only `Rewrite.commit` does. Use an existing
-DaCe transformation for the rewrite. Then add the entry to the Moves section of the skill page.
+and its effect to the table `move_kinds` reads, its arguments to `MOVE_ARGS`, and its family, legality and any inverse
+to `tactics/stages/families.py`. A planner mutates nothing; only `Rewrite.commit` does. Use an existing DaCe
+transformation for the rewrite. Then add the entry to the Moves section of the skill page and run
+`python scripts/gen_moves_doc.py`, which regenerates `docs/moves.md` and the skill page's table.
 
 **A tool.** Add a `ToolDef` to `TOOLS` in `wire.py` with its phase, arguments and `Effect`, then the session call to
 `CALLS` in `server.py`. Add it to `TIMED` if its answer should carry performance. List it under its phase in

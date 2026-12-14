@@ -20,6 +20,8 @@ __all__ = [
     "MCP_PATH",
     "MOVE_DEFAULTS",
     "ROUTE",
+    "SCHEDULE_STREAMS",
+    "SYNC_MODE_ENV",
     "TOOLS",
     "TOOL_TEXTS_ENV",
     "TUNE_SIZES_MAX",
@@ -57,6 +59,7 @@ IDENTITY = frozenset(
         "catalogue",
         "requests_at",
         "packet_tools",
+        "sync_mode",
     }
 )
 #: What ``http_json.post_judge`` adds to every body beside the identity; a route strips it before validation, never
@@ -75,6 +78,9 @@ CALL_REPORT = frozenset(
 #: The packet setting naming the phases its agent runs, comma-separated; unset, every phase. Like the families, a
 #: packet's ``env`` reaches only the agent's side, so every call carries it to the judge, which fixes it at the first.
 AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
+#: The packet setting choosing how streams and synchronization are made: ``auto`` (unset: DaCe's scheduler) or
+#: ``manual`` (the agent's ``schedule`` phase). Every call carries it, and the judge fixes it at the first, as the phases.
+SYNC_MODE_ENV = "TACTICS_SYNC_MODE"
 #: Optional TOML file overriding MCP tool (and argument) descriptions served by ``tools/list``. The judge lists them from
 #: its own environment, since the bench sends no packet setting with ``tools/list``; every call carries the packet's
 #: value as ``_meta.tool_texts``, and the judge refuses one that differs (``plugin/tactics/mcp_endpoint.py``).
@@ -84,13 +90,17 @@ TOOL_TEXTS_ENV = "TACTICS_TOOL_TEXTS"
 DEFAULT_PIPELINE_DEPTH = 2
 #: The largest trip count an unroll applies with when ``max_iterations`` is not given; mirrors ``PROBE_UNROLL``.
 DEFAULT_UNROLL_CAP = 16
-#: How many of the last changes ``rollback`` can take back.
+#: How many of the last changes ``rollback`` can take back, and the most moves one ``apply_moves`` takes; mirrors
+#: :data:`tactics.session.UNDO_DEPTH`.
 ROLLBACK_WINDOW = 8
 #: How many percent slower than the fastest measured program a program must be before ``get_performance`` rolls it back.
 ROLLBACK_SLOWDOWN = 3
 #: The fewest and most sizes one ``tune_move`` call tries; the most mirrors :data:`tactics.session.MAX_TUNED_VALUES`.
 TUNE_SIZES_MIN = 1
 TUNE_SIZES_MAX = 4
+#: How many GPU streams the schedule phase assigns, 0 to this minus one; the manual mode builds with as many
+#: concurrent streams (DaCe's ``compiler.cuda.max_concurrent_streams``).
+SCHEDULE_STREAMS = 4
 #: The fewest before/after program pairs a transformation request shows; mirrors :data:`tactics.stages.requests.MIN_EXAMPLES`.
 EXAMPLES_MIN = 3
 
@@ -100,6 +110,7 @@ class Phase(enum.StrEnum):
 
     STRUCTURED = "structured"
     SCOPES = "scopes"
+    SCHEDULE = "schedule"
     SCOPED = "scoped"
     KERNELS = "kernels"
     ANY = "any"
@@ -153,8 +164,14 @@ class ViewTree(Args):
     )
 
 
-class ListMoves(Args):
+class KindFilter(Args):
     kind: str | None = pydantic.Field(None, description="Only moves of this kind.")
+
+
+class ListMoves(KindFilter):
+    labels: list[str] | None = pydantic.Field(
+        None, description="Only moves whose rows include every one of these tree labels, e.g. [map1] or [map1, map2]."
+    )
 
 
 class Labeled(Args):
@@ -219,9 +236,21 @@ class ApplyPassMove(Args):
     )
 
 
+class InScope(Args):
+    scope: str | None = pydantic.Field(
+        None,
+        description="The kernel whose body holds the rows, as list_kernels names it: every move of the phase scoped "
+        "names one. None: the whole program (the phase structured), and run-on-cpu, run-on-gpu and their -persistent "
+        "forms, whose labels are the kernels.",
+    )
+
+
 class ApplyMoves(Args):
     moves: list["ApplyMove"] = pydantic.Field(
-        min_length=1, description="The moves in order, each as apply_move takes it (labels as the tree has them then)."
+        min_length=1,
+        max_length=ROLLBACK_WINDOW,
+        description=f"1 to {ROLLBACK_WINDOW} moves in order, each as apply_move takes it (labels as the tree has them "
+        "then), so rollback reaches every one.",
     )
     verify: Literal["batch", "each", "none"] = pydantic.Field(
         default="batch",
@@ -234,7 +263,7 @@ class ApplyMoves(Args):
     )
 
 
-class ApplyMove(Labeled):
+class ApplyMove(Labeled, InScope):
     kind: str = pydantic.Field(description="A move kind list_moves offered.")
     tile_sizes: list[int] = pydantic.Field(
         default_factory=list,
@@ -308,7 +337,14 @@ class ApplyMove(Labeled):
     container: str | None = pydantic.Field(
         None,
         description="sink-invariant-code: the temporary whose statements move into the loop or doall; "
-        "change-precision: the internal float array; compress-indices: the read-only integer index array.",
+        "change-precision: the internal float array; compress-indices: the read-only integer index array; "
+        "lift-transient: the temporary of the doall's body; privatize-transient, set-lifetime (labels []): the "
+        "temporary.",
+    )
+    lifetime: Literal["scope", "program", "persistent"] | None = pydantic.Field(
+        None,
+        description="set-lifetime (labels [], container): scope allocates it where it is used, program once per "
+        "call, persistent once across calls.",
     )
     fp_mode: str | None = pydantic.Field(
         None, description="set-fp-mode (labels [], scope: the kernel): strict-ieee, contract-fma or fast-math."
@@ -335,21 +371,18 @@ class ApplyMove(Labeled):
         '"array": "A", "digit": "i1", "factor": "8", "into": ["ib", "ii"]}; digits are named i0, i1, ... before any '
         "operation renames them.",
     )
+    because: str = pydantic.Field(
+        "",
+        description="Required for an assumed move (list_move_kinds marks it): the fact about the inputs it rests on, "
+        "which you assert. The answer repeats it as assumes: <because>.",
+    )
     # list_moves' note on a listed move, so the move is sent back as listed; never passed to the session
     current: str | None = pydantic.Field(
         None, exclude=True, description="Ignored: the implementation or schedule list_moves said the row has now."
     )
 
 
-class InScope(Args):
-    scope: str | None = pydantic.Field(
-        None,
-        description="The kernel whose body holds the rows, as list_kernels names it; none for run-on-cpu, run-on-gpu and "
-        "their -persistent forms, whose labels are the kernels.",
-    )
-
-
-class ListScopeMoves(ListMoves, InScope):
+class ListScopeMoves(KindFilter, InScope):
     pass
 
 
@@ -359,10 +392,6 @@ MOVE_DEFAULTS: dict[str, object] = {
     for name, field in ApplyMove.model_fields.items()
     if not field.is_required() and not field.exclude
 }
-
-
-class ApplyScopeMove(ApplyMove, InScope):
-    pass
 
 
 class RunDefaults(Args):
@@ -393,12 +422,6 @@ class WriteKernel(Args):
     checked: bool = pydantic.Field(default=True, exclude=True)
 
 
-class TuneKernel(KernelName):
-    compilers: list[str] | None = pydantic.Field(
-        None, description="Toolchains to try (gcc, clang, nvcc, hipcc, ...); every one found for the device if omitted."
-    )
-
-
 #: How ``get_performance`` measures (the one spelling every layer reads): ``check``, ``fast`` or ``full``.
 Timing = Literal["check", "fast", "full"]
 
@@ -424,8 +447,50 @@ class Effect(enum.StrEnum):
 
 
 class GotoPhase(Args):
-    phase: Literal["structured", "scopes", "scoped", "kernels"] = pydantic.Field(
-        description="An earlier phase to return to: structured, scopes, scoped or kernels (one the run gives the agent)."
+    phase: Literal["structured", "scopes", "schedule", "scoped", "kernels"] = pydantic.Field(
+        description="An earlier phase to return to: structured, scopes, schedule, scoped or kernels (one the run gives "
+        "the agent)."
+    )
+
+
+class ListScheduleMoves(Args):
+    kind: Literal["assign-stream", "insert-sync", "remove-sync", "mark-nowait"] | None = pydantic.Field(
+        None, description="Only moves of this kind."
+    )
+    scope: str | None = pydantic.Field(None, description="Only the moves of this kernel, as list_kernels names it.")
+
+
+class ApplyScheduleMove(Args):
+    kind: Literal["assign-stream", "insert-sync", "remove-sync", "mark-nowait", "rollback"] = pydantic.Field(
+        description="A move list_schedule_moves listed, or rollback (labels []) to take the last change back."
+    )
+    labels: list[str] = pydantic.Field(
+        description="One label list_schedule_moves printed: a doall (assign-stream, mark-nowait), an edge "
+        "(insert-sync) or a sync (remove-sync); none for rollback."
+    )
+    scope: str | None = pydantic.Field(None, description="The kernel the label belongs to; none for rollback.")
+    stream: int | None = pydantic.Field(
+        None,
+        ge=0,
+        lt=SCHEDULE_STREAMS,
+        description=f"assign-stream: the GPU stream the doall and everything connected to it issue on (0 to "
+        f"{SCHEDULE_STREAMS - 1}).",
+    )
+    sync: Literal["stream", "device", "grid"] | None = pydantic.Field(
+        None,
+        description="insert-sync: stream (the host waits for the edge's source stream), device (the host waits for "
+        "the whole GPU) or grid (a barrier of every thread of a persistent kernel, on an edge inside it).",
+    )
+    because: str = pydantic.Field(
+        "",
+        description="Required for every move but rollback: why the ordering stays correct, which you assert (the "
+        "static check refuses only what it proves wrong). The answer repeats it as assumes: <because>.",
+    )
+    verify: Literal["stress", "none"] = pydantic.Field(
+        "stress",
+        description="stress (default): besides the static happens-before check, build the program, run it 5 times at "
+        "the small check sizes and compare every output bit for bit with the serial schedule; none: the static "
+        "check only.",
     )
 
 
@@ -488,15 +553,15 @@ TOOLS: dict[str, ToolDef] = {
     "list_move_kinds": ToolDef(
         phases(Phase.ANY),
         NoArgs,
-        "Every move kind, user moves (family authored) included: the tree rows it takes, the transformation it runs, "
-        "what it does.",
+        "Every move kind, user moves (family authored) included, one line each: the tree rows it takes, its arguments, "
+        "family, checked or assumed, inverse, and what it does.",
         Effect.READ,
     ),
     "list_moves": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
         ListMoves,
         "Every legal move right now: fusion, fission, interchange, tiling, unrolling, library expansion and "
-        "implementation, propagate-config, and compress-indices.",
+        "implementation, propagate-config, and compress-indices. Pass labels to list only the moves on those rows.",
         Effect.READ,
     ),
     "apply_moves": ToolDef(
@@ -522,11 +587,14 @@ TOOLS: dict[str, ToolDef] = {
     "tune_move": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
         TuneMove,
-        "Try a tiling, vectorize-doall or set-schedule-gpu move at several sizes in one call, each measured as "
-        "get_performance measures. The fastest "
-        "size that beats the program now is kept (status kept); if none does, the program stays as it was. A size "
-        "far slower than the program now is stopped (status stopped), and sizes past the call's time budget are not "
-        "measured (status skipped): call it again with those. Use it instead of tiling, untiling and tiling again.",
+        "Try a tiling, vectorize-doall or set-schedule-gpu move at several sizes in one call. Each size is applied, "
+        "timed at this run's full sizes (as get_performance with timing full: a build and a timed run per size, "
+        "minutes on a GPU) and taken back. The fastest correct size more than "
+        f"{ROLLBACK_SLOWDOWN}% faster than the program now is kept (status kept) and the answer carries the subtree it "
+        "rewrote; if none is, the program stays as it was. A size the move refuses, or whose program fails "
+        "validation, is illegal; a size far slower than the program now is stopped (status stopped), and sizes past "
+        "the call's time budget are not measured (status skipped): call it again with those. Your rollbacks and the "
+        "labels are as if you had applied only the kept size. Use it instead of tiling, untiling and tiling again.",
     ),
     "set_llvm_passes": ToolDef(
         phases(Phase.ANY),
@@ -598,7 +666,7 @@ TOOLS: dict[str, ToolDef] = {
     ),
     "apply_scope_move": ToolDef(
         phases(Phase.SCOPES),
-        ApplyScopeMove,
+        ApplyMove,
         "A move of the scopes phase, as list_scope_moves listed it: run-on-* places kernels (rollback takes it back); "
         "a schedule or persistent run names its kernel (scope). A placed kernel is placed again with the change.",
     ),
@@ -608,6 +676,24 @@ TOOLS: dict[str, ToolDef] = {
         "Finish the scopes: what no run-on move placed gets its default device, and the GPU kernels' host/device "
         "copies move into the program, so a value that stays on the GPU between kernels is copied once. Answers each "
         "kernel's device and the copies; measure (get_performance) after it, not before.",
+    ),
+    "list_schedule_moves": ToolDef(
+        phases(Phase.SCHEDULE),
+        ListScheduleMoves,
+        "The schedule move candidates, per kernel: assign-stream on a GPU doall, insert-sync on an edge whose ends may "
+        "race, remove-sync on a sync, mark-nowait on a doall of a persistent CPU kernel. Each names the doall, edge or "
+        "sync by a label of this listing, and says what it orders.",
+        Effect.READ,
+    ),
+    "apply_schedule_move": ToolDef(
+        phases(Phase.SCHEDULE),
+        ApplyScheduleMove,
+        "Apply one schedule move as list_schedule_moves listed it. Every move is checked statically: two accesses of "
+        "one array on different streams, a host read after a GPU write, and two stages of a persistent kernel must be "
+        "ordered by a sync, and a nowait doall may share data only element by element with what follows it; a move "
+        "that breaks this is refused, and the refusal names the edge. With verify stress the program also runs 5 "
+        "times against the serial schedule. Every move is assumed correct on your word: because (required, never "
+        "empty) says why the ordering holds; the answer repeats it. kind rollback takes the last change back.",
     ),
     "list_kernels": ToolDef(
         phases(Phase.KERNELS),
@@ -642,7 +728,6 @@ TOOLS: dict[str, ToolDef] = {
         NoArgs,
         "Mark the kernel in focus done and clear the focus; answers the next kernel no source was written for.",
     ),
-    "tune_kernel": ToolDef(phases(Phase.KERNELS), TuneKernel, "Sweep compilers and flags for one kernel."),
     "get_performance": ToolDef(
         phases(Phase.ANY),
         GetPerformance,

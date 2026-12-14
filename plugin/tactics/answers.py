@@ -17,6 +17,7 @@ __all__ = [
     "agent_answer",
     "batch_answer",
     "guide_text",
+    "kind_line",
     "kinds_answer",
     "lines",
     "move_answer",
@@ -128,8 +129,16 @@ def result_line(result: Mapping[str, Any]) -> str:
 
 
 def kind_line(kind: Mapping[str, Any]) -> str:
-    """A move kind: its name, the rows it takes in order, the transformation it runs and what it does."""
-    return f"{kind['kind']} [{' '.join(kind['rows'])}] {kind['runs']}: {kind['does']}"
+    """A move kind in one line, ``kind(rows) args [family] checked|assumed inverse=<kind>: does``; a part the kind
+    has none of (or a record without ``does``) is left out."""
+    parts = [f"{kind['kind']}({','.join(kind['rows'])})", *kind.get("args", ())]
+    if kind.get("family"):
+        parts.append(f"[{kind['family']}]")
+    parts.append(str(kind["legality"]))
+    if kind.get("inverse"):
+        parts.append(f"inverse={kind['inverse']}")
+    line = " ".join(parts)
+    return f"{line}: {kind['does']}" if kind.get("does") else line
 
 
 def lines(answer: dict[str, Any], line: Callable[[Mapping[str, Any]], str]) -> dict[str, Any]:
@@ -377,14 +386,15 @@ def move_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = 
 
 def tune_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``tune_move``'s answer: the move's kind and labels, then the values it tried as a table (the program as it
-    stands at the sizes ``now``)."""
+    stands at the sizes ``now``), then the subtree a kept value rewrote."""
     del defaults
     tuned = record_of(answer, "values")
     if tuned is None:
         return answer
     values = [{**value, "sizes": value.get("sizes") or AS_IT_STANDS} for value in tuned["values"]]
     head = " ".join([str(tuned["kind"]), *map(str, tuned.get("labels", ()))])
-    return {**wrapper(answer, ("result",)), "text": "\n".join([head, *table("values", values, TUNE_LEAD)])}
+    tree = [str(tuned["tree"])] if tuned.get("tree") else []
+    return {**wrapper(answer, ("result",)), "text": "\n".join([head, *table("values", values, TUNE_LEAD), *tree])}
 
 
 #: The last line of the step into the kernels phase, in a packet that offers ``request_transformation``.
