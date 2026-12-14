@@ -1280,7 +1280,7 @@ class Session:
         #: The kernel the agent's kernel work is scoped to (:meth:`focus_kernel`); ``None`` before the first.
         self.focus: str | None = None
         #: The kernels the agent marked done (:meth:`done_kernel`) in this kernels phase.
-        self.kernels_done: OrderedSet[str] = OrderedSet()
+        self.kernels_done: OrderedSet[str] = OrderedSet([])
         #: The last time ``write_kernel`` or ``time_kernel`` measured of each kernel, in microseconds.
         self.kernel_times: dict[str, float] = {}
         #: The fastest correct program the full timing measured: its time and the changes that made it.
@@ -1913,7 +1913,7 @@ class Session:
         summary = self.phase_summary(moves)
         self.phase_exits[self.phase] = exit_point
         self.phase, self.focus, self.requests_mark = target, None, len(self.requests)
-        self.kernels_done, self.kernel_times = OrderedSet(), {}
+        self.kernels_done, self.kernel_times = OrderedSet([]), {}
         self.history.clear()  # rollback takes back changes of the phase the agent is in
         self.phase_starts[target] = len(self.applied)
         return PhaseStep(status="moved", phase=target, ran=tuple(ran), summary=summary)
@@ -1956,7 +1956,7 @@ class Session:
         undone = self.phase
         self.restore(self.phase_exits.pop(target))
         self.phase, self.focus, self.requests_mark = target, None, len(self.requests)
-        self.kernels_done, self.kernel_times = OrderedSet(), {}
+        self.kernels_done, self.kernel_times = OrderedSet([]), {}
         self.history.clear()
         return PhaseStep(status="moved", phase=target, undone=(undone,))
 
@@ -3108,7 +3108,7 @@ class Session:
             self.sdfg, self.applied = sdfg, applied
             self.program_version += 1  # stale_check rebuilds the check bundle on the clock, not the change's name
             self.unscoped, self.unplaced, self.focus = None, None, None
-            self.kernels_done, self.kernel_times = OrderedSet(), {}
+            self.kernels_done, self.kernel_times = OrderedSet([]), {}
             # the kernels are gone; a kernel's name comes from its row's label, which is back
             self.gpu_choices, self.device_moves = {}, {}
             self.bump()

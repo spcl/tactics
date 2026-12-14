@@ -173,7 +173,7 @@ def statements_writing(state: SDFGState, name: str) -> OrderedSet[nodes.Node] | 
     writes = [n for n in state.data_nodes() if n.data == name and state.in_degree(n) > 0]
     if not writes:
         return f"{state.label} does not compute {name}."
-    found: OrderedSet[nodes.Node] = OrderedSet()
+    found: OrderedSet[nodes.Node] = OrderedSet([])
     stack: list[nodes.Node] = list(writes)
     while stack:
         node = stack.pop()
