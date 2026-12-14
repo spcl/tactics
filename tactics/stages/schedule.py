@@ -23,13 +23,12 @@ from __future__ import annotations
 
 import copy
 import enum
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 import dace
 from dace import dtypes, nodes
 from dace.libraries.standard.nodes.sync import Sync, SyncScope
-from dace.ordered import OrderedSet
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion
 from dace.transformation.passes.analysis.analysis import StateReachability
 from dace.transformation.passes.gpu_specialization.helpers.gpu_helpers import is_gpu_copy_or_fill_libnode
@@ -43,6 +42,7 @@ from dace.transformation.passes.megakernel.grid_sync import (
     shared_accesses,
     union,
 )
+from ordered_set import OrderedSet
 
 from tactics.records import Refusal, Refused
 from tactics.wire import SCHEDULE_STREAMS
@@ -322,15 +322,7 @@ def assign_stream(item: Item, stream: int | None) -> Refused | None:
 def component(state: dace.SDFGState, start: nodes.Node) -> list[nodes.Node]:
     """The weakly connected component of ``start`` in ``state``: what DaCe's per-component scheduler puts on one
     stream."""
-    seen: OrderedSet[nodes.Node] = OrderedSet([start])
-    pending = [start]
-    while pending:
-        node = pending.pop()
-        for neighbour in [*state.predecessors(node), *state.successors(node)]:
-            if neighbour not in seen:
-                seen.add(neighbour)
-                pending.append(neighbour)
-    return list(seen)
+    return [start, *(n for n in reached(start, state.neighbors) if n is not start)]
 
 
 def insert_sync(item: Item, sync: str | None) -> Refused | None:
@@ -459,13 +451,22 @@ def on_gpu(state: dace.SDFGState, access: nodes.AccessNode) -> bool:
 
 
 def descendants(state: dace.SDFGState, node: nodes.Node) -> OrderedSet[nodes.Node]:
+    return reached(node, state.successors)
+
+
+def ancestors(state: dace.SDFGState, node: nodes.Node) -> OrderedSet[nodes.Node]:
+    return reached(node, state.predecessors)
+
+
+def reached(node: nodes.Node, step: Callable[[nodes.Node], Iterable[nodes.Node]]) -> OrderedSet[nodes.Node]:
+    """Every node ``step`` leads to from ``node``, transitively."""
     seen: OrderedSet[nodes.Node] = OrderedSet()
     pending = [node]
     while pending:
-        for successor in state.successors(pending.pop()):
-            if successor not in seen:
-                seen.add(successor)
-                pending.append(successor)
+        for neighbour in step(pending.pop()):
+            if neighbour not in seen:
+                seen.add(neighbour)
+                pending.append(neighbour)
     return seen
 
 
@@ -488,7 +489,7 @@ def waits_for(wait: Sync, stream: int) -> bool:
 def stream_violations(sdfg: dace.SDFG) -> list[Violation]:
     """The unordered stream accesses of the states the host issues GPU work from (module docstring)."""
     found: list[Violation] = []
-    undrained: list[tuple[dace.SDFGState, Op]] = []
+    undrained: list[tuple[dace.SDFGState, Op, OrderedSet[nodes.Node]]] = []
     every: list[tuple[dace.SDFGState, Op]] = []
     reach = StateReachability().apply_pass(sdfg, None)
     for state in host_states(sdfg):
@@ -500,7 +501,7 @@ def stream_violations(sdfg: dace.SDFG) -> list[Violation]:
             after = descendants(state, first.last)
             draining = [w for w in waits if w in after and waits_for(w, first.stream)]
             if not draining:
-                undrained.append((state, first))
+                undrained.append((state, first, after))
             for then in ops:
                 shared = touches(first, then)
                 if then is first or not shared or then.first not in after or not races(first, then):
@@ -508,11 +509,16 @@ def stream_violations(sdfg: dace.SDFG) -> list[Violation]:
                 if not any(then.first in behind[w] for w in draining):
                     found.append(unordered(state, first, then, shared))
         every += [(state, op) for op in ops]
-    for state, first in undrained:
+    for state, first, after in undrained:
         later = reach[state.sdfg.cfg_id][state]
         for other, then in every:
+            if then is first or other not in later:
+                continue
+            # in a state that runs again (a loop), work the pass above did not order meets the next iteration's
+            if other is state and then.first in after:
+                continue
             shared = touches(first, then) | touches(then, first)
-            if other is not state and other in later and shared and races(first, then):
+            if shared and races(first, then):
                 found.append(
                     Violation(
                         f"{first.name} (stream {first.stream}) in {state.label} -> {then.name} in {other.label} "
@@ -604,33 +610,57 @@ class BarrierCheck:
 
 
 def nowait_violations(body: dace.SDFG) -> list[Violation]:
-    """The ``nowait`` doalls of a persistent CPU ``body`` whose results a doall after them in their state reads, or
-    overwrites, at another element than the same iteration wrote: no implicit barrier orders them."""
+    """The ``nowait`` doalls of a persistent CPU ``body`` that share an array with work that can run after them in
+    their state (it reads what they write, or writes what they read or write) at another element than the same
+    iteration touched: no implicit barrier orders them."""
     found: list[Violation] = []
     for state in body.states():
         for entry in [n for n in state.nodes() if worksharing(state, n) and n.map.omp_nowait]:
-            for access in [e.dst for e in state.out_edges(state.exit_node(entry))]:
-                for consumer in [e.dst for e in state.out_edges(access)]:
-                    why = distance_zero_refusal(state, entry, access, consumer)
+            reads, writes = top_level_access(state, entry)
+            before = ancestors(state, entry)
+            for later in state.nodes():
+                if later in before or later is entry or not runs_after(state, entry, later):
+                    continue
+                their_reads, their_writes = top_level_access(state, later)
+                shared = writes & (their_reads | their_writes) | reads & their_writes
+                for array in sorted(shared):
+                    why = distance_zero_refusal(state, entry, later, array)
                     if why is not None:
-                        found.append(
-                            Violation(
-                                f"edge {entry.map.label} -> {node_name(state, consumer)} in {state.label} ({access.data})",
-                                why,
-                            )
-                        )
+                        where = f"edge {entry.map.label} -> {node_name(state, later)} in {state.label} ({array})"
+                        found.append(Violation(where, why))
     return found
 
 
-def distance_zero_refusal(
-    state: dace.SDFGState, entry: nodes.MapEntry, access: nodes.AccessNode, consumer: nodes.Node
-) -> str | None:
-    """Why ``consumer`` may read ``access`` before every thread finished ``entry``'s doall, or ``None``: it is a doall
-    over the same range, both static, reading each element only at the iteration that wrote it (distance zero along the
-    doall's parameters); nothing else is provably independent."""
-    if not worksharing(state, consumer):
-        return f"{node_name(state, consumer)} is no doall of the same iterations: the nowait doall needs a barrier"
-    first, then = entry.map, consumer.map  # type: ignore[union-attr]
+def runs_after(state: dace.SDFGState, entry: nodes.MapEntry, node: nodes.Node) -> bool:
+    """Whether ``node`` is top-level work of ``state`` (no access node, no part of a scope) besides ``entry``'s."""
+    return (
+        state.entry_node(node) is None
+        and not isinstance(node, (nodes.AccessNode, nodes.ExitNode))
+        and node is not state.exit_node(entry)
+    )
+
+
+def top_level_access(state: dace.SDFGState, node: nodes.Node) -> tuple[frozenset[str], frozenset[str]]:
+    """The arrays top-level work ``node`` (a doall by its entry) reads and writes."""
+    last = state.exit_node(node) if isinstance(node, nodes.EntryNode) else node
+    reads = frozenset(e.data.data for e in state.in_edges(node) if not e.data.is_empty())
+    writes = frozenset(e.data.data for e in state.out_edges(last) if not e.data.is_empty())
+    return reads, writes
+
+
+def inner_subsets(state: dace.SDFGState, entry: nodes.MapEntry, array: str) -> list[str]:
+    """The subsets of ``array`` the body of doall ``entry`` reads and writes, per iteration."""
+    edges = [*state.out_edges(entry), *state.in_edges(state.exit_node(entry))]
+    return [str(e.data.subset) for e in edges if e.data.data == array]
+
+
+def distance_zero_refusal(state: dace.SDFGState, entry: nodes.MapEntry, later: nodes.Node, array: str) -> str | None:
+    """Why ``later`` may touch ``array`` before every thread finished ``entry``'s doall, or ``None``: it is a doall over
+    the same range, both static, each touching ``array`` at one element, the same one at the same iteration (distance
+    zero along the doall's parameters); nothing else is provably independent."""
+    if not worksharing(state, later):
+        return f"{node_name(state, later)} is no doall of the same iterations: the nowait doall needs a barrier"
+    first, then = entry.map, later.map  # type: ignore[union-attr]
     static = dtypes.OMPScheduleType.Static
     if first.omp_schedule != static or then.omp_schedule != static:
         return "a thread takes the same iterations of both only under static schedules"
@@ -640,14 +670,18 @@ def distance_zero_refusal(
         dace.symbolic.pystr_to_symbolic(theirs): dace.symbolic.pystr_to_symbolic(ours)
         for theirs, ours in zip(then.params, first.params, strict=True)
     }
-    written = {str(e.data.subset) for e in state.in_edges(state.exit_node(entry)) if e.data.data == access.data}
-    for edge in state.out_edges(consumer):
-        if edge.data.data != access.data:
-            continue
+    ours = frozenset(inner_subsets(state, entry, array))
+    theirs: list[str] = []
+    edges = [*state.out_edges(later), *state.in_edges(state.exit_node(later))]
+    for edge in [e for e in edges if e.data.data == array]:
         subset = copy.deepcopy(edge.data.subset)
         subset.replace(renamed)
-        if {str(subset)} != written:
-            return f"{then.label} reads {access.data}[{subset}], which {first.label} writes as {sorted(written)}: not distance zero"
+        theirs.append(str(subset))
+    if len(ours) != 1 or frozenset(theirs) != ours:
+        return (
+            f"{then.label} touches {array}{sorted(frozenset(theirs))}, {first.label} touches {array}{sorted(ours)}: "
+            "not distance zero"
+        )
     return None
 
 

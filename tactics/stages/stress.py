@@ -22,9 +22,6 @@ from tactics.build.sdfg import BuiltSDFG, build_linked_program
 from tactics.build.toolchain import SymbolValue, parse_params, signature
 from tactics.stages.performance import program_buffers, program_symbols
 
-#: How often the stress check runs the manual schedule; each run must match the serial schedule bit for bit.
-STRESS_RUNS = 5
-
 
 class Digests(Result):
     """The digest of every output buffer after each run."""
