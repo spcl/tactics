@@ -7,6 +7,7 @@ first phase, the one ``TACTICS_AGENT_PHASES`` names first."""
 import tomllib
 
 import pytest
+from helpers import load_script
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import config, packets, prompt_build
 from hpcagent_bench.categories import Language, SourceMode
@@ -14,11 +15,11 @@ from hpcagent_bench.harness.prompts import build_prompt
 from hpcagent_bench.harness.task import Task
 
 from tactics.paths import REPO_ROOT
+from tactics.stages.families import checked_families
 from tactics.stages.phases import checked_phases
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
 ABOUT = (PLUGIN / "prompt" / "about.md").read_text(encoding="utf-8")
-SKILL = (PLUGIN / "skills" / "tactics" / "SKILL.md").read_text(encoding="utf-8")
 #: The plugin's packets that name the tactics skill.
 SKILLED = [
     name
@@ -78,35 +79,56 @@ def test_a_packets_prompt_carries_the_guide_of_the_first_phase_its_agent_runs(re
     assert guides == [(PLUGIN / "prompt" / "phases" / f"{first}.md").read_text(encoding="utf-8")]
 
 
-#: The sentence every packet with kernel tools tells its agent (design 12.2).
+#: The sentence every packet with kernel tools and moves tells its agent (design 12.2).
 PREFER_MOVES = (
     "Prefer a move whenever one does what you want: moves are checked, undoable and replayable. Edit kernel code "
     "only for what no move offers."
 )
 
 
-def test_packets_with_kernel_tools_prefer_moves(registered: None) -> None:
+def inserted_texts(packet: str) -> list[str]:
+    """The texts ``packet``'s overlays insert into the agent's prompt."""
+    return [i.block.text for overlay in prompt_build.overlays_for((), packet) for i in overlay.agent.insert]
+
+
+def disabled_families(packet: str) -> frozenset[str]:
+    """The move families ``packet`` switches off."""
+    spelled = dict(packets.resolve(packet, "cpp").env).get("TACTICS_DISABLED_FAMILIES", "")
+    return checked_families(name for name in spelled.split(",") if name)
+
+
+def test_packets_with_kernel_tools_and_moves_prefer_moves(registered: None) -> None:
     own = tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))["packets"]
     with_kernels = [name for name in own if "write_kernel" in packets.resolve(name, "cpp").tools]
+    with_moves = [name for name in with_kernels if disabled_families(name) != checked_families(["all"])]
 
-    told = {
-        name: [i.block.text for overlay in prompt_build.overlays_for((), name) for i in overlay.agent.insert]
-        for name in with_kernels
-    }
+    told = {name: PREFER_MOVES in inserted_texts(name) for name in with_kernels}
 
     assert {"tactics-full", "tactics-full-no-moves", "tactics-subagents"} <= set(with_kernels)
-    assert all(PREFER_MOVES in texts for texts in told.values()), told.keys()
+    assert told == {name: name in with_moves for name in with_kernels}
 
 
 @pytest.mark.parametrize("packet", SKILLED)
-def test_every_packet_naming_the_tactics_skill_carries_the_page_in_both_prompts(registered: None, packet: str) -> None:
-    """The bench only offers a packet's skills; the overlay inserts the page so the agent cannot skip it."""
-    heading = next(line for line in SKILL.splitlines() if line.startswith("## "))
+def test_every_packet_naming_the_tactics_skill_carries_the_page_of_its_families_in_both_prompts(
+    registered: None, packet: str
+) -> None:
+    """The bench only offers a packet's skills, so the overlay inserts the page and the agent cannot skip it: the
+    generated page of the packet's switched-off families, without frontmatter."""
+    pages = load_script("gen_moves_doc")
+    (name,) = [name for name, disabled in pages.PAGES.items() if disabled == disabled_families(packet)]
+    page = pages.page_path(name).read_text(encoding="utf-8")
 
     with config.overridden("record.packet", packet):
         sut = build_prompt(TASK)
-    inserted = [i.block.text for overlay in prompt_build.overlays_for((), packet) for i in overlay.agent.insert]
 
     assert "tactics" in packets.resolve(packet, "cpp").skills
-    assert heading in sut
-    assert SKILL in inserted
+    assert page in inserted_texts(packet)
+    assert next(line for line in page.splitlines() if line.startswith("## ")) in sut
+    assert not page.startswith("---")
+
+
+def test_a_packet_without_moves_carries_no_moves_page(registered: None) -> None:
+    resolved = packets.resolve("tactics-full-no-moves", "cpp")
+
+    assert "tactics" not in resolved.skills
+    assert not [text for text in inserted_texts("tactics-full-no-moves") if "## The tree" in text]

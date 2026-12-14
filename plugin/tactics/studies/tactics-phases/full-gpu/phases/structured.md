@@ -1,6 +1,7 @@
-## Phase: structured (full GPU track)
-You drive all four phases on this GPU (HIP) track: `structured`, `scopes`, `scoped`, and `kernels` (precision moves are
-disabled). Start in `structured` with whole-program moves that expose GPU parallelism and locality (`for-fusion`,
-`doall-fusion`, `interchange-*`, `skew-wavefront`, `hoist-*`, `drop-implied-guard`, `relayout`). Use
-`get_performance timing=fast` to measure hot kernels without waiting on a full build; call `advance_phase` when ready
-to group and place kernels in `scopes`.
+## Phase: structured
+Moves on the whole program. `get_performance timing=fast` gives each kernel's time and share. Open the rows of the
+kernel you work on with `view_tree`, and rank its loops with `get_work_depth`. `list_moves` with their labels lists the
+legal moves, and `apply_move` applies one. A move answers at once without a time: measure with `get_performance`
+after a move or a few that belong together. `tune_move` tries several sizes of one move.
+Target: a GPU (HIP) and the CPU. This setup runs all four phases: `structured`, `scopes`, `scoped` and
+`kernels`. `advance_phase` goes on to `scopes`, where you group the loops into kernels and place them.

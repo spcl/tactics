@@ -1,9 +1,9 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# MCP tool description overrides for tactics-phases Arm 4 (full GPU: all four phases, HIP/C++ kernels).
+# MCP tool description overrides of the tactics-phases setup with all four phases on a GPU (HIP).
 
-write_kernel = "Replace units of the focused kernel by the file names focus_kernel answered (.hip for GPU kernels, .cpp for CPU kernels), keeping its extern \"C\" entry. The replacement is built, checked against the kernel oracle, and linked only when correct (status unchecked means verify with get_performance); the answer gives the time before and after."
+write_kernel = "Replace units of the kernel in focus by the file names focus_kernel answered (.hip for a GPU kernel, .cpp for a CPU kernel), keeping its extern \"C\" entry. The units are built, checked against the kernel oracle and linked only when correct (status unchecked: check with get_performance). The answer gives the time before and after."
 
-get_performance = "Check or time the GPU/CPU program: default (timing check) checks correctness at small sizes; timing fast times kernels and host/device transfers at half sizes; timing full times the graded sizes. Cold GPU builds take minutes on the first call, while unchanged kernels are reused. A correct program more than 3% slower than the fastest measured at the same timing rolls back automatically."
+get_performance = "Check or time the GPU/CPU program. By default (timing check) it checks correctness at small sizes. timing fast times kernels and host/device transfers at half sizes, and timing full times the graded sizes. Work on the kernel with the largest share first. Cold GPU builds take minutes on the first call, while unchanged kernels are reused. A correct program more than 3% slower than the fastest measured at the same timing rolls back automatically."
 
-request_transformation = "Ask for a transformation no move offers (list_moves on the rows found none): say what it does and when it is legal, and give at least 3 pairs of small programs of your own before and after it, in Python (one @dace.program each) or C. It is checked and kept for the next round; this program does not change."
+request_transformation = "Ask for a transformation no move offers (list_moves on the rows found none): say what it does and when it is legal, and give at least 3 pairs of small programs of your own before and after it, in Python (one @dace.program each) or C. It is checked and kept for the next round. This program does not change."

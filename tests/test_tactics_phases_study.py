@@ -47,18 +47,24 @@ def test_the_cpu_structured_packet_runs_structured_moves_only(
     assert not ({"list_kernels", "focus_kernel", "write_kernel", "time_kernel", "done_kernel"} & set(gpu.tools))
 
 
-@pytest.mark.parametrize("arm", ["structured", "gpu", "full-gpu"])
-def test_study_prompt_overlays_load_cleanly_through_prompt_build(tactics_plugin: tuple[Plugin, ...], arm: str) -> None:
-    overlay = prompt_build.load_overlay(f"tactics:studies/tactics-phases/{arm}/prompt.yaml")
+#: The setups of the tactics-phases study, one folder each.
+SETUPS = ["structured", "cpu-offload", "gpu", "full-gpu"]
+
+
+@pytest.mark.parametrize("setup", SETUPS)
+def test_study_prompt_overlays_load_cleanly_through_prompt_build(
+    tactics_plugin: tuple[Plugin, ...], setup: str
+) -> None:
+    overlay = prompt_build.load_overlay(f"tactics:studies/tactics-phases/{setup}/prompt.yaml")
     edits = dict(overlay.agent.set)
     assert "tactics_phase" in edits
     assert edits["tactics_phase"].text
     assert "## Phase: structured" in edits["tactics_phase"].text
 
 
-@pytest.mark.parametrize("arm", ["structured", "gpu", "full-gpu"])
-def test_tool_texts_env_overrides_mcp_tool_descriptions(monkeypatch: pytest.MonkeyPatch, arm: str) -> None:
-    path = STUDIES_DIR / arm / "tools.toml"
+@pytest.mark.parametrize("setup", SETUPS)
+def test_tool_texts_env_overrides_mcp_tool_descriptions(monkeypatch: pytest.MonkeyPatch, setup: str) -> None:
+    path = STUDIES_DIR / setup / "tools.toml"
     monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(path))
 
     listed = {
@@ -98,16 +104,18 @@ def test_tool_texts_env_refuses_an_entry_of_another_shape(monkeypatch: pytest.Mo
 
 
 @pytest.mark.parametrize(
-    ("arm", "phases"),
+    ("setup", "phases"),
     [
+        ("structured", ("structured",)),
+        ("cpu-offload", ("structured", "scopes")),
         ("gpu", ("structured", "scopes", "scoped")),
         ("full-gpu", ("structured", "scopes", "scoped", "kernels")),
     ],
 )
 def test_a_study_folder_supplies_every_phase_guide(
-    plugin_answers: ModuleType, arm: str, phases: tuple[str, ...]
+    plugin_answers: ModuleType, setup: str, phases: tuple[str, ...]
 ) -> None:
-    folder = STUDIES_DIR / arm / "phases"
+    folder = STUDIES_DIR / setup / "phases"
     for phase in phases:
         expected = (folder / f"{phase}.md").read_text(encoding="utf-8")
         answered = plugin_answers.with_guide({"result": {"status": "moved", "phase": phase}}, str(folder))
@@ -269,3 +277,12 @@ def test_the_requests_gate_asks_instead_of_the_missed_move_question(
     shown = advance_answer(tactics_plugin, packet_env("tactics-full"), "kernels")
 
     assert plugin_answers.MISSED_MOVE not in shown
+
+
+def test_every_setup_reads_one_structured_guide_up_to_its_target_facts() -> None:
+    guides = [(STUDIES_DIR / setup / "phases" / "structured.md").read_text(encoding="utf-8") for setup in SETUPS]
+
+    shared = {guide.partition("\nTarget: ")[0] for guide in guides}
+
+    assert all("\nTarget: " in guide for guide in guides)
+    assert len(shared) == 1

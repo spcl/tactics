@@ -8,8 +8,8 @@ openmp = "libomp"
 # The routes import the benchmark through hpcagent_bench.plugin_api only; `plugins check` enforces it.
 api = 1
 
-# The packages tactics, tactics_bench and reference_solutions, built from the repository into the judge's
-# interpreter; their dependencies are the benchmark's own, at its pins.
+# The repository's packages, built into the judge's interpreter. Their dependencies are the benchmark's own, at its
+# pins.
 # Every tool but submit, score and profile is served by the judge route POST /tactics/mcp; the agent's MCP server
 # lists it there. Each call carries the packet's move families, agent phases, tool texts, phase guides, user-move
 # folder, requests phase and tools in params._meta; blind mode withholds get_performance.
@@ -50,37 +50,39 @@ overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "
 # The judge takes only a library, and the agent has no shell or editor: what is graded is what the tools built.
 env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_AGENT_PHASES = "structured" }
 
-# Structured moves on the CPU without precision moves (tactics-phases Arm 2).
+# Structured moves on the CPU without precision moves.
 [packets.tactics-cpu-structured]
 extends = "tactics"
 name = "Tactics (CPU structured)"
 tools = ["get_cpf", "view_tree", "get_work_depth", "list_move_kinds", "list_moves", "apply_move", "apply_moves", "tune_move", "run_defaults", "request_transformation", "get_performance", "applied_moves", "finalize", "profile", "score", "submit"]
+overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/skill-no-precision.yaml"]
 env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_AGENT_PHASES = "structured", TACTICS_DISABLED_FAMILIES = "precision" }
 
-# Structured moves, GPU/CPU scopes and moves inside kernels; kernel code and build on defaults (tactics-phases Arm 3).
+# Structured moves, GPU/CPU scopes and moves inside kernels. Kernel code and build run on defaults.
 [packets.tactics-gpu]
 extends = "tactics"
 name = "Tactics (GPU placement and scoped moves)"
 tools = ["get_cpf", "view_tree", "get_work_depth", "list_move_kinds", "list_moves", "apply_move", "apply_moves", "tune_move", "run_defaults", "advance_phase", "undo_phase", "return_to_phase", "set_scope", "unset_scope", "list_scope_moves", "apply_scope_move", "finalize_scope", "request_transformation", "get_performance", "applied_moves", "finalize", "profile", "score", "submit"]
-overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/skill.yaml"]
+overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/skill-no-precision.yaml"]
 env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_AGENT_PHASES = "structured,scopes,scoped", TACTICS_DISABLED_FAMILIES = "precision" }
 
-# Structured moves, then the CPU scopes: kernels, run-on-cpu and its persistent form, schedules inside a kernel; no
-# precision moves, no moves inside kernels and no kernel code (tactics-phases Arm 2, launched with LANGUAGES=cpp).
+# Structured moves, then the CPU scopes: kernels, run-on-cpu and its persistent form, schedules inside a kernel. No
+# precision moves, no moves inside kernels and no kernel code (launched with LANGUAGES=cpp).
 [packets.tactics-cpu-offload]
 extends = "tactics"
 name = "Tactics (CPU structured and scopes)"
 tools = ["get_cpf", "view_tree", "get_work_depth", "list_move_kinds", "list_moves", "apply_move", "apply_moves", "tune_move", "run_defaults", "advance_phase", "undo_phase", "return_to_phase", "set_scope", "unset_scope", "list_scope_moves", "apply_scope_move", "finalize_scope", "request_transformation", "get_performance", "applied_moves", "finalize", "profile", "score", "submit"]
+overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/skill-no-precision.yaml"]
 env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_AGENT_PHASES = "structured,scopes", TACTICS_DISABLED_FAMILIES = "precision" }
 
-# tactics, and the agent may ask for a transformation no move offers (E6, round 1); E1 runs without requests.
+# tactics, and the agent may ask for a transformation no move offers.
 [packets.tactics-requests]
 extends = "tactics"
 name = "Tactics (move requests)"
 tools = ["get_cpf", "view_tree", "get_work_depth", "list_move_kinds", "list_moves", "apply_move", "apply_moves", "tune_move", "run_defaults", "get_performance", "applied_moves", "finalize", "profile", "score", "submit", "request_transformation"]
 
-# The baselines that choose compiler passes instead of moves (the paper's LLVM and MLIR agents): the same program,
-# entry and library as Tactics', every kernel built through the agent's pipeline; no move, no written code.
+# The baselines that choose compiler passes instead of moves: the same program, entry and library as Tactics', every
+# kernel built through the agent's pipeline. No move, no written code.
 [packets.tactics-llvm]
 extends = "tactics"
 name = "LLVM passes (baseline)"
@@ -98,7 +100,7 @@ skills = []
 env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_DISABLED_FAMILIES = "all" }
 
 # The pass-move agent (docs/design/mlir-llvm-agent.md): named MLIR, then LLVM, passes one at a time, with the loops
-# after each move; a study column on scicomp40. CPU kernels only until the bench image has MLIR's CUDA runtime (B16).
+# after each move. CPU kernels only until the bench image has MLIR's CUDA runtime.
 [packets.tactics-passes]
 extends = "tactics"
 name = "MLIR and LLVM pass moves (baseline)"
@@ -107,25 +109,25 @@ overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "
 skills = []
 env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_DISABLED_FAMILIES = "all" }
 
-# Every phase but placement is the agent's: it also sets scopes, writes kernels in C++ and tunes their builds; no
-# precision moves, as in every tactics-phases arm. Before the kernels phase it asks which transformations no move
-# offered (TACTICS_REQUESTS_AT; tactics-phases Arm 4).
+# Every phase but placement is the agent's: it also sets scopes, writes kernels in C++ and tunes their builds. No
+# precision moves. Before the kernels phase it asks which transformations no move offered (TACTICS_REQUESTS_AT).
 [packets.tactics-full]
 extends = "tactics"
 name = "Tactics (all phases)"
 aliases = ["tactics-two-stage"]
 tools = ["get_cpf", "view_tree", "get_work_depth", "list_move_kinds", "list_moves", "apply_move", "apply_moves", "tune_move", "run_defaults", "advance_phase", "undo_phase", "return_to_phase", "set_scope", "unset_scope", "list_scope_moves", "apply_scope_move", "finalize_scope", "list_schedule_moves", "apply_schedule_move", "list_kernels", "focus_kernel", "write_kernel", "time_kernel", "done_kernel", "request_transformation", "get_performance", "applied_moves", "finalize", "profile", "score", "submit"]
-overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/prefer-moves.yaml", "tactics:prompt/skill.yaml"]
+overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/prefer-moves.yaml", "tactics:prompt/skill-no-precision.yaml"]
 env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_AGENT_PHASES = "", TACTICS_DISABLED_FAMILIES = "precision", TACTICS_REQUESTS_AT = "kernels" }
 
-# The study's ablation: tactics-full with every move family off. The agent sets scopes, writes kernel code and tunes
-# builds on the canonical form's kernels; no listing offers a move, and the moves phase runs no default fusion.
+# tactics-full with every move family off. The agent sets scopes, writes kernel code and tunes builds on the canonical
+# form's kernels. No listing offers a move, the moves phase runs no default fusion, and the prompt carries no moves page.
 [packets.tactics-full-no-moves]
 extends = "tactics-full"
 name = "Tactics (all phases, no moves)"
-# tactics-full's tools and settings without its transformation requests, which only arm 4 asks for
+# tactics-full's tools and settings without its transformation requests
 tools = ["get_cpf", "view_tree", "get_work_depth", "list_move_kinds", "list_moves", "apply_move", "apply_moves", "tune_move", "run_defaults", "advance_phase", "undo_phase", "return_to_phase", "set_scope", "unset_scope", "list_scope_moves", "apply_scope_move", "finalize_scope", "list_schedule_moves", "apply_schedule_move", "list_kernels", "focus_kernel", "write_kernel", "time_kernel", "done_kernel", "get_performance", "applied_moves", "finalize", "profile", "score", "submit"]
-overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/phase-scopes.yaml", "tactics:prompt/prefer-moves.yaml", "tactics:prompt/skill.yaml"]
+overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/phase-scopes.yaml"]
+skills = []
 env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_DISABLED_FAMILIES = "all", TACTICS_AGENT_PHASES = "scopes,kernels", TACTICS_REQUESTS_AT = "" }
 
 # The kernels phase goes to one kernel-optimizer subagent per kernel, each with a context of its own.
@@ -133,10 +135,10 @@ env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOO
 extends = "tactics-full"
 name = "Tactics (kernel subagents)"
 agents = ["kernel-optimizer"]
-overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/subagents.yaml", "tactics:prompt/prefer-moves.yaml", "tactics:prompt/skill.yaml"]
+overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/subagents.yaml", "tactics:prompt/prefer-moves.yaml", "tactics:prompt/skill-no-precision.yaml"]
 
-# The column an agent's Tactics run is compared against: reference moves (reference_solutions/), else the default
-# moves, then the same automatic scopes, placement and code generation; no LLM.
+# The column an agent's Tactics run is compared against: reference moves, else the default moves, then the same
+# automatic scopes, placement and code generation. No LLM.
 [flavors.tactics_reference]
 name = "Tactics reference"
 full_name = "Tactics (reference moves)"
@@ -144,7 +146,7 @@ optimizer = "tactics_bench:ReferenceOptimizer"
 extends = ["dace_cpu_canon", "dace_gpu_canon"]
 
 # The floor of every comparison: Tactics' default moves on every kernel, then the same automatic scopes, placement
-# and code generation; no LLM and no reference solution.
+# and code generation. No LLM and no reference moves.
 [flavors.tactics_default]
 name = "Tactics default"
 full_name = "Tactics (default moves)"
@@ -152,7 +154,7 @@ optimizer = "tactics_bench:DefaultOptimizer"
 extends = ["dace_cpu_canon", "dace_gpu_canon"]
 
 # The canonical form without wavefronts, with the default scopes, placement and code generation and no moves: what
-# the study's agents start from, measured without an agent.
+# the agents start from, measured without an agent.
 [flavors.tactics_cpf_nowave]
 name = "Tactics CPF, no wavefronts"
 full_name = "Tactics (canonical form without wavefronts, no moves)"

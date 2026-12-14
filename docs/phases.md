@@ -120,7 +120,7 @@ for the missed moves. No other phase change asks.
 
 ## Study overlays
 
-A study (`plugin/tactics/studies/tactics-phases/<arm>/`) sets `TACTICS_PHASE_GUIDES` (a folder of `<phase>.md`) and
+A study setup (`plugin/tactics/studies/tactics-phases/<setup>/`) sets `TACTICS_PHASE_GUIDES` (a folder of `<phase>.md`) and
 `TACTICS_TOOL_TEXTS` (a TOML of tool descriptions) in its packet's `env`. A packet's `env` reaches the judge only in
 each call's `params._meta` (`[judge_mcp] meta` in plugin.toml): a phase tool's answer carries the guide from the
 call's folder, and a folder without a guide of the phase reached is an error. The bench sends no `_meta` with

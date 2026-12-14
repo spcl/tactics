@@ -53,8 +53,8 @@ harness that takes the packet: `claude`, `anthropic` and `openai`.
 `PLANNERS` that returns a `Rewrite` or the reason it is illegal, candidate rows to `CANDIDATES`, and the transformation
 and its effect to the table `move_kinds` reads, its arguments to `MOVE_ARGS`, and its family, legality and any inverse
 to `tactics/stages/families.py`. A planner mutates nothing; only `Rewrite.commit` does. Use an existing DaCe
-transformation for the rewrite. Then add the entry to the Moves section of the skill page and run
-`python scripts/gen_moves_doc.py`, which regenerates `docs/moves.md` and the skill page's table.
+transformation for the rewrite. Then run `python scripts/gen_moves_doc.py`, which regenerates `docs/moves.md` and
+the skill pages the prompts carry (`plugin/tactics/prompt/skill/`), each with the move kinds of its families.
 
 **A tool.** Add a `ToolDef` to `TOOLS` in `wire.py` with its phase, arguments and `Effect`, then the session call to
 `CALLS` in `server.py`. Add it to `TIMED` if its answer should carry performance. List it under its phase in

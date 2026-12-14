@@ -1,6 +1,8 @@
-## Phase: scopes (full GPU track)
-Group loops into kernels and place them on GPU (HIP) or CPU. Use `set_scope` / `unset_scope` to shape kernel
-boundaries, `list_scope_moves` and `apply_scope_move` to place kernels (`run-on-gpu`, `run-on-cpu`,
-`run-on-gpu-persistent`, `run-on-cpu-persistent`) and tune block geometry (`set-schedule-gpu` / `set-schedule-cpu`),
-then call `finalize_scope` so host/device transfers are lifted out of loops before calling `get_performance`. Call
-`advance_phase` to move into `scoped` (or `undo_phase` to return to `structured`).
+## Phase: scopes
+Choose which loops form each kernel and where it runs, on the GPU (HIP) or the CPU. `set_scope` groups top-level
+doalls of one state, or a straight run of blocks, into one kernel. `unset_scope` inlines a kernel back.
+`list_scope_moves` and `apply_scope_move` place kernels (`run-on-gpu`, `run-on-cpu`, `run-on-gpu-persistent`,
+`run-on-cpu-persistent`) and set a kernel's schedule (`set-schedule-gpu`, `set-schedule-cpu`). `finalize_scope`
+places the kernels left and moves the host/device copies out of loops, so adjacent GPU kernels share device buffers.
+Call `get_performance` only after `finalize_scope`. `advance_phase` goes on to `scoped`. `undo_phase` returns to
+`structured`.

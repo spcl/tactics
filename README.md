@@ -45,7 +45,7 @@ tool is listed with MCP annotations: reads are read-only, `add` changes the prog
 undoes it), `replace` overwrites earlier work (`write_kernel`, `unset_scope`, `undo_phase`, `return_to_phase`).
 
 Each tool's phase is declared once in `tactics/wire.py` (`TOOLS`, read by both sides); the packets narrow them in
-`plugin/tactics/plugin.toml`. The [skill page](plugin/tactics/skills/tactics/SKILL.md#calls) lists every call.
+`plugin/tactics/plugin.toml`. Each tool's description there says what it does and holds its rules, once.
 
 Seven tools measure, so they hold a device slot: `get_performance`, `write_kernel`, `time_kernel`, `finalize`,
 `tune_move`, `apply_moves` and `apply_schedule_move` (`tactics/server.py`: `MEASURING`). Every
@@ -127,8 +127,9 @@ SDFG 'blur_steps'
 
 Rows print as in [the IR](docs/ir.md): `for`, `state`, `doall`, `lib_*`, with reads, writes and labels.
 A move retires the labels it took ([labels](docs/ir.md#labels-and-names), `apply_move` help).
-The [skill page](plugin/tactics/skills/tactics/SKILL.md) has the full vocabulary and the moves, and every packet
-that names the skill carries it in its prompt. [docs/moves.md](docs/moves.md) lists every move kind: its rows,
+The [skill page](plugin/tactics/skills/tactics/SKILL.md) has the tree's vocabulary and how to pick a move. Every
+packet that names the skill carries it in its prompt, without its frontmatter and with the move kinds of the packet's
+families (`plugin/tactics/prompt/skill/`, generated). [docs/moves.md](docs/moves.md) lists every move kind: its rows,
 arguments, family, whether it is checked or assumed, its inverse and its phase.
 
 ## Install and test

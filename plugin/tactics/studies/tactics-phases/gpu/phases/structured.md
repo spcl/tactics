@@ -1,7 +1,7 @@
-## Phase: structured (GPU track)
-You drive three phases in order on this GPU (HIP) track: `structured`, `scopes`, and `scoped`; Tactics builds the
-kernels on defaults afterwards, and precision moves are disabled. In `structured`, apply whole-program moves that
-expose parallelism and data locality before offloading (`for-fusion`, `doall-fusion`, `interchange-*`, `skew-wavefront`,
-`hoist-*`, `drop-implied-guard`, `relayout`). Use `get_performance timing=fast` (or `check`) to verify progress; a
-cold GPU `timing=full` builds all kernels and takes longer. Call `advance_phase` when the whole-program structure is
-ready for kernel scoping and GPU/CPU placement.
+## Phase: structured
+Moves on the whole program. `get_performance timing=fast` gives each kernel's time and share. Open the rows of the
+kernel you work on with `view_tree`, and rank its loops with `get_work_depth`. `list_moves` with their labels lists the
+legal moves, and `apply_move` applies one. A move answers at once without a time: measure with `get_performance`
+after a move or a few that belong together. `tune_move` tries several sizes of one move.
+Target: a GPU (HIP) and the CPU. This setup runs `structured`, `scopes` and `scoped`. `advance_phase` goes on
+to `scopes`, where you group the loops into kernels and place them.
