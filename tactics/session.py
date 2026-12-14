@@ -42,6 +42,7 @@ from tactics.build.pass_moves import (
     KINDS,
     PassProgram,
     build_pass_moves,
+    ir_text,
     llvm_after,
     llvm_outline,
     made_move,
@@ -3289,7 +3290,7 @@ class Session:
             if program.phase == "mlir":
                 out[name] = mlir_after(copy_of, compiler, program.of("mlir")).read_text()
             else:
-                out[name] = llvm_after(copy_of, compiler, program).read_text()
+                out[name] = ir_text(llvm_after(copy_of, compiler, program))
         return out
 
     def list_pass_moves(self) -> str:

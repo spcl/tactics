@@ -146,13 +146,21 @@ def integer_text(value: object) -> str:
     return str(int(value))
 
 
+#: What a string argument may hold: one word of a pass option or knob, so no brace or comma closes the option and
+#: appends a pass of the agent's own (the column offers named moves only).
+ARGUMENT_WORD = re.compile(r"[\w.-]+")
+
+
 def argument_text(value: object) -> str:
     """An argument as its pass option or knob spells it: a list joined by ``,``."""
     if isinstance(value, (list, tuple)):
         return ",".join(integer_text(item) for item in value)
     if isinstance(value, bool):
         return "true" if value else "false"
-    return str(value)
+    text = str(value)
+    if ARGUMENT_WORD.fullmatch(text) is None:
+        raise ValueError(f"an argument is one word of letters, digits, '.', '-' or '_', not {text!r}")
+    return text
 
 
 def made_move(ir: str, kind: str, arguments: dict[str, object]) -> PassMove | str:
@@ -204,6 +212,15 @@ def mlir_after(unit: Path, compiler: str, moves: Sequence[PassMove]) -> Path:
         "MLIR moves", [found["polygeist-opt"], str(affine), f"--pass-pipeline={mlir_pipeline(moves)}", "-o", str(moved)]
     )
     return moved
+
+
+#: The comment ``opt`` heads its output with, naming the file it read: two runs in different folders differ there only.
+MODULE_ID = re.compile(r"^; ModuleID = .*\n", re.MULTILINE)
+
+
+def ir_text(path: Path) -> str:
+    """The IR at ``path`` without its ``; ModuleID`` line, so the IR of two folders compares equal when the code is."""
+    return MODULE_ID.sub("", path.read_text(), count=1)
 
 
 def llvm_after(unit: Path, compiler: str, program: PassProgram) -> Path:

@@ -12,7 +12,7 @@ import dace
 import numpy as np
 import pytest
 
-from tactics.build.pass_moves import PassMove, made_move, mlir_outline
+from tactics.build.pass_moves import PassMove, ir_text, made_move, mlir_outline
 from tactics.records import MoveStatus, Refusal
 from tactics.session import Session
 from tactics.stages.performance import Reference
@@ -83,6 +83,23 @@ def test_an_argument_the_move_does_not_take_is_refused_with_the_ones_it_takes() 
     assert refused == "tile takes ['tile_sizes']; not ['factor']."
 
 
+def test_an_argument_that_would_close_the_option_and_append_a_pass_is_refused() -> None:
+    # Reproducer (never remove): a string argument went into the option text as it was, so a brace ended the option
+    # and the agent appended any pass it liked, outside the named moves.
+    refused = made_move("mlir", "fuse", {"mode": "greedy},affine-loop-tile{tile-sizes=1"})
+
+    assert isinstance(refused, str) and refused.startswith("fuse refuses an argument is one word")
+
+
+def test_the_ir_of_two_folders_compares_equal_without_the_module_id_opt_writes(tmp_path: Path) -> None:
+    body = 'source_filename = "LLVMDialectModule"\ndefine void @f() {\n  ret void\n}\n'
+    for folder in ("before", "after"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "unit.ll").write_text(f"; ModuleID = '{tmp_path / folder / 'unit.ll'}'\n{body}")
+
+    assert ir_text(tmp_path / "before" / "unit.ll") == ir_text(tmp_path / "after" / "unit.ll") == body
+
+
 def test_a_list_argument_fills_its_pass_option_and_a_knob_its_opt_flag() -> None:
     tile = made_move("mlir", "tile", {"tile_sizes": [8, 16]})
     vectorize = made_move("llvm", "vectorize", {"width": 4, "interleave": 2})
@@ -116,6 +133,21 @@ def test_a_move_that_changes_no_kernel_is_refused_and_records_nothing(tmp_path: 
 
     assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
     assert refused.reason.startswith("no change")
+    assert sut.pipeline == before
+
+
+@pytest.mark.vendor  # Polygeist (cgeist, polygeist-opt) is in the AMD judge image, not on CI
+def test_an_llvm_move_that_changes_no_kernel_is_refused_and_records_nothing(tmp_path: Path) -> None:
+    # Reproducer (never remove): opt names the file it read in a ModuleID line, the before and after builds read
+    # files of different folders, so every LLVM move came out changed and a no-op was recorded as applied.
+    sut = session(tmp_path)
+    sut.advance_pass_phase()
+    sut.apply_pass_move("hoist-invariant")
+    before = sut.pipeline
+
+    refused = sut.apply_pass_move("hoist-invariant")  # a second licm finds nothing the first left
+
+    assert refused.status is MoveStatus.ILLEGAL and refused.reason.startswith("no change")
     assert sut.pipeline == before
 
 

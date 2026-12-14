@@ -72,11 +72,11 @@ Rollback stays `program_change`: a move is a change of the two tuples.
 
 | Call | Does |
 |---|---|
-| `view_ir` | runs the pipeline up to now and prints one row per loop: `for<n>` (affine), `sfor<n>` (scf), `par<n>` (parallel), with bounds; after the switch to LLVM, one row per loop of LoopInfo with its trip count and vector width. `mlir=[labels]` or `llvm=[labels]` prints those loops' IR |
-| `list_moves` | the moves of the current phase, their arguments and the pass each runs |
-| `apply_move kind arguments` | appends one move; answers `applied`, `no change` (the IR came out identical, nothing is recorded), or `failed: <tool output>` |
-| `rollback` | the existing call |
-| `advance_phase` | from MLIR to LLVM; MLIR moves are closed after it |
+| `view_ir` | runs the pipeline up to now and prints one row per loop: `for<n>` (affine), `sfor<n>` (scf), `par<n>` (parallel), with bounds; after the switch to LLVM, one row per loop of LoopInfo with its header block and vector width. `mlir=[labels]` or `llvm=[labels]` prints those loops' IR |
+| `list_pass_moves` | the moves of the current phase, their arguments and the pass each runs |
+| `apply_pass_move kind arguments` | appends one move; answers `applied`, `no change` (the IR came out identical, nothing is recorded), or `failed: <tool output>`. A string argument is one word (`[\w.-]+`), so no argument appends a pass of its own |
+| `apply_pass_move kind=rollback` | the existing rollback |
+| `advance_pass_phase` | from MLIR to LLVM; MLIR moves are closed after it |
 | `get_performance`, `finalize`, `score`, `submit` | the existing calls; the oracle check stays at `get_performance` |
 
 The labels are the loop's position in a preorder walk of the outline, recomputed after each move. A move that
@@ -126,13 +126,12 @@ without it today: request B16 in [bench-requests.md](bench-requests.md).
 |---|---|---|
 | 1 | Targeting one loop | Whole-function passes. A CPF kernel unit holds one scope's nest, so a function-wide pass already acts on one nest. Per-loop transform scripts wait until a kernel shows two nests that need different arguments |
 | 2 | Cleanup after MLIR moves | Append `canonicalize,cse` to every MLIR move, as the draft does: the outline stays readable and no move depends on debris |
-| 3 | Aliasing lost in cgeist | Re-attach `noalias` in the lowering: DaCe's units mark every array parameter `__restrict__`, and the entry's parameters are known, so the harness sets `llvm.noalias` on the `llvm.func` arguments before `mlir-translate` |
+| 3 | Aliasing lost in cgeist | Not built yet. Plan: re-attach `noalias` in the lowering: DaCe's units mark every array parameter `__restrict__`, and the entry's parameters are known, so the harness sets `llvm.noalias` on the `llvm.func` arguments before `mlir-translate` |
 | 4 | Fortran | Not a question here: every kernel reaches the agent as Tactics' C++ unit, whatever language the program came from |
 | 7 | A raw pipeline call | No: the two baselines already offer raw strings (`set_mlir_passes`, `set_llvm_passes`). This agent offers named moves only, so its column measures the move interface |
 | 8 | The reference | Tactics' default build of the kernel, as for the two baselines; `default<O3>` is not a move |
 | 9 | linalg and the transform dialect | Later: cgeist emits no linalg from loop code |
 | 10 | One agent or two | One agent, two phases, on Tactics' kernel units |
-
 | 5 | GPU data | None to move: a GPU kernel's arguments are device pointers, placed by Tactics (owner, 2026-11-24: GPU in the first version) |
 | 6 | The CUDA runtime of MLIR | Request B16: the bench image builds MLIR with the CUDA runtime |
 

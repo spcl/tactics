@@ -189,7 +189,7 @@ class ApplyPassMove(Args):
     kind: str = pydantic.Field(description="A move list_pass_moves lists, or rollback to take the last change back.")
     arguments: dict[str, str | int | bool | list[int]] = pydantic.Field(
         default_factory=dict,
-        description='The move\'s arguments as list_pass_moves names them, e.g. {"sizes": [32, 32]}.',
+        description='The move\'s arguments as list_pass_moves names them, e.g. {"tile_sizes": [32, 32]}.',
     )
 
 
