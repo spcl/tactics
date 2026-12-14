@@ -27,7 +27,6 @@ dependencies = [
     "pydantic>=2",
     # tactics.settings: the TACTICS_* and TOOLCHAIN_* environment variables as typed settings.
     "pydantic-settings>=2.12",
-    "pyyaml",
     "sympy",
     # DaCe's einsum of three or more operands imports it, but DaCe lists it only under its testing extras.
     "opt-einsum>=3.0",
@@ -56,6 +55,8 @@ dev = [
     "pre-commit",
     "mypy",
     "pyright[nodejs]",
+    # tests/helpers.py reads YAML; the package itself does not.
+    "pyyaml",
     "types-PyYAML",
     "pytest",
     "pytest-cov",
