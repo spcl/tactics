@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import quote
 
 import pydantic
+from hpcagent_bench.harness.sandbox import shared_dir
 from hpcagent_bench.plugin_api import (
     JUDGE_FAULT_CAUSE,
     DeviceSlot,
@@ -102,16 +103,34 @@ Call = JournalCall
 EPISODES: EpisodeStore[Episode] = EpisodeStore(lambda episode: Episode(), idle_seconds=SESSION_IDLE_S)
 
 
+#: Why an episode without a folder of its own is refused: its journals and call logs would sit in the shared root, where
+#: every other episode's agent reads them (owner ruling, 2026-12-14).
+SHARED_ROOT_REFUSAL = (
+    "Tactics serves only runs with per-agent folders (RUN_DIR holding the agent folder log): in the shared root one "
+    "episode's journal reaches every other agent"
+)
+
+
+def episode_root(episode_id: str) -> Path:
+    """The folder ``episode_id`` writes, never the shared root; an empty id passes, for the store to refuse.
+
+    :raises ValueError: The episode has no folder of its own."""
+    root = agent_root(episode_id)
+    if episode_id and root.resolve() == Path(shared_dir()).resolve():
+        raise ValueError(SHARED_ROOT_REFUSAL)
+    return root
+
+
 def episode_of(episode_id: str) -> Episode:
     """The state of ``episode_id``'s attempt: a relaunched attempt has a new folder and starts anew. An empty id stays
     empty, for the store to refuse."""
-    return EPISODES.get(episode_id and f"{episode_id}@{agent_root(episode_id)}")
+    return EPISODES.get(episode_id and f"{episode_id}@{episode_root(episode_id)}")
 
 
 def journal_file(episode_id: str, kernel: str, log: str = "journal") -> Path:
     """Where the journal of ``kernel`` lives (or its ``log``, ``calls``): beside its library. The folder may be shared,
     so the name says whose."""
-    return agent_root(episode_id) / "tactics" / f"{log}-{quote(f'{episode_id}@{kernel}', safe='')}.jsonl"
+    return episode_root(episode_id) / "tactics" / f"{log}-{quote(f'{episode_id}@{kernel}', safe='')}.jsonl"
 
 
 def journal_of(episode_id: str, kernel: str) -> list[Call]:
@@ -190,7 +209,7 @@ def keep_episode_record(episode_id: str, kernel: str, final: object, families: t
         kept = episode_record(
             kernel, calls, journal, len(kernels) if isinstance(kernels, dict) else 0, families=families
         )
-        keep_capped(lambda data: keep_record(agent_root(episode_id), PLUGIN, SCHEMA, data), kept)
+        keep_capped(lambda data: keep_record(episode_root(episode_id), PLUGIN, SCHEMA, data), kept)
     except (LookupError, OSError, ValueError) as err:
         DROPPED["records"] += 1
         print(f"tactics: the plugin record of {episode_id} was not written: {err}", file=sys.stderr)
@@ -340,7 +359,7 @@ def session_of(
     episode.sessions.pop(kernel, None)  # its finalizer ends what a dead session left running
     journal = journal_of(episode_id, kernel)
     gpu = canonical_parallel_form_target() is Target.GPU
-    root, families, phases = str(agent_root(episode_id)), episode.families or (), episode.phases or ()
+    root, families, phases = str(episode_root(episode_id)), episode.families or (), episode.phases or ()
     preset = session_preset(judge.cfg.preset.text)
     setup = Setup(kernel, preset, judge.cfg.datatype, gpu, root, disabled_families=families, agent_phases=phases)
     session = SessionProcess(setup)
@@ -427,6 +446,10 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
     if name not in CALLS:
         error = f"{name} ({entry.label} phase) is not implemented yet; this run serves {sorted(CALLS)}"
         return HTTPStatus.NOT_IMPLEMENTED, JudgeError(error=error, cause="not-implemented")
+    try:
+        episode_root(episode_id)
+    except ValueError as err:
+        return HTTPStatus.INTERNAL_SERVER_ERROR, JudgeError(error=f"{name}: {err}", cause=JUDGE_FAULT_CAUSE)
     kernel = str(body.get("kernel") or "")
     tokens = body.get("tokens")
     try:

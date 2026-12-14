@@ -125,10 +125,41 @@ class FakeJudge(JudgeHandler):
         yield SLOT
 
 
+#: The bench's own lookup of an episode's folder, which the autouse fixture replaces.
+EPISODE_FOLDER = sandbox.episode_folder
+
+
+def own_folder(episode_id: str | None) -> pathlib.Path | None:
+    """The episode's folder in the shared folder, as a per-agent-folder run gives it (Tactics refuses the shared root
+    itself); none for a grade sent without an episode, which reads the shared root."""
+    if not episode_id:
+        return None
+    folder = pathlib.Path(sandbox.shared_dir()) / "agents" / str(episode_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
 @pytest.fixture(autouse=True)
 def shared_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    """Journals live on disk: each test has its own shared folder, so no run repeats another's moves."""
+    """Journals live on disk: each test has its own shared folder, so no run repeats another's moves, and each episode
+    a folder of its own in it."""
     monkeypatch.setenv("HPCAGENT_BENCH_SHARED_DIR", str(tmp_path))
+    monkeypatch.setattr(sandbox, "episode_folder", own_folder)
+
+
+def test_an_episode_without_a_folder_of_its_own_is_refused_and_writes_nothing_to_the_shared_root(
+    stub: Stub, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    # Reproducer (never remove): outside a per-agent-folder run the route kept journals and call logs in the shared
+    # root, where every other episode's agent reads them.
+    monkeypatch.setattr(sandbox, "episode_folder", EPISODE_FOLDER)
+    monkeypatch.delenv("RUN_DIR", raising=False)
+
+    judge = post("apply_move", "episode-flat", **MOVE)
+
+    assert (judge.code, judge.answer["cause"]) == (HTTPStatus.INTERNAL_SERVER_ERROR, JUDGE_FAULT_CAUSE), judge.answer
+    assert "per-agent folders" in judge.answer["error"]
+    assert not (tmp_path / "tactics").exists() and not stub.started
 
 
 @pytest.fixture(scope="module")
@@ -741,6 +772,7 @@ def test_a_change_that_cannot_be_journaled_is_dropped_with_its_session_and_the_a
 def test_a_relaunched_attempt_works_in_its_own_folder_and_inherits_no_moves(
     stub: Stub, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
+    monkeypatch.setattr(sandbox, "episode_folder", EPISODE_FOLDER)
     (tmp_path / "agent-0").mkdir()
     (tmp_path / "agent-1").mkdir()
     folders = tmp_path / sandbox.AGENT_FOLDERS_LOG
@@ -1164,7 +1196,9 @@ def test_a_written_kernel_is_checked_sealed_from_what_the_judge_hides_and_tuned(
 
 
 def serve_judge(ports: "multiprocessing.Queue[int]") -> None:
-    """A judge taking library submissions at S, answering the whole grade, until terminated."""
+    """A judge taking library submissions at S, answering the whole grade, until terminated; each episode works in a
+    folder of its own, as in the test's process."""
+    sandbox.episode_folder = own_folder  # a spawned process: nothing to restore
     with (
         config.overridden("fuzz.hidden_correctness_presets", ["S"] * 5),
         config.overridden("service.submit_feedback", SubmitFeedback.FULL),
