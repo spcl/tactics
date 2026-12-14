@@ -33,10 +33,19 @@ The names differ from the bench's own `next_phase` tool, which the agent's tool 
 
 ## Moves of the phases (P5, P6)
 
-- `apply_moves moves=[...]`: several moves in order, all or nothing; by default the final program is built and run
+- `apply_moves moves=[...]`: 1 to 8 moves in order, all or nothing; by default the final program is built and run
   once at the smallest preset against the reference (`verify=batch`). If it is wrong, earlier prefixes find the first
   wrong move. `verify=each` checks every prefix; `verify=none` checks nothing. The answer names the first move refused
-  or wrong, its substep (`apply` or `check`) and why; each applied move stays its own change for `rollback`.
+  or wrong, its substep (`apply` or `check`), why, and the refused move's class; each applied move stays its own
+  change for `rollback`, which reaches all 8. In `scoped` every move names its kernel (`scope`), as `apply_move`
+  takes it. Only a contract refusal (`ValueError`, `InvalidSDFGError`) or a wrong result refuses the batch: any other
+  error, and a check that cannot build or run the program, takes the batch back and answers as the call's error.
+  The reference the check compares with is computed once per session.
+- `tune_move kind=... labels=[...] values=[[...], ...]`: a tiling, `vectorize-doall` or `set-schedule-gpu` at up to
+  4 sizes, each applied, timed at the full sizes (as `get_performance timing=full`) and taken back. The fastest
+  correct size more than 3% faster than the program is kept, and the answer carries the rewritten subtree. A size
+  that fails validation is reported `illegal` and the others still run. The agent's rollbacks and the labels are as
+  if only the kept size had been applied, so a resumed session replays to the same labels.
 - In `scopes`, `apply_scope_move` places kernels: `run-on-cpu`, `run-on-gpu` (labels: the kernels), and
   `run-on-cpu-persistent`, `run-on-gpu-persistent`, which merge consecutive kernels into one (their scopes unset and
   set again as one) and run its longest run of blocks with doalls as one persistent kernel (MegakernelLoops). Each is

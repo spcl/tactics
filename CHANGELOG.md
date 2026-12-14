@@ -13,7 +13,9 @@
 
 ### Changed
 
+- **`apply_moves` contract**: a batch takes 1 to 8 moves, so `rollback` reaches every one. Only a contract refusal (`ValueError`, `InvalidSDFGError`) or a wrong result refuses a batch: any other exception fails as the call's error, and a check that cannot build or run the program raises instead of blaming move 0. The answer carries the refused move's class (`refusal`) and `forced`, which the plugin record keeps. The check's inputs and reference are drawn once per session (`Session.check_draw`) instead of once per batch.
 - **No fallback references or serial builds**: a kernel without the bench's reference raises `ReferenceUnavailable` (the NumPy-function stand-in and the unchecked run are gone), a compiler that cannot link libomp refuses an OpenMP build, and an OpenMP pool that cannot be paused refuses the fork. `Reference.source` and the `reference` field of program and replay reports are removed.
+- **`tune_move`** keeps a size only when it beats the program by more than the 3% guard margin, answers a kept size with the rewritten subtree (`TuneResult.tree`), and its tool text says each size is timed at the full sizes, as `timing=full`.
 - **Requires `dace-extended>=1.1.4` and `hpcagent-bench>=1.1.0`** (CI against `v1.1.0`): migrated symbol premises (`declare_symbols`), grading/preset imports (`hpcagent_bench.plugin_api`), server helpers (`config_codes`, `service_server`), and shared-library build helpers (`hpcagent_bench.languages_build`).
 - **Requires `dace-relayout>=0.3.0` and `fp-arena>=0.3.0`** from PyPI (dropped git sources).
 - **Parallel compiler remarks compiles (#129)**: `Session.kernel_evidence` now compiles remarks in parallel via `Session.remarks_at_once` before kernel timing, cutting cold GPU `get_performance` time substantially (e.g., `poisson_cg_3d` 593 s -> 252 s on GH200).
@@ -24,8 +26,13 @@
 - An oracle that failed at the check sizes is not run again in the same session.
 - Agent-facing prompt and skill text: no benchmark names, no repository links, the 3% rollback guard stated once, no semicolons.
 
+### Removed
+
+- **`tune_kernel`** (the per-kernel compiler and flag sweep tool), with its journal repeat and `Session.sweep(variant=)`; `finalize` still sweeps every kernel without a written source.
+
 ### Fixed
 
+- `apply_move` and `apply_moves` take `scope` through the wire (`ApplyMove` is `InScope`), so both work in the `scoped` phase.
 - **Answer isolation**: a spawned child answers in JSON only, never a pickle, and a request's examples run in a spawned, sealed child rather than in the session's process.
 - **Shared root refused**: the judge route refuses an episode without a per-agent folder, so its journal and call log never sit where other agents read them.
 - **Process cleanup**: a timed-out probe, remarks compile or C example check kills the tool's children too, a failed fork closes its pipe, and an answered child that hangs on exit is killed after a grace period.
@@ -35,6 +42,7 @@
 - Kernel correctness checks keep index arrays in bounds, preserve infinite/NaN float values from child processes, pass bench arguments to kernel probes, report untimed/SIGKILLed kernels as unchecked, and compare outputs in place (#136, #137).
 - Nested atomic blocks keep independent undo checkpoints; `rewind` bumps `program_version`; `write_kernel` persists the seal; `Session` of a fuzzed judge runs at the fuzz anchor.
 - `plan_map_if` refuses before copying the program; map fission keeps shared element loads per statement; `set_scope` / copy-map lifting and inverse matching / guarded C edges restored across canonical form updates.
+- **`tune_move` trials leave no trace**: a kept size replays to the same labels in a resumed session, the agent's rollback history is kept whole, a size whose program fails validation is reported `illegal` while the other sizes still run, and a kept size that does not apply again raises `RuntimeError` instead of an `assert`.
 
 ## 0.1.4 (2026-11-27)
 

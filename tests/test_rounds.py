@@ -153,7 +153,7 @@ def test_a_kernel_change_takes_only_the_kernel_in_focus() -> None:
         CALLS["write_kernel"](session, name=first, source="x", language="cpp")
     CALLS["focus_kernel"](session, name=first)
     with pytest.raises(ValueError, match=rf"{second} is not the kernel in focus \({first}\)"):
-        CALLS["tune_kernel"](session, name=second)
+        CALLS["write_kernel"](session, name=second, source="x", language="cpp")
 
     written = CALLS["write_kernel"](session, name=first, source="x", language="cpp")
     assert isinstance(written, KernelOutcome) and written.kernel == first

@@ -20,7 +20,7 @@ Every stage has a deterministic default, so a run works with no agent, one agent
 | [3 Scopes](docs/stages.md#stage-3-scopes) | which regions become kernels | parallel maps; sequential and mixed loops whole; large maps split | `set_scope`, `unset_scope` |
 | [4 Placement](docs/stages.md#stage-4-placement) | device per kernel | parallel on GPU, sequential on CPU | `apply_scope_move`, `finalize_scope` |
 | [5 Kernels](docs/stages.md#stage-5-kernels) | each kernel's code | CPF C++ (CPU) or CUDA (GPU) | `write_kernel` |
-| [6 Variants](docs/stages.md#stage-6-variants) | compiler, FP mode, cost model | fastest variant that matches the oracle | `tune_kernel` |
+| [6 Variants](docs/stages.md#stage-6-variants) | compiler, FP mode, cost model | fastest variant that matches the oracle | `finalize` |
 | [7 Feedback](docs/stages.md#stage-7-feedback) | what to try next | hints, whole-program and kernel times, offloading | `get_performance` |
 
 ## Agents: the HPCAgent-Bench plugin
@@ -44,8 +44,8 @@ undoes it), `replace` overwrites earlier work (`write_kernel`, `unset_scope`, `u
 Each tool's phase is declared once in `tactics/wire.py` (`TOOLS`, read by both sides); the packets narrow them in
 `plugin/tactics/plugin.toml`. The [skill page](plugin/tactics/skills/tactics/SKILL.md#calls) lists every call.
 
-Six tools measure, so they hold a device slot: `get_performance`, `write_kernel`, `tune_kernel`, `finalize`,
-`tune_move` and `apply_moves` (`tactics/server.py`: `TIMED` plus `finalize`, `tune_move`, `apply_moves`). Every
+Five tools measure, so they hold a device slot: `get_performance`, `write_kernel`, `finalize`, `tune_move` and
+`apply_moves` (`tactics/server.py`: `TIMED` plus `finalize`, `tune_move`, `apply_moves`). Every
 other program call answers at once without measuring and takes no device slot. Stages not reached yet run with
 their defaults on a copy, each kernel built in the first configuration of the sweep so that two measurements compare.
 The answer is reused until the program changes, and a kernel's until it does. What `get_performance` reports is in

@@ -66,7 +66,8 @@ TOOL_TEXTS_ENV = "TACTICS_TOOL_TEXTS"
 DEFAULT_PIPELINE_DEPTH = 2
 #: The largest trip count an unroll applies with when ``max_iterations`` is not given; mirrors ``PROBE_UNROLL``.
 DEFAULT_UNROLL_CAP = 16
-#: How many of the last changes ``rollback`` can take back.
+#: How many of the last changes ``rollback`` can take back, and the most moves one ``apply_moves`` takes; mirrors
+#: :data:`tactics.session.UNDO_DEPTH`.
 ROLLBACK_WINDOW = 8
 #: How many percent slower than the fastest measured program a program must be before ``get_performance`` rolls it back.
 ROLLBACK_SLOWDOWN = 3
@@ -193,9 +194,21 @@ class ApplyPassMove(Args):
     )
 
 
+class InScope(Args):
+    scope: str | None = pydantic.Field(
+        None,
+        description="The kernel whose body holds the rows, as list_kernels names it: every move of the phase scoped "
+        "names one. None: the whole program (the phase structured), and run-on-cpu, run-on-gpu and their -persistent "
+        "forms, whose labels are the kernels.",
+    )
+
+
 class ApplyMoves(Args):
     moves: list["ApplyMove"] = pydantic.Field(
-        min_length=1, description="The moves in order, each as apply_move takes it (labels as the tree has them then)."
+        min_length=1,
+        max_length=ROLLBACK_WINDOW,
+        description=f"1 to {ROLLBACK_WINDOW} moves in order, each as apply_move takes it (labels as the tree has them "
+        "then), so rollback reaches every one.",
     )
     verify: Literal["batch", "each", "none"] = pydantic.Field(
         default="batch",
@@ -208,7 +221,7 @@ class ApplyMoves(Args):
     )
 
 
-class ApplyMove(Labeled):
+class ApplyMove(Labeled, InScope):
     kind: str = pydantic.Field(description="A move kind list_moves offered.")
     tile_sizes: list[int] = pydantic.Field(
         default_factory=list,
@@ -315,14 +328,6 @@ class ApplyMove(Labeled):
     )
 
 
-class InScope(Args):
-    scope: str | None = pydantic.Field(
-        None,
-        description="The kernel whose body holds the rows, as list_kernels names it; none for run-on-cpu, run-on-gpu and "
-        "their -persistent forms, whose labels are the kernels.",
-    )
-
-
 class ListScopeMoves(ListMoves, InScope):
     pass
 
@@ -333,10 +338,6 @@ MOVE_DEFAULTS: dict[str, object] = {
     for name, field in ApplyMove.model_fields.items()
     if not field.is_required() and not field.exclude
 }
-
-
-class ApplyScopeMove(ApplyMove, InScope):
-    pass
 
 
 class RunDefaults(Args):
@@ -366,12 +367,6 @@ class WriteKernel(KernelName):
     # What a rebuild's repeat passes: the source matched its oracle when written, so it builds unchecked.
     # Excluded, so only the journal's repeats carry it; an agent sending it is answered as if it had not.
     checked: bool = pydantic.Field(default=True, exclude=True)
-
-
-class TuneKernel(KernelName):
-    compilers: list[str] | None = pydantic.Field(
-        None, description="Toolchains to try (gcc, clang, nvcc, hipcc, ...); every one found for the device if omitted."
-    )
 
 
 #: How ``get_performance`` measures (the one spelling every layer reads): ``check``, ``fast`` or ``full``.
@@ -496,11 +491,14 @@ TOOLS: dict[str, ToolDef] = {
     "tune_move": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
         TuneMove,
-        "Try a tiling, vectorize-doall or set-schedule-gpu move at several sizes in one call, each measured as "
-        "get_performance measures. The fastest "
-        "size that beats the program now is kept (status kept); if none does, the program stays as it was. A size "
-        "far slower than the program now is stopped (status stopped), and sizes past the call's time budget are not "
-        "measured (status skipped): call it again with those. Use it instead of tiling, untiling and tiling again.",
+        "Try a tiling, vectorize-doall or set-schedule-gpu move at several sizes in one call. Each size is applied, "
+        "timed at this run's full sizes (as get_performance with timing full: a build and a timed run per size, "
+        "minutes on a GPU) and taken back. The fastest correct size more than "
+        f"{ROLLBACK_SLOWDOWN}% faster than the program now is kept (status kept) and the answer carries the subtree it "
+        "rewrote; if none is, the program stays as it was. A size the move refuses, or whose program fails "
+        "validation, is illegal; a size far slower than the program now is stopped (status stopped), and sizes past "
+        "the call's time budget are not measured (status skipped): call it again with those. Your rollbacks and the "
+        "labels are as if you had applied only the kept size. Use it instead of tiling, untiling and tiling again.",
     ),
     "set_llvm_passes": ToolDef(
         phases(Phase.ANY),
@@ -572,7 +570,7 @@ TOOLS: dict[str, ToolDef] = {
     ),
     "apply_scope_move": ToolDef(
         phases(Phase.SCOPES),
-        ApplyScopeMove,
+        ApplyMove,
         "A move of the scopes phase, as list_scope_moves listed it: run-on-* places kernels (rollback takes it back); "
         "a schedule or persistent run names its kernel (scope). A placed kernel is placed again with the change.",
     ),
@@ -587,7 +585,7 @@ TOOLS: dict[str, ToolDef] = {
     "focus_kernel": ToolDef(
         phases(Phase.KERNELS),
         KernelName,
-        "Scope your kernel work to one kernel: write_kernel and tune_kernel take only the kernel in focus.",
+        "Scope your kernel work to one kernel: write_kernel takes only the kernel in focus.",
     ),
     "read_kernel": ToolDef(phases(Phase.KERNELS), KernelName, "A kernel's current source.", Effect.READ),
     "write_kernel": ToolDef(
@@ -597,7 +595,6 @@ TOOLS: dict[str, ToolDef] = {
         "(status unchecked: it has no oracle, so it is linked and the whole program checks it).",
         Effect.REPLACE,
     ),
-    "tune_kernel": ToolDef(phases(Phase.KERNELS), TuneKernel, "Sweep compilers and flags for one kernel."),
     "get_performance": ToolDef(
         phases(Phase.ANY),
         GetPerformance,

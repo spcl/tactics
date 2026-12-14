@@ -15,8 +15,10 @@ import numpy as np
 import pytest
 from dace.sdfg import nodes
 
+from tactics.records import Refusal
 from tactics.session import UNDO_DEPTH, CheckData, Session
-from tactics.stages.performance import Reference
+from tactics.stages.performance import ProgramReport, Reference
+from tactics.wire import ROLLBACK_WINDOW, ApplyMoves
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 16
@@ -235,3 +237,36 @@ def test_verify_none_checks_nothing_and_says_so(tmp_path: Path, monkeypatch: pyt
 
     assert done.status == "applied" and seen == []
     assert "verify none" in done.unchecked
+
+
+# Reproducer (never remove): a batch had no length cap, so moves past the undo depth were out of rollback's reach
+def test_a_batch_longer_than_the_cap_is_refused(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    tree = sut.describe()
+    too_long = [{"kind": "tile-doall", "labels": ["doall0"], "tile_sizes": [4]}] * (UNDO_DEPTH + 1)
+
+    done = sut.apply_moves(too_long, verify="none")
+
+    assert (done.status, done.failed_at, done.refusal) == ("refused", None, Refusal.ARGUMENT)
+    assert f"at most {UNDO_DEPTH} moves" in done.reason
+    assert sut.describe() == tree and sut.applied == []
+    assert ApplyMoves.model_json_schema()["properties"]["moves"]["maxItems"] == ROLLBACK_WINDOW == UNDO_DEPTH
+
+
+# Reproducer (never remove): a check that could not build the program rebuilt every prefix and blamed move 0
+def test_a_batch_build_error_is_not_blamed_on_move_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session(tmp_path)
+    tree = sut.describe()
+    builds: list[int] = []
+
+    def no_compiler(checked: Session, inputs: Any, reference: Any) -> ProgramReport:
+        builds.append(doalls(checked))
+        return ProgramReport(error="c++: command not found")
+
+    monkeypatch.setattr(Session, "check_program", no_compiler)
+
+    with pytest.raises(RuntimeError, match="could not build or run the program: c\\+\\+: command not found"):
+        sut.apply_moves(tiles(sut, 2), check())
+
+    assert len(builds) == 1, "no prefix is rebuilt to find a move to blame"
+    assert sut.describe() == tree and sut.applied == []

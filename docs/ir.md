@@ -149,8 +149,8 @@ Python alone.
 ## Read calls change nothing
 
 Read calls show the program; program calls (moves, defaults, scopes, kernel writes) rewrite it.
-`get_performance` is a program call too (3% guard, see `get_performance` help), and the rollbacks are journaled. `tune_move` is a program call: it keeps the fastest size it timed if that size beats the program, and otherwise
-changes nothing. A size whose run passes 5 times the program's time (plus the timed calls' budget) is stopped, and the
+`get_performance` is a program call too (3% guard, see `get_performance` help), and the rollbacks are journaled. `tune_move` is a program call: it keeps the fastest size it timed at the full sizes if that size beats the program
+by more than the same 3%, and otherwise changes nothing; its trials hand out no labels and take no rollback away. A size whose run passes 5 times the program's time (plus the timed calls' budget) is stopped, and the
 sizes of one call share 600 s: one that would start later is skipped, so the call answers with what it measured. A
 read call never
 touches the SDFG: the tests check that the program's hash is the same before and after printing.

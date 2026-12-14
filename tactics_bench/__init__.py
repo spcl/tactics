@@ -200,16 +200,14 @@ def set_one_scope(kernel: str, pick: random.Random) -> None:
             raise RuntimeError(f"set_scope: {done}")
 
 
-def write_back(kernel: str, info: dict[str, str]) -> bool:
-    """``write_kernel`` of the source ``read_kernel`` showed, unchanged; whether its oracle checked it, which a sweep
-    needs."""
+def write_back(kernel: str, info: dict[str, str]) -> None:
+    """``write_kernel`` of the source ``read_kernel`` showed, unchanged; refused or wrong raises."""
     name = info["name"]
     tool("focus_kernel", kernel, name=name)
     source = tool("read_kernel", kernel, name=name)["result"]
     done = tool("write_kernel", kernel, name=name, source=source, language=kernel_language(info["device"]))["result"]
     if done["status"] not in (spelled(KernelStatus.OK), spelled(KernelStatus.UNCHECKED)):
         raise RuntimeError(f"write_kernel {name}: {done}")
-    return bool(done["status"] == spelled(KernelStatus.OK))
 
 
 class StubAgent(FlavorOptimizer):
@@ -227,8 +225,8 @@ class StubAgent(FlavorOptimizer):
 class TwoStageStub(FlavorOptimizer):
     """``tactics_two_stage``: the stand-in for an LLM agent on the two-stage packet, structured then unstructured.
     It walks every phase of ``tactics-full`` through the agent's tools and Tactics' phase gate: the moves
-    :class:`StubAgent` applies, one scope, the scoped phase passed, each kernel read, written back unchanged and
-    tuned, then finalize. Repeatable for the same reason."""
+    :class:`StubAgent` applies, one scope, the scoped phase passed, each kernel read and written back unchanged,
+    then finalize. Repeatable for the same reason."""
 
     __slots__ = ()
 
@@ -241,8 +239,6 @@ class TwoStageStub(FlavorOptimizer):
         advance_phase(kernel, "kernels")
         kernels = tool("list_kernels", kernel)["result"]
         assert isinstance(kernels, list), kernels
-        checked = [info["name"] for info in kernels if write_back(kernel, info)]
-        for name in checked:
-            tool("focus_kernel", kernel, name=name)
-            tool("tune_kernel", kernel, name=name)
+        for info in kernels:
+            write_back(kernel, info)
         return finalized(task)

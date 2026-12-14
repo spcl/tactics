@@ -378,14 +378,15 @@ def move_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = 
 
 def tune_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``tune_move``'s answer: the move's kind and labels, then the values it tried as a table (the program as it
-    stands at the sizes ``now``)."""
+    stands at the sizes ``now``), then the subtree a kept value rewrote."""
     del defaults
     tuned = record_of(answer, "values")
     if tuned is None:
         return answer
     values = [{**value, "sizes": value.get("sizes") or AS_IT_STANDS} for value in tuned["values"]]
     head = " ".join([str(tuned["kind"]), *map(str, tuned.get("labels", ()))])
-    return {**wrapper(answer, ("result",)), "text": "\n".join([head, *table("values", values, TUNE_LEAD)])}
+    tree = [str(tuned["tree"])] if tuned.get("tree") else []
+    return {**wrapper(answer, ("result",)), "text": "\n".join([head, *table("values", values, TUNE_LEAD), *tree])}
 
 
 def phase_answer(answer: dict[str, Any]) -> dict[str, Any]:
