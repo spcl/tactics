@@ -383,7 +383,7 @@ class GetPerformance(Args):
         default="check",
         description=(
             "check (default): build and run the program once at the small check sizes, answering only whether it "
-            "is correct; fast: correctness plus the whole-program, offloading and per-kernel times at half this "
+            "is correct. fast: correctness plus the whole-program, offloading and per-kernel times at half this "
             "run's sizes, refused when halving is unsound for the kernel (the get_cpf answer says whether fast is "
             "available for this kernel, and why not). full: the same at this run's sizes, as score grades it."
         ),
