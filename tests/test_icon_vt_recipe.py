@@ -179,3 +179,20 @@ def test_apply_icon_vt_recipe_drives_session_moves() -> None:
     assert any(move.kind == COMPRESS_INDICES for move in session.applied)
     assert any(move.kind == "propagate-config" for move in session.applied)
     assert session.kernels()
+
+
+# Reproducer (never remove): prepend_convert_state passed region.sdfg=None after deepcopy on GPU-offloaded SDFGs (ault job 937207).
+def test_optimize_icon_vt_sdfg_gpu_target_attaches_sdfg_before_convert_state() -> None:
+    sdfg = icon_vt_mini.to_sdfg(simplify=True)
+    cfg = IconVtConfig(
+        target="gpu",
+        config_values={"lvn_only": 0},
+        compress_indices=True,
+        index_arrays_uint16=("edge_idx",),
+        idx_uint16_guard="NPROMA < 65536",
+    )
+    optimized, report = optimize_icon_vt_sdfg(sdfg, cfg)
+    applied = set(report.applied())
+    assert {"config-prop", "gpu-offload", "compress-indices"} <= applied
+    assert any(name.endswith("edge_idx_uint16") for name in optimized.arrays)
+    optimized.validate()

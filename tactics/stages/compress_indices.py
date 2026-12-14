@@ -269,6 +269,7 @@ def fold_index_accesses(
             return 0
         original_region = wrap_blocks_in_region(sdfg, body_blocks, label=unique_label(sdfg, "_fold_original"))
         folded_region = copy.deepcopy(original_region)
+        folded_region.sdfg = sdfg
         folded_region.label = unique_label(sdfg, "_fold_fast")
         fold_in_region(folded_region, targets, rule_expr)
         dispatch_expr = " and ".join(f"({c.python_expr()})" for c in constraints)
@@ -433,7 +434,7 @@ def prepend_convert_state(
 ) -> None:
     """Prepend a state to ``region`` casting each ``name`` into its narrow transient sibling ``<name>_<suffix>``."""
     prior_start = region.start_block
-    convert_state = SDFGState(unique_label(sdfg, f"_convert_to_{suffix}"), sdfg=region.sdfg)
+    convert_state = SDFGState(unique_label(sdfg, f"_convert_to_{suffix}"), sdfg=sdfg)
     region.add_node(convert_state, is_start_block=True)
     for name in original_names:
         desc = sdfg.arrays[name]
@@ -582,6 +583,7 @@ def compress_index_arrays(
         return 0
     original_region = wrap_blocks_in_region(sdfg, body_blocks, label=unique_label(sdfg, "_body_original"))
     compressed_region = copy.deepcopy(original_region)
+    compressed_region.sdfg = sdfg
     compressed_region.label = unique_label(sdfg, "_body_compressed")
     rename_map = {name: f"{name}_{suffix}" for name in targets}
     rename_in_region(compressed_region, rename_map, target_dtype)
