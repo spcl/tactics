@@ -10,7 +10,6 @@ import dace
 import numpy as np
 import pytest
 
-from tactics.build import arena
 from tactics.build.arena import DeviceCall, DeviceResult
 from tactics.build.grading import Expected
 from tactics.build.isolation import Failure
@@ -146,7 +145,7 @@ def test_gpu_comparison_still_downloads_outputs(tmp_path: Path, monkeypatch: pyt
         target: object, payload: DeviceCall, result: object, timeout: float | None = None
     ) -> DeviceResult | Failure:
         captured.append(payload)
-        arena.write_block(payload.output_blocks["a"], np.zeros(4))
+        np.save(payload.output_files["a"], np.zeros(4), allow_pickle=False)
         return DeviceResult(time_us=1.0)
 
     monkeypatch.setattr(kernel_stage, "run_spawned", fake_spawned)

@@ -34,13 +34,13 @@ from tactics.build.arena import (
     DeviceCall,
     DeviceResult,
     accumulating_outputs,
-    block_array,
     bounded_oracle,
     call_device,
     call_native,
     diff_stats,
     make_inputs,
-    output_blocks,
+    output_files,
+    read_output,
     run_oracle,
 )
 from tactics.build.flags import cuda_base_flags, hip_base_flags
@@ -349,7 +349,7 @@ def measure_on_gpu(
     # without a comparison there is nothing to grade: leave the outputs on the device, as the CPU path skips its
     # snapshot when there is nothing to compare.
     names = list(src.boundary.outputs) if expected is not None else []
-    with output_blocks(inputs, names) as blocks:
+    with output_files(names) as files:
         call = DeviceCall(
             str(shared),
             src.symbol,
@@ -360,12 +360,12 @@ def measure_on_gpu(
             inputs,
             sizes,
             reps,
-            {name: block.name for name, block in blocks.items()},
+            files,
         )
         res = run_spawned(call_device, call, DeviceResult)
         if isinstance(res, Failure):
             return res
-        outputs = {name: block_array(block, inputs[name]).copy() for name, block in blocks.items()}
+        outputs = {name: read_output(path, inputs[name]) for name, path in files.items()}
     return kernel_numbers(expected, outputs, res.time_us)
 
 

@@ -264,3 +264,25 @@ def test_output_precision_grades_integer_outputs_at_fp64() -> None:
 
 def test_bool_true_prob_names_the_old_magic_half() -> None:
     assert arena.BOOL_TRUE_PROB == 0.5
+
+
+# Reproducer (never remove): GPU outputs travelled through /dev/shm, which the seal hides, and a killed session
+# group left the segments behind (arena.py output_files)
+def test_outputs_travel_as_npy_files_in_the_temporary_directory_and_vanish_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(arena.tempfile, "tempdir", str(tmp_path))
+    with arena.output_files(["a"]) as files:
+        assert files["a"].startswith(str(tmp_path))
+        np.save(files["a"], np.arange(4.0), allow_pickle=False)
+        np.testing.assert_array_equal(arena.read_output(files["a"], np.zeros(4)), np.arange(4.0))
+        with pytest.raises(ValueError, match="expected"):
+            arena.read_output(files["a"], np.zeros(3))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_output_file_holding_a_pickle_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "a.npy"
+    np.save(path, np.array([object()], dtype=object), allow_pickle=True)
+    with pytest.raises(ValueError, match="pickle"):
+        arena.read_output(str(path), np.zeros(1))
