@@ -276,6 +276,7 @@ from tactics.stages.storage import (
     privatization_refusal,
     privatize_candidates,
 )
+from tactics.stages.stress import SerialRuns
 from tactics.stages.variants import Variant, VariantCell, build_workers, device_variants, select_variant
 from tactics.stages.vectorize import VECTORIZE_DOALL
 from tactics.wire import Timing
@@ -1121,7 +1122,7 @@ class Session:
         "agent_phases",
         "sync_mode",
         "schedule",
-        "serial_digest",
+        "serial_runs",
         "phase",
         "phase_exits",
         "phase_starts",
@@ -1167,9 +1168,9 @@ class Session:
         self.sync_mode = checked_sync_mode(sync_mode)
         #: The schedule phase's edits of the kernels' scheduled bodies, in the order they were applied.
         self.schedule: tuple[ScheduleEdit, ...] = ()
-        #: The serial schedule's output digest at the check sizes, keyed by what its build depends on (program
-        #: version, persistent kernels, sizes): the stress check of every schedule move compares against it.
-        self.serial_digest: tuple[tuple[object, ...], str] | None = None
+        #: The serial schedule's runs at the check sizes, keyed by what they depend on
+        #: (:func:`~tactics.schedule_phase.serial_key`): the stress check of every schedule move compares against them.
+        self.serial_runs: SerialRuns | None = None
         #: The phases the agent runs, in order; the session starts in the first (:meth:`enter_first_phase`).
         self.agent_phases = checked_phases(agent_phases, self.sync_mode is SyncMode.MANUAL)
         #: The phase the agent is in.

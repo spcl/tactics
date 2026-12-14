@@ -8,17 +8,21 @@ repeat like any other."""
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Literal
 
 import dace
+import numpy as np
 from dace.libraries.standard.nodes.external_call import external_calls
 
 from tactics.records import MoveStatus, Record, Refusal, Refused
 from tactics.session import CheckData, MoveResult, Session, unknown_kernel
 from tactics.stages.kernel import scheduled_kernel
 from tactics.stages.moves import ROLLBACK
+from tactics.stages.performance import Reference
 from tactics.stages.placement import kernel_device
 from tactics.stages.schedule import (
     ASSIGN_STREAM,
@@ -41,7 +45,14 @@ from tactics.stages.schedule import (
     violations_text,
 )
 from tactics.stages.scopes import node_boundary
-from tactics.stages.stress import program_digests
+from tactics.stages.stress import (
+    SerialRuns,
+    StressOracle,
+    digest,
+    kept_buffers,
+    program_digests,
+    serial_reference,
+)
 from tactics.wire import SCHEDULE_STREAMS, STRESS_RUNS
 
 #: ``apply_schedule_move``'s check: ``stress`` runs the program :data:`STRESS_RUNS` times against the serial schedule.
@@ -131,7 +142,8 @@ def apply_schedule_move(
     """Apply one schedule move to kernel ``scope``'s scheduled body (``rollback``: take the last change back). It is
     refused, with nothing changed, when its label or arguments do not fit, when :func:`check_happens_before` finds a
     race in the body it leaves, or, with ``verify`` stress and ``check`` data, when the program it leaves does not
-    reproduce the serial schedule's outputs bit for bit in each of :data:`STRESS_RUNS` runs at the check sizes.
+    reproduce the serial schedule's outputs in each of :data:`STRESS_RUNS` runs at the check sizes, by the comparison
+    :func:`stress_check` names in the answer.
 
     :param because: Why the ordering stays correct: a schedule move is assumed (:data:`ASSUMED_KINDS`), so the
         agent asserts it, and a move without it is refused.
@@ -176,8 +188,9 @@ def apply_schedule_move(
             kind, names, scope, Refused(f"the schedule would race: {violations_text(found)}", Refusal.DEPENDENCE)
         )
     edits = (*session.schedule, edit)
-    if verify == "stress" and check is not None and (wrong := stress_refusal(session, edits, check)):
-        return refused(kind, names, scope, Refused(wrong, Refusal.DEPENDENCE))
+    stress = stress_check(session, edits, check) if verify == "stress" and check is not None else None
+    if stress is not None and stress.refusal:
+        return refused(kind, names, scope, Refused(stress.refusal, Refusal.DEPENDENCE))
     with session.atomic():
         session.schedule = edits
         session.sources, session.builds, session.measured, session.kernel_times = {}, {}, None, {}
@@ -185,6 +198,7 @@ def apply_schedule_move(
             f"{kind} on {edit.what}"
             + (f" (stream {stream})" if stream is not None else "")
             + (f" (sync {sync})" if sync else "")
+            + (f" ({ORACLE_TEXT[stress.oracle]})" if stress is not None and stress.oracle is not None else "")
         )
         return session.recorded(
             MoveResult(
@@ -198,40 +212,122 @@ def apply_schedule_move(
         )
 
 
-def program_runs(session: Session, edits: tuple[ScheduleEdit, ...], check: CheckData, runs: int) -> list[str] | str:
-    """The output digests of ``runs`` runs of the program with the schedule ``edits``, at the check sizes, built on a
-    trial; or why it did not build or run."""
+@dataclass(frozen=True, slots=True)
+class Runs:
+    """What :func:`program_runs` ran: each run's output digest and, when kept, the buffers it left, and the check's
+    reference laid out as the program takes its arguments."""
+
+    digests: list[str]
+    buffers: list[dict[str, np.ndarray]]
+    reference: Reference | None
+
+
+def program_runs(
+    session: Session, edits: tuple[ScheduleEdit, ...], check: CheckData, runs: int, keep: bool
+) -> Runs | str:
+    """``runs`` runs of the program with the schedule ``edits``, at the check sizes, built on a trial, each run's
+    buffers kept when ``keep``; or why it did not build or run."""
     trial = session.trial()
     trial.schedule, trial.sizes, trial.codegen = edits, dict(check.sizes), "first"
     # the trial links the session's prebuilt kernels otherwise, so both schedules would run the same libraries
     trial.sources, trial.builds = {}, {}
     try:
-        devices, _, inputs, _ = trial.whole_program_run(check.inputs, None)
+        devices, _, inputs, reference = trial.whole_program_run(check.inputs, check.reference)
         trial.default_builds(ext.name for ext in external_calls(trial.sdfg))
         gpu = "gpu" in devices.values()
-        return program_digests(trial.sdfg, trial.work_dir / "program", inputs, trial.sizes, runs, gpu)
+        out_dir = trial.work_dir / "program"
+        kept = out_dir / "runs" if keep else None
+        if kept is not None:
+            kept.mkdir(parents=True)
+        digests = program_digests(trial.sdfg, out_dir, inputs, trial.sizes, runs, gpu, kept)
+        if isinstance(digests, str):
+            return digests
+        return Runs(digests, [] if kept is None else [kept_buffers(kept, run) for run in range(runs)], reference)
     finally:
         shutil.rmtree(trial.work_dir, ignore_errors=True)
 
 
-def stress_refusal(session: Session, edits: tuple[ScheduleEdit, ...], check: CheckData) -> str:
-    """Why the program with the schedule ``edits`` is refused by the stress check, or ``""``: it must build, run and
-    match the serial schedule (no schedule move, DaCe's syncs on stream 0) bit for bit in every one of
-    :data:`STRESS_RUNS` runs."""
-    key = (session.program_version, session.persistent, tuple(sorted(check.sizes.items())))
-    if session.serial_digest is None or session.serial_digest[0] != key:
-        serial = program_runs(session, (), check, 1)
-        if isinstance(serial, str):
-            return f"the serial schedule does not build or run at the check sizes: {serial}"
-        session.serial_digest = (key, serial[0])
-    want = session.serial_digest[1]
-    manual = program_runs(session, edits, check, STRESS_RUNS)
-    if isinstance(manual, str):
-        return f"the program does not build or run with this schedule: {manual}"
-    differing = [run for run, got in enumerate(manual) if got != want]
-    if differing:
+def serial_key(session: Session, check: CheckData) -> tuple[object, ...]:
+    """What the serial schedule's runs depend on: the program version, the persistent kernels, the check sizes, the
+    check inputs and the sources the agent wrote."""
+    written = hashlib.sha256()
+    for name in sorted(session.builds):
+        build = session.builds[name]
+        if build.written:
+            written.update(name.encode())
+            for unit in build.source.units:
+                written.update(unit.read_bytes())
+    return (
+        session.program_version,
+        session.persistent,
+        tuple(sorted(check.sizes.items())),
+        digest(check.inputs),
+        written.hexdigest(),
+    )
+
+
+def serial_runs(session: Session, check: CheckData) -> SerialRuns | str:
+    """The serial schedule's runs (no schedule move, DaCe's syncs on stream 0), run twice and kept on the session
+    while :func:`serial_key` stays; or why they cannot serve as the stress check's oracle."""
+    key = serial_key(session, check)
+    if session.serial_runs is not None and session.serial_runs.key == key:
+        return session.serial_runs
+    serial = program_runs(session, (), check, 2, True)
+    if isinstance(serial, str):
+        return f"the serial schedule does not build or run at the check sizes: {serial}"
+    first, second = serial.digests
+    if first == second:
+        session.serial_runs = SerialRuns(key, "bitwise", first, None)
+    elif serial.reference is None:
         return (
-            f"runs {differing} of {STRESS_RUNS} differ bit for bit from the serial schedule at the check sizes: "
-            "a race the static check missed"
+            "two runs of the serial schedule differ bit for bit at the check sizes and the task has no oracle "
+            "tolerance to compare the schedule within"
         )
-    return ""
+    else:
+        reference = serial_reference(serial.reference, serial.buffers[0])
+        session.serial_runs = SerialRuns(key, "tolerance", first, reference)
+    return session.serial_runs
+
+
+#: How the answer of an applied schedule move names the stress check's comparison.
+ORACLE_TEXT: dict[StressOracle, str] = {
+    "bitwise": "stress: bit for bit against the serial schedule",
+    "tolerance": "stress: within the oracle tolerance of the serial schedule, whose own two runs differ bit for bit",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Stress:
+    """What the stress check found: why it refused the schedule (empty: it passed), and the comparison it used
+    (``None``: the serial schedule gave none)."""
+
+    refusal: str
+    oracle: StressOracle | None
+
+
+def stress_check(session: Session, edits: tuple[ScheduleEdit, ...], check: CheckData) -> Stress:
+    """The stress check of the program with the schedule ``edits``: it must build, run and, in every one of
+    :data:`STRESS_RUNS` runs, match the serial schedule (:func:`serial_runs`) by the oracle the serial runs set."""
+    serial = serial_runs(session, check)
+    if isinstance(serial, str):
+        return Stress(serial, None)
+    manual = program_runs(session, edits, check, STRESS_RUNS, serial.oracle == "tolerance")
+    if isinstance(manual, str):
+        return Stress(f"the program does not build or run with this schedule: {manual}", serial.oracle)
+    if serial.oracle == "bitwise":
+        differing = [run for run, got in enumerate(manual.digests) if got != serial.digest]
+        why = "differ bit for bit from the serial schedule"
+    else:
+        assert serial.reference is not None, "the tolerance oracle keeps the serial run's outputs"
+        graded = [serial.reference.mismatched(buffers) for buffers in manual.buffers]
+        differing = [run for run, wrong in enumerate(graded) if wrong]
+        why = (
+            f"differ from the serial schedule beyond the oracle tolerance (rtol {serial.reference.rtol:g}, atol "
+            f"{serial.reference.atol:g}) in {sorted({name for wrong in graded for name in wrong})}"
+        )
+    if differing:
+        return Stress(
+            f"runs {differing} of {STRESS_RUNS} {why} at the check sizes: a race the static check missed",
+            serial.oracle,
+        )
+    return Stress("", serial.oracle)
