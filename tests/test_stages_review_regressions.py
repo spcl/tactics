@@ -157,10 +157,12 @@ def test_every_timed_call_of_the_program_starts_from_the_inputs_the_checked_call
 
 
 def test_a_remark_compile_that_times_out_is_its_remark(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Reproducer (never remove): the remarks compile moved to toolchain.captured, and a test patching subprocess.run
+    # ran the real compiler on a missing k.cpp instead of timing out.
     def hang(cmd: list[str], **kw: Any) -> Never:
         raise subprocess.TimeoutExpired(cmd, kw["timeout"])
 
-    monkeypatch.setattr(subprocess, "run", hang)
+    monkeypatch.setattr(feedback, "captured", hang)
     with tempfile.TemporaryDirectory() as scratch:
         unit = Path(scratch) / "k.cpp"
         src = KernelSource("k", unit, [], None, "cpu")  # type: ignore[arg-type]
