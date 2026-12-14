@@ -24,8 +24,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-
-from tactics.settings import ToolchainSettings
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +53,22 @@ C_PTR: dict[str, type[ctypes._SimpleCData[Any]]] = {
     "std::complex<double>": ctypes.c_double,
 }
 
+
 #: The build tools and the compile ceiling, from the environment as this module is imported.
+# Here and not in tactics.settings: importing this module must not load the tactics package, which loads DaCe.
+class ToolchainSettings(BaseSettings):
+    """``TOOLCHAIN_*``: the build tools when not the ones on PATH, and ``NF_COMPILE_TIMEOUT``, the wall-clock
+    ceiling in seconds of one compile, link or archive command."""
+
+    model_config = SettingsConfigDict(env_prefix="TOOLCHAIN_", env_ignore_empty=True, extra="ignore", frozen=True)
+
+    cxx: str = "g++"
+    ar: str = "ar"
+    readelf: str = "readelf"
+    llvm_config: str = "llvm-config"
+    compile_timeout: float = Field(default=900.0, validation_alias="NF_COMPILE_TIMEOUT", gt=0)
+
+
 TOOLCHAIN = ToolchainSettings()
 
 DEFAULT_COMPILER = TOOLCHAIN.cxx

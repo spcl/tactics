@@ -7,9 +7,10 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from tactics.build.toolchain import ToolchainSettings
 from tactics.paths import REPO_ROOT
 from tactics.replay import tactics_commit
-from tactics.settings import TacticsSettings, ToolchainSettings
+from tactics.settings import TacticsSettings
 from tactics.stages.authored import catalogue_dir
 
 
