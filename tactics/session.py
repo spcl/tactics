@@ -116,6 +116,7 @@ from tactics.stages.canonicalize import (
     finish,
     fuse_and_finish,
     implicit_copies,
+    map_bodies_normalized,
     move_cleanup,
     narrow_nested_memlets,
     skew_wavefronts,
@@ -2817,6 +2818,8 @@ class Session:
         # a program that communicates keeps its own copy: an invariant the change breaks undoes it here, inside a
         # batch too (comm-nodes, section 4)
         checkpoint, kept = (self.saved(), len(self.history)) if before is not None else (None, 0)
+        # the cleanup keeps the map-body form the move was listed and planned on (the stages after fusion flatten it)
+        normalize_bodies = kind not in DEVICE_KINDS and map_bodies_normalized(target)
         with self.atomic():
             made = plan.commit()
             if kind == INLINE_LIBRARY:
@@ -2830,7 +2833,7 @@ class Session:
                 # a move may leave a nest at the top of a state (MapFission does), which only canonical form keeps
                 # correct
                 inline_top_level_nsdfgs(target)
-                move_cleanup(target)
+                move_cleanup(target, normalize_bodies)
                 # a copy the move made, or one the cleanup left, is a lib_copy row
                 explicit_copies(target)
                 # an interchange that builds a nest leaves its outer memlets whole (#24); fusions and the schedule

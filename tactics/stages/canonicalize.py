@@ -116,24 +116,26 @@ def skew_wavefronts(sdfg: dace.SDFG, targets: Targets) -> int:
     return WavefrontSkew(target=targets.canon_target).apply_pass(sdfg, {}) or 0
 
 
-def structural_cleanup(sdfg: dace.SDFG, forward_copies: bool = True) -> None:
+def structural_cleanup(sdfg: dace.SDFG, forward_copies: bool = True, normalize_bodies: bool = True) -> None:
     """DaCe's ``StructuralCleanup`` (states fused to a fixpoint, empty and dead states and unused symbols dropped,
-    redundant copies folded), then every map body made canonical (see ``normalize_map_bodies``). Runs after
-    canonicalization and after every move. Without ``forward_copies`` DaCe's ``ForwardValues`` is skipped: a copy
-    a move makes (``snapshot-reads``) is the move, and forwarding its readers back to the copied array would undo
-    it. Canonicalization forwards the copies the program came with."""
+    redundant copies folded), then, with ``normalize_bodies``, every map body made canonical (see
+    ``normalize_map_bodies``). Runs after canonicalization and after every move. Without ``forward_copies`` DaCe's
+    ``ForwardValues`` is skipped: a copy a move makes (``snapshot-reads``) is the move, and forwarding its readers back
+    to the copied array would undo it. Canonicalization forwards the copies the program came with."""
     if forward_copies:
         StructuralCleanup().apply_pass(sdfg, {})
     else:
         for unit in StructuralCleanup().units():
             if not isinstance(unit, ForwardValues):
                 unit.apply_pass(sdfg, {})
-    normalize_map_bodies(sdfg)
+    if normalize_bodies:
+        normalize_map_bodies(sdfg)
 
 
-def move_cleanup(sdfg: dace.SDFG) -> None:
-    """:func:`structural_cleanup` after a move, without copy forwarding (see ``forward_copies``)."""
-    structural_cleanup(sdfg, forward_copies=False)
+def move_cleanup(sdfg: dace.SDFG, normalize_bodies: bool = True) -> None:
+    """:func:`structural_cleanup` after a move, without copy forwarding (see ``forward_copies``). ``normalize_bodies``:
+    :func:`map_bodies_normalized` of the program the move was planned on, so the cleanup keeps its form."""
+    structural_cleanup(sdfg, forward_copies=False, normalize_bodies=normalize_bodies)
 
 
 def explicit_copies(sdfg: dace.SDFG) -> None:
@@ -218,6 +220,12 @@ def normalize_map_bodies(sdfg: dace.SDFG) -> None:
         for state in nsdfg.states():
             for body in innermost_bodies(state):
                 nest_state_subgraph(nsdfg, state, SubgraphView(state, body))
+
+
+def map_bodies_normalized(sdfg: dace.SDFG) -> bool:
+    """Whether every innermost map body of ``sdfg`` and its nests is in :func:`normalize_map_bodies`' form: true after
+    canonicalization and every move cleanup, false once the stages after fusion flattened single-state bodies."""
+    return not any(innermost_bodies(state) for nested in sdfg.all_sdfgs_recursive() for state in nested.states())
 
 
 def narrow_nested_memlets(sdfg: dace.SDFG) -> None:
