@@ -17,6 +17,7 @@ from dace.sdfg import nodes
 
 from tactics.build import isolation
 from tactics.build.arena import TIMED_BUDGET_S
+from tactics.records import MoveStatus
 from tactics.server import answer
 from tactics.session import (
     MAX_TUNED_VALUES,
@@ -384,7 +385,7 @@ def test_tune_move_keeps_the_agents_rollback_history(tmp_path: Path, monkeypatch
     first = sut.describe()
     for _ in range(UNDO_DEPTH):
         *_, innermost = sut.list_moves("tile-doall")
-        assert sut.apply_move("tile-doall", innermost.labels, tile_sizes=[2]).status == "applied"
+        assert sut.apply_move("tile-doall", innermost.labels, tile_sizes=[2]).status == MoveStatus.APPLIED
     *_, innermost = sut.list_moves("tile-doall")
     same = Performance(
         structured=ProgramReport(time_us=10.0, correct=True),
