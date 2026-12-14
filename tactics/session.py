@@ -31,13 +31,13 @@ import dace
 import numpy as np
 import pydantic
 from dace.libraries.standard.nodes.external_call import ExternalCall, data_name, external_calls
-from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.performance_evaluation.helpers import get_uuid
 from dace.sdfg.state import ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
 from dace.transformation.passes.megakernel.discovery import linear_chain
 from dace.transformation.passes.privatize_transients import privatize_transient
 from dace.transformation.passes.set_lifetime import shape_symbol_reasons
+from ordered_set import OrderedSet
 from relayout.ops import Operation
 
 from tactics.build.arena import TIMED_BUDGET_S, TIMED_REPS

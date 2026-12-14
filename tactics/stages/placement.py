@@ -17,10 +17,10 @@ from dace import dtypes
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.libraries.standard.nodes.external_call import ExternalCall, call_site, external_calls
-from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.transformation.passes.offloading.host_maps import HostMapSpec
 from dace.transformation.passes.offloading.offload_to_accelerator import OffloadToAccelerator
+from ordered_set import OrderedSet
 
 from tactics.ir.depends import KernelGraph
 from tactics.stages.canonicalize import Targets

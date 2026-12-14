@@ -28,7 +28,6 @@ from dace import data
 from dace import memlet as mm
 from dace import sdfg as sd
 from dace.memlet import Memlet
-from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, LoopRegion, SDFGState
 from dace.transformation.interstate.move_if_into_map import (
@@ -41,6 +40,7 @@ from dace.transformation.interstate.move_if_into_map import (
     single_meaningful_state,
 )
 from dace.transformation.passes.canonicalize.normalization.normalize_wcr import NormalizeWCR
+from ordered_set import OrderedSet
 
 
 def match_if_over_maps(cond_block: ConditionalBlock) -> GuardMatch | None:
