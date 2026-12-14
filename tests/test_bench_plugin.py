@@ -80,6 +80,8 @@ PACKET_OWN_TOOLS = {
     "list_pass_moves": "tactics-passes",
     "apply_pass_move": "tactics-passes",
     "advance_pass_phase": "tactics-passes",
+    "list_schedule_moves": "tactics-full-manual-sync",
+    "apply_schedule_move": "tactics-full-manual-sync",
 }
 #: The device slot a fake judge hands out.
 SLOT = DeviceSlot("cpu", 3)
