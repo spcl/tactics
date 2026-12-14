@@ -141,6 +141,7 @@ from tactics.stages.families import (
 from tactics.stages.feedback import Evidence, Origin
 from tactics.stages.finalize import BenchTarget, Final, assemble
 from tactics.stages.kernel import (
+    DEVICE_UNIT_MARKER,
     DEVICE_UNIT_SUFFIX,
     KernelSource,
     KernelVerdict,
@@ -152,7 +153,6 @@ from tactics.stages.kernel import (
     full_probe,
     kernel_form,
     kernel_runtime_libraries,
-    kernel_text,
     measure_kernel,
     persistent_loops,
     schedule_kernel,
@@ -730,9 +730,22 @@ class KernelScope(Record):
     runtime_sized: tuple[str, ...] = ()
 
 
+#: Where the kernel phase stands on a kernel: no source written, a source linked (``write_kernel``), or marked done.
+KernelProgress = Literal["untouched", "edited", "done"]
+
+#: The suffix of a kernel scope's read-only contract file, beside its units (``<kernel>.contract.md``).
+CONTRACT_SUFFIX = ".contract.md"
+#: What ``advance_phase`` into the packet's ``requests_at`` phase asks first (:meth:`Session.requests_refusal`).
+REQUESTS_QUESTION = (
+    "Which transformations did you need in the structured and scoped phases that no move offered? Ask with "
+    "request_transformation (3+ small before/after pairs each), or pass no_requests with one line why."
+)
+
+
 class KernelInfo(Record):
     """A kernel, its device and arguments, the producer labels reaching each argument (``depends``) and the loops a
-    reaching value crossed (``carried``)."""
+    reaching value crossed (``carried``), where the kernel phase stands on it (``status``) and the last time
+    ``write_kernel`` or ``time_kernel`` measured (``time_us``)."""
 
     name: str
     device: str
@@ -742,6 +755,26 @@ class KernelInfo(Record):
     symbols: tuple[str, ...]
     depends: dict[str, list[str]]
     carried: dict[str, list[str]]
+    status: KernelProgress = "untouched"
+    time_us: float | None = None
+
+
+class KernelFocus(Record):
+    """What :meth:`Session.focus_kernel` answers: the kernel in focus and its files, one per translation unit (host
+    first) plus the ``read_only`` contract, which ``write_kernel`` refuses."""
+
+    kernel: str
+    files: dict[str, str]
+    read_only: tuple[str, ...]
+
+
+class KernelDone(Record):
+    """What :meth:`Session.done_kernel` answers: the kernel marked done, the next kernel no source was written for
+    (``None`` when none is left), and every kernel not done yet."""
+
+    kernel: str
+    next: str | None
+    remaining: tuple[str, ...]
 
 
 def kernel_named(sdfg: dace.SDFG, name: str) -> ExternalCall:
@@ -775,12 +808,15 @@ class KernelLibrary(Record):
 
 
 class KernelOutcome(Record):
-    """What :meth:`Session.set_kernel_source` did."""
+    """What :meth:`Session.set_kernel_source` did, or what :meth:`Session.time_kernel` measured: ``time_us`` the
+    kernel's time, ``before_us`` its time before a ``write_kernel``, ``remaining`` the kernels not done besides it."""
 
     kernel: str
     status: KernelOutcomeStatus
     reason: str = ""
     time_us: float | None = None
+    before_us: float | None = None
+    remaining: tuple[str, ...] = ()
 
 
 class Config(Record):
@@ -812,6 +848,8 @@ class KernelBuild:
     archive: Path
     verdict: KernelVerdict | None = None
     remarks: str | None = None
+    #: Whether the agent wrote the source (``write_kernel``); a default or swept build is not.
+    written: bool = False
 
 
 #: Why a rebuild's repeat links a kernel unchecked.
@@ -1076,6 +1114,8 @@ class Session:
         "program_version",
         "offered_memo",
         "focus",
+        "kernels_done",
+        "kernel_times",
         "disabled_families",
         "authored",
         "agent_phases",
@@ -1088,6 +1128,8 @@ class Session:
         "fastest",
         "fastest_fast",
         "requests",
+        "requests_at",
+        "requests_mark",
     )
 
     def __init__(
@@ -1102,6 +1144,7 @@ class Session:
         disabled_families: Iterable[str] = (),
         catalogue: Mapping[str, AuthoredMove] | None = None,
         agent_phases: Iterable[str] = (),
+        requests_at: str = "",
         sync_mode: str = "",
     ) -> None:
         """:param sizes: Value of every symbol, used to validate and time kernels (stages 5 to 7).
@@ -1114,6 +1157,8 @@ class Session:
             default.
         :param agent_phases: The phases the agent runs (:mod:`~tactics.stages.phases`); none named: every phase.
             Every other phase runs its default when the agent passes it.
+        :param requests_at: The phase that ``advance_phase`` enters only after a transformation request, or a reason
+            for none, in the phase before it (``TACTICS_REQUESTS_AT``); empty: never asked.
         :param sync_mode: ``auto`` (empty: the same) or ``manual`` (:mod:`~tactics.stages.schedule`): only the manual
             mode has the ``schedule`` phase.
         :raises ValueError: A name in ``disabled_families`` is no family or in ``agent_phases`` no phase, ``sync_mode``
@@ -1233,6 +1278,10 @@ class Session:
         self.made_by_last: tuple[int, frozenset[str]] = (-1, frozenset())
         #: The kernel the agent's kernel work is scoped to (:meth:`focus_kernel`); ``None`` before the first.
         self.focus: str | None = None
+        #: The kernels the agent marked done (:meth:`done_kernel`) in this kernels phase.
+        self.kernels_done: OrderedSet[str] = OrderedSet()
+        #: The last time ``write_kernel`` or ``time_kernel`` measured of each kernel, in microseconds.
+        self.kernel_times: dict[str, float] = {}
         #: The fastest correct program the full timing measured: its time and the changes that made it.
         self.fastest: tuple[float, list[MoveResult]] | None = None
         #: The fastest correct program the fast timing measured, under the same rule at half the session's sizes: fast
@@ -1240,6 +1289,10 @@ class Session:
         self.fastest_fast: tuple[float, list[MoveResult]] | None = None
         #: The transformations the agent asked for (:meth:`request_transformation`), recorded in order.
         self.requests: list[Request] = []
+        #: The phase entered only after a request or a reason for none (:meth:`requests_refusal`); ``None``: never.
+        self.requests_at: PhaseName | None = checked_phases([requests_at])[0] if requests_at else None
+        #: How many :attr:`requests` there were when the agent entered its phase.
+        self.requests_mark = 0
 
     @contextmanager
     def atomic(self) -> Iterator[None]:
@@ -1627,6 +1680,15 @@ class Session:
         self.shown_options = bodies, deps
         return self.shown
 
+    def printed_bodies(self) -> str:
+        """Every row with its body, once printed as Python and once as C: all that ``get_cpf`` and ``view_tree``
+        can show of the program, which no example of a request may copy."""
+        rows = self.row_index()
+        return "\n".join(
+            describe_graph(self.sdfg, bodies=True, costs={}, languages=dict.fromkeys(rows, language))
+            for language in (PYTHON, C)
+        )
+
     def changed_tree(self) -> str:
         """What changed in the tree since the agent last read it: the rewritten subtree under the rows around it, or
         the whole tree; the agent holds the new tree after it."""
@@ -1835,10 +1897,25 @@ class Session:
                 ran += self.pass_phase(phase)
         summary = self.phase_summary(moves)
         self.phase_exits[self.phase] = exit_point
-        self.phase, self.focus = target, None
+        self.phase, self.focus, self.requests_mark = target, None, len(self.requests)
+        self.kernels_done, self.kernel_times = OrderedSet(), {}
         self.history.clear()  # rollback takes back changes of the phase the agent is in
         self.phase_starts[target] = len(self.applied)
         return PhaseStep(status="moved", phase=target, ran=tuple(ran), summary=summary)
+
+    def requests_refusal(self, no_requests: str | None) -> str | None:
+        """Why ``advance_phase`` waits: it enters :attr:`requests_at`, and since entering its phase the agent neither
+        asked for a transformation nor gave ``no_requests``, one line why it needs none; ``None`` when it may go."""
+        position = self.agent_phases.index(self.phase) + 1
+        entering = self.agent_phases[position] if position < len(self.agent_phases) else None
+        if (
+            entering is None
+            or entering is not self.requests_at
+            or no_requests
+            or len(self.requests) > self.requests_mark
+        ):
+            return None
+        return REQUESTS_QUESTION
 
     def phase_summary(self, moves: Sequence[MoveResult]) -> str:
         """The phase the agent leaves, in a few lines: the ``moves`` it applied there, and the kernels with their
@@ -1863,7 +1940,8 @@ class Session:
         target = self.agent_phases[position - 1]
         undone = self.phase
         self.restore(self.phase_exits.pop(target))
-        self.phase, self.focus = target, None
+        self.phase, self.focus, self.requests_mark = target, None, len(self.requests)
+        self.kernels_done, self.kernel_times = OrderedSet(), {}
         self.history.clear()
         return PhaseStep(status="moved", phase=target, undone=(undone,))
 
@@ -3013,6 +3091,7 @@ class Session:
             self.sdfg, self.applied = sdfg, applied
             self.program_version += 1  # stale_check rebuilds the check bundle on the clock, not the change's name
             self.unscoped, self.unplaced, self.focus = None, None, None
+            self.kernels_done, self.kernel_times = OrderedSet(), {}
             # the kernels are gone; a kernel's name comes from its row's label, which is back
             self.gpu_choices, self.device_moves = {}, {}
             self.bump()
@@ -3160,6 +3239,8 @@ class Session:
                     symbols=tuple(edge.arg for edge in arguments if edge.role == "symbol"),
                     depends={edge.arg: edge.labels() for edge in arguments},
                     carried={edge.arg: list(edge.carried) for edge in arguments if edge.carried},
+                    status=self.kernel_progress(name),
+                    time_us=self.kernel_times.get(name),
                 )
             )
         return out
@@ -3366,13 +3447,7 @@ class Session:
         its device, or through the agent's pass pipeline when one is set, and link it into the kernel's
         ``ExternalCall``."""
         src = self.default_kernel(name)
-        if self.pipeline is not None and src.device == "cpu":
-            variant, archive = self.pipeline_build(name, src)
-        else:
-            variant = self.first_variant(src.device, name)
-            with self.stopper.armed():
-                folder = self.work_dir / name / "library"
-                archive = build_kernel_library(src, variant.compiler, list(variant.flags), folder)
+        variant, archive = self.stage5_build(name, src, self.work_dir / name / "library")
         self.bind(name, KernelBuild(src, variant, archive))
         return KernelLibrary(
             kernel=name,
@@ -3382,6 +3457,15 @@ class Session:
             library=archive,
             variant=variant.label,
         )
+
+    def stage5_build(self, name: str, src: KernelSource, folder: Path) -> tuple[Variant, Path]:
+        """``src`` built as stage 5 builds it: through the agent's pass pipeline when one is set (CPU), else with the
+        first configuration stage 6 sweeps for its device, into ``folder``."""
+        if self.pipeline is not None and src.device == "cpu":
+            return self.pipeline_build(name, src)
+        variant = self.first_variant(src.device, name)
+        with self.stopper.armed():
+            return variant, build_kernel_library(src, variant.compiler, list(variant.flags), folder)
 
     def pipeline_build(self, name: str, src: KernelSource) -> tuple[Variant, Path]:
         """The kernel's unit built through the session's pass pipeline, in a folder of its own.
@@ -3399,16 +3483,151 @@ class Session:
             PIPELINES[ir]([unit], compiler, pipeline, archive, [*src.link, *cpu_runtime_libraries(compiler)])
         return Variant(compiler, PIPELINE_FP_MODE, ir, (pipeline,), f"{ir}-pipeline"), archive
 
-    def focus_kernel(self, name: str) -> str:
-        """Scope the kernel work to the kernel ``name``; returns it."""
+    # The kernel phase: one kernel in focus at a time (docs/phases.md)
+
+    def focus_kernel(self, name: str) -> KernelFocus:
+        """Scope the kernel work to the kernel ``name``, reopening it when it was done: its files, one per
+        translation unit, and its read-only contract."""
         focus: str = self.kernel(name).name
         self.focus = focus
-        return focus
+        self.kernels_done.discard(focus)
+        contract = f"{focus}{CONTRACT_SUFFIX}"
+        files = {**self.kernel_files(focus), contract: self.kernel_contract(focus)}
+        return KernelFocus(kernel=focus, files=files, read_only=(contract,))
+
+    def focused_kernel(self) -> str:
+        """The kernel in focus.
+
+        :raises ValueError: No kernel is in focus."""
+        if self.focus is None:
+            raise ValueError("no kernel is in focus: call focus_kernel first")
+        return self.focus
+
+    def kernel_progress(self, name: str) -> KernelProgress:
+        if name in self.kernels_done:
+            return "done"
+        build = self.builds.get(name)
+        return "edited" if build is not None and build.written else "untouched"
+
+    def unfinished_kernels(self, besides: str) -> tuple[str, ...]:
+        """The kernels not done, in program order, ``besides`` left out."""
+        return tuple(name for name in self.kernels() if name not in self.kernels_done and name != besides)
+
+    def kernel_units(self, name: str) -> KernelSource:
+        """The source of the kernel's current library, or its default CPF unit before one is built."""
+        build = self.builds.get(name)
+        return build.source if build is not None else self.default_kernel(name)
+
+    def kernel_files(self, name: str) -> dict[str, str]:
+        """The kernel's translation units by file name, host unit first."""
+        return {unit.name: unit.read_text() for unit in self.kernel_units(name).units}
 
     def kernel_source(self, name: str) -> str:
-        """The source of the kernel's current library, or of its default CPF unit before one is built."""
+        """The kernel's units as the one text :meth:`set_kernel_source` takes: the host unit, then, for a GPU kernel
+        rendered in two, the marker line and the device unit."""
+        return f"\n{DEVICE_UNIT_MARKER}\n".join(self.kernel_files(name).values())
+
+    def kernel_contract(self, name: str) -> str:
+        """What a written source of the kernel must keep, as the read-only ``<kernel>.contract.md``: its entry, its
+        arguments, the tolerance its oracle grades at, and what may change."""
+        from hpcagent_bench.precision import tolerance_band
+
+        from tactics.build.grading import output_precision
+
+        default = self.default_kernel(name)
+        arrays = default.boundary.standalone_sdfg.arrays
+        outputs = OrderedSet(default.boundary.outputs)
+        lines = [
+            f"# {name}: contract (read-only)",
+            "",
+            f'Entry, unchanged: `extern "C" void {name}({raw_signature(default.unit.read_text(), name)})`',
+            f"Device {default.device}, language {kernel_language(default.device)}.",
+            "",
+            "Arguments, in order:",
+        ]
+        for arg in default.abi_order:
+            role = "output" if arg in outputs else "input" if arg in arrays else "symbol"
+            shape = (
+                f" {arrays[arg].dtype.to_string()}[{', '.join(map(str, arrays[arg].shape))}]" if arg in arrays else ""
+            )
+            lines.append(f"- `{arg}`: {role}{shape}")
+        lines += [
+            "",
+            "Oracle: the kernel's NumPy oracle at the check sizes; each output passes at its precision's band:",
+        ]
+        for arg in outputs:
+            band = tolerance_band(output_precision(np.empty(0, arrays[arg].dtype.as_numpy_dtype())))
+            lines.append(
+                f"- `{arg}`: rtol {band.rtol:g}, atol {band.atol:g} (plus eps_acc * sqrt(l) for a sum of l terms)"
+            )
+        lines += [
+            "",
+            "May change: the bodies, helper functions, includes, pragmas, and the device unit's launches.",
+            'Must keep: the extern "C" entry name and parameters in order, the outputs within the band, and no communication (MPI) calls.',
+        ]
+        return "\n".join(lines) + "\n"
+
+    def write_kernel(self, files: Mapping[str, str], reps: int = TIMED_REPS, checked: bool = True) -> KernelOutcome:
+        """Replace units of the kernel in focus by ``files`` (file name -> whole unit; a unit left out keeps its
+        text) and link them when they match its oracle (:meth:`set_kernel_source`). The answer adds the kernel's
+        time before, measured now when no call measured it yet, and the kernels not done besides it.
+
+        :param checked: False for a rebuild's repeat: built and linked unchecked, nothing timed.
+        :raises ValueError: No kernel is in focus."""
+        name = self.focused_kernel()
+        current = self.kernel_files(name)
+        unknown = sorted(set(files) - set(current))
+        if unknown:
+            reason = f"{unknown} is not a unit of {name}: its units are {sorted(current)}; the contract is read-only."
+            return KernelOutcome(kernel=name, status=KernelStatus.REFUSED, reason=reason)
+        before = self.kernel_times.get(name)
+        if checked and before is None:
+            before = self.kernel_time(name, reps).time_us
+        source = f"\n{DEVICE_UNIT_MARKER}\n".join({**current, **files}.values())
+        language = kernel_language(self.default_kernel(name).device)
+        outcome = self.set_kernel_source(name, source, language, reps, checked)
+        if outcome.status is KernelStatus.OK and outcome.time_us is not None:
+            self.kernel_times[name] = outcome.time_us
+        return outcome.model_copy(update={"before_us": before, "remaining": self.unfinished_kernels(name)})
+
+    def time_kernel(self, reps: int = TIMED_REPS) -> KernelOutcome:
+        """Time the kernel in focus as it stands, with no edit, as ``write_kernel`` times a source.
+
+        :raises ValueError: No kernel is in focus."""
+        name = self.focused_kernel()
+        return self.kernel_time(name, reps).model_copy(update={"remaining": self.unfinished_kernels(name)})
+
+    def kernel_time(self, name: str, reps: int) -> KernelOutcome:
+        """The kernel's current library (its default build before one is linked) against its oracle, timed."""
         build = self.builds.get(name)
-        return kernel_text(build.source if build is not None else self.default_kernel(name))
+        if build is None:
+            src = self.default_kernel(name)
+            folder = self.work_dir / name / "timed"
+            folder.mkdir(parents=True, exist_ok=True)
+            variant, archive = self.stage5_build(name, src, folder)
+        else:
+            src, variant, archive = build.source, build.variant, build.archive
+        with self.stopper.armed():
+            verdict = self.kernel_verdict(name, src, archive, reps, variant.fp_mode)
+        if verdict.unchecked:
+            return KernelOutcome(kernel=name, status=KernelStatus.UNCHECKED, reason=verdict.unchecked)
+        if not verdict.ok:
+            reason = verdict.error or f"max rel err {verdict.md_rel:.3g} at {verdict.fp_mode}"
+            return KernelOutcome(kernel=name, status=KernelStatus.WRONG, reason=reason)
+        self.kernel_times[name] = verdict.time_us
+        return KernelOutcome(kernel=name, status=KernelStatus.OK, time_us=verdict.time_us)
+
+    def done_kernel(self) -> KernelDone:
+        """Mark the kernel in focus done and clear the focus; the answer names the next kernel no source was written
+        for.
+
+        :raises ValueError: No kernel is in focus."""
+        name = self.focused_kernel()
+        self.kernels_done.add(name)
+        self.focus = None
+        remaining = self.unfinished_kernels(name)
+        untouched = [kernel for kernel in remaining if self.kernel_progress(kernel) == "untouched"]
+        return KernelDone(kernel=name, next=untouched[0] if untouched else None, remaining=remaining)
 
     def set_kernel_source(
         self, name: str, source: str, language: str, reps: int = TIMED_REPS, checked: bool = True
@@ -3484,7 +3703,7 @@ class Session:
         if not verdict.ok and not verdict.unchecked:
             reason = verdict.error or f"max rel err {verdict.md_rel:.3g} at {verdict.fp_mode}"
             return KernelOutcome(kernel=name, status=KernelStatus.WRONG, reason=reason)
-        build = KernelBuild(src, variant, archive, verdict)
+        build = KernelBuild(src, variant, archive, verdict, written=True)
         with self.atomic():
             self.bind(name, build)
             self.recorded(MoveResult(status=MoveStatus.APPLIED, kind="write-kernel", labels=(name,), reason=""))
@@ -3944,6 +4163,7 @@ class Session:
             catalogue=self.authored,
             agent_phases=self.agent_phases,
             disabled_families=self.disabled_families,
+            requests_at=self.requests_at or "",
             sync_mode=self.sync_mode,
         )
         # a winner or first build the trial makes is keyed by its source and sizes, so it also serves the session

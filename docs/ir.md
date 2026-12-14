@@ -1,3 +1,6 @@
+<!-- Copyright 2021-2026 ETH Zurich and the Tactics authors. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # The structure tree: Tactics' summary IR
 
 [Overview](../README.md) · [Stages](stages.md) · [Code map](README.md)
@@ -181,4 +184,4 @@ does not retire and drops the others. Rolling a move back restores the view the 
 The tree is a summary, so some of the SDFG is not on it: memlet subsets other than in bodies, access nodes, the
 ordering edges between nodes, interstate conditions other than a loop's domain and a branch's condition, and the
 storage and schedule of each container. A move reads all of it: legality is DaCe's check on the full SDFG, never the
-tree's. For the whole picture of one kernel, its source (`read_kernel`) is the program text DaCe compiles.
+tree's. For the whole picture of one kernel, its units (`focus_kernel`) are the program text DaCe compiles.

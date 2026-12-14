@@ -78,7 +78,7 @@ def test_the_current_answer_is_the_plugins_rendering_and_shorter_than_v1(
     moves = [{"kind": "tile-for", "labels": ["for3"]}, {"kind": "interchange-for", "labels": ["for3", "for4"]}]
     reply = Reply(result=moves)
     route = sut.ToolAnswer(tool="list_moves", result=moves, performance=None).to_json()
-    from hpcagent_bench_plugins.tactics.wire import MOVE_DEFAULTS  # importable once the bench loaded the plugin
+    from tactics.wire import MOVE_DEFAULTS
 
     current = sut.rendered_current("list_moves", reply)
 

@@ -147,15 +147,13 @@ def test_placement_fixes_the_scopes_until_a_new_round_reopens_them() -> None:
 def test_a_kernel_change_takes_only_the_kernel_in_focus() -> None:
     session = fresh()
     CALLS["run_defaults"](session, stage="placement")
-    first, second, *_ = [ext.name for ext in external_calls(session.sdfg)]
+    first, *_ = [ext.name for ext in external_calls(session.sdfg)]
 
     with pytest.raises(ValueError, match="no kernel is in focus: call focus_kernel first"):
-        CALLS["write_kernel"](session, name=first, source="x", language="cpp")
+        CALLS["write_kernel"](session, files={"x.cpp": "x"})
     CALLS["focus_kernel"](session, name=first)
-    with pytest.raises(ValueError, match=rf"{second} is not the kernel in focus \({first}\)"):
-        CALLS["write_kernel"](session, name=second, source="x", language="cpp")
 
-    written = CALLS["write_kernel"](session, name=first, source="x", language="cpp")
+    written = CALLS["write_kernel"](session, files={"x.cpp": "x"})
     assert isinstance(written, KernelOutcome) and written.kernel == first
 
 

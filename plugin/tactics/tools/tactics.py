@@ -12,19 +12,31 @@ import pydantic
 from hpcagent_agent.tools import http_json, profile_tool, score, submit
 from hpcagent_agent.tools.registry import Hints, Setup, Spec, tool
 from hpcagent_bench_plugins.tactics.answers import agent_answer, profile_answer, score_answer
-from hpcagent_bench_plugins.tactics.wire import AGENT_PHASES_ENV, MOVE_DEFAULTS, ROUTE, SYNC_MODE_ENV, Effect, NoArgs
 
-#: The MCP annotations of each effect. Every call reaches only the judge's own Tactics session.
-HINTS = {
-    Effect.READ: Hints(read_only=True, idempotent=True, open_world=False),
-    Effect.ADD: Hints(read_only=False, destructive=False, open_world=False),
-    Effect.REPLACE: Hints(read_only=False, destructive=True, open_world=False),
-}
+# The agent image has no tactics package, so this side names the few wire constants it needs itself
+# (tactics/wire.py holds the judge's tool table).
+#: The judge route every tool posts to, as ``/tactics/<tool>`` (``tactics.wire.ROUTE``).
+ROUTE = "tactics"
+#: The packet setting naming the phases its agent runs (``tactics.wire.AGENT_PHASES_ENV``).
+AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
+#: The MCP annotations of a tool that reads, and of one that adds. Every call reaches only the judge's own session.
+READS = Hints(read_only=True, idempotent=True, open_world=False)
+ADDS = Hints(read_only=False, destructive=False, open_world=False)
+
+
+class NoArgs(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
 
 #: The packet setting naming the move families a run switches off, comma-separated (``all``: every family). A
 #: packet's ``env`` reaches only this side, so every call carries it to the judge, which fixes it at the first.
 DISABLED_FAMILIES_ENV = "TACTICS_DISABLED_FAMILIES"
+#: The packet settings every call carries the same way: the folder of user moves, and the phase entered only after a
+#: transformation request (``tactics.stages.authored.CATALOGUE_ENV``, ``tactics.session.Session.requests_at``).
+CATALOGUE_ENV = "TACTICS_CATALOGUE"
+REQUESTS_AT_ENV = "TACTICS_REQUESTS_AT"
+#: The packet setting choosing how streams and syncs are made (``tactics.wire.SYNC_MODE_ENV``).
+SYNC_MODE_ENV = "TACTICS_SYNC_MODE"
 
 
 def csv_env(var: str) -> list[str]:
@@ -59,10 +71,13 @@ def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, A
                 "kernel": kernel,
                 "disabled_families": disabled_families(),
                 "agent_phases": agent_phases(),
+                "catalogue": csv_env(CATALOGUE_ENV),
+                "requests_at": csv_env(REQUESTS_AT_ENV),
                 "sync_mode": sync_mode(),
             },
         )
-        return agent_answer(name, answer, MOVE_DEFAULTS)
+        # only finalize posts here, and its answer takes no move defaults
+        return agent_answer(name, answer, {})
 
     return run
 
@@ -103,10 +118,10 @@ def delivering(
 
 SUBMIT = "Finalize the program as your moves left it and submit that library for the recorded grade. Takes no code."
 SCORE = "Finalize the program as your moves left it and preview that library's grade. Takes no code; never recorded."
-tool(spec=Spec(SUBMIT, NoArgs, submit.PROMPT, HINTS[Effect.ADD]), name="submit", overrides=True)(
+tool(spec=Spec(SUBMIT, NoArgs, submit.PROMPT, ADDS), name="submit", overrides=True)(
     delivering(submit.run, query="?terminal=1")  # the build queues as the /submit it delivers to does
 )
-tool(spec=Spec(SCORE, NoArgs, f"- `score` -- {SCORE}", HINTS[Effect.READ]), name="score", preview=True, overrides=True)(
+tool(spec=Spec(SCORE, NoArgs, f"- `score` -- {SCORE}", READS), name="score", preview=True, overrides=True)(
     rendered(delivering(score.run), score_answer)
 )
 
@@ -146,7 +161,7 @@ def profile_spec(setup: Setup) -> Spec:
             f" On this target, '{trace}' traces device activity; '{counters}' replays a longer run for hardware "
             "counters. The tool schema offers only these target instruments."
         )
-    return Spec(PROFILE, args, prompt, HINTS[Effect.READ])
+    return Spec(PROFILE, args, prompt, READS)
 
 
 def profile_run(payload: dict[str, Any]) -> dict[str, Any]:

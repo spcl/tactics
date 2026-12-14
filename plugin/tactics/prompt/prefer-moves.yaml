@@ -1,0 +1,7 @@
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Every packet with kernel tools: moves first, kernel code only for what no move offers.
+agent:
+  insert:
+    - after: tactics
+      block: {id: tactics_prefer_moves, text: "Prefer a move whenever one does what you want: moves are checked, undoable and replayable. Edit kernel code only for what no move offers."}

@@ -3,9 +3,9 @@
 """The environment variables Tactics reads, as typed settings. An empty variable counts as unset.
 
 :class:`TacticsSettings` is read on each call, so a variable set while a session runs takes effect. The build tools
-of :class:`tactics.build.toolchain.ToolchainSettings` are read once, when that module is imported. The plugin's
-``wire.py`` and ``answers.py`` read their variables through ``os.environ``: the agent image has pydantic, not
-pydantic-settings.
+of :class:`tactics.build.toolchain.ToolchainSettings` are read once, when that module is imported. ``wire.py``
+reads its variables through ``os.environ``, and the plugin's ``answers.py`` takes them as arguments: the agent image
+has pydantic, not pydantic-settings.
 """
 
 from __future__ import annotations

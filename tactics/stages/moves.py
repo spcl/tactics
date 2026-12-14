@@ -2361,7 +2361,7 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     "interchange-doall-for": (
         "MapLoopInterchange",
-        "map i: for t: B becomes for t: map i: B; the loop must be the whole body of the map.",
+        "map i: for t: B becomes for t: map i: B. The loop must be the whole body of the map.",
     ),
     "interchange-doall-doall": (
         "MapInterchange",
@@ -2396,7 +2396,7 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     SET_SCHEDULE_GPU: (
         "the kernel's thread block (gpu_block_size), or the schedule of a doall inside it (in a GPU kernel only)",
-        "block sets the threads of one block; a doall inside it takes sequential, static, dynamic or guided.",
+        "block sets the threads of one block, and a doall inside it takes sequential, static, dynamic or guided.",
     ),
     "snapshot-reads": (
         "a doall of its own that copies each slice (SnapshotReads)",
@@ -2439,7 +2439,7 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     SINK_INVARIANT_CODE: (
         "sink_into_loop or sink_into_map (container, the temporary to sink)",
-        "the inverse of hoist-invariant-code: one temporary's statements move into the loop or doall that reads it.",
+        "undoes a hoist approximately: one temporary's statements move into the loop or doall that reads it.",
     ),
     HOIST_INVARIANT_CODE: (
         "LoopInvariantCodeMotion on this for loop or doall",
@@ -2494,7 +2494,7 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     RUN_ON_GPU: (
         "the placement of kernels (labels: kernel names)",
-        "the kernels run on the GPU; every other kernel keeps its device.",
+        "the kernels run on the GPU. Every other kernel keeps its device.",
     ),
     RUN_ON_CPU_PERSISTENT: (
         "MegakernelLoops over kernels (labels: kernel names, consecutive in one region)",

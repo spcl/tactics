@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Prompt overlay for tactics-phases Arm 4 (all four phases on GPU/HIP, including HIP/C++ kernel code).
+# Prompt overlay of the tactics-phases setup with all four phases on a GPU (HIP), kernel code included.
 agent:
   set:
     tactics_phase: {text: "file:phases/structured.md"}

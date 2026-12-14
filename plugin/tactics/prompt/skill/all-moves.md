@@ -1,0 +1,140 @@
+## The tree
+
+`get_cpf` and `view_tree` print the program as a tree headed by `SDFG '<name>'`. Each row has a label, its name in
+every later call.
+
+Rows print as `for`, `while`, `if`, `state`, `doall` and `lib_*`, with reads, writes and labels.
+
+| field | means |
+|---|---|
+| `reads=[..] writes=[..]` | the arrays a row reads and writes, where a state leaves out a temporary only it uses |
+| `doalls=<k>` | on a closed state: its doalls and library calls |
+| `num_states=<k>` | the states under a loop or doall |
+| `accum=(y += over i)` | the doall adds into `y` across `i`, and `accum=(y +=)` means each iteration adds into its own element |
+| `[<implementation>]` | how a library call is built: the fastest this host has (`OpenBLAS`, `FFTW3`, a device library), until you set another |
+
+- **Names.** Labels are never reused, and a move retires the labels it took. Arguments keep the program's names.
+- **What shows.** A closed state is one line. `view_tree expand=[labels]` opens a state (its doalls as rows) or a
+  doall (its statements, nested doalls, and the states of its body, where `subgraph-fission` cuts). `collapse=[labels]`
+  closes one. Bodies print as Python, `c=[labels]` prints them as C (vectorized tiles, inline assembly), `python=[labels]`
+  goes back. None of these changes the program, and a move keeps the view of every row it does not retire.
+  `root=<label>` prints only that row's subtree.
+- **After a move.** An applied move answers with the subtree it rewrote, under the rows around it: replace those
+  lines in the tree you hold, the rest is unchanged. Read the whole tree again only when the answer says
+  `The whole tree:` (it then carries it) or you lost track.
+- **Order.** Inside a state, doalls are ordered only by the data they share. Between two states everything in the
+  first finishes before the second starts, so doalls of different states never fuse: fuse the loops around them.
+  Loops and branches hold states.
+- **Kernels.** By default each top-level doall (with what it holds) or library call is one kernel, run on CPU threads
+  or on the GPU. A kernel is a scope that can hold several rows. A top-level loop stays on the host and launches the
+  kernels in it.
+
+## Answers
+
+Answers come as lines: the verdict first (`speedup=… correct=…`), the other fields as `name=value`, lists of
+records as tables under a `cells:`, `kernels:` or `transfers:` line.
+
+Every move keeps the program's results: it changes only how loops run.
+
+- **checked**: Tactics' legality check (DaCe's `can_be_applied` or a dependence analysis) shows the rewrite valid for
+  every input, or the move is refused. `for-to-doall` with `force=true` skips the write checks.
+- **assumed**: valid only if a fact about the inputs holds that Tactics cannot check. You answer for it with a
+  required `because`, the fact in plain words, kept in the journal and the report. The oracle check still runs at
+  the check sizes, which may not reveal a wrong assumption.
+- **Specializing**: a single-value `propagate-config` is a specialization on that value plus a branch with the
+  original body for any other value. Take config values from the grading section's listed choices. Sizes are ranges,
+  drawn fresh per input: never specialize a size.
+
+## How to work
+
+1. `get_performance timing=fast` gives each kernel's time and share. Open the rows of the kernel you work on and, to
+   rank its loops, `get_work_depth` them.
+2. Pick a move below, `list_moves labels=[...]` for the moves on its rows, `apply_move`, then `get_performance`. To
+   pick a tile size or lanes, `tune_move` instead of tiling, measuring and untiling.
+3. Hints outrank this page, in their order: a `failed` or `wrong result` kernel first (`rollback`), then `bytes
+   spilled` (the body is too big: `doall-fission`), then `loop not vectorized` with the compiler's reason.
+
+| you see | try |
+|---|---|
+| two doalls of one state, the second reading what the first writes | `doall-fusion` |
+| the same in different states or loops | `for-fusion` of the loops, then `doall-fusion` |
+| `doall-fusion` refused: one doall reads a slice (`a[:, k]`) the other writes | `snapshot-reads`, then `doall-fusion` |
+| `for t: doall i` with a short body | `interchange-for-doall` |
+| a doall nest whose inner parameter is not the last subscript (`A[j, i]`, `j` inner) | `interchange-doall-doall` |
+| a doall over data far larger than the cache, reread | `tile-doall` (sizes: `tune_move`) |
+| a loop whose iterations each read the previous along two axes (a stencil that reads values the same sweep updated) | `skew-wavefront` |
+| a doall mixing a parallel part with a part that blocks a move | `doall-fission` |
+| a `lib_` row beside doalls on the same arrays | `inline-library`, then fuse |
+| a statement that uses nothing the iterations change (`s = a * b`) | `hoist-invariant-code` |
+| an `if` inside a loop whose condition the loop never changes | `hoist-invariant-guard` |
+| a temporary computed before a loop that blocks a fusion | `sink-invariant-code` |
+| a loop or doall of a few constant iterations | `unroll-for`, `unroll-doall` |
+| an argument you expect to take one value (`K`, a mode flag) | `propagate-config` |
+| a `lib_copy` or other call in a loop that never changes its inputs, or between two loops | `lib-before`, `lib-after`, `lib-into` |
+| short doall ranges that leave threads idle | `flatten-doalls` |
+| iterations of uneven cost, in a CPU kernel | `set-schedule-cpu` with `dynamic` or `guided` |
+| a hot leaf doall whose hint says `loop not vectorized` | `vectorize-doall`, last (lanes: `tune_move`) |
+| an argument read with a stride no move can change (`trans[i, j]` with `i` inner, a matrix used transposed) | `relayout`, first |
+
+## Moves
+
+`list_move_kinds` answers every kind this setup offers in one line,
+`kind(rows) arguments [family] checked|assumed inverse=<kind>: what it does` (`?`: may be left out), user moves
+(family `authored`) included. `list_moves labels=[...]` lists only the moves on those rows.
+
+The kinds of this setup:
+
+```text
+for-fusion(for,for) [fusion] checked
+for-fission(for) [fission] checked
+doall-fusion(doall,doall) [fusion] checked
+doall-fission(doall) [fission] checked
+split-doall(doall) at [fission] checked
+subgraph-fission(doall,state) [fission] checked
+interchange-for-doall(for,doall) [interchange] checked inverse=interchange-doall-for
+interchange-doall-for(doall,for) [interchange] checked inverse=interchange-for-doall
+interchange-doall-doall(doall,doall) [interchange] checked inverse=interchange-doall-doall
+inline-library(lib_<family>) [library] checked
+set-library-implementation(lib_<family>) implementation [library] checked
+tile-doall(doall) tile_sizes [tiling] checked inverse=untile-doall
+untile-doall(doall,doall) [tiling] checked inverse=tile-doall
+flatten-doalls(doall,doall) [shape] checked inverse=unflatten-doall
+unflatten-doall(doall) [shape] checked inverse=flatten-doalls
+doall-to-for(doall) [shape] checked inverse=for-to-doall
+snapshot-reads(doall) [fusion] checked
+tile-for(for) tile_sizes [tiling] checked inverse=untile-for
+untile-for(for) [tiling] checked inverse=tile-for
+unroll-for(for) max_iterations? [specialize] checked
+unroll-doall(doall) max_iterations? [specialize] checked
+hoist-invariant-code(for|doall) [hoisting] checked
+sink-invariant-code(for|doall) container [hoisting] checked
+hoist-invariant-guard(for|doall) [hoisting] checked inverse=sink-invariant-guard
+drop-implied-guard(doall) [hoisting] checked
+sink-invariant-guard(if) [hoisting] checked inverse=hoist-invariant-guard
+vectorize-doall(doall) lanes isa? [vectorize] checked
+lib-before(lib_<family>,state|doall) [library] checked
+lib-after(lib_<family>,state|doall) [library] checked
+lib-into(lib_<family>,state) [library] checked
+split-blocking(lib_<family>) [library] checked
+propagate-config() config_values [specialize] checked
+compress-indices() container dtype guard? [specialize] checked
+set-fp-mode() scope fp_mode [precision] assumed
+change-precision() container dtype [precision] assumed
+persistent-kernel(for|state|doall,...) scope [schedule] checked
+run-on-cpu(...) checked
+run-on-gpu(...) checked
+run-on-cpu-persistent(...) checked
+run-on-gpu-persistent(...) checked
+relayout() operation [layout] checked
+lift-transient(doall) container [layout] checked inverse=privatize-transient
+privatize-transient() container [layout] checked inverse=lift-transient
+set-lifetime() container lifetime [layout] checked
+rollback() checked
+stage-loads-shared(doall) block [schedule] checked
+copy-to-tma(doall) [schedule] checked
+set-pipeline-depth(for) depth? [schedule] checked
+skew-wavefront(for) tile_sizes [wavefront] checked
+for-to-doall(for) force? [shape] checked inverse=doall-to-for
+set-schedule-cpu(doall) scope schedule chunk? threads? [schedule] checked
+set-schedule-gpu(doall) scope block? schedule? chunk? [schedule] checked
+```

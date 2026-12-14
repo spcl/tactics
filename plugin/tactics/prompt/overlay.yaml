@@ -1,6 +1,9 @@
-# Tactics' prompt: what it does follows the intro of both prompts; the agent writes no code, so the build and
-# language guidance is off, and Tactics' own texts say how to send, recover and finish. Prompt, agent and skill .md
-# carry no copyright header: their text is the agent's prompt, so a header would read as an instruction.
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Tactics' prompt: what it does follows the intro of both prompts. The agent writes no code and has no shell, so the
+# build and language guidance and the python3 fallback are off, and Tactics' own texts say what the folder holds and
+# how to send, recover and finish. Prompt, agent and skill .md carry no copyright header: their text is the agent's
+# prompt, so a header would read as an instruction.
 agent:
   set:
     file_tools: {enabled: false}
@@ -8,6 +11,9 @@ agent:
     syntax_check: {enabled: false}
     index_buffers: {enabled: false}
     stop_policy: {enabled: false}
+    without_tools: {enabled: false}
+    folder: {text: "file:agent/folder.md"}
+    non_interactive: {text: "file:agent/non_interactive.md"}
     sending_code: {text: "file:agent/sending_code.md"}
     failures: {text: "file:agent/failures.md"}
     end_to_end: {text: "file:agent/end_to_end.md"}

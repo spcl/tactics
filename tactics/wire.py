@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Every Tactics tool: its phase, its arguments and what the model is told. Pure pydantic, so the agent image
-(no DaCe, no Tactics) and the judge route read the same table."""
+"""Every Tactics tool: its phase, its arguments and what the model is told. Pure pydantic: the judge's plugin route
+(``plugin/tactics``), which lists the tools over MCP, and the standalone MCP server read this one table."""
 
 import enum
 import os
@@ -37,6 +37,7 @@ __all__ = [
     "load_tool_texts",
     "mcp_tools",
     "tool_texts",
+    "tool_texts_file",
 ]
 
 #: The judge route every tool posts to, as ``/tactics/<tool>``.
@@ -46,7 +47,21 @@ MCP_PATH = "mcp"
 
 #: Body fields the transport adds to every request; never a tool argument.
 IDENTITY = frozenset(
-    {"kernel", "rank", "episode_id", "optimizer", "tokens", "disabled_families", "agent_phases", "sync_mode"}
+    {
+        "kernel",
+        "rank",
+        "episode_id",
+        "optimizer",
+        "tokens",
+        "disabled_families",
+        "agent_phases",
+        "tool_texts",
+        "phase_guides",
+        "catalogue",
+        "requests_at",
+        "packet_tools",
+        "sync_mode",
+    }
 )
 #: What ``http_json.post_judge`` adds to every body beside the identity; a route strips it before validation, never
 #: validating it as a tool's argument.
@@ -67,7 +82,9 @@ AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
 #: The packet setting choosing how streams and synchronization are made: ``auto`` (unset: DaCe's scheduler) or
 #: ``manual`` (the agent's ``schedule`` phase). Every call carries it, and the judge fixes it at the first, as the phases.
 SYNC_MODE_ENV = "TACTICS_SYNC_MODE"
-#: Optional TOML file overriding MCP tool (and argument) descriptions served by ``tools/list``.
+#: Optional TOML file overriding MCP tool (and argument) descriptions served by ``tools/list``. The judge lists them from
+#: its own environment, since the bench sends no packet setting with ``tools/list``; every call carries the packet's
+#: value as ``_meta.tool_texts``, and the judge refuses one that differs (``plugin/tactics/mcp_endpoint.py``).
 TOOL_TEXTS_ENV = "TACTICS_TOOL_TEXTS"
 
 #: The pipeline stages ``set-pipeline-depth`` applies when ``depth`` is not given; mirrors ``PROBE_PIPELINE_DEPTH``.
@@ -89,7 +106,7 @@ SCHEDULE_STREAMS = 4
 #: for bit.
 STRESS_RUNS = 5
 #: The fewest before/after program pairs a transformation request shows; mirrors :data:`tactics.stages.requests.MIN_EXAMPLES`.
-EXAMPLES_MIN = 5
+EXAMPLES_MIN = 3
 
 
 class Phase(enum.StrEnum):
@@ -111,9 +128,17 @@ class NoArgs(Args):
     pass
 
 
+class AdvancePhase(Args):
+    no_requests: str | None = pydantic.Field(
+        default=None,
+        min_length=1,
+        description="One line why no transformation was missing, when the run asks for requests before this step.",
+    )
+
+
 class GetWorkDepth(Args):
     labels: list[str] = pydantic.Field(
-        default_factory=list, description="Rows to give work and depth for (loops, doalls, states); none: every row."
+        default_factory=list, description="Rows to give work and depth for (loops, doalls, states). None: every row."
     )
     formula: bool = pydantic.Field(
         False, description="Give the formulas in the sizes instead of their values at this session's sizes."
@@ -138,7 +163,7 @@ class ViewTree(Args):
     )
     root: str | None = pydantic.Field(
         None,
-        description="Show only this row and everything under it; none: the whole tree. A move's answer already "
+        description="Show only this row and everything under it. None: the whole tree. A move's answer already "
         "carries the subtree it rewrote, so read the whole tree only when you lost track of it.",
     )
 
@@ -167,7 +192,7 @@ class TuneMove(Labeled):
         description="1 to 4 values of the kind's sizes, each as apply_move takes them, e.g. [[64], [128], [256]].",
     )
     scope: str | None = pydantic.Field(
-        None, description="The kernel, as apply_move takes it; set-schedule-gpu needs one."
+        None, description="The kernel, as apply_move takes it. set-schedule-gpu needs one."
     )
 
 
@@ -187,7 +212,7 @@ class RequestTransformation(Args):
     rows: list[str] = pydantic.Field(description="The rows of the current tree it would apply to.")
     examples: list[ExamplePair] = pydantic.Field(
         min_length=EXAMPLES_MIN,
-        description="At least 5 pairs of small programs of your own, before and after; not the task.",
+        description="At least 3 pairs of small programs of your own, each before and after the transformation.",
     )
 
 
@@ -235,9 +260,8 @@ class ApplyMoves(Args):
         default="batch",
         description=(
             "How often the program is built and run against the reference at the small check sizes: batch (once, "
-            "after the last move; only if that is wrong, checks from the first prefix find the first wrong move), "
-            "each (after "
-            "every move), none (no check; get_performance checks later)."
+            "after the last move, and only if that is wrong, checks from the first prefix find the first wrong "
+            "move), each (after every move), none (no check, get_performance checks later)."
         ),
     )
 
@@ -247,7 +271,7 @@ class ApplyMove(Labeled, InScope):
     tile_sizes: list[int] = pydantic.Field(
         default_factory=list,
         description=(
-            "tile-doall: one tile size per dimension, e.g. [32, 32]; tile-for: one size, e.g. [64]; skew-wavefront: "
+            "tile-doall: one tile size per dimension, e.g. [32, 32]. tile-for: one size, e.g. [64]. skew-wavefront: "
             "two extents, along the loop and along the diagonal."
         ),
     )
@@ -275,14 +299,14 @@ class ApplyMove(Labeled, InScope):
     max_iterations: int = pydantic.Field(
         DEFAULT_UNROLL_CAP,
         description=(
-            "unroll-for, unroll-doall: the largest trip count you accept to unroll; "
+            "unroll-for, unroll-doall: the largest trip count you accept to unroll. "
             f"list_moves checks {DEFAULT_UNROLL_CAP}."
         ),
     )
     config_values: dict[str, int | float] = pydantic.Field(
         default_factory=dict,
-        description="propagate-config (labels []): the values of scalar arguments and free symbols you expect at run "
-        'time, e.g. {"K": 3}.',
+        description="propagate-config (labels []): the values of scalar arguments you expect at run time, e.g. "
+        '{"K": 3}.',
     )
     isa: str = pydantic.Field(
         "auto",
@@ -292,7 +316,7 @@ class ApplyMove(Labeled, InScope):
         False,
         description="for-to-doall: apply although the dependence check refused, because you know that no two "
         "iterations write one element (e.g. an index array is a permutation). DaCe's checks of conflicting writes and "
-        "some of carried reads are waived; a break, continue or return in the body, a communication call, and a read "
+        "some of carried reads are waived. A break, continue or return in the body, a communication call, and a read "
         "DaCe ties to another iteration's write are still refused. The answer carries a warning, "
         "and a wrong program is yours to find.",
     )
@@ -300,24 +324,24 @@ class ApplyMove(Labeled, InScope):
         None,
         description="set-schedule-cpu (inside a CPU kernel): the OpenMP schedule of the doall (static, dynamic, "
         "guided, or default: DaCe chooses). set-schedule-gpu, on a doall directly inside a GPU kernel's doall: how the block's threads "
-        "share it (sequential: each thread runs it whole; static: one iteration per thread; dynamic: a shared queue; "
+        "share it (sequential: each thread runs it whole, static: one iteration per thread, dynamic: a shared queue, "
         "guided: the shared queue, taking half of what is left of a range per round). "
         "dynamic or guided pays when iterations differ in cost (a triangular nest, sparse rows).",
     )
     chunk: int | None = pydantic.Field(
         None,
-        description="set-schedule-cpu: the iterations a thread takes at a time, e.g. 16; none: OpenMP's default. "
+        description="set-schedule-cpu: the iterations a thread takes at a time, e.g. 16. None: OpenMP's default. "
         "set-schedule-gpu with dynamic or guided: the round widths (a block's or a warp's threads) a round takes at "
-        "least, e.g. 2; none: a whole range.",
+        "least, e.g. 2. None: a whole range.",
     )
     threads: int | None = pydantic.Field(
-        None, description="set-schedule-cpu: the threads that run the doall; none: all of them."
+        None, description="set-schedule-cpu: the threads that run the doall. None: all of them."
     )
     container: str | None = pydantic.Field(
         None,
-        description="sink-invariant-code: the temporary whose statements move into the loop or doall; "
-        "change-precision: the internal float array; compress-indices: the read-only integer index array; "
-        "lift-transient: the temporary of the doall's body; privatize-transient, set-lifetime (labels []): the "
+        description="sink-invariant-code: the temporary whose statements move into the loop or doall. "
+        "change-precision: the internal float array. compress-indices: the read-only integer index array. "
+        "lift-transient: the temporary of the doall's body. privatize-transient, set-lifetime (labels []): the "
         "temporary.",
     )
     lifetime: Literal["scope", "program", "persistent"] | None = pydantic.Field(
@@ -330,24 +354,24 @@ class ApplyMove(Labeled, InScope):
     )
     dtype: str | None = pydantic.Field(
         None,
-        description="change-precision (labels [], container): float32 or float64; "
+        description="change-precision (labels [], container): float32 or float64. "
         "compress-indices (labels [], container): uint8, uint16, int8 or int16.",
     )
     guard: str | None = pydantic.Field(
         None,
         description="compress-indices (labels [], container, dtype): optional symbolic boolean condition guarding the "
-        'compressed branch, e.g. "N < 65536"; omitted: a runtime range check guards it.',
+        'compressed branch, e.g. "N < 65536". Omitted: a runtime range check guards it.',
     )
     at: dict[str, str] = pydantic.Field(
         default_factory=dict,
-        description='split-doall: the parameter to cut and where, e.g. {"i": "2"} or {"i": "N - 1"}; the doall over '
+        description='split-doall: the parameter to cut and where, e.g. {"i": "2"} or {"i": "N - 1"}. The doall over '
         "[lo, at) stays, the doall over [at, hi] follows in a new state.",
     )
     operation: dict[str, Any] = pydantic.Field(
         default_factory=dict,
         description="relayout (labels []): one operation of the bench's requests on an array argument, as relayout "
         'reads it, e.g. {"action": "permute", "array": "A", "order": ["i1", "i0"]} or {"action": "block", '
-        '"array": "A", "digit": "i1", "factor": "8", "into": ["ib", "ii"]}; digits are named i0, i1, ... before any '
+        '"array": "A", "digit": "i1", "factor": "8", "into": ["ib", "ii"]}. Digits are named i0, i1, ... before any '
         "operation renames them.",
     )
     because: str = pydantic.Field(
@@ -375,8 +399,8 @@ MOVE_DEFAULTS: dict[str, object] = {
 
 class RunDefaults(Args):
     stage: Literal["moves", "finish", "scopes", "placement"] = pydantic.Field(
-        description="moves: default fusion and the stages after it; finish: the stages after your own moves; "
-        "scopes: the default kernels (parallel maps; sequential and mixed loops whole); placement: fixes the kernels "
+        description="moves: default fusion and the stages after it. finish: the stages after your own moves. "
+        "scopes: the default kernels (parallel maps, sequential and mixed loops whole). placement: fixes the kernels "
         "(what no scope covers gets its default scope) and puts parallel kernels on the GPU when it is a target."
     )
 
@@ -389,13 +413,12 @@ class KernelName(Args):
     name: str = pydantic.Field(description="A kernel list_kernels named.")
 
 
-class WriteKernel(KernelName):
-    source: str = pydantic.Field(
-        description='The whole translation unit, with the entry read_kernel showed (same extern "C" name and '
-        "parameters, in order); a GPU kernel's host and device units joined as read_kernel joined them."
-    )
-    language: Literal["cpp", "cuda", "hip"] = pydantic.Field(
-        description="cpp for a CPU kernel; for a GPU kernel the dialect read_kernel showed (cuda or hip)."
+class WriteKernel(Args):
+    files: dict[str, str] = pydantic.Field(
+        min_length=1,
+        description="The focused kernel's units to replace, by the file names focus_kernel answered (not the "
+        'contract): each the whole translation unit, the entry keeping its extern "C" name and parameters in order. '
+        "A unit left out keeps its text.",
     )
     # What a rebuild's repeat passes: the source matched its oracle when written, so it builds unchecked.
     # Excluded, so only the journal's repeats carry it; an agent sending it is answered as if it had not.
@@ -446,9 +469,9 @@ class ApplyScheduleMove(Args):
     )
     labels: list[str] = pydantic.Field(
         description="One label list_schedule_moves printed: a doall (assign-stream, mark-nowait), an edge "
-        "(insert-sync) or a sync (remove-sync); none for rollback."
+        "(insert-sync) or a sync (remove-sync). None for rollback."
     )
-    scope: str | None = pydantic.Field(None, description="The kernel the label belongs to; none for rollback.")
+    scope: str | None = pydantic.Field(None, description="The kernel the label belongs to. None for rollback.")
     stream: int | None = pydantic.Field(
         None,
         ge=0,
@@ -469,8 +492,7 @@ class ApplyScheduleMove(Args):
     verify: Literal["stress", "none"] = pydantic.Field(
         "stress",
         description=f"stress (default): besides the static happens-before check, build the program, run it {STRESS_RUNS} "
-        "times at "
-        "the small check sizes and compare every output bit for bit with the serial schedule; none: the static "
+        "times at the small check sizes and compare every output bit for bit with the serial schedule. none: the static "
         "check only.",
     )
 
@@ -480,6 +502,9 @@ class ToolDef(NamedTuple):
     args: type[Args]
     description: str
     effect: Effect = Effect.ADD
+    #: Whether the schema carries what apply_move's arguments mean. A tool that takes them again (apply_moves,
+    #: apply_scope_move) points to apply_move instead, so each packet's tool list carries the texts once.
+    move_texts: bool = True
 
     @property
     def label(self) -> str:
@@ -494,8 +519,8 @@ def phases(*names: Phase) -> frozenset[Phase]:
 TOOLS: dict[str, ToolDef] = {
     "advance_phase": ToolDef(
         phases(Phase.ANY),
-        NoArgs,
-        "Leave this phase for the next one; the phases between run their defaults. The answer names the new phase and "
+        AdvancePhase,
+        "Leave this phase for the next one. The phases between run their defaults. The answer names the new phase and "
         "what ran on the way.",
     ),
     "undo_phase": ToolDef(
@@ -508,7 +533,7 @@ TOOLS: dict[str, ToolDef] = {
     "return_to_phase": ToolDef(
         phases(Phase.ANY),
         GotoPhase,
-        "Return to an earlier phase, taking every phase after it back (undo_phase until there); e.g. after a score.",
+        "Return to an earlier phase, taking every phase after it back (undo_phase until there), e.g. after a score.",
         Effect.REPLACE,
     ),
     "get_cpf": ToolDef(
@@ -521,7 +546,7 @@ TOOLS: dict[str, ToolDef] = {
         phases(Phase.ANY),
         ViewTree,
         "Open states and doalls with everything below them, close some again, print bodies as C or Python, then show "
-        "the tree, or one row's subtree (root). Changes only what is shown, never the program.",
+        "the tree, or one row's subtree (root). Changes only what is shown.",
         Effect.READ,
     ),
     "get_work_depth": ToolDef(
@@ -534,36 +559,38 @@ TOOLS: dict[str, ToolDef] = {
     "list_move_kinds": ToolDef(
         phases(Phase.ANY),
         NoArgs,
-        "Every move kind, one line each: the tree rows it takes, its arguments, family, checked or assumed, inverse, "
-        "and what it does.",
+        "Every move kind, user moves (family authored) included, one line each: the tree rows it takes, its arguments, "
+        "family, checked or assumed, inverse, and what it does.",
         Effect.READ,
     ),
     "list_moves": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
         ListMoves,
         "Every legal move right now: fusion, fission, interchange, tiling, unrolling, library expansion and "
-        "implementation, propagate-config, and compress-indices. Pass labels to list only the moves on those rows.",
+        "implementation. Pass labels to list only the moves on those rows.",
         Effect.READ,
     ),
     "apply_moves": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
         ApplyMoves,
-        "Apply several moves in order, all or nothing. The program is checked by building and running it at the small "
-        "check sizes against the reference: once for the batch by default (verify batch), after every move with "
-        "verify each, or not at all with verify none. A check builds the whole program, which takes seconds on a CPU "
-        "and a minute or more on a GPU, and holds the device. The first move refused or found wrong takes the whole "
-        "batch back; the answer names it (failed_at), the substep (apply or check) and why. Labels change as moves "
-        "apply: name each move's rows as the tree has them when it runs. To explore, use apply_move and check once "
-        "with get_performance.",
+        "Apply several moves in order, all or nothing. Each move takes apply_move's arguments, as apply_move describes "
+        "them. The program is checked by building and running it at the small check sizes against the reference: once "
+        "for the batch by default (verify batch), after every move with verify each, or not at all with verify none. "
+        "A check builds the whole program, which takes seconds on a CPU and a minute or more on a GPU, and holds the "
+        "device. The first move refused or found wrong takes the whole batch back. The answer names it (failed_at), "
+        "the substep (apply or check) and why. Labels change as moves apply: name each move's rows as the tree has "
+        "them when it runs. To explore, use apply_move and check once with get_performance.",
+        move_texts=False,
     ),
     "apply_move": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
         ApplyMove,
-        "Apply one move as list_moves listed it (or with your own tile_sizes, lanes, block, max_iterations, config_values); answers "
-        "at once with the outcome, not with a time: call get_performance after the moves you want to compare. It "
-        "retires the labels of the rows it took; its tree field is the subtree it rewrote under the rows around it (the "
-        "rest of the tree you read is unchanged), or the whole tree when the change reaches the top. kind rollback, labels [], "
-        f"takes the last change back (the last {ROLLBACK_WINDOW} can be).",
+        "Apply one move as list_moves listed it (or with your own tile_sizes, lanes, block, max_iterations, "
+        "config_values). It answers at once with the outcome and without a time: call get_performance after the moves "
+        "you want to compare. It retires the labels of the rows it took. Its tree field is the subtree it rewrote "
+        "under the rows around it (the rest of the tree you read is unchanged), or the whole tree when the change "
+        f"reaches the top. kind rollback, labels [], takes the last change back (the last {ROLLBACK_WINDOW} can be). "
+        "Prefer rollback over an inverse move: the exact inverse on rows the last move made is answered as rollback.",
     ),
     "tune_move": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
@@ -572,8 +599,8 @@ TOOLS: dict[str, ToolDef] = {
         "timed at this run's full sizes (as get_performance with timing full: a build and a timed run per size, "
         "minutes on a GPU) and taken back. The fastest correct size more than "
         f"{ROLLBACK_SLOWDOWN}% faster than the program now is kept (status kept) and the answer carries the subtree it "
-        "rewrote; if none is, the program stays as it was. A size the move refuses, or whose program fails "
-        "validation, is illegal; a size far slower than the program now is stopped (status stopped), and sizes past "
+        "rewrote. If none is, the program stays as it was. A size the move refuses, or whose program fails "
+        "validation, is illegal. A size far slower than the program now is stopped (status stopped), and sizes past "
         "the call's time budget are not measured (status skipped): call it again with those. Your rollbacks and the "
         "labels are as if you had applied only the kept size. Use it instead of tiling, untiling and tiling again.",
     ),
@@ -581,21 +608,21 @@ TOOLS: dict[str, ToolDef] = {
         phases(Phase.ANY),
         SetLlvmPasses,
         "Build every kernel through this LLVM pass pipeline (opt -passes= syntax): its C++ is lowered to IR without "
-        "optimization, the pipeline runs, then only the back end. The syntax is checked now; get_performance checks "
-        "the results. A second call replaces the pipeline.",
+        "optimization, the pipeline runs, then only the back end. The syntax is checked now, and get_performance "
+        "checks the results. A second call replaces the pipeline.",
     ),
     "set_mlir_passes": ToolDef(
         phases(Phase.ANY),
         SetMlirPasses,
         "Build every kernel through this MLIR pass pipeline (polygeist-opt --pass-pipeline= syntax) on the affine MLIR "
-        "cgeist makes of its C++, then a fixed lowering to LLVM. The syntax is checked now; get_performance checks the "
-        "results. A second call replaces the pipeline.",
+        "cgeist makes of its C++, then a fixed lowering to LLVM. The syntax is checked now, and get_performance checks "
+        "the results. A second call replaces the pipeline.",
     ),
     "view_ir": ToolDef(
         phases(Phase.ANY),
         ViewIr,
         "One row per loop of every kernel after your pass moves: for<n> (affine), sfor<n> (scf) and par<n> (parallel) "
-        "with their bounds in the MLIR phase; loop<n> with its header block and vec=W in the LLVM phase. loops names "
+        "with their bounds in the MLIR phase, loop<n> with its header block and vec=W in the LLVM phase. loops names "
         "rows whose IR is printed too.",
         Effect.READ,
     ),
@@ -609,32 +636,33 @@ TOOLS: dict[str, ToolDef] = {
         phases(Phase.ANY),
         ApplyPassMove,
         "Append one pass move to every kernel's pipeline. Answers applied, or refused with no change (the IR came "
-        "out identical) or failed (the tool's output); a refused move records nothing. kind rollback takes the last "
+        "out identical) or failed (the tool's output). A refused move records nothing. kind rollback takes the last "
         "change back. get_performance checks and times the result.",
     ),
     "advance_pass_phase": ToolDef(
         phases(Phase.ANY),
         NoArgs,
-        "From the MLIR moves to the LLVM moves, on the IR the fixed lowering writes; the MLIR moves are closed after it.",
+        "From the MLIR moves to the LLVM moves, on the IR the fixed lowering writes. The MLIR moves are closed after "
+        "it.",
     ),
     "request_transformation": ToolDef(
         phases(Phase.ANY),
         RequestTransformation,
         "If you think you need a transformation no move offers (list_moves on the rows found none), ask for it: "
-        "explain what it does and when it is legal, and give at least 5 pairs of small programs of your own before and "
+        "explain what it does and when it is legal, and give at least 3 pairs of small programs of your own before and "
         "after it, in Python (one @dace.program each) or C, computing the same results. The request is checked and "
-        "kept for a later round; it does not change this program.",
+        "kept for a later round. It does not change this program.",
         Effect.READ,
     ),
     "run_defaults": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPES),
         RunDefaults,
-        "Finish one stage with Tactics' default heuristic; call get_performance to time it.",
+        "Finish one stage with Tactics' default heuristic. Call get_performance to time it.",
     ),
     "set_scope": ToolDef(
         phases(Phase.SCOPES),
         Labeled,
-        "Make one kernel of several top-level doalls of one state, or of a straight run of blocks; answers with the "
+        "Make one kernel of several top-level doalls of one state, or of a straight run of blocks. Answers with the "
         "kernel's name.",
     ),
     "unset_scope": ToolDef(phases(Phase.SCOPES), UnsetScope, "Inline a kernel back into the program.", Effect.REPLACE),
@@ -642,21 +670,23 @@ TOOLS: dict[str, ToolDef] = {
         phases(Phase.SCOPES),
         ListScopeMoves,
         "The moves of the scopes phase: run-on-cpu, run-on-gpu and their -persistent forms on every kernel and every "
-        "run of consecutive kernels; with scope, the schedules and persistent runs inside that kernel.",
+        "run of consecutive kernels. With scope: the schedules and persistent runs inside that kernel.",
         Effect.READ,
     ),
     "apply_scope_move": ToolDef(
         phases(Phase.SCOPES),
         ApplyMove,
-        "A move of the scopes phase, as list_scope_moves listed it: run-on-* places kernels (rollback takes it back); "
-        "a schedule or persistent run names its kernel (scope). A placed kernel is placed again with the change.",
+        "A move of the scopes phase, as list_scope_moves listed it, with apply_move's arguments as apply_move "
+        "describes them. run-on-* places kernels (rollback takes it back). A schedule or persistent run names its "
+        "kernel (scope). A placed kernel is placed again with the change.",
+        move_texts=False,
     ),
     "finalize_scope": ToolDef(
         phases(Phase.SCOPES),
         NoArgs,
         "Finish the scopes: what no run-on move placed gets its default device, and the GPU kernels' host/device "
         "copies move into the program, so a value that stays on the GPU between kernels is copied once. Answers each "
-        "kernel's device and the copies; measure (get_performance) after it, not before.",
+        "kernel's device and the copies. Measure (get_performance) only after it.",
     ),
     "list_schedule_moves": ToolDef(
         phases(Phase.SCHEDULE),
@@ -671,41 +701,60 @@ TOOLS: dict[str, ToolDef] = {
         ApplyScheduleMove,
         "Apply one schedule move as list_schedule_moves listed it. Every move is checked statically: two accesses of "
         "one array on different streams, a host read after a GPU write, and two stages of a persistent kernel must be "
-        "ordered by a sync, and a nowait doall may share an array only element by element with what follows it; a move "
+        "ordered by a sync, and a nowait doall may share an array only element by element with what follows it. A move "
         "that breaks this is refused, and the refusal names the edge. With verify stress the program also runs "
-        f"{STRESS_RUNS} times against the serial schedule. Every move is assumed correct on your word: because (required, never "
-        "empty) says why the ordering holds; the answer repeats it. kind rollback takes the last change back.",
+        f"{STRESS_RUNS} times against the serial schedule. Every move is assumed correct on your word: because "
+        "(required and nonempty) says why the ordering holds, and the answer repeats it. kind rollback takes the last "
+        "change back.",
     ),
-    "list_kernels": ToolDef(phases(Phase.KERNELS), NoArgs, "Every kernel with its device and arguments.", Effect.READ),
+    "list_kernels": ToolDef(
+        phases(Phase.KERNELS),
+        NoArgs,
+        "Every kernel with its device, its arguments, its status (untouched, edited or done) and the last time "
+        "write_kernel or time_kernel measured.",
+        Effect.READ,
+    ),
     "focus_kernel": ToolDef(
         phases(Phase.KERNELS),
         KernelName,
-        "Scope your kernel work to one kernel: write_kernel takes only the kernel in focus.",
+        "Make one kernel the only one you work on: answers its files, one per translation unit, and its read-only "
+        "contract (entry, arguments, oracle tolerance, what may change). write_kernel, time_kernel and done_kernel "
+        "act on the kernel in focus.",
     ),
-    "read_kernel": ToolDef(phases(Phase.KERNELS), KernelName, "A kernel's current source.", Effect.READ),
     "write_kernel": ToolDef(
         phases(Phase.KERNELS),
         WriteKernel,
-        "Replace a kernel's source; it is built, checked against the kernel's oracle and linked only when it matches "
-        "(status unchecked: it has no oracle, so it is linked and the whole program checks it).",
+        "Replace units of the kernel in focus. They are built, checked against the kernel's oracle and linked only "
+        "when they match (status unchecked: it has no oracle, so it is linked and the whole program checks it). "
+        "Answers the kernel's time before and after, and the kernels not done yet.",
         Effect.REPLACE,
+    ),
+    "time_kernel": ToolDef(
+        phases(Phase.KERNELS),
+        NoArgs,
+        "Time the kernel in focus as it stands, at this run's sizes, as write_kernel times a source. Changes nothing.",
+        Effect.READ,
+    ),
+    "done_kernel": ToolDef(
+        phases(Phase.KERNELS),
+        NoArgs,
+        "Mark the kernel in focus done and clear the focus. Answers the next kernel no source was written for.",
     ),
     "get_performance": ToolDef(
         phases(Phase.ANY),
         GetPerformance,
-        "Check the program as it stands, or time it: by default (timing check) it is built and run once at the "
-        "small check sizes, answering only whether it is correct; timing fast adds the whole-program time, "
-        "offloading and per-kernel times at half this run's sizes, refused when halving is unsound for the "
-        "kernel (whether it is available for this kernel was stated in the get_cpf answer); timing full times "
-        "them at this run's sizes, as score grades it. Kernels are built with one fixed "
-        "configuration, so two measurements with the same timing "
-        "and sizes compare; finalize's compiler sweep makes the graded library faster than any of them. A fast call "
-        "waits for a device slot but stays fast; a full call takes minutes on the first one. Kernels a move left "
-        "unchanged are not measured again, and an unchanged timed program answers at once. A "
-        f"correct program more than {ROLLBACK_SLOWDOWN}% slower than the fastest one measured with the same timing is rolled back to that one (the answer "
-        "says how many changes): either timing's guard restores the program to its own fastest version, so no measured "
-        "program is lost to a slower one measured the same way; measure only when you want to keep "
-        "the result, and score grades full.",
+        "Check the program as it stands, or time it. By default (timing check) it is built and run once at the small "
+        "check sizes, answering only whether it is correct. timing fast adds the whole-program time, offloading and "
+        "per-kernel times at half this run's sizes, refused when halving is unsound for the kernel (the get_cpf "
+        "answer states whether it is available for this kernel). timing full times them at this run's sizes, as "
+        "score grades it. Work on the kernel with the largest share first. Kernels are built with one fixed "
+        "configuration, so two measurements with the same timing and sizes compare. finalize's compiler sweep makes "
+        "the graded library faster than any of them. A fast call waits for a device slot but stays fast. A full call "
+        "takes minutes on the first one. Kernels a move left unchanged are not measured again, and an unchanged timed "
+        f"program answers at once. A correct program more than {ROLLBACK_SLOWDOWN}% slower than the fastest one "
+        "measured with the same timing is rolled back to that one (the answer says how many changes). Either timing's "
+        "guard restores the program to its own fastest version, so no measured program is lost to a slower one "
+        "measured the same way. Measure only when you want to keep the result. score grades full.",
     ),
     "applied_moves": ToolDef(
         phases(Phase.ANY),
@@ -756,15 +805,35 @@ def load_tool_texts(path: Path) -> dict[str, ToolText]:
     return {name: ToolText(description=entry) if isinstance(entry, str) else entry for name, entry in entries.items()}
 
 
+def tool_texts_file() -> str:
+    """The file :data:`TOOL_TEXTS_ENV` names in this process, ``""`` when unset."""
+    return os.environ.get(TOOL_TEXTS_ENV, "").strip()
+
+
 def tool_texts() -> dict[str, ToolText]:
     """Tool description overrides named by :data:`TOOL_TEXTS_ENV`, or empty when unset."""
-    configured = os.environ.get(TOOL_TEXTS_ENV, "").strip()
+    configured = tool_texts_file()
     return load_tool_texts(Path(configured)) if configured else {}
 
 
+def without_move_texts(schema: dict[str, Any]) -> dict[str, Any]:
+    """``schema`` without the descriptions of :class:`ApplyMove`'s fields, wherever it holds them: at the top or in
+    its ``$defs``."""
+    for part in (schema, *schema.get("$defs", {}).values()):
+        if part.get("title") == ApplyMove.__name__:
+            part["properties"] = {
+                name: {key: value for key, value in field.items() if key != "description"}
+                for name, field in part["properties"].items()
+            }
+    return schema
+
+
 def overridden_schema(name: str, tool: ToolDef, arg_texts: dict[str, str]) -> dict[str, Any]:
-    """``tool.args`` JSON schema with any argument descriptions in ``arg_texts`` replaced."""
+    """``tool.args`` JSON schema (without apply_move's argument texts unless ``tool.move_texts``) with any argument
+    descriptions in ``arg_texts`` replaced."""
     schema = tool.args.model_json_schema()
+    if not tool.move_texts:
+        schema = without_move_texts(schema)
     if not arg_texts:
         return schema
     properties = schema.get("properties")

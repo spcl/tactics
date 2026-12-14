@@ -8,12 +8,14 @@ A session offers an authored move where DaCe's matcher finds it, applies it, and
 from pathlib import Path
 
 import dace
+import numpy as np
 import pytest
 
 from tactics.records import MoveStatus, Refusal
 from tactics.server import CALLS
-from tactics.session import Session
+from tactics.session import CheckData, Session
 from tactics.stages.authored import CatalogueError, load_catalogue
+from tactics.stages.performance import Reference
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 16
@@ -104,4 +106,28 @@ def test_a_catalogue_entry_without_its_fields_does_not_load(tmp_path: Path) -> N
     folder = catalogue(tmp_path, {"broken": "TRANSFORMATION = None\n"})
 
     with pytest.raises(CatalogueError, match="broken"):
+        load_catalogue(folder)
+
+
+def grid_check() -> CheckData:
+    """The data at the check size and what ``grid`` computes from it."""
+    a = np.arange(SIZE * SIZE, dtype=np.float64).reshape(SIZE, SIZE) / SIZE
+    reference = Reference({"b": a * 2.0, "c": a[:, 0] + 1.0}, 1e-12, 1e-12)
+    return CheckData({"a": a, "b": np.zeros((SIZE, SIZE)), "c": np.zeros(SIZE)}, reference, {"N": SIZE})
+
+
+def test_user_move_applies_and_checks(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    (move,) = sut.list_moves("expand-doall")
+
+    done = sut.apply_moves([{"kind": "expand-doall", "labels": list(move.labels)}], check=grid_check())
+
+    assert (done.status, done.reason, done.unchecked) == ("applied", "", ""), "applied and checked against the oracle"
+    assert doalls(sut) == doalls(session(tmp_path / "fresh")) + 1
+
+
+def test_broken_user_move_names_the_entry(tmp_path: Path) -> None:
+    folder = catalogue(tmp_path, {"expand-doall": EXPAND, "half-written": "from dace import nothing_here\n"})
+
+    with pytest.raises(CatalogueError, match=r"half-written: move.py does not run: ImportError"):
         load_catalogue(folder)

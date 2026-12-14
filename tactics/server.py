@@ -48,6 +48,8 @@ from tactics.session import (
     BatchResult,
     CheckData,
     Codegen,
+    KernelDone,
+    KernelFocus,
     KernelOutcome,
     MoveResult,
     PhaseStep,
@@ -59,7 +61,7 @@ from tactics.session import (
     TuneResult,
     VerifyMode,
 )
-from tactics.stages.authored import AUTHORED_FAMILY
+from tactics.stages.authored import AUTHORED_FAMILY, load_catalogue
 from tactics.stages.canonicalize import Targets
 from tactics.stages.families import GPU_ONLY, Legality, switched_off
 from tactics.stages.finalize import BenchTarget, Final
@@ -167,20 +169,6 @@ def offered_kinds(session: Session) -> list[MoveKind]:
     ]
 
 
-def focused(call: Callable[..., object]) -> Callable[..., object]:
-    """``call`` on the kernel ``name``, refused unless :func:`Session.focus_kernel` scoped the kernel work to it."""
-
-    @functools.wraps(call)
-    def run(session: Session, name: str, **arguments: object) -> object:
-        if session.focus is None:
-            raise ValueError("no kernel is in focus: call focus_kernel first")
-        if name != session.focus:
-            raise ValueError(f"{name} is not the kernel in focus ({session.focus}): call focus_kernel {name} first")
-        return call(session, name=name, **arguments)
-
-    return run
-
-
 #: Statuses of serialized records that changed the program. Live results go through :func:`may_have_changed`; dicts
 #: from older journals go through this set in :func:`applied`.
 APPLIED_STATUSES = frozenset({"applied", "moved", "ok", "unchecked", "kept"})
@@ -200,7 +188,8 @@ def may_have_changed(result: object) -> bool:
         return result.status == "moved"
     if isinstance(result, BatchResult):
         return result.status == "applied"
-    return isinstance(result, (TuneResult, Restored))
+    # a focus or a done kernel changes where the kernel phase stands, which a rebuild repeats
+    return isinstance(result, (TuneResult, Restored, KernelFocus, KernelDone))
 
 
 def with_tree(
@@ -259,8 +248,15 @@ def request_named_transformation(
         description,
         rows,
         examples,
-        reference=reference_source(session.bench.kernel) if session.bench is not None else "",
+        reference="\n".join(
+            [*(reference_sources(session.bench.kernel) if session.bench is not None else ()), session.printed_bodies()]
+        ),
     )
+
+
+def advanced_phase(session: Session, no_requests: str | None = None) -> PhaseStep:
+    """The next phase; ``no_requests`` passed the request question (:func:`phase_refusal`), and the journal keeps it."""
+    return session.next_phase()
 
 
 #: Tool -> the session call it makes, the tool's validated arguments passed as keywords.
@@ -277,7 +273,7 @@ CALLS: dict[str, Callable[..., object]] = {
     "set_scope": until(is_placed, SCOPES_FIXED, Session.set_scope),
     "unset_scope": until(is_placed, SCOPES_FIXED, Session.unset_scope),
     "list_scope_moves": Session.list_scope_moves,
-    "advance_phase": Session.next_phase,
+    "advance_phase": advanced_phase,
     "undo_phase": Session.prev_phase,
     "return_to_phase": Session.goto_phase,
     "apply_scope_move": with_tree(Session.apply_move),
@@ -286,8 +282,9 @@ CALLS: dict[str, Callable[..., object]] = {
     "apply_schedule_move": apply_schedule_move,
     "list_kernels": Session.list_kernels,
     "focus_kernel": Session.focus_kernel,
-    "read_kernel": Session.kernel_source,
-    "write_kernel": focused(Session.set_kernel_source),
+    "write_kernel": Session.write_kernel,
+    "time_kernel": Session.time_kernel,
+    "done_kernel": Session.done_kernel,
     "get_performance": unmeasured,
     "tune_move": with_tree(Session.tune_move),
     "set_llvm_passes": set_llvm_pipeline,
@@ -332,12 +329,14 @@ def wants_fast(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
 
 
 #: What each measuring-adjacent tool does: ``timed`` answers carry :meth:`Session.performance`, ``measuring`` calls
-#: hold a device slot, ``takes_data`` calls measure inside the call itself and take the bench's data as arguments.
+#: hold a device slot, ``takes_data`` calls measure inside the call itself and take the bench's data as arguments,
+#: ``loads_data`` calls measure on the bench's data the session keeps, so it must be loaded first.
 TOOL_DATA: dict[str, frozenset[str]] = {
     "write_kernel": frozenset({"timed", "measuring"}),
     "get_performance": frozenset({"timed", "measuring"}),
     "finalize": frozenset({"measuring"}),
     "tune_move": frozenset({"measuring", "takes_data"}),
+    "time_kernel": frozenset({"measuring", "loads_data"}),
     "apply_moves": frozenset({"measuring"}),
     "apply_schedule_move": frozenset({"measuring"}),
 }
@@ -353,12 +352,15 @@ MEASURING = frozenset({tool for tool, traits in TOOL_DATA.items() if "measuring"
 #: Tools that measure inside the call itself, so they take the bench's data as arguments.
 TAKES_DATA = frozenset({tool for tool, traits in TOOL_DATA.items() if "takes_data" in traits})
 
+#: Tools that measure on the bench's data the session keeps (its sizes and the kernel probes' inputs).
+LOADS_DATA = frozenset({tool for tool, traits in TOOL_DATA.items() if "loads_data" in traits})
+
 
 def needs_data(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
     """Whether a call needs the bench's data loaded first: a tool that measures on it (:data:`TAKES_DATA` or
     :data:`TIMED`), or an ``apply_moves`` that checks the program. ``finalize`` builds from the session's sizes, and
     a rebuild's repeat (``timed`` false) never checks, so neither loads it."""
-    if tool in TAKES_DATA or tool in TIMED:
+    if tool in TAKES_DATA or tool in TIMED or tool in LOADS_DATA:
         return True
     return wants_check(tool, arguments, timed)
 
@@ -390,6 +392,7 @@ CHANGING = frozenset(
         "apply_schedule_move",
         "focus_kernel",
         "write_kernel",
+        "done_kernel",
         "tune_move",
         "get_performance",
         "set_llvm_passes",
@@ -454,6 +457,10 @@ class Setup:
     disabled_families: tuple[str, ...] = ()
     #: The phases the agent runs (:mod:`tactics.stages.phases`); empty: every phase.
     agent_phases: tuple[str, ...] = ()
+    #: The folder of user moves (``TACTICS_CATALOGUE``); empty: the judge's own (``catalogue_dir``).
+    catalogue: str = ""
+    #: The phase entered only after a transformation request (``TACTICS_REQUESTS_AT``); empty: never asked.
+    requests_at: str = ""
     #: How streams and synchronization are made (:mod:`tactics.stages.schedule`): ``auto`` (empty) or ``manual``.
     sync_mode: str = ""
 
@@ -509,14 +516,18 @@ def bench_data(
     return inputs, Reference({renames.get(k, k): v for k, v in expected.items()}, rtol, atol, rule=rule)
 
 
-def reference_source(kernel_name: str) -> str:
-    """The text of the kernel's NumPy reference (``<module>_numpy.py``), which no example of a request may copy;
-    empty when the kernel has none."""
+def reference_sources(kernel_name: str) -> tuple[str, ...]:
+    """The kernel's references an agent can read, which no example of a request may copy: the NumPy reference
+    (``<module>_numpy.py``, when the kernel has one) and the C and C++ ``*_reference.<ext>`` staged in the agent's
+    folder."""
+    from hpcagent_bench.categories import Language as BenchLanguage
+    from hpcagent_bench.harness.agent import starting_source
     from hpcagent_bench.spec import numpy_reference_path
 
     kernel = corpus_kernel(kernel_name)
     path = None if kernel is None else numpy_reference_path(kernel.spec.relative_path, kernel.spec.module_name)
-    return "" if path is None else path.read_text()
+    staged = tuple(starting_source(kernel_name, language) for language in (BenchLanguage.C, BenchLanguage.CPP))
+    return staged if path is None else (path.read_text(), *staged)
 
 
 def size_rung(preset: str) -> str:
@@ -560,6 +571,8 @@ def started_session(setup: Setup, codegen: Codegen = "sweep") -> Session:
         codegen=codegen,
         disabled_families=setup.disabled_families,
         agent_phases=setup.agent_phases,
+        catalogue=load_catalogue(Path(setup.catalogue)) if setup.catalogue else None,
+        requests_at=setup.requests_at,
         sync_mode=setup.sync_mode,
     )
     session.bench = BenchTarget(kernel.short_name, setup.datatype, setup.gpu)
@@ -821,16 +834,17 @@ def move_text(arguments: dict[str, Any]) -> str:
     return f"{arguments['kind']} on {', '.join(arguments['labels'])}"
 
 
-def applied(reply: Reply, tool: str = "") -> bool:
-    """Whether the change ``tool`` answered changed the program: a refused move or kernel is an answer and changes
-    nothing. A focused kernel answers its name, which is the change; any other text (a tree, a listing) is not, and
-    neither is any other shape but a serialized record whose status says it changed."""
+def applied(reply: Reply) -> bool:
+    """Whether the change ``reply`` answers changed the program, or the session's requests: a refused move or kernel
+    is an answer and changes nothing. Any text (a tree, a listing) is not, and neither is any other shape but a
+    serialized record whose status says it changed. A recorded transformation request counts, since the requests
+    gate (:meth:`Session.requests_refusal`) reads it and a rebuilt session must hold it."""
     if reply.error:
         return False
+    if isinstance(reply.result, RequestResult):
+        return reply.result.status == "recorded"
     if may_have_changed(reply.result):
         return True
-    if isinstance(reply.result, str):
-        return tool == "focus_kernel"
     if isinstance(reply.result, dict):
         return str(reply.result.get("status")) in APPLIED_STATUSES
     return False
@@ -961,6 +975,8 @@ def phase_refusal(session: Session, tool: str, arguments: Mapping[str, Any]) -> 
     if allowed is not None and phase not in allowed:
         names = ", ".join(sorted(p.value for p in allowed))
         return f"{tool} is a tool of the phase {names}; this kernel is in the phase {phase}: call advance_phase or undo_phase"
+    if tool == "advance_phase":
+        return session.requests_refusal(arguments.get("no_requests"))
     if tool == "apply_moves":
         return apply_moves_refusal(session, arguments.get("moves"))
     kind, scoped = str(arguments.get("kind") or ""), arguments.get("scope") is not None

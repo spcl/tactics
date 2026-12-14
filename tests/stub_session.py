@@ -13,6 +13,7 @@ import pytest
 from hpcagent_bench.harness.routes import ROUTES
 
 from tactics.server import MEASURING, Reply, Setup
+from tactics.session import KernelFocus
 
 #: Each tool's predefined answer, shaped as the session's own.
 REPLIES: dict[str, Reply] = {
@@ -24,8 +25,11 @@ REPLIES: dict[str, Reply] = {
     "set_scope": Reply(result={"status": "applied", "reason": "kernel_0"}),
     "unset_scope": Reply(result={"status": "applied", "reason": ""}),
     "list_kernels": Reply(result=[{"name": "kernel_0", "device": "cpu", "arguments": ["A", "B"]}]),
-    "focus_kernel": Reply(result="kernel_0"),
-    "read_kernel": Reply(result="void kernel_0(double* A, double* B) {}"),
+    "focus_kernel": Reply(
+        result=KernelFocus(
+            kernel="kernel_0", files={"kernel_0.cpp": "void kernel_0(double* A, double* B) {}"}, read_only=()
+        )
+    ),
     "write_kernel": Reply(result={"status": "ok", "reason": ""}),
     "get_performance": Reply(result=None),
     "applied_moves": Reply(result=[]),

@@ -1,3 +1,6 @@
+<!-- Copyright 2021-2026 ETH Zurich and the Tactics authors. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # Tactics
 
 Tactics lets an agent optimize a DaCe program only through legal, checked moves. A tactic is a
@@ -42,10 +45,10 @@ tool is listed with MCP annotations: reads are read-only, `add` changes the prog
 undoes it), `replace` overwrites earlier work (`write_kernel`, `unset_scope`, `undo_phase`, `return_to_phase`).
 
 Each tool's phase is declared once in `tactics/wire.py` (`TOOLS`, read by both sides); the packets narrow them in
-`plugin/tactics/plugin.toml`. The [skill page](plugin/tactics/skills/tactics/SKILL.md#calls) lists every call.
+`plugin/tactics/plugin.toml`. Each tool's description there says what it does and holds its rules, once.
 
-Five tools measure, so they hold a device slot: `get_performance`, `write_kernel`, `finalize`, `tune_move` and
-`apply_moves` (`tactics/server.py`: `TIMED` plus `finalize`, `tune_move`, `apply_moves`). Every
+Seven tools measure, so they hold a device slot: `get_performance`, `write_kernel`, `time_kernel`, `finalize`,
+`tune_move`, `apply_moves` and `apply_schedule_move` (`tactics/server.py`: `MEASURING`). Every
 other program call answers at once without measuring and takes no device slot. Stages not reached yet run with
 their defaults on a copy, each kernel built in the first configuration of the sweep so that two measurements compare.
 The answer is reused until the program changes, and a kernel's until it does. What `get_performance` reports is in
@@ -124,8 +127,9 @@ SDFG 'blur_steps'
 
 Rows print as in [the IR](docs/ir.md): `for`, `state`, `doall`, `lib_*`, with reads, writes and labels.
 A move retires the labels it took ([labels](docs/ir.md#labels-and-names), `apply_move` help).
-The [skill page](plugin/tactics/skills/tactics/SKILL.md) has the full vocabulary and the moves, and every packet
-that names the skill carries it in its prompt. [docs/moves.md](docs/moves.md) lists every move kind: its rows,
+The [skill page](plugin/tactics/skills/tactics/SKILL.md) has the tree's vocabulary and how to pick a move. Every
+packet that names the skill carries it in its prompt, without its frontmatter and with the move kinds of the packet's
+families (`plugin/tactics/prompt/skill/`, generated). [docs/moves.md](docs/moves.md) lists every move kind: its rows,
 arguments, family, whether it is checked or assumed, its inverse and its phase.
 
 ## Install and test

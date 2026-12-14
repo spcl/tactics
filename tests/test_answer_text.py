@@ -26,8 +26,8 @@ def answers(tactics_plugin: tuple[Plugin, ...]) -> Iterator[ModuleType]:
 
 @pytest.fixture(scope="module")
 def defaults(tactics_plugin: tuple[Plugin, ...]) -> dict[str, object]:
-    """The defaults the agent side renders with (``tools/tactics.py``)."""
-    from hpcagent_bench_plugins.tactics.wire import MOVE_DEFAULTS  # importable once the bench loaded the plugin
+    """The defaults the judge's MCP endpoint renders with (``mcp_endpoint.py``)."""
+    from tactics.wire import MOVE_DEFAULTS
 
     return dict(MOVE_DEFAULTS)
 

@@ -9,9 +9,13 @@ import os
 from pathlib import Path
 
 import dace
+from hpcagent_bench.categories import Language
+from hpcagent_bench.harness.agent import starting_source
 
 from tactics.records import Refusal
-from tactics.session import Session
+from tactics.server import answer, applied, request_named_transformation
+from tactics.session import REQUESTS_QUESTION, Session
+from tactics.stages.finalize import BenchTarget
 from tactics.stages.requests import MIN_EXAMPLES, Example
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -99,6 +103,29 @@ def test_an_example_that_copies_the_reference_source_is_refused(tmp_path: Path) 
     assert result.status == "refused" and "copies the task's reference" in result.reason
 
 
+# Reproducer (never remove): an example copied from the tree's printed bodies or from the staged C reference passed
+# the leak check, which compared only the NumPy reference (tactics/server.py request_named_transformation).
+def test_an_example_copied_from_the_printed_tree_is_refused(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    examples = [*c_division_by_reciprocal()[:4], Example(before=sut.printed_bodies(), after=c_loop("0"), language="c")]
+
+    result = request_named_transformation(sut, "r", "d", [a_row(sut)], examples)
+
+    assert result.status == "refused" and "copies the task's reference" in result.reason
+    assert sut.requests == []
+
+
+def test_an_example_copied_from_the_staged_c_reference_is_refused(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    sut.bench = BenchTarget(kernel="jacobi_1d", datatype="float64", gpu=False)
+    staged = starting_source("jacobi_1d", Language.C)
+    examples = [*c_division_by_reciprocal()[:4], Example(before=staged, after=c_loop("0"), language="c")]
+
+    result = request_named_transformation(sut, "r", "d", [a_row(sut)], examples)
+
+    assert result.status == "refused" and "copies the task's reference" in result.reason
+
+
 def c_loop(body: str) -> str:
     return f"void scaled(int n, const double *a, double *b) {{\n    for (int i = 0; i < n; ++i)\n        b[i] = {body};\n}}\n"
 
@@ -144,3 +171,82 @@ def test_a_request_example_runs_outside_the_session_process() -> None:
     reason = example_refusal([probe] * MIN_EXAMPLES, Targets(), "")
     assert "pid=" in reason, reason
     assert f"pid={os.getpid()}" not in reason
+
+
+def before_kernels(tmp_path: Path, requests_at: str = "kernels") -> Session:
+    """A session in the phase scoped, the kernels phase next; ``requests_at`` as the packet sets it."""
+    sut = Session(
+        doubled.to_sdfg(simplify=True),
+        work_dir=str(tmp_path),
+        sizes={"N": 64},
+        agent_phases=("scoped", "kernels"),
+        requests_at=requests_at,
+    )
+    sut.canonicalize()
+    sut.enter_first_phase()
+    sut.describe()
+    return sut
+
+
+def test_advance_to_kernels_asks_for_requests_when_enabled(tmp_path: Path) -> None:
+    sut = before_kernels(tmp_path)
+
+    refused = answer(sut, "advance_phase", {}, None)
+
+    assert refused.error == REQUESTS_QUESTION and sut.phase == "scoped"
+
+
+def test_advance_to_kernels_with_no_requests_reason_passes(tmp_path: Path) -> None:
+    sut = before_kernels(tmp_path)
+
+    moved = answer(sut, "advance_phase", {"no_requests": "every transformation needed was a move"}, None)
+
+    assert (moved.error, sut.phase) == ("", "kernels")
+
+
+def test_advance_to_kernels_after_a_request_passes(tmp_path: Path) -> None:
+    sut = before_kernels(tmp_path)
+    row = next(iter(sut.row_index()))
+    asked = sut.request_transformation("reciprocal-division", "x / c -> x * (1/c)", [row], division_by_reciprocal())
+
+    moved = answer(sut, "advance_phase", {}, None)
+
+    assert asked.status == "recorded", asked.reason
+    assert (moved.error, sut.phase) == ("", "kernels")
+
+
+def test_requests_off_never_asks(tmp_path: Path) -> None:
+    sut = before_kernels(tmp_path, requests_at="")
+
+    moved = answer(sut, "advance_phase", {}, None)
+
+    assert (moved.error, sut.phase) == ("", "kernels")
+
+
+def test_request_needs_three_example_pairs(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    row = a_row(sut)
+
+    two = sut.request_transformation("r", "d", [row], division_by_reciprocal()[:2])
+    three = sut.request_transformation("r", "d", [row], division_by_reciprocal()[:3])
+
+    assert (two.status, two.refusal) == ("refused", Refusal.ARGUMENT)
+    assert (three.status, three.reason) == ("recorded", "")
+
+
+def test_a_session_rebuilt_from_a_journaled_request_holds_it_and_passes_the_gate(tmp_path: Path) -> None:
+    # Reproducer (never remove): a recorded request was neither journaled nor counted as a change, so a session
+    # rebuilt from the journal in scoped had no requests and the requests gate asked again.
+    sut = before_kernels(tmp_path / "first")
+    examples = [example.model_dump() for example in division_by_reciprocal()[:3]]
+    arguments = {"name": "reciprocal-division", "description": "x / c -> x * (1/c)", "examples": examples}
+    arguments["rows"] = [next(iter(sut.row_index()))]
+    asked = answer(sut, "request_transformation", arguments, None)
+    rebuilt = before_kernels(tmp_path / "rebuilt")
+
+    repeated = answer(rebuilt, "request_transformation", arguments, None, timed=False)
+    moved = answer(rebuilt, "advance_phase", {}, None)
+
+    assert applied(asked) and applied(repeated), "a recorded request is a change the journal repeats"
+    assert rebuilt.requests == sut.requests
+    assert (moved.error, rebuilt.phase) == ("", "kernels")

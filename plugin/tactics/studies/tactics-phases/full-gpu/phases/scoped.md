@@ -1,6 +1,7 @@
-## Phase: scoped (full GPU track)
-Apply moves inside each placed kernel (`list_moves` / `apply_move` with `scope=<kernel>`): shared-memory staging
+## Phase: scoped
+Moves inside each placed kernel: `list_moves` and `apply_move` with `scope=<kernel>`. Shared-memory staging
 (`stage-loads-shared`), software pipelining (`set-pipeline-depth`), library implementations
-(`set-library-implementation`), per-kernel floating-point flags (`set-fp-mode`), and structured moves on the kernel
-body. Measure with `get_performance`, then call `advance_phase` to enter `kernels` for direct HIP/C++ kernel editing
-and toolchain tuning (or `undo_phase` to revise `scopes`).
+(`set-library-implementation`) and the structured moves on the kernel's body. Measure with `get_performance` after
+a move or a few that belong together.
+`advance_phase` goes on to `kernels`, where you edit the HIP and C++ kernel code. `undo_phase` returns to
+`scopes`.

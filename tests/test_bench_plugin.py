@@ -70,8 +70,8 @@ RECORD = f"{plugin_record.PLUGIN}.json"
 KERNEL = "loop_level_reasoning/fuse_diamond/fuse_diamond"
 #: The bench tools the packet replaces: each takes no code and sends the library finalize built.
 OVERRIDDEN = {"profile", "score", "submit"}
-#: Tools only one packet of its own serves, never tactics-full: transformation requests (E6) and the LLVM, MLIR and
-#: pass-move baselines, whose agents choose passes instead of moves.
+#: Tools one packet of its own serves, never tactics-full but for arm 4's transformation requests: requests (E6) and the
+#: LLVM, MLIR and pass-move baselines, whose agents choose passes instead of moves.
 PACKET_OWN_TOOLS = {
     "request_transformation": "tactics-requests",
     "set_llvm_passes": "tactics-llvm",
@@ -98,7 +98,7 @@ SLOT_CALLS: dict[str, dict[str, Any]] = {
     "set_scope": {"labels": ["map_0"]},
     "get_performance": {},
     "finalize": {},
-    "write_kernel": {"name": "kernel_0", "source": "x", "language": "cpp"},
+    "write_kernel": {"files": {"kernel_0.cpp": "x"}},
 }
 
 
@@ -211,7 +211,7 @@ def over_mcp(loaded: None, tactics_plugin: tuple[Plugin, ...], monkeypatch: pyte
 
 
 def test_every_tool_the_judge_serves_over_mcp_is_registered_as_a_plugin_tool(over_mcp: None) -> None:
-    from hpcagent_bench_plugins.tactics.wire import TOOLS
+    from tactics.wire import TOOLS
 
     assert TOOLS.keys() <= registry.REGISTRY.keys()
     assert all(not registry.REGISTRY[name].core for name in TOOLS)
@@ -244,7 +244,8 @@ def test_the_route_get_cpf_answer_states_fast_availability(loaded: None) -> None
 
 def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: None) -> None:
     from hpcagent_bench_plugins.tactics.answers import PHASE_TOOLS
-    from hpcagent_bench_plugins.tactics.wire import TOOLS, Phase
+
+    from tactics.wire import TOOLS, Phase
 
     manifest = tomllib.loads((PLUGIN / "plugin.toml").read_text())
     gated = {tool: {p.value for p in phases} for tool, phases in TOOL_PHASES.items()}
@@ -280,7 +281,7 @@ def test_a_blind_agent_is_not_served_a_measurement_and_the_tool_list_says_one_su
 
 
 def test_the_packet_exposes_the_structured_phase_and_its_page_and_every_tool_is_served(loaded: None) -> None:
-    from hpcagent_bench_plugins.tactics.wire import TOOLS, Phase
+    from tactics.wire import TOOLS, Phase
 
     packet = PACKETS["tactics"].tools
 
@@ -446,13 +447,17 @@ def test_profile_offers_ranks_on_a_distributed_task_only_and_sends_them_to_the_j
 
 
 def test_the_full_packet_serves_every_tool_and_lists_reads_as_read_only(over_mcp: None) -> None:
-    from hpcagent_bench_plugins.tactics.wire import TOOLS
+    from tactics.wire import TOOLS
 
     packet = PACKETS["tactics-full"].tools
     own = {tool: PACKETS[name].tools for tool, name in PACKET_OWN_TOOLS.items()}
 
-    assert sorted(packet) == sorted((*(t for t in TOOLS if t not in PACKET_OWN_TOOLS), *OVERRIDDEN))
-    assert all(tool in tools and tool not in packet for tool, tools in own.items())
+    # arm 4 asks for transformation requests before the kernels phase, so it offers request_transformation too
+    full = (t for t in TOOLS if t not in PACKET_OWN_TOOLS or t == "request_transformation")
+    assert sorted(packet) == sorted((*full, *OVERRIDDEN))
+    assert all(
+        tool in tools and (tool not in packet) is (tool != "request_transformation") for tool, tools in own.items()
+    )
     specs = {name: registry.REGISTRY[name].spec for name in TOOLS}
     hints = {name: spec.hints for name, spec in specs.items() if isinstance(spec, registry.Spec)}
     assert hints.keys() == TOOLS.keys()
@@ -464,7 +469,7 @@ def test_the_full_packet_serves_every_tool_and_lists_reads_as_read_only(over_mcp
         "list_scope_moves",
         "list_schedule_moves",
         "list_kernels",
-        "read_kernel",
+        "time_kernel",
         "applied_moves",
         "get_work_depth",
         "request_transformation",
@@ -495,7 +500,8 @@ def test_the_mcp_endpoint_lists_every_served_tool_with_the_schema_of_its_model(l
 
 def test_a_tool_called_over_mcp_shows_what_the_agent_side_tool_shows(stub: Stub) -> None:
     from hpcagent_bench_plugins.tactics.answers import agent_answer
-    from hpcagent_bench_plugins.tactics.wire import MOVE_DEFAULTS
+
+    from tactics.wire import MOVE_DEFAULTS
 
     over_rest = post("list_moves", "episode-mcp-rest").answer
     over_mcp = rpc("tools/call", "episode-mcp-call", name="list_moves", arguments={}, _meta={"kernel": KERNEL})
@@ -705,7 +711,8 @@ def test_finalize_keeps_a_record_of_every_call_with_its_outcome_refusal_class_an
     ]
     assert data["first_write_kernel"] == 4
     assert [tool for tool, _ in data["journal"]] == ["apply_move", "write_kernel"], "the changes, refusals left out"
-    assert data["journal"][1][1]["source"] == f"sha256:{hashlib.sha256(b'x').hexdigest()}", "the source is hashed"
+    hashed = data["journal"][1][1]["files"]
+    assert hashed == {"kernel_0.cpp": f"sha256:{hashlib.sha256(b'x').hexdigest()}"}, "each written file is hashed"
 
 
 def test_an_episode_switches_families_off_at_its_first_call_for_its_whole_length(stub: Stub) -> None:
@@ -942,7 +949,7 @@ def test_a_call_whose_client_left_while_it_waited_for_the_session_never_runs(stu
 
 
 def test_a_retry_reads_the_answer_of_a_change_whose_client_left_instead_of_applying_it_twice(stub: Stub) -> None:
-    from hpcagent_bench_plugins.tactics.wire import ApplyMove
+    from tactics.wire import ApplyMove
 
     move = ApplyMove(kind="fuse", labels=["map_0", "map_1"]).model_dump()
     judge = FakeJudge()
@@ -1036,9 +1043,9 @@ def test_the_full_packet_goes_from_structured_to_each_kernel_and_returns_to_the_
     closed = post("set_scope", episode=episode, labels=["doall0"])
     written = []
     for name in names:
-        post("focus_kernel", episode=episode, name=name)
-        source = post("read_kernel", episode=episode, name=name).answer["result"]
-        written.append(post("write_kernel", episode=episode, name=name, source=source, language="cpp"))
+        focused = post("focus_kernel", episode=episode, name=name).answer["result"]
+        units = {file: text for file, text in focused["files"].items() if file not in focused["read_only"]}
+        written.append(post("write_kernel", episode=episode, files=units))
     last = step("advance_phase")
     back = step("return_to_phase", phase="structured")
 
@@ -1117,12 +1124,15 @@ def to_phase(episode: str, phase: str, kernel: str = KERNEL) -> None:
     raise AssertionError(f"{episode} never reached the phase {phase}")
 
 
-def kernel_round(episode: str, kernel: str = KERNEL) -> tuple[str, str]:
-    """``episode`` in the kernels phase (every doall its default scope), then the first kernel's name and source."""
+def kernel_round(episode: str, kernel: str = KERNEL) -> tuple[str, str, str]:
+    """``episode`` in the kernels phase (every doall its default scope) with its first kernel in focus: the kernel's
+    name, its host unit's file name and that unit's text."""
     to_phase(episode, "kernels", kernel)
     name = post("list_kernels", episode=episode, kernel=kernel).answer["result"][0]["name"]
-    assert post("focus_kernel", episode=episode, kernel=kernel, name=name).code == HTTPStatus.OK
-    return name, post("read_kernel", episode=episode, kernel=kernel, name=name).answer["result"]
+    focused = post("focus_kernel", episode=episode, kernel=kernel, name=name)
+    assert focused.code == HTTPStatus.OK
+    unit, source = next(iter(focused.answer["result"]["files"].items()))
+    return name, unit, source
 
 
 @pytest.mark.integration
@@ -1169,7 +1179,7 @@ def decoy(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> pathlib.Pa
 # break the build change nothing, then a kernel that tries to read the judge's secret, then the source written back.
 @pytest.mark.integration
 def test_a_written_kernel_is_checked_sealed_from_what_the_judge_hides(loaded: None, decoy: pathlib.Path) -> None:
-    name, source = kernel_round("episode-kernel")
+    name, unit, source = kernel_round("episode-kernel")
     entry = re.search(rf"void {name}\([^)]*\)\s*\{{", source)
     assert entry is not None, source
     # the kernel skips its work if it reads the file, so its oracle calls a kernel outside the seal wrong
@@ -1177,12 +1187,10 @@ def test_a_written_kernel_is_checked_sealed_from_what_the_judge_hides(loaded: No
     spying = f"#include <cstdio>\n{source[: entry.end()]}{guard}{source[entry.end() :]}"
     renamed = source.replace(f"void {name}(", f"void {name}_other(", 1)
 
-    including = post(
-        "write_kernel", "episode-kernel", name=name, source=f'{source}\n#include "{decoy}"\n', language="cpp"
-    ).answer
-    refused = post("write_kernel", episode="episode-kernel", name=name, source=renamed, language="cpp").answer
-    opening = post("write_kernel", "episode-kernel", name=name, source=spying, language="cpp").answer
-    written = post("write_kernel", episode="episode-kernel", name=name, source=source, language="cpp").answer
+    including = post("write_kernel", "episode-kernel", files={unit: f'{source}\n#include "{decoy}"\n'}).answer
+    refused = post("write_kernel", episode="episode-kernel", files={unit: renamed}).answer
+    opening = post("write_kernel", "episode-kernel", files={unit: spying}).answer
+    written = post("write_kernel", episode="episode-kernel", files={unit: source}).answer
 
     assert including["result"]["status"] == "build-failed", including
     assert "the-decoy-secret" not in including["result"]["reason"]
@@ -1483,7 +1491,7 @@ def tool_answer(request: dict[str, Any]) -> dict[str, Any]:
 def test_a_mock_agent_reads_moves_measures_and_submits_through_the_mcp_server_to_a_correct_grade(
     loaded: None, packet_judge: str, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hpcagent_bench_plugins.tactics.wire import TOOLS
+    from tactics.wire import TOOLS
 
     replies = [
         calls("get_cpf"),
@@ -1515,7 +1523,8 @@ def test_a_subagent_calls_the_judge_as_the_episode_that_started_it_and_passes_th
     replies = [
         calls("advance_phase"),
         calls("advance_phase"),
-        calls("advance_phase"),
+        # the packet asks which transformations no move offered before the kernels phase
+        calls("advance_phase", no_requests="every transformation the program needed was a move"),
         calls(subagents.TASK_TOOL, subagent_type="kernel-optimizer", prompt="Optimize the first kernel."),
         calls("list_kernels"),
         says("nothing to gain"),
@@ -1564,7 +1573,7 @@ def test_a_finalized_program_is_a_library_the_judge_grades_correct(
     loaded: None, judge_url: str, kernel: str, tmp_path: pathlib.Path
 ) -> None:
     episode = f"episode-final-{kernel}"
-    name, _ = kernel_round(episode, kernel)
+    name, _, _ = kernel_round(episode, kernel)
     final = post("finalize", episode=episode, kernel=kernel).answer["result"]
 
     assert pathlib.Path(final["library"]).is_relative_to(tmp_path), final
@@ -1648,3 +1657,89 @@ def test_a_finalized_gpu_program_is_a_two_unit_library_the_judge_grades_correct(
 
     grade = graded(judge_url, KERNEL, final, Language[backend.upper()])
     assert grade.build_ok is True and grade.correct is True, grade.detail
+
+
+def test_no_requests_reason_is_journaled(stub: Stub) -> None:
+    from tactics.session import PhaseStep
+
+    stub.replies["advance_phase"] = Reply(result=PhaseStep(status="moved", phase="kernels"))
+    route = sys.modules[ROUTES["tactics"].handler.__module__]
+    reason = "every transformation the kernels needed was a move"
+
+    judge = post("advance_phase", "episode-no-requests", no_requests=reason)
+
+    assert judge.code == HTTPStatus.OK, judge.answer
+    assert route.journal_of("episode-no-requests", KERNEL) == [("advance_phase", {"no_requests": reason})]
+
+
+#: A user move: DaCe's MapExpansion as the kind expand-doall.
+USER_MOVE = """
+from dace.transformation.dataflow import MapExpansion
+
+TRANSFORMATION = MapExpansion
+ROWS = ("map_entry",)
+TEXT = "a doall over several dimensions becomes one doall per dimension, nested"
+"""
+
+
+def test_user_move_folder_from_packet_env_is_listed(
+    stub: Stub, tactics_plugin: tuple[Plugin, ...], tmp_path: pathlib.Path
+) -> None:
+    from tactics.server import started_session
+
+    (tmp_path / "moves" / "expand-doall").mkdir(parents=True)
+    (tmp_path / "moves" / "expand-doall" / "move.py").write_text(USER_MOVE)
+    (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == PLUGIN]
+    assert block is not None
+    meta = judge_mcp.call_meta(block, {"kernel": KERNEL}, {"TACTICS_CATALOGUE": str(tmp_path / "moves")})
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_cpf", "_meta": meta}}
+    ROUTES["tactics"].handler(FakeJudge(), RouteRequest(HTTPMethod.POST, ["tactics", "mcp"], {}, call, "episode-user"))
+    (setup,) = stub.started
+
+    listed = CALLS["list_move_kinds"](started_session(setup, codegen="first"))
+
+    assert setup.catalogue == str(tmp_path / "moves")
+    assert isinstance(listed, list) and "expand-doall" in {kind.kind for kind in listed}
+
+
+def scaled(body: str) -> str:
+    """A small program of an agent's request: ``b[i] = <body>`` over a doall."""
+    return (
+        "N = dace.symbol('N')\n\n"
+        "@dace.program\n"
+        "def scaled(a: dace.float64[N], b: dace.float64[N]):\n"
+        "    for i in dace.map[0:N]:\n"
+        f"        b[i] = {body}\n"
+    )
+
+
+@pytest.mark.integration
+def test_a_request_made_in_scoped_survives_a_rebuild_from_the_journal(loaded: None) -> None:
+    # Reproducer (never remove): a session rebuilt from the journal in scoped forgot the agent's transformation
+    # requests, so the requests gate asked again and the rebuilt session listed none.
+    gate: dict[str, object] = {"requests_at": ["kernels"]}
+    for _ in range(2):
+        post("advance_phase", "episode-requests", **gate)
+    tree = str(post("get_cpf", "episode-requests", **gate).answer["result"])
+    rows = re.findall(r"\b(?:state|doall|for)\d+\b", tree)
+    assert rows, tree
+    examples = [{"before": scaled(f"a[i] / {d}"), "after": scaled(f"a[i] * {1.0 / d}")} for d in (2.0, 4.0, 8.0)]
+    asked = post(
+        "request_transformation",
+        "episode-requests",
+        name="reciprocal-division",
+        description="x / c -> x * (1/c) for a power of two c",
+        rows=rows[:1],
+        examples=examples,
+        **gate,
+    )
+    route = sys.modules[ROUTES["tactics"].handler.__module__]
+
+    restart_judge()
+    moved = post("advance_phase", "episode-requests", **gate)
+
+    assert asked.answer["result"]["status"] == "recorded", asked.answer
+    journal = route.journal_of("episode-requests", KERNEL)
+    requests = [arguments for tool, arguments in journal if tool == "request_transformation"]
+    assert [(request["name"], request["rows"]) for request in requests] == [("reciprocal-division", rows[:1])]
+    assert moved.code == HTTPStatus.OK and moved.answer["result"]["phase"] == "kernels", moved.answer

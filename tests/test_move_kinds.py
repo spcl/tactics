@@ -1,7 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The move catalog the agent reads: every kind with the tree rows it takes and the transformation it runs, and the
-skill page naming every kind."""
+prompt's skill page of a setup with every family naming every kind."""
 
 import inspect
 import re
@@ -12,7 +12,8 @@ from tactics.paths import REPO_ROOT
 from tactics.session import Session
 from tactics.stages.moves import MOVE_ARGS, MOVE_SHAPES, move_kinds
 
-PAGE = REPO_ROOT / "plugin" / "tactics" / "skills" / "tactics" / "SKILL.md"
+#: The skill page as the prompt of a packet with every move family carries it (``scripts/gen_moves_doc.py``).
+PAGE = REPO_ROOT / "plugin" / "tactics" / "prompt" / "skill" / "all-moves.md"
 #: A backticked kebab-case token with one of these parts reads as a move name (``kernel-optimizer`` does not).
 MOVE_WORDS = frozenset(
     {
@@ -78,10 +79,11 @@ def test_every_move_kind_lists_its_arguments_and_family() -> None:
 
 
 def test_moves_doc_matches_the_registry() -> None:
-    """``docs/moves.md`` and the skill page's table are generated; run ``python scripts/gen_moves_doc.py`` after a
-    change to the move kinds."""
+    """``docs/moves.md`` and the prompts' skill pages are generated: run ``python scripts/gen_moves_doc.py`` after a
+    change to the move kinds or the skill page."""
     sut = load_script("gen_moves_doc")
 
     assert sut.DOC.read_text(encoding="utf-8") == sut.moves_page()
-    page = PAGE.read_text(encoding="utf-8")
-    assert page == sut.with_block(page, sut.skill_block())
+    assert {name: sut.page_path(name).read_text(encoding="utf-8") for name in sut.PAGES} == {
+        name: sut.prompt_page(disabled) for name, disabled in sut.PAGES.items()
+    }

@@ -1,3 +1,5 @@
+<!-- Copyright 2021-2026 ETH Zurich and the Tactics authors. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # The seven stages
 
 [Overview](../README.md). One section per stage: what it decides, its default, the agent's call.
@@ -284,8 +286,8 @@ or `failed`; `get_performance` checks the result, and times it with timing `fast
 ## Move catalogue
 
 What each move of `list_move_kinds` (`moves.move_kinds`, the agent's catalog) does, in full; the catalog itself
-carries one line per move, and [Stage 2](#stage-2-moves) names the DaCe transformation each runs. The [skill
-page](../plugin/tactics/skills/tactics/SKILL.md#moves) carries one line per move.
+carries one line per move, and [Stage 2](#stage-2-moves) names the DaCe transformation each runs. The skill page a
+prompt carries (`plugin/tactics/prompt/skill/`) has one line per move of its packet's families.
 
 ### `for-fusion` (LoopFusion)
 

@@ -1,3 +1,6 @@
+<!-- Copyright 2021-2026 ETH Zurich and the Tactics authors. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # How Tactics is built and how to extend it
 
 [Overview](../README.md). What each stage decides is in [stages.md](stages.md); the tree the agent reads is in
@@ -15,7 +18,7 @@ judge route do.
 | Layer | Where | Holds |
 |---|---|---|
 | Agent tools | `plugin/tactics/plugin.toml` `[judge_mcp]`, `plugin/tactics/mcp_endpoint.py`, `plugin/tactics/tools/tactics.py` | The bench's MCP server lists `POST /tactics/mcp` and serves its tools; only `submit`, `score` and `profile` have agent-side wrappers. The agent image has no DaCe. |
-| Tool table | `plugin/tactics/wire.py` | Each tool's phase, arguments, description and effect. Pure pydantic, read by both sides. |
+| Tool table | `tactics/wire.py` | Each tool's phase, arguments, description and effect. Pure pydantic, read by the judge's plugin route and the standalone MCP server. |
 | Judge route | `plugin/tactics/routes/tactics.py` | One session process per episode and kernel, one call at a time. |
 | Session process | `tactics/server.py` | A `Session` in its own process; `CALLS` maps each tool to a session call and closes tools by state. |
 | Session | `tactics/session.py` | The one API over the stages, used by agents, humans and the reference driver. Owns the SDFG. |
@@ -50,8 +53,8 @@ harness that takes the packet: `claude`, `anthropic` and `openai`.
 `PLANNERS` that returns a `Rewrite` or the reason it is illegal, candidate rows to `CANDIDATES`, and the transformation
 and its effect to the table `move_kinds` reads, its arguments to `MOVE_ARGS`, and its family, legality and any inverse
 to `tactics/stages/families.py`. A planner mutates nothing; only `Rewrite.commit` does. Use an existing DaCe
-transformation for the rewrite. Then add the entry to the Moves section of the skill page and run
-`python scripts/gen_moves_doc.py`, which regenerates `docs/moves.md` and the skill page's table.
+transformation for the rewrite. Then run `python scripts/gen_moves_doc.py`, which regenerates `docs/moves.md` and
+the skill pages the prompts carry (`plugin/tactics/prompt/skill/`), each with the move kinds of its families.
 
 **A tool.** Add a `ToolDef` to `TOOLS` in `wire.py` with its phase, arguments and `Effect`, then the session call to
 `CALLS` in `server.py`. Add it to `TIMED` if its answer should carry performance. List it under its phase in
@@ -72,6 +75,9 @@ what depends on the old program.
 **A packet.** Add `[packets.<key>]` to `plugin.toml`, usually with `extends`: tables merge key by key, lists replace.
 Prompt changes go in an overlay YAML listed under `overlays`; check the result with
 `python -m hpcagent_bench.prompt_build --packet <key> --show`, run from a bench checkout.
+
+**A user move.** A folder `<kind>/move.py` in a catalogue that `TACTICS_CATALOGUE` names, loaded without code changes:
+[user-moves.md](user-moves.md).
 
 **A subagent.** Add `plugin/tactics/agents/<name>.md` with `name` and `description` frontmatter and name it in a
 packet's `agents`. Its body is its whole system prompt, so it says what the tools do and where it stops.

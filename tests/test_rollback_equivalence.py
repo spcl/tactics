@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``rollback`` after any move gives back the program before it: the same SDFG, the same row labels and the same tree
-text. The skill page tells the agent to undo a move with ``rollback``, never with its inverse move, so this must hold
+text. apply_move's description tells the agent to prefer ``rollback`` over an inverse move, so this must hold
 for every move kind. Each listed move of every fixture program of the session tests is applied and rolled back."""
 
 import inspect

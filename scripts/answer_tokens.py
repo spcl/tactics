@@ -53,6 +53,7 @@ from tactics.paths import REPO_ROOT
 from tactics.plugin_record import JOURNAL_LINE
 from tactics.server import CALLS, TIMED, Reply, Setup, answer, session_data, started_session
 from tactics.stages.performance import Performance
+from tactics.wire import MOVE_DEFAULTS, TOOLS
 
 
 class ToolAnswer(JudgeAnswer):
@@ -88,7 +89,7 @@ PLUGIN = REPO_ROOT / "plugin" / "tactics"
 
 
 def plugin_module(name: str) -> Any:
-    """The plugin's module ``name`` (``answers``, ``wire``), importable once the bench loaded Tactics' plugin."""
+    """The plugin's module ``name`` (``answers``), importable once the bench loaded Tactics' plugin."""
     os.environ["HPCAGENT_BENCH_USER_PLUGIN_DIRS"] = str(PLUGIN)
     plugins.load()
     agent_plugins.import_tools()
@@ -98,7 +99,7 @@ def plugin_module(name: str) -> Any:
 def invalid_arguments(tool: str, arguments: dict[str, Any]) -> Reply | None:
     """The route's answer to a call whose arguments fail its tool's schema (``apply_move`` with no ``kind``), which
     never reaches the session; None for a valid call or a tool the route does not define."""
-    tool_def = plugin_module("wire").TOOLS.get(tool)
+    tool_def = TOOLS.get(tool)
     if tool_def is None:
         return None
     try:
@@ -117,7 +118,7 @@ def rendered_current(tool: str, reply: Reply) -> str:
     response = ToolAnswer(tool=tool, result=reply.result, performance=reply.performance).to_json()
     render = plugin_module("answers").RENDERED.get(tool)
     if render is not None:
-        response = render(response, plugin_module("wire").MOVE_DEFAULTS)
+        response = render(response, MOVE_DEFAULTS)
     return json.dumps(response, indent=2, sort_keys=True)
 
 

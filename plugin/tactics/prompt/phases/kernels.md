@@ -1,5 +1,8 @@
 ## Phase: kernels
-Each kernel's code and build. Work one kernel at a time, largest share in `get_performance timing=fast` first: `focus_kernel` on
-it, `read_kernel`, then `write_kernel` with the whole unit. A source is linked only when it matches the kernel's oracle,
-and the answer gives the new times. `unchecked` means it has no oracle, so only the whole program's check tells.
-`list_kernels` names each kernel's arguments. When done, `finalize` and `score`. `return_to_phase` returns to an earlier phase.
+Each kernel's code and build, one kernel at a time. Hand-edit a kernel only for what `list_moves` offered nothing for
+in `scoped`. `focus_kernel` on it answers its files (one per translation unit) and its read-only contract.
+`write_kernel` with the units you change: they are linked only when they match the kernel's oracle, and the answer
+gives the time before and after and the kernels left. `unchecked` means it has no oracle, so only the whole program's
+check tells. `time_kernel` times the kernel in focus as it stands. `done_kernel` closes the kernel and names the next
+one. `list_kernels` names each kernel's arguments, status and last time. When done, `finalize` and `score`.
+`return_to_phase` returns to an earlier phase.

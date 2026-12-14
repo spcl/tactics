@@ -12,7 +12,6 @@ from mcp.client.session import ClientSession
 from mcp.shared.memory import create_client_server_memory_streams
 
 from tactics.mcp_server import checked_call, listed_tools, server
-from tactics.paths import REPO_ROOT
 from tactics.server import CALLS, SessionProcess, Setup
 from tactics.wire import TOOLS
 
@@ -74,10 +73,3 @@ def test_a_client_lists_the_tools_and_lists_moves_of_a_real_kernel(tmp_path: Pat
     assert not moves.is_error and moves.structured_content is not None
     assert [m["kind"] for m in moves.structured_content["result"]] == ["interchange-for-doall"]
     assert wrong.is_error, "a call without labels is refused before it reaches the session"
-
-
-def test_the_plugin_reads_the_same_tool_table() -> None:
-    # the agent image has no tactics, so the plugin keeps a copy until the bench serves the tools over MCP (bench 1.1)
-    plugin = REPO_ROOT / "plugin" / "tactics" / "wire.py"
-
-    assert plugin.read_text() == (REPO_ROOT / "tactics" / "wire.py").read_text()
