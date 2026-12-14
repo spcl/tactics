@@ -300,8 +300,12 @@ def test_a_captured_command_that_times_out_takes_its_children_with_it(tmp_path: 
         toolchain.captured(["sh", "-c", script], timeout=2)
 
     child = int(pid_file.read_text())
-    for _ in range(50):  # the kill is sent before the raise, reaping by init may lag
-        if not Path(f"/proc/{child}").exists() or "Z" in Path(f"/proc/{child}/stat").read_text().split()[2]:
+    for _ in range(100):  # SIGKILL lands asynchronously, and reaping by init may lag
+        try:
+            state = Path(f"/proc/{child}/stat").read_text().split()[2]
+        except (FileNotFoundError, ProcessLookupError):  # reaped, or exiting
+            break
+        if state == "Z":
             break
         time.sleep(0.02)
     else:
