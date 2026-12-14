@@ -141,7 +141,7 @@ class GetWorkDepth(Args):
         default_factory=list, description="Rows to give work and depth for (loops, doalls, states). None: every row."
     )
     formula: bool = pydantic.Field(
-        False, description="Give the formulas in the sizes instead of their values at this session's sizes."
+        default=False, description="Give the formulas in the sizes instead of their values at this session's sizes."
     )
 
 
@@ -162,19 +162,20 @@ class ViewTree(Args):
         default_factory=list, description="Row labels whose leaf bodies print as Python again (the default)."
     )
     root: str | None = pydantic.Field(
-        None,
+        default=None,
         description="Show only this row and everything under it. None: the whole tree. A move's answer already "
         "carries the subtree it rewrote, so read the whole tree only when you lost track of it.",
     )
 
 
 class KindFilter(Args):
-    kind: str | None = pydantic.Field(None, description="Only moves of this kind.")
+    kind: str | None = pydantic.Field(default=None, description="Only moves of this kind.")
 
 
 class ListMoves(KindFilter):
     labels: list[str] | None = pydantic.Field(
-        None, description="Only moves whose rows include every one of these tree labels, e.g. [map1] or [map1, map2]."
+        default=None,
+        description="Only moves whose rows include every one of these tree labels, e.g. [map1] or [map1, map2].",
     )
 
 
@@ -192,7 +193,7 @@ class TuneMove(Labeled):
         description="1 to 4 values of the kind's sizes, each as apply_move takes them, e.g. [[64], [128], [256]].",
     )
     scope: str | None = pydantic.Field(
-        None, description="The kernel, as apply_move takes it. set-schedule-gpu needs one."
+        default=None, description="The kernel, as apply_move takes it. set-schedule-gpu needs one."
     )
 
 
@@ -242,7 +243,7 @@ class ApplyPassMove(Args):
 
 class InScope(Args):
     scope: str | None = pydantic.Field(
-        None,
+        default=None,
         description="The kernel whose body holds the rows, as list_kernels names it: every move of the phase scoped "
         "names one. None: the whole program (the phase structured), and run-on-cpu, run-on-gpu and their -persistent "
         "forms, whose labels are the kernels.",
@@ -287,17 +288,17 @@ class ApplyMove(Labeled, InScope):
         ),
     )
     implementation: str | None = pydantic.Field(
-        None, description="set-library-implementation: one implementation list_moves offered for the row."
+        default=None, description="set-library-implementation: one implementation list_moves offered for the row."
     )
     depth: int = pydantic.Field(
-        DEFAULT_PIPELINE_DEPTH,
+        default=DEFAULT_PIPELINE_DEPTH,
         description=(
             "set-pipeline-depth: the stages of the loop's pipeline, the buffers its tiles rotate through "
             f"({DEFAULT_PIPELINE_DEPTH}+)."
         ),
     )
     max_iterations: int = pydantic.Field(
-        DEFAULT_UNROLL_CAP,
+        default=DEFAULT_UNROLL_CAP,
         description=(
             "unroll-for, unroll-doall: the largest trip count you accept to unroll. "
             f"list_moves checks {DEFAULT_UNROLL_CAP}."
@@ -309,11 +310,11 @@ class ApplyMove(Labeled, InScope):
         '{"K": 3}.',
     )
     isa: str = pydantic.Field(
-        "auto",
+        default="auto",
         description="vectorize-doall: the ISA of the tiles, one of auto, avx512, avx2, sve, neon, scalar.",
     )
     force: bool = pydantic.Field(
-        False,
+        default=False,
         description="for-to-doall: apply although the dependence check refused, because you know that no two "
         "iterations write one element (e.g. an index array is a permutation). DaCe's checks of conflicting writes and "
         "some of carried reads are waived. A break, continue or return in the body, a communication call, and a read "
@@ -321,7 +322,7 @@ class ApplyMove(Labeled, InScope):
         "and a wrong program is yours to find.",
     )
     schedule: Literal["static", "dynamic", "guided", "default", "sequential"] | None = pydantic.Field(
-        None,
+        default=None,
         description="set-schedule-cpu (inside a CPU kernel): the OpenMP schedule of the doall (static, dynamic, "
         "guided, or default: DaCe chooses). set-schedule-gpu, on a doall directly inside a GPU kernel's doall: how the block's threads "
         "share it (sequential: each thread runs it whole, static: one iteration per thread, dynamic: a shared queue, "
@@ -329,36 +330,36 @@ class ApplyMove(Labeled, InScope):
         "dynamic or guided pays when iterations differ in cost (a triangular nest, sparse rows).",
     )
     chunk: int | None = pydantic.Field(
-        None,
+        default=None,
         description="set-schedule-cpu: the iterations a thread takes at a time, e.g. 16. None: OpenMP's default. "
         "set-schedule-gpu with dynamic or guided: the round widths (a block's or a warp's threads) a round takes at "
         "least, e.g. 2. None: a whole range.",
     )
     threads: int | None = pydantic.Field(
-        None, description="set-schedule-cpu: the threads that run the doall. None: all of them."
+        default=None, description="set-schedule-cpu: the threads that run the doall. None: all of them."
     )
     container: str | None = pydantic.Field(
-        None,
+        default=None,
         description="sink-invariant-code: the temporary whose statements move into the loop or doall. "
         "change-precision: the internal float array. compress-indices: the read-only integer index array. "
         "lift-transient: the temporary of the doall's body. privatize-transient, set-lifetime (labels []): the "
         "temporary.",
     )
     lifetime: Literal["scope", "program", "persistent"] | None = pydantic.Field(
-        None,
+        default=None,
         description="set-lifetime (labels [], container): scope allocates it where it is used, program once per "
         "call, persistent once across calls.",
     )
     fp_mode: str | None = pydantic.Field(
-        None, description="set-fp-mode (labels [], scope: the kernel): strict-ieee, contract-fma or fast-math."
+        default=None, description="set-fp-mode (labels [], scope: the kernel): strict-ieee, contract-fma or fast-math."
     )
     dtype: str | None = pydantic.Field(
-        None,
+        default=None,
         description="change-precision (labels [], container): float32 or float64. "
         "compress-indices (labels [], container): uint8, uint16, int8 or int16.",
     )
     guard: str | None = pydantic.Field(
-        None,
+        default=None,
         description="compress-indices (labels [], container, dtype): optional symbolic boolean condition guarding the "
         'compressed branch, e.g. "N < 65536". Omitted: a runtime range check guards it.',
     )
@@ -375,13 +376,15 @@ class ApplyMove(Labeled, InScope):
         "operation renames them.",
     )
     because: str = pydantic.Field(
-        "",
+        default="",
         description="Required for an assumed move (list_move_kinds marks it): the fact about the inputs it rests on, "
         "which you assert. The answer repeats it as assumes: <because>.",
     )
     # list_moves' note on a listed move, so the move is sent back as listed; never passed to the session
     current: str | None = pydantic.Field(
-        None, exclude=True, description="Ignored: the implementation or schedule list_moves said the row has now."
+        default=None,
+        exclude=True,
+        description="Ignored: the implementation or schedule list_moves said the row has now.",
     )
 
 
@@ -458,9 +461,11 @@ class GotoPhase(Args):
 
 class ListScheduleMoves(Args):
     kind: Literal["assign-stream", "insert-sync", "remove-sync", "mark-nowait"] | None = pydantic.Field(
-        None, description="Only moves of this kind."
+        default=None, description="Only moves of this kind."
     )
-    scope: str | None = pydantic.Field(None, description="Only the moves of this kernel, as list_kernels names it.")
+    scope: str | None = pydantic.Field(
+        default=None, description="Only the moves of this kernel, as list_kernels names it."
+    )
 
 
 class ApplyScheduleMove(Args):
@@ -471,26 +476,26 @@ class ApplyScheduleMove(Args):
         description="One label list_schedule_moves printed: a doall (assign-stream, mark-nowait), an edge "
         "(insert-sync) or a sync (remove-sync). None for rollback."
     )
-    scope: str | None = pydantic.Field(None, description="The kernel the label belongs to. None for rollback.")
+    scope: str | None = pydantic.Field(default=None, description="The kernel the label belongs to. None for rollback.")
     stream: int | None = pydantic.Field(
-        None,
+        default=None,
         ge=0,
         lt=SCHEDULE_STREAMS,
         description=f"assign-stream: the GPU stream the doall and everything connected to it issue on (0 to "
         f"{SCHEDULE_STREAMS - 1}).",
     )
     sync: Literal["stream", "device", "grid"] | None = pydantic.Field(
-        None,
+        default=None,
         description="insert-sync: stream (the host waits for the edge's source stream), device (the host waits for "
         "the whole GPU) or grid (a barrier of every thread of a persistent kernel, on an edge inside it).",
     )
     because: str = pydantic.Field(
-        "",
+        default="",
         description="Required for every move but rollback: why the ordering stays correct, which you assert (the "
         "static check refuses only what it proves wrong). The answer repeats it as assumes: <because>.",
     )
     verify: Literal["stress", "none"] = pydantic.Field(
-        "stress",
+        default="stress",
         description=f"stress (default): besides the static happens-before check, build the program, run it {STRESS_RUNS} "
         "times at the small check sizes and compare every output with the serial schedule, which runs twice: bit for bit "
         "when its two runs agree bit for bit, else within the task's oracle tolerance. The answer names the comparison. "

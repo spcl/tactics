@@ -33,7 +33,8 @@ DEVICES = ("cpu", "gpu")
 def host_pinned_maps(offloader: OffloadToAccelerator) -> OrderedSet[nodes.MapEntry]:
     """The maps DaCe's offloader keeps on the host: its own private set, filled by ``find_taskloops``. The one
     Tactics read of DaCe's set, so the private spelling lives in this accessor alone."""
-    return offloader._host_pinned  # noqa: SLF001 -- DaCe's attribute, not ours to rename
+    pinned: OrderedSet[nodes.MapEntry] = offloader._host_pinned  # noqa: SLF001 -- DaCe's attribute, not ours to rename
+    return pinned
 
 
 class OffloadKernels(OffloadToAccelerator):
@@ -63,7 +64,7 @@ class OffloadKernels(OffloadToAccelerator):
         # DaCe's own set (see host_pinned_maps), filled by the super() call above: not ours to rename,
         # and it needs no slot, since DaCe's pass base carries an instance __dict__.
         for state in sdfg.states():
-            host_pinned_maps(self).update(n for n in state.scope_children()[None] if isinstance(n, nodes.MapEntry))
+            host_pinned_maps(self).update([n for n in state.scope_children()[None] if isinstance(n, nodes.MapEntry)])
 
     def assign_schedules(self, sdfg: dace.SDFG, host_level: bool = True) -> None:
         super().assign_schedules(sdfg, host_level)

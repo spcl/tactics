@@ -5,6 +5,7 @@
 """``tune_move``: a tiling move tried at several sizes in one call, each measured; the fastest size that beats the
 program is kept, and with none the program stays, so the agent never tiles, untiles and tiles again."""
 
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -417,6 +418,7 @@ def test_a_win_within_the_noise_margin_is_not_kept() -> None:
 # Reproducer (never remove): a kept tune answered without the rewritten tree, though its rows carry new labels
 def test_a_kept_tune_answers_with_the_rewritten_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sut = session(tmp_path)
+    sut.expand(re.findall(r"\b(state\d+)\b", sut.describe()))  # a closed state hides its rows, new labels included
     (move,) = sut.list_moves("tile-doall")
     before = set(sut.row_index())
     timed_by_tile_size(monkeypatch, {0: 30.0, 16: 10.0})

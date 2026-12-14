@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 import dace
 from dace.transformation.dataflow import (
     MapCollapse,
-    MapFusion,
+    MapFusionVertical,
     OTFMapFusion,
     PruneConnectors,
     RedundantArray,
@@ -113,7 +113,7 @@ def prepare_pointwise(sdfg: dace.SDFG) -> None:
     sdfg.apply_transformations_repeated(LoopToMap)
     sdfg.apply_transformations_repeated(TrivialMapElimination)
     sdfg.apply_transformations_repeated(OTFMapFusion)
-    sdfg.apply_transformations_repeated(MapFusion)
+    sdfg.apply_transformations_repeated(MapFusionVertical)
     sdfg.apply_transformations_repeated(PruneConnectors)
     sdfg.simplify()
     sdfg.apply_transformations_repeated(RedundantArray)
