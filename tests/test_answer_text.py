@@ -10,6 +10,12 @@ from types import ModuleType
 import pytest
 from hpcagent_agent.plugins import Plugin
 
+from tactics.stages.moves import move_kinds
+
+#: The most characters ``list_move_kinds`` answers with every family on and a GPU target: today's 6075 and a little
+#: headroom. A new kind raises it in the same change, so the answer never grows unnoticed.
+KINDS_ANSWER_MAX_CHARS = 6300
+
 
 @pytest.fixture(scope="module")
 def answers(tactics_plugin: tuple[Plugin, ...]) -> Iterator[ModuleType]:
@@ -357,3 +363,13 @@ def test_only_a_json_field_is_unpacked_and_a_reason_that_looks_like_json_stays_a
     grade = {"speedup": 1.0, "shape": '{"N": 4}', "note": '{"N": 4}'}
     inline, own = answers.score_answer(grade)["text"].splitlines()[-2:]
     assert pairs(inline) == {"shape": "N:4"} and own == f"note: {grade['note']}"
+
+
+def test_the_move_kinds_answer_is_one_compact_line_per_kind_within_its_size(answers: ModuleType) -> None:
+    kinds = [kind.model_dump(mode="json") for kind in move_kinds()]
+
+    sut = answers.kinds_answer({"ok": True, "result": kinds})["text"]
+
+    assert len(sut) <= KINDS_ANSWER_MAX_CHARS
+    assert len(sut.splitlines()) == len(kinds)
+    assert "tile-doall(doall) tile_sizes [tiling] checked inverse=untile-doall: " in sut

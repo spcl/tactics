@@ -14,6 +14,7 @@ import concurrent.futures
 import copy
 import dataclasses
 import enum
+import functools
 import re
 import shutil
 import tempfile
@@ -30,6 +31,7 @@ import dace
 import numpy as np
 import pydantic
 from dace.libraries.standard.nodes.external_call import ExternalCall, data_name, external_calls
+from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.performance_evaluation.helpers import get_uuid
 from dace.sdfg.state import ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
@@ -125,7 +127,15 @@ from tactics.stages.compress_indices import (
     index_candidates,
 )
 from tactics.stages.expand import implementations, in_doall, set_default_implementations, settle
-from tactics.stages.families import DEFAULT_MOVES_FAMILY, WAVEFRONT_FAMILY, checked_families, switched_off
+from tactics.stages.families import (
+    DEFAULT_MOVES_FAMILY,
+    INVERSE,
+    LEGALITY,
+    WAVEFRONT_FAMILY,
+    Legality,
+    checked_families,
+    switched_off,
+)
 from tactics.stages.feedback import Evidence, Origin
 from tactics.stages.finalize import BenchTarget, Final, assemble
 from tactics.stages.kernel import (
@@ -254,24 +264,6 @@ ERROR_TAIL = 1500
 
 #: How many of the last moves and default move stages :meth:`Session.undo` can take back, each a copy of the program.
 UNDO_DEPTH = 8
-
-#: Move kind -> the kind that takes it back exactly and takes no arguments. Sent right after the move, on rows that
-#: move made, the inverse is answered by :meth:`Session.undo`: the program and its labels come back, no new rows.
-#: Left out: a tile after an untile (its size makes another program) and hoist-invariant-code after a sink (it hoists
-#: every invariant statement, not only the one sunk).
-UNDONE_BY = {
-    "tile-doall": "untile-doall",
-    "tile-for": "untile-for",
-    "flatten-doalls": "unflatten-doall",
-    "unflatten-doall": "flatten-doalls",
-    "interchange-for-doall": "interchange-doall-for",
-    "interchange-doall-for": "interchange-for-doall",
-    "interchange-doall-doall": "interchange-doall-doall",
-    "doall-to-for": "for-to-doall",
-    "for-to-doall": "doall-to-for",
-    "hoist-invariant-guard": "sink-invariant-guard",
-    "sink-invariant-guard": "hoist-invariant-guard",
-}
 
 
 def kernel_language(device: str) -> str:
@@ -603,6 +595,31 @@ def illegal(kind: str, labels: tuple[str, ...], reason: str, status: MoveStatus 
     return MoveResult(status=status, kind=kind, labels=labels, reason=reason)
 
 
+def stated_assumption[F: Callable[..., "MoveResult"]](apply: F) -> F:
+    """``apply`` (:meth:`Session.apply_move`) for a kind :data:`~tactics.stages.families.LEGALITY` marks assumed:
+    refused before anything changes when ``because`` is empty, and an applied one answers ``assumes: <because>``."""
+
+    @functools.wraps(apply)
+    def run(
+        session: Session, kind: str, labels: Sequence[str], *args: Any, because: str = "", **kwargs: Any
+    ) -> MoveResult:
+        if LEGALITY.get(kind) is not Legality.ASSUMED:
+            return apply(session, kind, labels, *args, because=because, **kwargs)
+        stated = because.strip()
+        if not stated:
+            why = Refused(f"{kind} is an assumed move: say why it stays correct (because).", Refusal.ARGUMENT)
+            return illegal(kind, tuple(labels), why)
+        result = apply(session, kind, labels, *args, because=because, **kwargs)
+        if result.status is not MoveStatus.APPLIED:
+            return result
+        assumes = f"assumes: {stated}"
+        return result.model_copy(
+            update={"warning": assumes if result.warning is None else f"{assumes}. {result.warning}"}
+        )
+
+    return cast(F, run)
+
+
 def unknown_kernel(missing: Sequence[str], kernels: Iterable[str]) -> Refused:
     """Why names that are no kernel change nothing: one name, or several, with the kernels there are."""
     names = sorted(kernels)
@@ -672,6 +689,8 @@ class Move(Record):
     guard: str | None = None
     #: The kernel whose body the move rewrites; ``None`` for the program.
     scope: str | None = None
+    #: For an assumed kind, the fact about the inputs the move rests on; a listed move leaves it to the agent.
+    because: str = ""
 
 
 class KernelScope(Record):
@@ -1877,27 +1896,39 @@ class Session:
         graph = self.kernel_graph()
         return graph.line(node.label) if node.label in graph.kernels else None
 
-    def list_moves(self, kind: str | None = None, scope: str | None = None) -> list[Move]:
+    def list_moves(
+        self, kind: str | None = None, scope: str | None = None, labels: Sequence[str] | None = None
+    ) -> list[Move]:
         """Every legal move right now, of ``kind`` or of every kind, in the program or inside the kernel ``scope``;
-        none when ``scope`` names no kernel."""
+        none when ``scope`` names no kernel. With ``labels``, only the moves whose rows hold every one of them.
+
+        :raises ValueError: A label names no row of the program or of ``scope``'s body."""
         if scope is not None and scope not in self.kernels():
             return []
         structured, device = self.move_programs(scope)
-        found = self.legal_matches(kind, structured, device)
         rows = self.row_index() if scope is None else tree_rows(structured)
         # a device move names rows of the body as placed, which staging gives rows of its own
         device_rows = rows if scope is None else tree_rows(device)
+        wanted = OrderedSet(labels or ())
+        unknown = [label for label in wanted if label not in rows and label not in device_rows]
+        if unknown:
+            raise ValueError(f"no tree row is labeled {', '.join(unknown)}; view_tree prints the labels")
+        found = self.legal_matches(kind, structured, device)
         moves = [
             move
-            for k, labels in found
-            for move in self.row_moves(k, labels, device_rows if k in DEVICE_KINDS else rows, scope)
+            for k, names in found
+            for move in self.row_moves(k, names, device_rows if k in DEVICE_KINDS else rows, scope)
         ]
         moves += self.authored_moves(kind, structured, scope)
         if kind in (None, PERSISTENT_KERNEL) and scope is not None and all(k != scope for k, _ in self.persistent):
             moves += [Move(kind=PERSISTENT_KERNEL, labels=run, scope=scope) for run in persistent_runs(structured)]
         moves += self.program_moves(kind, scope)
         moves = self.unstaged(moves, scope)
-        return [move for move in moves if switched_off(move.kind, self.disabled_families) is None]
+        return [
+            move
+            for move in moves
+            if switched_off(move.kind, self.disabled_families) is None and wanted <= OrderedSet(move.labels)
+        ]
 
     def unstaged(self, moves: list[Move], scope: str | None) -> list[Move]:
         """``moves`` without the device moves that would clash with what the GPU kernel ``scope`` holds: staging sets
@@ -2409,6 +2440,7 @@ class Session:
 
         return self.program_change(RELAYOUT, f"relayout {op.action.value}", change)
 
+    @stated_assumption
     def apply_move(
         self,
         kind: str,
@@ -2432,6 +2464,7 @@ class Session:
         guard: str | None = None,
         depth: int = PROBE_PIPELINE_DEPTH,
         at: Mapping[str, str] | None = None,
+        because: str = "",
     ) -> MoveResult:
         """Apply one fusion, fission or interchange to the tree rows ``labels`` name; their labels retire, and the rows
         the move makes are named afresh. Inside a kernel (``scope``), a structured move rewrites its body before
@@ -2458,9 +2491,12 @@ class Session:
         :param container: For ``sink-invariant-code``, the temporary whose statements sink into the row.
         :param depth: For ``set-pipeline-depth``, the stages of the loop's pipeline (2 or more).
         :param at: For ``split-doall``, the parameter to cut and the expression it is cut at, e.g. ``{"i": "2"}``.
+        :param because: For an assumed kind, the fact about the inputs the move rests on; :func:`stated_assumption`
+            refuses the move without one and repeats it in the answer.
         :returns: The outcome; nothing but ``applied`` touches the program, and a move that raises leaves it as it was.
         :raises ValueError: ``kind`` is unknown or ``labels`` has the wrong count.
         """
+        del because  # checked and repeated by stated_assumption
         names = tuple(labels)
         if kind in self.authored:
             missing = self.unknown_scope(kind, names, scope)
@@ -2812,13 +2848,14 @@ class Session:
 
     def inverse_of_last(self, kind: str, names: tuple[str, ...], scope: str | None, force: bool) -> MoveResult | None:
         """``kind`` on ``names`` answered by :meth:`undo`, when it exactly takes back the last change: the inverse
-        (:data:`UNDONE_BY`) of the last applied move, in its scope, on rows that move made, and on all the rows the
-        inverse takes (a part of a listed inverse's rows is not the inverse); else ``None``."""
+        (:data:`~tactics.stages.families.INVERSE`) of the last applied move, in its scope, on rows that move made, and
+        on all the rows the inverse takes (a part of a listed inverse's rows is not the inverse); else ``None``. A sized
+        inverse (a tile after an untile) is never one: its size makes another program."""
         index, made = self.made_by_last
         if force or not self.history or index != len(self.applied) - 1 or not set(names) <= made:
             return None
         last = self.applied[index]
-        if UNDONE_BY.get(last.kind) != kind or last.scope != scope:
+        if INVERSE.get(last.kind) != kind or kind in SIZED or last.scope != scope:
             return None
         if not any(set(listed.labels) == set(names) for listed in self.list_moves(kind, scope=scope)):
             return None

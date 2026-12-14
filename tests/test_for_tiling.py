@@ -16,6 +16,9 @@ from dace.sdfg.state import LoopRegion
 from tactics.records import MoveStatus
 from tactics.session import Session
 
+#: Why the assumed precision moves of these tests keep results correct.
+ROUNDING = "the outputs stay within the check tolerance"
+
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 21  # not a multiple of the tile, so the last tile is partial
 
@@ -78,7 +81,10 @@ def test_untiling_around_a_kernel_renames_the_iterator_inside_it_and_the_kernel_
     assert sut.apply_move("tile-for", [loop], tile_sizes=[8]).status is MoveStatus.APPLIED
     # a change between: an untile right after its tile is answered by rollback, which keeps the old iterator
     (kernel,) = [ext.name for ext in external_calls(sut.sdfg)]
-    assert sut.apply_move("set-fp-mode", [], fp_mode="strict-ieee", scope=kernel).status is MoveStatus.APPLIED
+    assert (
+        sut.apply_move("set-fp-mode", [], fp_mode="strict-ieee", scope=kernel, because=ROUNDING).status
+        is MoveStatus.APPLIED
+    )
     (move,) = sut.list_moves("untile-for")
     assert sut.apply_move("untile-for", list(move.labels)).status is MoveStatus.APPLIED
 

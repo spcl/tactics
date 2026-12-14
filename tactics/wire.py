@@ -139,8 +139,14 @@ class ViewTree(Args):
     )
 
 
-class ListMoves(Args):
+class KindFilter(Args):
     kind: str | None = pydantic.Field(None, description="Only moves of this kind.")
+
+
+class ListMoves(KindFilter):
+    labels: list[str] | None = pydantic.Field(
+        None, description="Only moves whose rows include every one of these tree labels, e.g. [map1] or [map1, map2]."
+    )
 
 
 class Labeled(Args):
@@ -333,13 +339,18 @@ class ApplyMove(Labeled, InScope):
         '"array": "A", "digit": "i1", "factor": "8", "into": ["ib", "ii"]}; digits are named i0, i1, ... before any '
         "operation renames them.",
     )
+    because: str = pydantic.Field(
+        "",
+        description="Required for an assumed move (list_move_kinds marks it): the fact about the inputs it rests on, "
+        "which you assert. The answer repeats it as assumes: <because>.",
+    )
     # list_moves' note on a listed move, so the move is sent back as listed; never passed to the session
     current: str | None = pydantic.Field(
         None, exclude=True, description="Ignored: the implementation or schedule list_moves said the row has now."
     )
 
 
-class ListScopeMoves(ListMoves, InScope):
+class ListScopeMoves(KindFilter, InScope):
     pass
 
 
@@ -511,14 +522,15 @@ TOOLS: dict[str, ToolDef] = {
     "list_move_kinds": ToolDef(
         phases(Phase.ANY),
         NoArgs,
-        "Every move kind: the tree rows it takes, the transformation it runs, what it does.",
+        "Every move kind, one line each: the tree rows it takes, its arguments, family, checked or assumed, inverse, "
+        "and what it does.",
         Effect.READ,
     ),
     "list_moves": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
         ListMoves,
         "Every legal move right now: fusion, fission, interchange, tiling, unrolling, library expansion and "
-        "implementation, propagate-config, and compress-indices.",
+        "implementation, propagate-config, and compress-indices. Pass labels to list only the moves on those rows.",
         Effect.READ,
     ),
     "apply_moves": ToolDef(

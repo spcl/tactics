@@ -18,6 +18,7 @@ __all__ = [
     "agent_answer",
     "batch_answer",
     "guide_text",
+    "kind_line",
     "kinds_answer",
     "lines",
     "move_answer",
@@ -129,8 +130,16 @@ def result_line(result: Mapping[str, Any]) -> str:
 
 
 def kind_line(kind: Mapping[str, Any]) -> str:
-    """A move kind: its name, the rows it takes in order, the transformation it runs and what it does."""
-    return f"{kind['kind']} [{' '.join(kind['rows'])}] {kind['runs']}: {kind['does']}"
+    """A move kind in one line, ``kind(rows) args [family] checked|assumed inverse=<kind>: does``; a part the kind
+    has none of (or a record without ``does``) is left out."""
+    parts = [f"{kind['kind']}({','.join(kind['rows'])})", *kind.get("args", ())]
+    if kind.get("family"):
+        parts.append(f"[{kind['family']}]")
+    parts.append(str(kind["legality"]))
+    if kind.get("inverse"):
+        parts.append(f"inverse={kind['inverse']}")
+    line = " ".join(parts)
+    return f"{line}: {kind['does']}" if kind.get("does") else line
 
 
 def lines(answer: dict[str, Any], line: Callable[[Mapping[str, Any]], str]) -> dict[str, Any]:

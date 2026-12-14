@@ -159,8 +159,8 @@ touches the SDFG: the tests check that the program's hash is the same before and
 |---|---|---|
 | `view_tree` | `Session.view` | the tree, after the view arguments below |
 | `get_work_depth labels=[..]` | `Session.work_depth` | per row, work and depth at the session's sizes, or as formulas with `formula=true` (DaCe's work-depth analysis, at most 60 s, simplified under the program's facts) |
-| `list_move_kinds` | `move_kinds` | every kind, the rows it takes in order, the transformation it runs |
-| `list_moves` | `Session.list_moves` | the moves legal now, with the arguments they were checked with |
+| `list_move_kinds` | `move_kinds` | one line per kind: the rows it takes in order, its arguments, family, `checked` or `assumed`, inverse, and what it does ([moves.md](moves.md)) |
+| `list_moves labels=[..]` | `Session.list_moves` | the moves legal now, with the arguments they were checked with; with `labels`, only those whose rows hold every label (a label no row has is refused) |
 
 The view arguments of `view_tree`:
 

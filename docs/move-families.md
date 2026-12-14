@@ -4,7 +4,9 @@
 
 A family is a fixed set of move kinds. A run can switch families off for its whole length, and a finished run's
 speedup is attributed to its moves and their families by replaying its journal. Code:
-`tactics/stages/families.py` holds the table, and a test keeps every move kind in exactly one family.
+`tactics/stages/families.py` holds the table, and a test keeps every move kind in exactly one family. Beside it,
+`LEGALITY` labels every kind `checked` (Tactics' legality check) or `assumed` (a fact about the inputs the agent
+states), and `INVERSE` names the kind that takes a move back; [moves.md](moves.md) is generated from these tables.
 
 | Family | Move kinds |
 |---|---|
@@ -14,7 +16,7 @@ speedup is attributed to its moves and their families by replaying its journal. 
 | `shape` | `flatten-doalls`, `unflatten-doall`, `doall-to-for`, `for-to-doall` |
 | `tiling` | `tile-doall`, `tile-for`, `untile-doall`, `untile-for` |
 | `hoisting` | `hoist-invariant-code`, `sink-invariant-code`, `hoist-invariant-guard`, `sink-invariant-guard`, `drop-implied-guard` |
-| `specialize` | `propagate-config`, `unroll-for`, `unroll-doall` |
+| `specialize` | `propagate-config`, `compress-indices`, `unroll-for`, `unroll-doall` |
 | `library` | `lib-before`, `lib-after`, `lib-into`, `split-blocking`, `inline-library`, `set-library-implementation` |
 | `layout` | `relayout` |
 | `precision` | `set-fp-mode`, `change-precision` |

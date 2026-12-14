@@ -4,6 +4,8 @@
 finalize's library, reads what Tactics does right after the intro, and the agent's prompt carries the guide of its
 first phase, the one ``TACTICS_AGENT_PHASES`` names first."""
 
+import tomllib
+
 import pytest
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import config, packets, prompt_build
@@ -16,6 +18,13 @@ from tactics.stages.phases import checked_phases
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
 ABOUT = (PLUGIN / "prompt" / "about.md").read_text(encoding="utf-8")
+SKILL = (PLUGIN / "skills" / "tactics" / "SKILL.md").read_text(encoding="utf-8")
+#: The plugin's packets that name the tactics skill.
+SKILLED = [
+    name
+    for name, packet in tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))["packets"].items()
+    if packet.get("skills", ["tactics"]) == ["tactics"]
+]
 TASK = Task("jacobi_1d", SourceMode.ANY, Language.CPP)
 
 
@@ -67,3 +76,17 @@ def test_a_packets_prompt_carries_the_guide_of_the_first_phase_its_agent_runs(re
     ]
 
     assert guides == [(PLUGIN / "prompt" / "phases" / f"{first}.md").read_text(encoding="utf-8")]
+
+
+@pytest.mark.parametrize("packet", SKILLED)
+def test_every_packet_naming_the_tactics_skill_carries_the_page_in_both_prompts(registered: None, packet: str) -> None:
+    """The bench only offers a packet's skills; the overlay inserts the page so the agent cannot skip it."""
+    heading = next(line for line in SKILL.splitlines() if line.startswith("## "))
+
+    with config.overridden("record.packet", packet):
+        sut = build_prompt(TASK)
+    inserted = [i.block.text for overlay in prompt_build.overlays_for((), packet) for i in overlay.agent.insert]
+
+    assert "tactics" in packets.resolve(packet, "cpp").skills
+    assert heading in sut
+    assert SKILL in inserted

@@ -97,6 +97,7 @@ from tactics.ir.introspect import Row
 from tactics.ir.names import in_order, is_call, top_level_map_entries
 from tactics.records import CRASHES, Record, Refusal, Refused
 from tactics.stages.expand import expand_library, expansion, set_implementation
+from tactics.stages.families import INVERSE, LEGALITY, Legality, family_of
 from tactics.stages.layout import RELAYOUT
 from tactics.stages.lib_motion import (
     LIB_AFTER,
@@ -384,6 +385,29 @@ def journaled_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
 UNROLLS = frozenset({"unroll-for", "unroll-doall"})
 #: The cap an unroll is checked at when it is listed; the agent passes its own to apply it.
 PROBE_UNROLL = 16
+
+#: Kind -> the ``apply_move`` arguments it takes besides its labels, in the names ``apply_move`` validates (sizes by
+#: :func:`size_argument`); ``?`` marks one the kind may leave out. A test keeps the keys those of :data:`MOVE_SHAPES`
+#: and every name a parameter of ``Session.apply_move``.
+MOVE_ARGS: dict[str, tuple[str, ...]] = {
+    **dict.fromkeys(MOVE_SHAPES, ()),
+    **{kind: (size_argument(kind),) for kind in ("tile-doall", "tile-for", "stage-loads-shared", SKEW_WAVEFRONT)},
+    **dict.fromkeys(UNROLLS, ("max_iterations?",)),
+    VECTORIZE_DOALL: ("lanes", "isa?"),
+    SET_IMPLEMENTATION: ("implementation",),
+    PROPAGATE_CONFIG: ("config_values",),
+    COMPRESS_INDICES: ("container", "dtype", "guard?"),
+    CHANGE_PRECISION: ("container", "dtype"),
+    SET_FP_MODE: ("scope", "fp_mode"),
+    RELAYOUT: ("operation",),
+    FOR_TO_DOALL: ("force?",),
+    SINK_INVARIANT_CODE: ("container",),
+    SPLIT_DOALL: ("at",),
+    SET_PIPELINE_DEPTH: ("depth?",),
+    PERSISTENT_KERNEL: ("scope",),
+    SET_SCHEDULE_CPU: ("scope", "schedule", "chunk?", "threads?"),
+    SET_SCHEDULE_GPU: ("scope", "block?", "schedule?", "chunk?"),
+}
 
 
 def probe_sizes(kind: str, rows: Sequence[Row]) -> tuple[int, ...]:
@@ -2254,13 +2278,17 @@ PLANNERS: dict[str, Callable[..., Rewrite | str]] = {
 
 
 class MoveKind(Record):
-    """One move kind as the agent is told it: the tree rows it takes in order, the DaCe transformation it runs and
-    what it does."""
+    """One move kind as the agent is told it: the tree rows it takes in order, its arguments, its family, legality and
+    inverse, the DaCe transformation it runs and what it does."""
 
     kind: str
     rows: tuple[str, ...]
     runs: str
     does: str
+    args: tuple[str, ...] = ()
+    family: str | None = None
+    legality: Legality = Legality.CHECKED
+    inverse: str | None = None
 
 
 #: The tree keyword of each row type a move takes.
@@ -2480,6 +2508,10 @@ def move_kinds() -> list[MoveKind]:
             rows=tuple(ROW_KEYWORDS[t] for t in shape) + (("...",) if kind in VARIADIC else ()),
             runs=MOVE_TEXT[kind][0],
             does=MOVE_TEXT[kind][1],
+            args=MOVE_ARGS[kind],
+            family=family_of(kind),
+            legality=LEGALITY[kind],
+            inverse=INVERSE.get(kind),
         )
         for kind, shape in MOVE_SHAPES.items()
     ]

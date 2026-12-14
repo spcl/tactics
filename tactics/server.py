@@ -61,7 +61,7 @@ from tactics.session import (
 )
 from tactics.stages.authored import AUTHORED_FAMILY
 from tactics.stages.canonicalize import Targets
-from tactics.stages.families import GPU_ONLY, switched_off
+from tactics.stages.families import GPU_ONLY, Legality, switched_off
 from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.moves import (
     PERSISTENT_KERNEL,
@@ -144,7 +144,14 @@ def authored_kinds(session: Session) -> list[MoveKind]:
     if AUTHORED_FAMILY in session.disabled_families:
         return []
     return [
-        MoveKind(kind=m.kind, rows=m.row_kinds(), runs=m.transformation.__name__, does=m.text)
+        MoveKind(
+            kind=m.kind,
+            rows=m.row_kinds(),
+            runs=m.transformation.__name__,
+            does=m.text,
+            family=AUTHORED_FAMILY,
+            legality=Legality.ASSUMED,
+        )
         for m in session.authored.values()
     ]
 

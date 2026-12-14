@@ -39,9 +39,13 @@ from helpers import (
 )
 
 from tactics.records import MoveStatus
-from tactics.session import UNDONE_BY, Move, MoveResult, Session
-from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, config_names
+from tactics.session import Move, MoveResult, Session
+from tactics.stages.families import INVERSE
+from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, SIZED, config_names
 from tactics.stages.vectorize import VECTORIZE_DOALL
+
+#: Why the assumed precision moves of these tests keep results correct.
+ROUNDING = "the outputs stay within the check tolerance"
 
 #: Kinds the fixture programs cannot apply as listed (they need values, a scope or a device); each has its own case
 #: below, so every kind is applied and rolled back somewhere in this file.
@@ -106,7 +110,7 @@ def applied_then_rolled_back(
     differs afterwards (empty: nothing)."""
     before = state_of(session)
     arguments = {k: v for k, v in move.model_dump().items() if k not in NOT_MOVE_ARGUMENTS}
-    result = session.apply_move(move.kind, move.labels, **arguments)
+    result = session.apply_move(move.kind, move.labels, **{**arguments, "because": ROUNDING})
     if result.status is not MoveStatus.APPLIED:
         return False, ""
     inside()
@@ -122,7 +126,8 @@ def uncovered_moves_after(session: Session, name: str, found: list[Outcome], out
     session answers it with ``rollback`` itself (its own test below)."""
     covered = {kind for _, kind, _, _ in found}
     for move in session.list_moves():
-        if move.kind in OWN_CASES or move.kind in covered or move.kind == UNDONE_BY.get(outer.kind):
+        answered_by_rollback = move.kind == INVERSE.get(outer.kind) and move.kind not in SIZED
+        if move.kind in OWN_CASES or move.kind in covered or answered_by_rollback:
             continue
         applied, differs = applied_then_rolled_back(session, move)
         if applied:
@@ -250,7 +255,7 @@ def test_rollback_after_set_fp_mode(tmp_path: Path) -> None:
     session, first, _ = two_kernels(tmp_path, gpu=False)
 
     differs = differs_after_rollback(
-        session, lambda: session.apply_move("set-fp-mode", [], fp_mode="fast-math", scope=first)
+        session, lambda: session.apply_move("set-fp-mode", [], fp_mode="fast-math", scope=first, because=ROUNDING)
     )
 
     assert not differs, differs
