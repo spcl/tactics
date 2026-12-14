@@ -11,7 +11,7 @@ from pathlib import Path
 import dace
 
 from tactics.records import Refusal
-from tactics.server import answer
+from tactics.server import answer, applied
 from tactics.session import REQUESTS_QUESTION, Session
 from tactics.stages.requests import MIN_EXAMPLES, Example
 
@@ -206,3 +206,21 @@ def test_request_needs_three_example_pairs(tmp_path: Path) -> None:
 
     assert (two.status, two.refusal) == ("refused", Refusal.ARGUMENT)
     assert (three.status, three.reason) == ("recorded", "")
+
+
+def test_a_session_rebuilt_from_a_journaled_request_holds_it_and_passes_the_gate(tmp_path: Path) -> None:
+    # Reproducer (never remove): a recorded request was neither journaled nor counted as a change, so a session
+    # rebuilt from the journal in scoped had no requests and the requests gate asked again.
+    sut = before_kernels(tmp_path / "first")
+    examples = [example.model_dump() for example in division_by_reciprocal()[:3]]
+    arguments = {"name": "reciprocal-division", "description": "x / c -> x * (1/c)", "examples": examples}
+    arguments["rows"] = [next(iter(sut.row_index()))]
+    asked = answer(sut, "request_transformation", arguments, None)
+    rebuilt = before_kernels(tmp_path / "rebuilt")
+
+    repeated = answer(rebuilt, "request_transformation", arguments, None, timed=False)
+    moved = answer(rebuilt, "advance_phase", {}, None)
+
+    assert applied(asked) and applied(repeated), "a recorded request is a change the journal repeats"
+    assert rebuilt.requests == sut.requests
+    assert (moved.error, rebuilt.phase) == ("", "kernels")

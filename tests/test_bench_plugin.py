@@ -1714,3 +1714,46 @@ def test_user_move_folder_from_packet_env_is_listed(
 
     assert setup.catalogue == str(tmp_path / "moves")
     assert isinstance(listed, list) and "expand-doall" in {kind.kind for kind in listed}
+
+
+def scaled(body: str) -> str:
+    """A small program of an agent's request: ``b[i] = <body>`` over a doall."""
+    return (
+        "N = dace.symbol('N')\n\n"
+        "@dace.program\n"
+        "def scaled(a: dace.float64[N], b: dace.float64[N]):\n"
+        "    for i in dace.map[0:N]:\n"
+        f"        b[i] = {body}\n"
+    )
+
+
+@pytest.mark.integration
+def test_a_request_made_in_scoped_survives_a_rebuild_from_the_journal(loaded: None) -> None:
+    # Reproducer (never remove): a session rebuilt from the journal in scoped forgot the agent's transformation
+    # requests, so the requests gate asked again and the rebuilt session listed none.
+    gate: dict[str, object] = {"requests_at": ["kernels"]}
+    for _ in range(2):
+        post("advance_phase", "episode-requests", **gate)
+    tree = str(post("get_cpf", "episode-requests", **gate).answer["result"])
+    rows = re.findall(r"\b(?:state|doall|for)\d+\b", tree)
+    assert rows, tree
+    examples = [{"before": scaled(f"a[i] / {d}"), "after": scaled(f"a[i] * {1.0 / d}")} for d in (2.0, 4.0, 8.0)]
+    asked = post(
+        "request_transformation",
+        "episode-requests",
+        name="reciprocal-division",
+        description="x / c -> x * (1/c) for a power of two c",
+        rows=rows[:1],
+        examples=examples,
+        **gate,
+    )
+    route = sys.modules[ROUTES["tactics"].handler.__module__]
+
+    restart_judge()
+    moved = post("advance_phase", "episode-requests", **gate)
+
+    assert asked.answer["result"]["status"] == "recorded", asked.answer
+    journal = route.journal_of("episode-requests", KERNEL)
+    requests = [arguments for tool, arguments in journal if tool == "request_transformation"]
+    assert [(request["name"], request["rows"]) for request in requests] == [("reciprocal-division", rows[:1])]
+    assert moved.code == HTTPStatus.OK and moved.answer["result"]["phase"] == "kernels", moved.answer

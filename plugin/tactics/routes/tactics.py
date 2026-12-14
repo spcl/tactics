@@ -63,7 +63,6 @@ from tactics.stages.families import checked_families, family_of
 from tactics.stages.moves import ROLLBACK, size_argument
 from tactics.stages.performance import Performance
 from tactics.stages.phases import checked_phases
-from tactics.stages.requests import RequestResult
 from tactics.wire import CALL_REPORT, IDENTITY, MCP_PATH, ROUTE, TOOLS
 
 #: What a tool that needs no device holds instead of a slot.
@@ -318,7 +317,7 @@ REQUEST_LINE: pydantic.TypeAdapter[dict[str, Any]] = pydantic.TypeAdapter(dict[s
 
 def record_request(episode_id: str, kernel: str, arguments: dict[str, Any]) -> None:
     """Keep a recorded transformation request whole, examples included, beside the journal: the authoring step between
-    rounds reads it there. A request changes nothing in the program, so the journal never repeats it."""
+    rounds reads it there. The journal keeps it too (:func:`run_call`), so a rebuilt session holds the request."""
     file = journal_file(episode_id, kernel, "requests")
     file.parent.mkdir(parents=True, exist_ok=True)
     with file.open("a", encoding="utf-8") as requests:
@@ -471,23 +470,22 @@ def run_call(
         # The call's change is not journaled, so the next session is the program before it.
         del episode.sessions[kernel]
         return crashed(call, reply)
-    if (
-        name == "request_transformation"
-        and isinstance(reply.result, RequestResult)
-        and reply.result.status == "recorded"
-    ):
+    requested = name == "request_transformation" and applied(reply)
+    if requested:
         record_request(episode_id, kernel, arguments)
-    if name in CHANGING and not reply.error:
-        for repeat in repeats_of(call, reply) if applied(reply) else []:
-            try:
-                record(episode_id, kernel, repeat)
-            except OSError as err:
-                # Unrecorded, the change would vanish with this session: it goes now, and the agent is told.
-                session.close()
-                del episode.sessions[kernel]
-                return Reply(error=f"the change could not be journaled: {err}", ended=True)
-        if gone.is_set():
-            episode.orphans[kernel] = (call, reply)
+    changed = name in CHANGING and not reply.error
+    # a recorded request is journaled whole too: a rebuilt session holds it, and round 2 reads it from the journal
+    journaled = (repeats_of(call, reply) if changed and applied(reply) else []) + ([call] if requested else [])
+    for repeat in journaled:
+        try:
+            record(episode_id, kernel, repeat)
+        except OSError as err:
+            # Unrecorded, the change would vanish with this session: it goes now, and the agent is told.
+            session.close()
+            del episode.sessions[kernel]
+            return Reply(error=f"the change could not be journaled: {err}", ended=True)
+    if changed and gone.is_set():
+        episode.orphans[kernel] = (call, reply)
     return reply
 
 

@@ -37,7 +37,7 @@ Checks, all without an LLM (`tactics/stages/requests.py`), each refusing with it
 | a C pair: each side compiles (`cc -std=c11 -fsyntax-only`) and the two differ beyond whitespace; the author checks that they compute the same | `argument` |
 
 A recorded request is kept whole, examples included, in `requests-<episode>@<kernel>.jsonl` beside the journal; the
-plugin record counts the call as `recorded` or `refused`. The journal never repeats a request.
+plugin record counts the call as `recorded` or `refused`. The journal also keeps each recorded request whole, so a session rebuilt from it holds the agent's requests.
 
 Next steps: cluster requests by canonical pattern, author one move per cluster in the family `authored`, gate it on
 its examples, the full suite and a differential test over the corpus, and review it before it enters the catalogue.

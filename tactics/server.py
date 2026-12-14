@@ -814,11 +814,14 @@ def move_text(arguments: dict[str, Any]) -> str:
 
 
 def applied(reply: Reply) -> bool:
-    """Whether the change ``reply`` answers changed the program: a refused move or kernel is an answer and changes
-    nothing. Any text (a tree, a listing) is not, and neither is any other shape but a serialized record whose status
-    says it changed."""
+    """Whether the change ``reply`` answers changed the program, or the session's requests: a refused move or kernel
+    is an answer and changes nothing. Any text (a tree, a listing) is not, and neither is any other shape but a
+    serialized record whose status says it changed. A recorded transformation request counts, since the requests
+    gate (:meth:`Session.requests_refusal`) reads it and a rebuilt session must hold it."""
     if reply.error:
         return False
+    if isinstance(reply.result, RequestResult):
+        return reply.result.status == "recorded"
     if may_have_changed(reply.result):
         return True
     if isinstance(reply.result, dict):

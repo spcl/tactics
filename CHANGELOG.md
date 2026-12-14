@@ -40,6 +40,7 @@
 ### Fixed
 
 - A study folder without a phase's guide raises instead of showing the shipped guide in its place.
+- A recorded `request_transformation` is journaled and repeated on a rebuild, so a session rebuilt in `scoped` keeps the agent's requests and the requests gate does not ask again.
 - **Answer isolation**: a spawned child answers in JSON only, never a pickle, and a request's examples run in a spawned, sealed child rather than in the session's process.
 - **Shared root refused**: the judge route refuses an episode without a per-agent folder, so its journal and call log never sit where other agents read them.
 - **Process cleanup**: a timed-out probe, remarks compile or C example check kills the tool's children too, a failed fork closes its pipe, and an answered child that hangs on exit is killed after a grace period.
