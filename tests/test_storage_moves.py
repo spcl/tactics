@@ -10,6 +10,7 @@ import dace
 import numpy as np
 import pytest
 from dace.sdfg import nodes
+from dace.transformation.passes.lift_transients import lift_transients
 from helpers import content_of
 
 from tactics.records import MoveStatus
@@ -59,6 +60,15 @@ def transient_in_a_doall_body(read_first: bool = False) -> dace.SDFG:
     nest = state.add_nested_sdfg(body, {"a"}, {"b"}, {"N": "N", "K": "K", "i": "i"})
     state.add_memlet_path(state.add_read("A"), entry, nest, dst_conn="a", memlet=dace.Memlet("A[0:N, 0:K]"))
     state.add_memlet_path(nest, exit_, state.add_write("B"), src_conn="b", memlet=dace.Memlet("B[0:N, 0:K]"))
+    sdfg.validate()
+    return sdfg
+
+
+def transient_lifted_out_of_a_doall_body() -> dace.SDFG:
+    """:func:`transient_in_a_doall_body` with ``tmp[K, N]`` already lifted to the program, as the input of
+    ``privatize-transient``."""
+    sdfg = transient_in_a_doall_body()
+    lift_transients(sdfg)
     sdfg.validate()
     return sdfg
 

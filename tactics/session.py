@@ -36,7 +36,6 @@ from dace.sdfg.performance_evaluation.helpers import get_uuid
 from dace.sdfg.state import ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
 from dace.transformation.passes.megakernel.discovery import linear_chain
 from dace.transformation.passes.privatize_transients import privatize_transient
-from dace.transformation.passes.set_lifetime import shape_symbol_reasons
 from ordered_set import OrderedSet
 from relayout.ops import Operation
 
@@ -272,6 +271,7 @@ from tactics.stages.storage import (
     change_lifetime,
     lifetime_options,
     lifetime_refusal,
+    lift_facts,
     liftable,
     privatization_refusal,
     privatize_candidates,
@@ -2114,7 +2114,7 @@ class Session:
             assert state is not None, "lift-transient is listed on a doall"
             return [
                 Move.model_validate({"kind": kind, "labels": labels, "container": name, **scoped})
-                for name in liftable(state, cast(nodes.MapEntry, entry), shape_symbol_reasons(state.sdfg.root_sdfg))
+                for name in liftable(state, cast(nodes.MapEntry, entry), lift_facts(state.sdfg.root_sdfg))
             ]
         if kind == SPLIT_DOALL:
             entry, state = rows[labels[0]]
