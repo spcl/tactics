@@ -1,13 +1,29 @@
 # Changelog
 
-## unreleased
+## 0.2.0 (2026-12-14)
 
-- The relayout SDFG cast adapter moves to Tactics (`tactics/stages/fp_arena.py`): `apply_requests` takes it as the
-  injected cast callback, so relayout itself no longer needs FP-Arena. The FP-Arena cast tests and the
-  `icon_vt_layout_precision` example move with it.
-- The blocked-FP composition joins relayout's record-aware zip/unzip with FP-Arena's blocked storage lowering
-  (`tactics/stages/blocked_fp.py`, `lower_blocked_fp`), with the Heat3D vertical slice as the working sample.
+### Added
+
+- **`tactics-phases` study support** (`plugin/tactics/studies/tactics-phases/`): packets `tactics-cpu-structured` and `tactics-gpu`, per-arm prompt/tool/phase overlays, and `TACTICS_TOOL_TEXTS` / `TACTICS_PHASE_GUIDES` environment override hooks.
+- **ICON `velocity_tendencies` optimization move and recipe**: new `compress-indices` legal move (`tactics/stages/compress_indices.py`) with symbolic-guard and runtime-fallback paths for CPU and GPU, plus the composed recipe (`tactics.recipes.icon_vt`: `optimize_icon_vt_sdfg`, `apply_icon_vt_recipe`, `IconVtConfig`).
+- **Blocked-FP composition and relayout cast adapter**: the relayout SDFG cast adapter moves to Tactics (`tactics/stages/fp_arena.py`) so `apply_requests` takes it as the injected cast callback; blocked-FP composition joins relayout's record-aware zip/unzip with FP-Arena's blocked storage lowering (`tactics/stages/blocked_fp.py`, `lower_blocked_fp`), with the Heat3D vertical slice and `icon_vt_layout_precision` example.
+- **Check-by-default and fast/full timing modes** in `get_performance`, with sound rung-table trip-count gating, shared deterministic trial caches, and isolated oracle timeouts.
+- **Strict typing gate**: `pyright` added alongside `mypy --strict` across the codebase and tests.
 - The wheel ships `reference_solutions/README.md` as package data.
+
+### Changed
+
+- **Requires `dace-extended>=1.1.4` and `hpcagent-bench>=1.1.0`** (CI against `v1.1.0`): migrated symbol premises (`declare_symbols`), grading/preset imports (`hpcagent_bench.plugin_api`), server helpers (`config_codes`, `service_server`), and shared-library build helpers (`hpcagent_bench.languages_build`).
+- **Requires `dace-relayout>=0.3.0` and `fp-arena>=0.3.0`** from PyPI (dropped git sources).
+- **Parallel compiler remarks compiles (#129)**: `Session.kernel_evidence` now compiles remarks in parallel via `Session.remarks_at_once` before kernel timing, cutting cold GPU `get_performance` time substantially (e.g., `poisson_cg_3d` 593 s -> 252 s on GH200).
+- `apply_moves` checks the batch once; `default_builds` builds a session's kernels at once; `list_moves` origins for `get_performance` are cached per program; `vectorize-doall auto` targets the widest ISA with tile functions; GPU-only move kinds are omitted when no GPU target is active.
+
+### Fixed
+
+- Attach cloned `ControlFlowRegion` to root SDFG before `prepend_convert_state` in `compress_indices` on GPU-offloaded SDFGs.
+- Kernel correctness checks keep index arrays in bounds, preserve infinite/NaN float values from child processes, pass bench arguments to kernel probes, report untimed/SIGKILLed kernels as unchecked, and compare outputs in place (#136, #137).
+- Nested atomic blocks keep independent undo checkpoints; `rewind` bumps `program_version`; `write_kernel` persists the seal; `Session` of a fuzzed judge runs at the fuzz anchor.
+- `plan_map_if` refuses before copying the program; map fission keeps shared element loads per statement; `set_scope` / copy-map lifting and inverse matching / guarded C edges restored across canonical form updates.
 
 ## 0.1.4 (2026-11-27)
 
