@@ -180,7 +180,7 @@ def apply_schedule_move(
         return refused(kind, names, scope, Refused(wrong, Refusal.DEPENDENCE))
     with session.atomic():
         session.schedule = edits
-        session.sources, session.builds, session.measured = {}, {}, None
+        session.sources, session.builds, session.measured, session.kernel_times = {}, {}, None, {}
         done = (
             f"{kind} on {edit.what}"
             + (f" (stream {stream})" if stream is not None else "")

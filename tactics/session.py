@@ -1367,6 +1367,7 @@ class Session:
         # the rows and the kernel graph hold nodes of the program just dropped
         self.rows, self.kernel_deps = None, None
         self.sources, self.builds, self.prepared = saved.sources, saved.builds, saved.prepared
+        self.kernel_times = {}  # timed against builds the restored program may no longer link
         self.measured = saved.measured
         self.gpu_choices = saved.gpu_choices
         self.device_moves = saved.device_moves
@@ -1507,7 +1508,7 @@ class Session:
         self.costs_skipped = None
         self.kernel_deps = None
         self.sources, self.builds, self.prepared = {}, {}, {}
-        self.measured = None
+        self.measured, self.kernel_times = None, {}
 
     def inherit_view(self, issued: Mapping[str, int], opened: bool, language: Language | None) -> None:
         """Give the rows a change made in place of the rows it consumed those rows' view: open when one of them was
@@ -2259,6 +2260,7 @@ class Session:
         with self.atomic():
             change()
             self.unplaced, self.sources, self.builds, self.measured = None, {}, {}, None
+            self.kernel_times = {}
             return self.recorded(
                 MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=(), reason=reason, warning=warning)
             )
@@ -2285,6 +2287,7 @@ class Session:
             self.bump()
             program.validate()
             self.unplaced, self.sources, self.builds, self.measured = None, {}, {}, None
+            self.kernel_times = {}
             return self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=move.kind, labels=names, reason=move.text))
 
     def in_persistent_run(self, scope: str | None, state: ControlFlowBlock | None, body: dace.SDFG) -> bool:
@@ -3454,6 +3457,7 @@ class Session:
         use_kernel_library(ext, build.archive, src, runtime)
         self.builds[name] = build
         self.measured = None
+        self.kernel_times.pop(name, None)  # timed with the library just replaced
 
     def optimize_kernel(self, name: str) -> KernelLibrary:
         """Stage 5 default: render the kernel's CPF unit, build it with the first configuration stage 6 sweeps for
@@ -3502,10 +3506,10 @@ class Session:
         """Scope the kernel work to the kernel ``name``, reopening it when it was done: its files, one per
         translation unit, and its read-only contract."""
         focus: str = self.kernel(name).name
+        contract = f"{focus}{CONTRACT_SUFFIX}"
+        files = {**self.kernel_files(focus), contract: self.kernel_contract(focus)}  # before the state changes
         self.focus = focus
         self.kernels_done.discard(focus)
-        contract = f"{focus}{CONTRACT_SUFFIX}"
-        files = {**self.kernel_files(focus), contract: self.kernel_contract(focus)}
         return KernelFocus(kernel=focus, files=files, read_only=(contract,))
 
     def focused_kernel(self) -> str:
@@ -3569,7 +3573,17 @@ class Session:
             "Oracle: the kernel's NumPy oracle at the check sizes; each output passes at its precision's band:",
         ]
         for arg in outputs:
-            band = tolerance_band(output_precision(np.empty(0, arrays[arg].dtype.as_numpy_dtype())))
+            if arg not in arrays:
+                lines.append(f"- `{arg}`: symbol")
+                continue
+            try:
+                dtype = arrays[arg].dtype.as_numpy_dtype()
+            except (TypeError, NotImplementedError) as err:
+                raise ValueError(
+                    f"the output {arg} of kernel {name} is {arrays[arg].dtype.to_string()}, which has no NumPy dtype "
+                    f"to grade it at: {err}"
+                ) from err
+            band = tolerance_band(output_precision(np.empty(0, dtype)))
             lines.append(
                 f"- `{arg}`: rtol {band.rtol:g}, atol {band.atol:g} (plus eps_acc * sqrt(l) for a sum of l terms)"
             )
