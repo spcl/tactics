@@ -1535,7 +1535,8 @@ def test_a_subagent_calls_the_judge_as_the_episode_that_started_it_and_passes_th
     replies = [
         calls("advance_phase"),
         calls("advance_phase"),
-        calls("advance_phase"),
+        # the packet asks which transformations no move offered before the kernels phase
+        calls("advance_phase", no_requests="every transformation the program needed was a move"),
         calls(subagents.TASK_TOOL, subagent_type="kernel-optimizer", prompt="Optimize the first kernel."),
         calls("list_kernels"),
         says("nothing to gain"),
