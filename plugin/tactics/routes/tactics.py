@@ -33,7 +33,6 @@ from hpcagent_bench.plugin_api import (
     route,
 )
 from hpcagent_bench_plugins.tactics.mcp_endpoint import Outcome, mcp_answer
-from hpcagent_bench_plugins.tactics.wire import CALL_REPORT, IDENTITY, MCP_PATH, ROUTE, TOOLS
 
 from tactics.plugin_record import (
     JOURNAL_LINE,
@@ -64,6 +63,7 @@ from tactics.stages.moves import ROLLBACK, size_argument
 from tactics.stages.performance import Performance
 from tactics.stages.phases import checked_phases
 from tactics.stages.requests import RequestResult
+from tactics.wire import CALL_REPORT, IDENTITY, MCP_PATH, ROUTE, TOOLS
 
 #: What a tool that needs no device holds instead of a slot.
 NO_SLOT = contextlib.nullcontext(object())

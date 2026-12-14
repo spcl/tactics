@@ -210,7 +210,7 @@ def over_mcp(loaded: None, tactics_plugin: tuple[Plugin, ...], monkeypatch: pyte
 
 
 def test_every_tool_the_judge_serves_over_mcp_is_registered_as_a_plugin_tool(over_mcp: None) -> None:
-    from hpcagent_bench_plugins.tactics.wire import TOOLS
+    from tactics.wire import TOOLS
 
     assert TOOLS.keys() <= registry.REGISTRY.keys()
     assert all(not registry.REGISTRY[name].core for name in TOOLS)
@@ -243,7 +243,8 @@ def test_the_route_get_cpf_answer_states_fast_availability(loaded: None) -> None
 
 def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: None) -> None:
     from hpcagent_bench_plugins.tactics.answers import PHASE_TOOLS
-    from hpcagent_bench_plugins.tactics.wire import TOOLS, Phase
+
+    from tactics.wire import TOOLS, Phase
 
     manifest = tomllib.loads((PLUGIN / "plugin.toml").read_text())
     gated = {tool: {p.value for p in phases} for tool, phases in TOOL_PHASES.items()}
@@ -279,7 +280,7 @@ def test_a_blind_agent_is_not_served_a_measurement_and_the_tool_list_says_one_su
 
 
 def test_the_packet_exposes_the_structured_phase_and_its_page_and_every_tool_is_served(loaded: None) -> None:
-    from hpcagent_bench_plugins.tactics.wire import TOOLS, Phase
+    from tactics.wire import TOOLS, Phase
 
     packet = PACKETS["tactics"].tools
 
@@ -445,7 +446,7 @@ def test_profile_offers_ranks_on_a_distributed_task_only_and_sends_them_to_the_j
 
 
 def test_the_full_packet_serves_every_tool_and_lists_reads_as_read_only(over_mcp: None) -> None:
-    from hpcagent_bench_plugins.tactics.wire import TOOLS
+    from tactics.wire import TOOLS
 
     packet = PACKETS["tactics-full"].tools
     own = {tool: PACKETS[name].tools for tool, name in PACKET_OWN_TOOLS.items()}
@@ -493,7 +494,8 @@ def test_the_mcp_endpoint_lists_every_served_tool_with_the_schema_of_its_model(l
 
 def test_a_tool_called_over_mcp_shows_what_the_agent_side_tool_shows(stub: Stub) -> None:
     from hpcagent_bench_plugins.tactics.answers import agent_answer
-    from hpcagent_bench_plugins.tactics.wire import MOVE_DEFAULTS
+
+    from tactics.wire import MOVE_DEFAULTS
 
     over_rest = post("list_moves", "episode-mcp-rest").answer
     over_mcp = rpc("tools/call", "episode-mcp-call", name="list_moves", arguments={}, _meta={"kernel": KERNEL})
@@ -946,7 +948,7 @@ def test_a_call_whose_client_left_while_it_waited_for_the_session_never_runs(stu
 
 
 def test_a_retry_reads_the_answer_of_a_change_whose_client_left_instead_of_applying_it_twice(stub: Stub) -> None:
-    from hpcagent_bench_plugins.tactics.wire import ApplyMove
+    from tactics.wire import ApplyMove
 
     move = ApplyMove(kind="fuse", labels=["map_0", "map_1"]).model_dump()
     judge = FakeJudge()
@@ -1495,7 +1497,7 @@ def tool_answer(request: dict[str, Any]) -> dict[str, Any]:
 def test_a_mock_agent_reads_moves_measures_and_submits_through_the_mcp_server_to_a_correct_grade(
     loaded: None, packet_judge: str, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hpcagent_bench_plugins.tactics.wire import TOOLS
+    from tactics.wire import TOOLS
 
     replies = [
         calls("get_cpf"),

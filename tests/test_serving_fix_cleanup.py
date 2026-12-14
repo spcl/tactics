@@ -60,6 +60,7 @@ from tactics.session import (
     TuneResult,
 )
 from tactics.stages.phases import PhaseName
+from tactics.wire import TOOLS as wire_tools
 from tactics.wire import GotoPhase, WriteKernel
 
 
@@ -328,32 +329,30 @@ def test_load_solution_rejects_kernel_paths(tmp_path: Path) -> None:
         load_solution(empty)
 
 
-# Reproducer: the two wire copies drifted apart before (tactics/wire.py, plugin/tactics/wire.py).
-def test_the_plugin_reads_the_same_wire_table() -> None:
-    assert (REPO_ROOT / "tactics" / "wire.py").read_text() == (REPO_ROOT / "plugin" / "tactics" / "wire.py").read_text()
+# Reproducer: the two wire copies drifted apart before (tactics/wire.py, plugin/tactics/wire.py); the plugin now
+# reads the one table.
+def test_the_plugin_reads_the_same_wire_table(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench_plugins.tactics.routes import tactics as route
+
+    assert route.TOOLS is wire_tools
+    assert not (REPO_ROOT / "plugin" / "tactics" / "wire.py").exists()
 
 
 # Reproducer: GotoPhase took any string and refused it at the session (tactics/wire.py GotoPhase).
-def test_goto_phase_validates_its_phase(tactics_plugin: tuple[Plugin, ...]) -> None:
-    from hpcagent_bench_plugins.tactics.wire import GotoPhase as PluginGotoPhase
+def test_goto_phase_validates_its_phase() -> None:
     from pydantic import ValidationError
 
     assert GotoPhase.model_validate({"phase": "scopes"}).phase == "scopes"
-    assert PluginGotoPhase.model_validate({"phase": "kernels"}).phase == "kernels"
+    assert GotoPhase.model_validate({"phase": "kernels"}).phase == "kernels"
     with pytest.raises(ValidationError):
         GotoPhase.model_validate({"phase": "sideways"})
-    with pytest.raises(ValidationError):
-        PluginGotoPhase.model_validate({"phase": "sideways"})
 
 
 # Reproducer: the journal's write_kernel checked:False had no wire spelling (plugin/tactics/routes/tactics.py).
-def test_write_kernel_spells_the_repeats_unchecked_build(tactics_plugin: tuple[Plugin, ...]) -> None:
-    from hpcagent_bench_plugins.tactics.wire import WriteKernel as PluginWriteKernel
-
+def test_write_kernel_spells_the_repeats_unchecked_build() -> None:
     call = {"name": "k0", "source": "void k0() {}", "language": "cpp", "checked": False}
     assert WriteKernel.model_validate(call).model_dump(exclude_unset=True).get("checked") is not True
     assert "checked" not in WriteKernel.model_validate(call).model_dump()
-    assert "checked" not in PluginWriteKernel.model_validate(call).model_dump()
 
 
 # Reproducer: an agent-sent checked:False reached set_kernel_source unchecked, skipping the oracle
@@ -470,7 +469,7 @@ def test_an_mcp_error_keeps_its_cause(tactics_plugin: tuple[Plugin, ...]) -> Non
     from hpcagent_bench.plugin_api import JudgeError
     from hpcagent_bench_plugins.tactics.mcp_endpoint import call_result
 
-    result = call_result("apply_move", (HTTPStatus.BAD_REQUEST, JudgeError(error="boom", cause="arg")))
+    result = call_result("apply_move", (HTTPStatus.BAD_REQUEST, JudgeError(error="boom", cause="arg")), "")
     assert result["isError"] is True
     assert "boom" in result["content"][0]["text"] and "arg" in result["content"][0]["text"]
 
@@ -490,7 +489,7 @@ def test_an_mcp_finalize_answer_is_json_text_and_a_structured_copy(
         "kernels": {"k0": "first"},
     }
     done = (HTTPStatus.OK, routes.ToolAnswer(tool="finalize", result=final))
-    result = call_result("finalize", done)
+    result = call_result("finalize", done, "")
     assert result["isError"] is False
     assert json.loads(result["content"][0]["text"])["result"]["library"] == "/shared/lib.so"
     assert result["structuredContent"]["result"]["library"] == "/shared/lib.so"

@@ -7,7 +7,6 @@ only, so the agent image (no DaCe, no Tactics) runs it."""
 import contextlib
 import functools
 import json
-import os
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -419,15 +418,16 @@ RENDERED: dict[str, Callable[[dict[str, Any], Mapping[str, object]], dict[str, A
 
 #: The guides of the phases, one file each; a phase tool's answer carries the guide of the phase it reached.
 PHASE_GUIDES = Path(__file__).resolve().parent / "prompt" / "phases"
-#: Optional directory of ``<phase>.md`` files overriding :data:`PHASE_GUIDES` for a study run.
+#: The packet setting naming a study's folder of ``<phase>.md`` files, shown in place of :data:`PHASE_GUIDES`. It
+#: reaches the judge in every call's ``params._meta`` as ``phase_guides`` (plugin.toml ``[judge_mcp] meta``).
 PHASE_GUIDES_ENV = "TACTICS_PHASE_GUIDES"
 #: The tools that move between phases.
 PHASE_TOOLS = frozenset({"advance_phase", "undo_phase", "return_to_phase"})
 
 
-def phase_guides_dir() -> Path:
-    """The phase-guide folder named by :data:`PHASE_GUIDES_ENV`, or the shipped :data:`PHASE_GUIDES`."""
-    configured = os.environ.get(PHASE_GUIDES_ENV, "").strip()
+def phase_guides_dir(configured: str) -> Path:
+    """The phase-guide folder ``configured`` (a packet's :data:`PHASE_GUIDES_ENV`), or the shipped
+    :data:`PHASE_GUIDES` when it is empty."""
     if not configured:
         return PHASE_GUIDES
     directory = Path(configured)
@@ -436,34 +436,37 @@ def phase_guides_dir() -> Path:
     return directory
 
 
-def with_guide(answer: dict[str, Any]) -> dict[str, Any]:
-    """A phase tool's ``answer`` with the guide of the phase it moved to."""
+def with_guide(answer: dict[str, Any], guides: str = "") -> dict[str, Any]:
+    """A phase tool's ``answer`` with the guide of the phase it moved to, from the folder ``guides`` names."""
     result = answer.get("result")
     if isinstance(result, dict) and result.get("status") == "moved":
-        guide = guide_text(str(result.get("phase")))
+        guide = guide_text(str(result.get("phase")), guides)
         if guide is not None:
             return {**answer, "guide": guide}
     return answer
 
 
 @functools.lru_cache
-def guide_text(phase: str) -> str | None:
-    """The guide of the phase a phase tool moved to: its override file when :data:`PHASE_GUIDES_ENV` ships one,
-    otherwise the default prompt file, or ``None`` when none is shipped."""
-    directory = phase_guides_dir()
+def guide_text(phase: str, guides: str = "") -> str | None:
+    """The guide of the phase a phase tool moved to: the file of the study folder ``guides`` names, else the
+    shipped prompt file, or ``None`` when the shipped folder has none.
+
+    :raises FileNotFoundError: The study folder has no guide of ``phase``: a study shows its own guides, never the
+        shipped one in their place."""
+    directory = phase_guides_dir(guides)
     guide = directory / f"{phase}.md"
     if guide.is_file():
         return guide.read_text(encoding="utf-8")
     if directory != PHASE_GUIDES:
-        fallback = PHASE_GUIDES / f"{phase}.md"
-        return fallback.read_text(encoding="utf-8") if fallback.is_file() else None
+        raise FileNotFoundError(f"{PHASE_GUIDES_ENV}: {directory} has no guide of the phase {phase} ({guide.name})")
     return None
 
 
-def agent_answer(name: str, answer: dict[str, Any], defaults: Mapping[str, object]) -> dict[str, Any]:
+def agent_answer(name: str, answer: dict[str, Any], defaults: Mapping[str, object], guides: str = "") -> dict[str, Any]:
     """The judge's ``answer`` to the tool ``name`` as the agent reads it, wherever it is rendered: the agent-side tool or
-    the judge's MCP endpoint."""
+    the judge's MCP endpoint. A phase tool's answer carries the guide from the folder ``guides`` names (the packet's
+    :data:`PHASE_GUIDES_ENV`; empty: the shipped guides)."""
     if name in PHASE_TOOLS:
-        return phase_answer(with_guide(answer))
+        return phase_answer(with_guide(answer, guides))
     render = RENDERED.get(name)
     return answer if render is None else render(answer, defaults)

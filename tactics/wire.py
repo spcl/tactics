@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Every Tactics tool: its phase, its arguments and what the model is told. Pure pydantic, so the agent image
-(no DaCe, no Tactics) and the judge route read the same table."""
+"""Every Tactics tool: its phase, its arguments and what the model is told. Pure pydantic: the judge's plugin route
+(``plugin/tactics``), which lists the tools over MCP, and the standalone MCP server read this one table."""
 
 import enum
 import os
@@ -34,6 +34,7 @@ __all__ = [
     "load_tool_texts",
     "mcp_tools",
     "tool_texts",
+    "tool_texts_file",
 ]
 
 #: The judge route every tool posts to, as ``/tactics/<tool>``.
@@ -42,7 +43,19 @@ ROUTE = "tactics"
 MCP_PATH = "mcp"
 
 #: Body fields the transport adds to every request; never a tool argument.
-IDENTITY = frozenset({"kernel", "rank", "episode_id", "optimizer", "tokens", "disabled_families", "agent_phases"})
+IDENTITY = frozenset(
+    {
+        "kernel",
+        "rank",
+        "episode_id",
+        "optimizer",
+        "tokens",
+        "disabled_families",
+        "agent_phases",
+        "tool_texts",
+        "phase_guides",
+    }
+)
 #: What ``http_json.post_judge`` adds to every body beside the identity; a route strips it before validation, never
 #: validating it as a tool's argument.
 CALL_REPORT = frozenset(
@@ -59,7 +72,9 @@ CALL_REPORT = frozenset(
 #: The packet setting naming the phases its agent runs, comma-separated; unset, every phase. Like the families, a
 #: packet's ``env`` reaches only the agent's side, so every call carries it to the judge, which fixes it at the first.
 AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
-#: Optional TOML file overriding MCP tool (and argument) descriptions served by ``tools/list``.
+#: Optional TOML file overriding MCP tool (and argument) descriptions served by ``tools/list``. The judge lists them from
+#: its own environment, since the bench sends no packet setting with ``tools/list``; every call carries the packet's
+#: value as ``_meta.tool_texts``, and the judge refuses one that differs (``plugin/tactics/mcp_endpoint.py``).
 TOOL_TEXTS_ENV = "TACTICS_TOOL_TEXTS"
 
 #: The pipeline stages ``set-pipeline-depth`` applies when ``depth`` is not given; mirrors ``PROBE_PIPELINE_DEPTH``.
@@ -664,9 +679,14 @@ def load_tool_texts(path: Path) -> dict[str, ToolText]:
     return {name: ToolText(description=entry) if isinstance(entry, str) else entry for name, entry in entries.items()}
 
 
+def tool_texts_file() -> str:
+    """The file :data:`TOOL_TEXTS_ENV` names in this process, ``""`` when unset."""
+    return os.environ.get(TOOL_TEXTS_ENV, "").strip()
+
+
 def tool_texts() -> dict[str, ToolText]:
     """Tool description overrides named by :data:`TOOL_TEXTS_ENV`, or empty when unset."""
-    configured = os.environ.get(TOOL_TEXTS_ENV, "").strip()
+    configured = tool_texts_file()
     return load_tool_texts(Path(configured)) if configured else {}
 
 

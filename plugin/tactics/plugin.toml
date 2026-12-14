@@ -9,11 +9,11 @@ api = 1
 # The packages tactics, tactics_bench and reference_solutions, built from the repository into the judge's
 # interpreter; their dependencies are the benchmark's own, at its pins.
 # Every tool but submit, score and profile is served by the judge route POST /tactics/mcp; the agent's MCP server
-# lists it there. Each call carries the packet's move families and agent phases in params._meta; blind mode withholds
-# get_performance.
+# lists it there. Each call carries the packet's move families, agent phases, tool texts and phase guides in
+# params._meta; blind mode withholds get_performance.
 [judge_mcp]
 route = "tactics/mcp"
-meta = { disabled_families = "TACTICS_DISABLED_FAMILIES", agent_phases = "TACTICS_AGENT_PHASES" }
+meta = { disabled_families = "TACTICS_DISABLED_FAMILIES", agent_phases = "TACTICS_AGENT_PHASES", tool_texts = "TACTICS_TOOL_TEXTS", phase_guides = "TACTICS_PHASE_GUIDES" }
 preview = ["get_performance"]
 
 [install]

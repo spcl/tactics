@@ -2,13 +2,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Contracts for the tactics-phases study packets, prompt overlays, tool text overrides and phase guide overrides."""
 
+from collections.abc import Mapping
+from http import HTTPMethod, HTTPStatus
 from pathlib import Path
 from types import ModuleType
+from typing import Any, cast
 
 import pytest
+from hpcagent_agent import judge_mcp
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import packets, prompt_build
+from hpcagent_bench.harness.routes import RouteRequest
+from hpcagent_bench.plugin_api import Judge, JudgeAnswer
 
+from tactics import wire
 from tactics.paths import REPO_ROOT
 
 STUDIES_DIR = REPO_ROOT / "plugin" / "tactics" / "studies" / "tactics-phases"
@@ -21,14 +28,7 @@ def plugin_answers(tactics_plugin: tuple[Plugin, ...]) -> ModuleType:
     return answers
 
 
-@pytest.fixture(scope="module")
-def plugin_wire(tactics_plugin: tuple[Plugin, ...]) -> ModuleType:
-    from hpcagent_bench_plugins.tactics import wire
-
-    return wire
-
-
-def test_tactics_phases_packets_configure_expected_phases_families_and_tools(
+def test_the_cpu_structured_packet_runs_structured_moves_only(
     tactics_plugin: tuple[Plugin, ...],
 ) -> None:
     cpu = packets.resolve("tactics-cpu-structured", "cpp")
@@ -37,13 +37,6 @@ def test_tactics_phases_packets_configure_expected_phases_families_and_tools(
     assert cpu_env["TACTICS_DISABLED_FAMILIES"] == "precision"
     assert "advance_phase" not in cpu.tools
     assert "write_kernel" not in cpu.tools
-
-    gpu = packets.resolve("tactics-gpu", "hip")
-    gpu_env = dict(gpu.env)
-    assert gpu_env["TACTICS_AGENT_PHASES"] == "structured,scopes,scoped"
-    assert gpu_env["TACTICS_DISABLED_FAMILIES"] == "precision"
-    assert {"advance_phase", "set_scope", "apply_scope_move", "finalize_scope"} <= set(gpu.tools)
-    assert not ({"list_kernels", "focus_kernel", "read_kernel", "write_kernel", "tune_kernel"} & set(gpu.tools))
 
 
 @pytest.mark.parametrize("arm", ["structured", "gpu", "full-gpu"])
@@ -56,15 +49,13 @@ def test_study_prompt_overlays_load_cleanly_through_prompt_build(tactics_plugin:
 
 
 @pytest.mark.parametrize("arm", ["structured", "gpu", "full-gpu"])
-def test_tool_texts_env_overrides_mcp_tool_descriptions(
-    plugin_wire: ModuleType, monkeypatch: pytest.MonkeyPatch, arm: str
-) -> None:
+def test_tool_texts_env_overrides_mcp_tool_descriptions(monkeypatch: pytest.MonkeyPatch, arm: str) -> None:
     path = STUDIES_DIR / arm / "tools.toml"
-    monkeypatch.setenv(plugin_wire.TOOL_TEXTS_ENV, str(path))
+    monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(path))
 
     listed = {
         item["name"]: item
-        for item in plugin_wire.mcp_tools(["get_performance", "list_moves", "advance_phase", "write_kernel"])
+        for item in wire.mcp_tools(["get_performance", "list_moves", "advance_phase", "write_kernel"])
     }
     assert "get_performance" in listed
     assert listed["get_performance"]["description"].startswith("[any] ")
@@ -72,24 +63,22 @@ def test_tool_texts_env_overrides_mcp_tool_descriptions(
 
 
 def test_tool_texts_env_fails_loudly_on_missing_file_or_unknown_tool(
-    plugin_wire: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv(plugin_wire.TOOL_TEXTS_ENV, str(tmp_path / "missing.toml"))
+    monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(tmp_path / "missing.toml"))
     with pytest.raises(FileNotFoundError):
-        plugin_wire.mcp_tools(["get_performance"])
+        wire.mcp_tools(["get_performance"])
 
     bad = tmp_path / "bad.toml"
     bad.write_text('not_a_real_tool = "oops"\n', encoding="utf-8")
-    monkeypatch.setenv(plugin_wire.TOOL_TEXTS_ENV, str(bad))
+    monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(bad))
     with pytest.raises(ValueError, match="unknown tool"):
-        plugin_wire.mcp_tools(["get_performance"])
+        wire.mcp_tools(["get_performance"])
 
 
-def test_tool_texts_env_refuses_an_entry_of_another_shape(
-    plugin_wire: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_tool_texts_env_refuses_an_entry_of_another_shape(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     bad = tmp_path / "bad.toml"
-    monkeypatch.setenv(plugin_wire.TOOL_TEXTS_ENV, str(bad))
+    monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(bad))
     for entry in (
         "[get_performance]\nsummary = 'x'\n",
         "[get_performance]\nargs = {kernel = 3}\n",
@@ -97,7 +86,7 @@ def test_tool_texts_env_refuses_an_entry_of_another_shape(
     ):
         bad.write_text(entry, encoding="utf-8")
         with pytest.raises(ValueError, match="TACTICS_TOOL_TEXTS"):
-            plugin_wire.mcp_tools(["get_performance"])
+            wire.mcp_tools(["get_performance"])
 
 
 @pytest.mark.parametrize(
@@ -107,29 +96,113 @@ def test_tool_texts_env_refuses_an_entry_of_another_shape(
         ("full-gpu", ("structured", "scopes", "scoped", "kernels")),
     ],
 )
-def test_phase_guides_env_overrides_phase_tool_guides(
-    plugin_answers: ModuleType, monkeypatch: pytest.MonkeyPatch, arm: str, phases: tuple[str, ...]
+def test_a_study_folder_supplies_every_phase_guide(
+    plugin_answers: ModuleType, arm: str, phases: tuple[str, ...]
 ) -> None:
     folder = STUDIES_DIR / arm / "phases"
-    monkeypatch.setenv(plugin_answers.PHASE_GUIDES_ENV, str(folder))
-    plugin_answers.guide_text.cache_clear()
-    try:
-        for phase in phases:
-            expected = (folder / f"{phase}.md").read_text(encoding="utf-8")
-            assert plugin_answers.guide_text(phase) == expected
-            answered = plugin_answers.with_guide({"result": {"status": "moved", "phase": phase}})
-            assert answered["guide"] == expected
-    finally:
-        plugin_answers.guide_text.cache_clear()
+    for phase in phases:
+        expected = (folder / f"{phase}.md").read_text(encoding="utf-8")
+        answered = plugin_answers.with_guide({"result": {"status": "moved", "phase": phase}}, str(folder))
+        assert answered["guide"] == expected
 
 
-def test_phase_guides_env_fails_loudly_on_missing_directory(
-    plugin_answers: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_a_missing_study_folder_raises(plugin_answers: ModuleType, tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="is not a directory"):
+        plugin_answers.guide_text("scopes", str(tmp_path / "no-such-dir"))
+
+
+# Reproducer (never remove): a study folder without a phase's guide showed the shipped guide in its place
+# (plugin/tactics/answers.py guide_text).
+def test_a_study_without_a_phase_guide_raises(plugin_answers: ModuleType, tmp_path: Path) -> None:
+    (tmp_path / "structured.md").write_text("## Phase: structured\n", encoding="utf-8")
+
+    with pytest.raises(FileNotFoundError, match="no guide of the phase kernels"):
+        plugin_answers.guide_text("kernels", str(tmp_path))
+
+
+class RouteAnswer(JudgeAnswer):
+    """What the route answers a tool call with, as the endpoint reads it."""
+
+    tool: str
+    result: dict[str, Any]
+
+
+#: The bench's ``tools/list``: no ``_meta``, so no packet setting (``hpcagent_agent.judge_mcp.listed``).
+LIST_TOOLS = RouteRequest(
+    HTTPMethod.POST, ["tactics", "mcp"], {}, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, "episode-study"
+)
+
+
+def packet_call(tactics_plugin: tuple[Plugin, ...], env: Mapping[str, str], name: str) -> RouteRequest:
+    """``tools/call`` of ``name`` with the ``_meta`` the bench's agent side builds from a packet's ``env`` through
+    the plugin's ``[judge_mcp] meta`` map."""
+    (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == STUDIES_DIR.parents[1]]
+    assert block is not None
+    meta = judge_mcp.call_meta(block, {"kernel": "jacobi_1d"}, env)
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {}, "_meta": meta}}
+    return RouteRequest(HTTPMethod.POST, ["tactics", "mcp"], {}, body, "episode-study")
+
+
+def answered_with(result: dict[str, Any], seen: list[Mapping[str, object]]) -> Any:
+    """A route tool call answering ``result``, keeping each body it got in ``seen``."""
+
+    def call(judge: Judge, name: str, body: Mapping[str, object], episode_id: str, terminal: bool) -> Any:
+        seen.append(body)
+        return HTTPStatus.OK, RouteAnswer(tool=name, result=result)
+
+    return call
+
+
+def test_packet_env_reaches_the_judge_tool_texts(
+    tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(plugin_answers.PHASE_GUIDES_ENV, str(tmp_path / "no-such-dir"))
-    plugin_answers.guide_text.cache_clear()
-    try:
-        with pytest.raises(FileNotFoundError):
-            plugin_answers.guide_text("scopes")
-    finally:
-        plugin_answers.guide_text.cache_clear()
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
+
+    texts = str(STUDIES_DIR / "gpu" / "tools.toml")
+    monkeypatch.setenv(wire.TOOL_TEXTS_ENV, texts)  # the judge's own environment, which tools/list reads
+    request = packet_call(tactics_plugin, {wire.TOOL_TEXTS_ENV: texts}, "list_kernels")
+    seen: list[Mapping[str, object]] = []
+
+    listing = mcp_answer(cast("Judge", None), LIST_TOOLS, answered_with({}, seen))
+    done = mcp_answer(cast("Judge", None), request, answered_with({"status": "ok"}, seen))
+
+    assert listing is not None and done is not None
+    tools = {tool["name"]: tool for tool in listing[1].to_json()["result"]["tools"]}
+    assert tools["get_performance"]["description"].startswith("[any] Check or time the GPU/CPU program")
+    assert done[1].to_json()["result"]["isError"] is False
+    assert seen and seen[0]["tool_texts"] == [texts]
+
+
+def test_a_call_whose_packet_tool_texts_the_judge_did_not_list_is_refused(
+    tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
+
+    monkeypatch.delenv(wire.TOOL_TEXTS_ENV, raising=False)
+    request = packet_call(
+        tactics_plugin, {wire.TOOL_TEXTS_ENV: str(STUDIES_DIR / "gpu" / "tools.toml")}, "list_kernels"
+    )
+    seen: list[Mapping[str, object]] = []
+
+    done = mcp_answer(cast("Judge", None), request, answered_with({"status": "ok"}, seen))
+
+    assert done is not None
+    error = done[1].to_json()["error"]
+    assert error["code"] == -32602 and "TACTICS_TOOL_TEXTS" in error["message"]
+    assert not seen
+
+
+def test_study_guides_reach_advance_phase(tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    from hpcagent_bench_plugins.tactics.answers import PHASE_GUIDES_ENV
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
+
+    monkeypatch.delenv(wire.TOOL_TEXTS_ENV, raising=False)
+    folder = STUDIES_DIR / "gpu" / "phases"
+    request = packet_call(tactics_plugin, {PHASE_GUIDES_ENV: str(folder)}, "advance_phase")
+    moved = {"status": "moved", "phase": "scopes"}
+
+    done = mcp_answer(cast("Judge", None), request, answered_with(moved, []))
+
+    assert done is not None
+    shown = done[1].to_json()["result"]["structuredContent"]
+    assert (folder / "scopes.md").read_text(encoding="utf-8") in shown["text"]

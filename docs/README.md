@@ -15,7 +15,7 @@ judge route do.
 | Layer | Where | Holds |
 |---|---|---|
 | Agent tools | `plugin/tactics/plugin.toml` `[judge_mcp]`, `plugin/tactics/mcp_endpoint.py`, `plugin/tactics/tools/tactics.py` | The bench's MCP server lists `POST /tactics/mcp` and serves its tools; only `submit`, `score` and `profile` have agent-side wrappers. The agent image has no DaCe. |
-| Tool table | `plugin/tactics/wire.py` | Each tool's phase, arguments, description and effect. Pure pydantic, read by both sides. |
+| Tool table | `tactics/wire.py` | Each tool's phase, arguments, description and effect. Pure pydantic, read by the judge's plugin route and the standalone MCP server. |
 | Judge route | `plugin/tactics/routes/tactics.py` | One session process per episode and kernel, one call at a time. |
 | Session process | `tactics/server.py` | A `Session` in its own process; `CALLS` maps each tool to a session call and closes tools by state. |
 | Session | `tactics/session.py` | The one API over the stages, used by agents, humans and the reference driver. Owns the SDFG. |
