@@ -164,6 +164,7 @@ markers = [
     "gpu: needs a CUDA device, never on CI",
     "vendor: needs a vendor compiler or library not installed on CI",
     "mpi: launches MPI ranks (mpirun, Open MPI)",
+    "bench_episodes: the plugin's [ci] episodes through the bench's judge and run_tuner; its own CI job (bench-plugin)",
     "cloudsc: every phase and random moves on canonicalized cloudsc_monolith against the bench reference; its own CI job",
 ]
 
