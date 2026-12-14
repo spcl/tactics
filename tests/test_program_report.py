@@ -4,9 +4,9 @@
 
 import numpy as np
 
-from tactics.stages.performance import NO_REFERENCE, NUMPY_REFERENCE, ProgramTime, Reference, timed_report
+from tactics.stages.performance import NO_REFERENCE, ProgramTime, Reference, timed_report
 
-REFERENCE = Reference({"out": np.zeros(1)}, 1e-8, 1e-8, NUMPY_REFERENCE)
+REFERENCE = Reference({"out": np.zeros(1)}, 1e-8, 1e-8)
 
 
 def test_a_program_that_ran_with_no_reference_is_marked_unchecked() -> None:
@@ -16,7 +16,7 @@ def test_a_program_that_ran_with_no_reference_is_marked_unchecked() -> None:
 
 def test_a_program_that_matched_its_reference_is_correct_and_not_marked() -> None:
     report = timed_report(ProgramTime(time_us=12.5, mismatched=[]), REFERENCE)
-    assert report.correct is True and report.unchecked == "" and report.reference == NUMPY_REFERENCE
+    assert report.correct is True and report.unchecked == ""
 
 
 def test_a_program_that_differs_from_its_reference_names_the_outputs() -> None:

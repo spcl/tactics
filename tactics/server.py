@@ -10,12 +10,9 @@ it already built and measured, so the same call goes on from there."""
 from __future__ import annotations
 
 import contextlib
-import copy
 import dataclasses
 import functools
 import hashlib
-import importlib
-import inspect
 import multiprocessing
 import os
 import shutil
@@ -75,7 +72,7 @@ from tactics.stages.moves import (
     MoveKind,
     move_kinds,
 )
-from tactics.stages.performance import BENCH_REFERENCE, NUMPY_REFERENCE, Performance, Reference
+from tactics.stages.performance import Performance, Reference
 from tactics.stages.phases import PhaseName
 from tactics.stages.requests import RequestResult
 from tactics.wire import TOOLS, Phase, Timing
@@ -464,9 +461,9 @@ AGENT_CODE_TOOLS = frozenset({"write_kernel", "request_transformation"})
 
 def bench_data(
     setup: Setup, params_override: Mapping[str, SymbolValue] | None = None
-) -> tuple[dict[str, np.ndarray], Reference | None]:
-    """The bench's inputs at ``setup``'s preset, and its reference outputs with the grading tolerance (``None`` when
-    the bench has none for this kernel).
+) -> tuple[dict[str, np.ndarray], Reference]:
+    """The bench's inputs at ``setup``'s preset, and its reference outputs with the grading tolerance. Raises
+    ``ReferenceUnavailable`` when the bench has none for this kernel.
 
     :param params_override: Scalar parameters the data is drawn at instead of the preset's (a fast timing's half
         sizes); the preset's rung still decides the draw around them."""
@@ -477,27 +474,11 @@ def bench_data(
 
     kernel, data, inputs = bench_draw(setup, params_override)
     renames = kernel.renames()
-    source = BENCH_REFERENCE
     try:
         expected = compiled_reference(kernel.spec, dict(data))
     except ReferenceUnavailable as err:
         hint = f"; set {KERNELBENCH_DIR_VAR} to a KernelBench checkout" if "KernelBench" in str(err) else ""
-        try:
-            expected = numpy_outputs(kernel.spec, dict(data))
-        except ReferenceUnavailable as fallback:
-            print(
-                f"tactics: {setup.kernel}: no reference, outputs go unchecked: {err}{hint}; {fallback}",
-                file=sys.stderr,
-                flush=True,
-            )
-            return inputs, None
-        source = NUMPY_REFERENCE
-        print(
-            f"tactics: {setup.kernel}: the bench has no reference ({err}{hint}); outputs are graded against the "
-            "kernel's NumPy function instead",
-            file=sys.stderr,
-            flush=True,
-        )
+        raise ReferenceUnavailable(f"{setup.kernel}: the bench has no reference outputs: {err}{hint}") from err
     datatype = graded_datatype(kernel.spec, setup.datatype)
     rtol, atol = kernel_tolerances(kernel.spec, datatype)
     # the judge's l comes from a write probe of the oracle (contracted_extents(..., written=probe_mask)); without the
@@ -509,7 +490,7 @@ def bench_data(
         grade_eps(datatype),
         {renames.get(name, name): name for name in expected},
     )
-    return inputs, Reference({renames.get(k, k): v for k, v in expected.items()}, rtol, atol, source, rule=rule)
+    return inputs, Reference({renames.get(k, k): v for k, v in expected.items()}, rtol, atol, rule=rule)
 
 
 def reference_source(kernel_name: str) -> str:
@@ -520,47 +501,6 @@ def reference_source(kernel_name: str) -> str:
     kernel = corpus_kernel(kernel_name)
     path = None if kernel is None else numpy_reference_path(kernel.spec.relative_path, kernel.spec.module_name)
     return "" if path is None else path.read_text()
-
-
-def numpy_outputs(spec: Any, data: dict[str, Any]) -> dict[str, np.ndarray]:
-    """The outputs of the kernel's own NumPy function (``<module>_numpy.py`` of the bench) on a copy of ``data``,
-    by output name. Raises ``ReferenceUnavailable`` when the kernel has none or it does not run on ``data``."""
-    from hpcagent_bench.plugin_api import ReferenceUnavailable, ieee_reference_data
-    from hpcagent_bench.spec import numpy_reference_path
-
-    path = numpy_reference_path(spec.relative_path, spec.module_name)
-    if path is None:
-        raise ReferenceUnavailable(f"{spec.short_name} has no NumPy function")
-    module_path = f"hpcagent_bench.benchmarks.{spec.relative_path.replace('/', '.')}.{path.stem}"
-    try:
-        function = vars(importlib.import_module(module_path))[spec.func_name]
-        widened = ieee_reference_data(dict(data))
-        names = reference_parameters(function, widened)
-        # a function writes its outputs in place: give it copies, so the session's inputs stay as drawn
-        args = {name: copy.deepcopy(widened[name]) for name in names}
-        result = function(**args)
-        returned = [] if result is None else list(result) if isinstance(result, (tuple, list)) else [result]
-        unwritten = [name for name in spec.output_args if name not in args]
-        if len(unwritten) != len(returned):
-            raise ReferenceUnavailable(f"{path.name}: {len(returned)} returned values for outputs {unwritten}")
-        values = {name: args[name] for name in spec.output_args if name in args} | dict(zip(unwritten, returned))
-        return {name: np.asarray(values[name]) for name in spec.output_args}
-    except ReferenceUnavailable:
-        raise
-    except Exception as err:  # noqa: BLE001 -- any failure of the function is "no reference", named
-        raise ReferenceUnavailable(f"NumPy function of {spec.short_name}: {type(err).__name__}: {err}") from err
-
-
-def reference_parameters(function: Callable[..., Any], data: Mapping[str, Any]) -> list[str]:
-    """The parameters of a NumPy reference to pass from ``data``: every one ``data`` holds, and every one without a
-    default, so a missing required input still fails, by name. A parameter with a default that ``data`` lacks keeps
-    its default, as the bench's own calls do (``numba_call_order``): ``cegterg_numpy``'s configuration flags
-    (``gamma_only=False``, ...) are not inputs."""
-    return [
-        name
-        for name, param in inspect.signature(function).parameters.items()
-        if name in data or param.default is inspect.Parameter.empty
-    ]
 
 
 def size_rung(preset: str) -> str:

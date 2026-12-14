@@ -162,12 +162,11 @@ def pause_openmp_pools() -> None:
             continue
         try:
             pause = lib.omp_pause_resource_all
-        except AttributeError:
-            warnings.warn(
-                f"{soname}: no omp_pause_resource_all (pre-OpenMP-5.0); its pool stays up across the fork, "
-                "safe only if it installs a pthread_atfork handler (libgomp does not)"
-            )
-            continue
+        except AttributeError as err:
+            raise RuntimeError(
+                f"{soname}: no omp_pause_resource_all (pre-OpenMP-5.0), so its pool would stay up across the fork "
+                "and can deadlock the child: use an OpenMP 5.0 runtime"
+            ) from err
         address = ctypes.cast(pause, ctypes.c_void_p).value
         if address in paused:
             continue
@@ -176,7 +175,9 @@ def pause_openmp_pools() -> None:
         pause.restype = ctypes.c_int
         # LLVM libomp refuses only when it has no pool (never initialized) or already paused: nothing to pause
         if pause(OMP_PAUSE_SOFT) != 0 and soname not in LIBOMP_SONAMES:
-            warnings.warn(f"{soname}: omp_pause_resource_all(soft) failed; its pool stays up across the fork")
+            raise RuntimeError(
+                f"{soname}: omp_pause_resource_all(soft) failed, so its pool would stay up across the fork"
+            )
 
 
 def drop_openmp_registration(pid: int) -> None:

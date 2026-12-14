@@ -5,22 +5,17 @@
 from typing import Never
 
 import hpcagent_bench.numerical_oracle as oracle_mod
-import numpy as np
 import pytest
 from helpers import corpus_kernel
 from hpcagent_bench.plugin_api import ReferenceUnavailable
 
-import tactics.server as server_mod
 from tactics.server import (
     KERNELBENCH_DIR_VAR,
     Setup,
     bench_data,
-    numpy_outputs,
-    reference_parameters,
     session_preset,
     size_rung,
 )
-from tactics.stages.performance import BENCH_REFERENCE, NUMPY_REFERENCE
 
 
 def test_a_renamed_argument_reaches_the_program_by_its_new_name() -> None:
@@ -47,80 +42,18 @@ def test_a_kernel_without_renames_keeps_its_names() -> None:
     assert corpus_kernel("tsvc_2_s231").renames() == {}
 
 
-def test_a_missing_kernelbench_reference_names_the_setting_that_points_at_one(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+# Reproducer (never remove): a kernel without the bench's reference fell back to its NumPy function, then ran with
+# its outputs unchecked; a missing reference now raises and names the setting that points at one.
+def test_a_missing_kernelbench_reference_raises_and_names_the_setting_that_points_at_one(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def no_submodule(spec: object, data: object) -> Never:
-        raise ReferenceUnavailable("torch reference: not in the KernelBench submodule at /site-packages")
-
-    def no_function(spec: object, data: object) -> Never:
-        raise ReferenceUnavailable("no NumPy function")
-
-    monkeypatch.setattr(oracle_mod, "compiled_reference", no_submodule)
-    monkeypatch.setattr(server_mod, "numpy_outputs", no_function)
-
-    inputs, reference = bench_data(Setup("graupel_substep_sedimentation", "S", "float64", False))
-
-    assert reference is None and inputs
-    assert KERNELBENCH_DIR_VAR in capsys.readouterr().err
-
-
-# Reproducer: kernel without KernelBench data had no grading reference (#85)
-def test_a_kernel_the_bench_cannot_grade_is_graded_against_its_numpy_function(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """#85: with the KernelBench submodule missing, the kernel's own NumPy function stands in, and says so."""
-
     def no_submodule(spec: object, data: object) -> Never:
         raise ReferenceUnavailable("torch reference: not in the KernelBench submodule at /site-packages")
 
     monkeypatch.setattr(oracle_mod, "compiled_reference", no_submodule)
 
-    inputs, reference = bench_data(Setup("conv3d_gn_mean", "S", "float64", False))
-
-    assert reference is not None and set(reference.outputs) == {"out"}
-    assert reference.source == NUMPY_REFERENCE != BENCH_REFERENCE
-    assert np.isfinite(reference.outputs["out"]).all() and reference.outputs["out"].any()
-    assert "graded against the kernel's NumPy function" in capsys.readouterr().err
-
-
-def test_the_numpy_function_leaves_the_inputs_it_was_given_as_drawn() -> None:
-    from hpcagent_bench.categories import Preset
-    from hpcagent_bench.frameworks.benchmark import Benchmark
-
-    kernel = corpus_kernel("conv3d_gn_mean")
-    data = dict(Benchmark(kernel.short_name).get_data(preset=Preset.parse("S")))
-    drawn = {name: np.array(value, copy=True) for name, value in data.items() if isinstance(value, np.ndarray)}
-
-    first = numpy_outputs(kernel.spec, data)
-    second = numpy_outputs(kernel.spec, data)
-
-    assert all(np.array_equal(data[name], value) for name, value in drawn.items())
-    assert np.array_equal(first["out"], second["out"])
-
-
-# Reproducer: qe_cegterg's NumPy reference raised KeyError: 'gamma_only', so it went ungraded (T49-05)
-def test_a_numpy_reference_keeps_the_defaults_of_parameters_the_data_does_not_hold() -> None:
-    """``cegterg_numpy`` takes its configuration flags as keywords with defaults (``gamma_only=False``); the bench
-    data does not hold them, and the call takes their defaults instead of failing on the first one."""
-    from hpcagent_bench.categories import Preset
-    from hpcagent_bench.frameworks.benchmark import Benchmark
-
-    kernel = corpus_kernel("qe_cegterg")
-    data = dict(Benchmark(kernel.short_name).get_data(preset=Preset.parse("S")))
-    assert "gamma_only" not in data
-
-    outputs = numpy_outputs(kernel.spec, data)
-
-    assert set(outputs) == set(kernel.spec.output_args)
-    assert all(np.isfinite(value).all() for value in outputs.values())
-
-
-def test_a_required_parameter_the_data_lacks_still_fails_by_name() -> None:
-    def reference(a: np.ndarray, n: int, *, flag: bool = False) -> None: ...
-
-    assert reference_parameters(reference, {"a": np.zeros(2)}) == ["a", "n"]
-    assert reference_parameters(reference, {"a": np.zeros(2), "n": 2, "flag": True}) == ["a", "n", "flag"]
+    with pytest.raises(ReferenceUnavailable, match=KERNELBENCH_DIR_VAR):
+        bench_data(Setup("conv3d_gn_mean", "S", "float64", False))
 
 
 def test_a_fuzzed_token_runs_a_session_on_its_rung() -> None:

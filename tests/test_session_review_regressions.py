@@ -25,10 +25,9 @@ from test_bench_plugin import (  # noqa: F401 -- the route tests' fixtures
     stub,
 )
 
-import tactics.server as server_mod
 from tactics.corpus.bench import CorpusKernel
 from tactics.replay import Context, run_variant
-from tactics.server import Setup, bench_data, numpy_outputs
+from tactics.server import Setup, bench_data
 from tactics.session import Session
 from tactics.stages.performance import Reference
 
@@ -96,26 +95,11 @@ def test_performance_measures_again_for_other_arguments(tmp_path: Path) -> None:
     assert session.performance(inputs, wrong, reps=1, codegen="first") is second, "the same arguments reuse it"
 
 
-def test_the_numpy_reference_is_called_by_the_specs_function_name() -> None:
-    """tsvc_2_s000's module is ``tsvc_2_s000`` and its function ``s000``."""
-    from hpcagent_bench.categories import Preset
-    from hpcagent_bench.frameworks.benchmark import Benchmark
-
-    kernel = corpus_kernel("tsvc_2_s000")
-    assert kernel.spec.func_name != kernel.spec.module_name
-    data = dict(Benchmark(kernel.short_name).get_data(preset=Preset.parse("S")))
-
-    outputs = numpy_outputs(kernel.spec, data)
-
-    assert set(outputs) == set(kernel.spec.output_args) and all(v.size for v in outputs.values())
-
-
 def test_a_complex_scalar_of_the_bench_reaches_the_program(monkeypatch: pytest.MonkeyPatch) -> None:
     from hpcagent_bench.frameworks.benchmark import Benchmark
 
     drawn = Benchmark.get_data
     monkeypatch.setattr(Benchmark, "get_data", lambda self, **kw: {**drawn(self, **kw), "shift": 1.0 + 2.0j})
-    monkeypatch.setattr(server_mod, "numpy_outputs", lambda spec, data: {})
     monkeypatch.setattr("hpcagent_bench.numerical_oracle.compiled_reference", lambda spec, data: {})
 
     inputs, _ = bench_data(Setup("tsvc_2_s000", "S", "float64", False))

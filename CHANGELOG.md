@@ -13,6 +13,7 @@
 
 ### Changed
 
+- **No fallback references or serial builds**: a kernel without the bench's reference raises `ReferenceUnavailable` (the NumPy-function stand-in and the unchecked run are gone), a compiler that cannot link libomp refuses an OpenMP build, and an OpenMP pool that cannot be paused refuses the fork. `Reference.source` and the `reference` field of program and replay reports are removed.
 - **Requires `dace-extended>=1.1.4` and `hpcagent-bench>=1.1.0`** (CI against `v1.1.0`): migrated symbol premises (`declare_symbols`), grading/preset imports (`hpcagent_bench.plugin_api`), server helpers (`config_codes`, `service_server`), and shared-library build helpers (`hpcagent_bench.languages_build`).
 - **Requires `dace-relayout>=0.3.0` and `fp-arena>=0.3.0`** from PyPI (dropped git sources).
 - **Parallel compiler remarks compiles (#129)**: `Session.kernel_evidence` now compiles remarks in parallel via `Session.remarks_at_once` before kernel timing, cutting cold GPU `get_performance` time substantially (e.g., `poisson_cg_3d` 593 s -> 252 s on GH200).

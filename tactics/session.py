@@ -913,7 +913,6 @@ def references_equal(first: Reference | None, second: Reference | None) -> bool:
     return (
         first.rtol == second.rtol
         and first.atol == second.atol
-        and first.source == second.source
         and dict(first.sizes) == dict(second.sizes)
         and layouts_same
         and arrays_equal(first.outputs, second.outputs)

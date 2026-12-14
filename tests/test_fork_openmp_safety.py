@@ -166,8 +166,9 @@ def test_the_pause_drops_the_thread_count_for_the_default_runtime(tmp_path: Path
     assert thread_count() < busy, f"(gomp, soft): pool not torn down, thread count stayed at {busy}"
 
 
-def test_a_mapped_runtime_without_the_pause_symbol_is_warned_not_silent(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A pre-OpenMP-5.0 runtime cannot be paused; staying silent would hide the condition a child deadlocks on."""
+# Reproducer (never remove): an unpausable runtime was only warned about, and the fork went ahead with a live pool.
+def test_a_mapped_runtime_without_the_pause_symbol_refuses_the_fork(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pre-OpenMP-5.0 runtime cannot be paused, and a child forked with its pool up can deadlock."""
 
     def fake_cdll(name: str, mode: int = 0) -> object:
         if name == OMP_RUNTIME_SONAMES[0]:
@@ -175,7 +176,7 @@ def test_a_mapped_runtime_without_the_pause_symbol_is_warned_not_silent(monkeypa
         raise OSError("not loaded in this process")
 
     monkeypatch.setattr(ctypes, "CDLL", fake_cdll)
-    with pytest.warns(UserWarning, match="omp_pause_resource_all"):
+    with pytest.raises(RuntimeError, match="omp_pause_resource_all"):
         pause_openmp_pools()
 
 

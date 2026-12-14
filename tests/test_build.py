@@ -399,6 +399,13 @@ def test_a_cpu_build_links_an_openmp_runtime_by_default(tmp_path: Path, monkeypa
     assert "-fopenmp" in issued and "omp" in issued.replace("-fopenmp", ""), issued
 
 
+# Reproducer (never remove): a compiler that could not link libomp built serial with only a warning.
+def test_an_openmp_build_without_a_linkable_libomp_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(build_mod, "lib_linkable", lambda soname, compiler: False)
+    with pytest.raises(RuntimeError, match="cannot link libomp"):
+        build_mod.build_commands(None, BuildOptions())
+
+
 def test_the_runtime_is_named_never_a_bare_fopenmp() -> None:
     """A bare -fopenmp lets each family link its own default (gcc->libgomp, clang->libomp), so a sweep spanning
     compilers ends up with two thread pools in one process."""

@@ -10,7 +10,6 @@ import ctypes
 import functools
 import hashlib
 import time
-import warnings
 from _ctypes import dlclose  # private hook, pinned in the Private-API shims section below (BuiltSDFG.unload)
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
@@ -333,9 +332,7 @@ def build_commands(folder: Path | None, opts: BuildOptions) -> BuildCommands:
     # without OpenMP every multicore map's pragma is ignored
     omp = opts.openmp and lib_linkable(LIBOMP, compiler)
     if opts.openmp and not omp:
-        warnings.warn(
-            f"{Path(compiler).name} cannot link libomp; building serial, so every parallel map runs on one thread"
-        )
+        raise RuntimeError(f"{Path(compiler).name} cannot link libomp: install it or build with openmp=False")
     quiet = list(LLVM_QUIET_FLAGS) if compiler_family(compiler) == "llvm" else []
     omp_c = openmp_compile_flags(compiler) if omp else []
     omp_l = openmp_link_flags(compiler) if omp else []

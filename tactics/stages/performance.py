@@ -41,14 +41,8 @@ class ProgramReport(Record):
     mismatched: list[str] = []
     error: str = ""
     unchecked: str = ""
-    reference: str = ""
     mismatch_detail: str = ""
 
-
-#: ``Reference.source``: the bench's own reference (the torch model on a machine-learning kernel, else its oracles), or
-#: the kernel's NumPy function, which stands in when the bench's is unavailable.
-BENCH_REFERENCE = "bench"
-NUMPY_REFERENCE = "numpy"
 
 #: What ``ProgramReport.unchecked`` says when the program ran with no reference to compare its outputs against.
 NO_REFERENCE = "no reference outputs, so nothing was compared: a time here is of a program not known to be right"
@@ -106,8 +100,6 @@ class Reference:
     outputs: dict[str, np.ndarray]
     rtol: float
     atol: float
-    #: Where the outputs come from: :data:`BENCH_REFERENCE` or :data:`NUMPY_REFERENCE`.
-    source: str = "bench"
     #: The arguments the program takes laid out (:func:`~tactics.stages.layout.argument_layouts`), read back into
     #: their logical shape at ``sizes`` before the comparison, as the harness reads them.
     layouts: Mapping[str, tuple[IndexMap, np.dtype]] = field(default_factory=dict)
@@ -249,7 +241,6 @@ def timed_report(timed: ProgramTime, reference: Reference | None) -> ProgramRepo
         time_us=timed.time_us,
         correct=not timed.mismatched,
         mismatched=timed.mismatched,
-        reference=reference.source,
         mismatch_detail=timed.mismatch_detail,
     )
 

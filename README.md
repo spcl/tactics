@@ -151,8 +151,8 @@ checkout as in a pip install. [Packages](docs/packages.md) shows which of them i
 `HPCAGENT_BENCH_USER_PLUGIN_DIRS`); the bench never imports it. The plugin, its packets, optimizers, judge route
 (`/tactics/<tool>`), `TACTICS_*` settings and record file (`tactics.json`) are all named `tactics`. Tactics assumes Linux.
 A pip install of the bench does not ship the KernelBench submodule, so an ML kernel (`conv2d_*`) has no PyTorch
-reference and its outputs go unchecked (`correct: null`). Point `HPCAGENT_BENCH_ML_KERNELBENCH_DIR` at an
-initialized KernelBench checkout to check them.
+reference, and a session on one stops with `ReferenceUnavailable`. Point `HPCAGENT_BENCH_ML_KERNELBENCH_DIR` at an
+initialized KernelBench checkout to run them.
 Keep `HPTT_ROOT` set when building: on the CPU, DaCe lowers a top-level tensor transpose (8 of the 23 `conv2d_*`
 kernels have one) only to HPTT, and without it the build stops with `SilentPureLowering`.
 
