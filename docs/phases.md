@@ -16,6 +16,7 @@ then:
 |---|---|---|
 | `structured` | moves on the whole program: fusion, tiling, layouts, array precision | the default moves |
 | `scopes` | which parts become kernels, where they run, their schedules | the default scopes |
+| `schedule` | only with `TACTICS_SYNC_MODE=manual`: GPU streams, host waits, the barriers of persistent kernels | DaCe's streams and syncs |
 | `scoped` | moves inside the kernels: vectorization, staging, library implementations, floating-point flags | nothing |
 | `kernels` | each kernel's code and its compiler configuration | nothing (finalize builds every kernel) |
 
@@ -50,6 +51,39 @@ The names differ from the bench's own `next_phase` tool, which the agent's tool 
   `set-library-implementation` offers no device library (P7b). `copy-to-tma` moves a staged kernel's tiles with the TMA unit
   (DaCe's `MemoryEngineBulk`); `set-pipeline-depth` sets a kernel loop's
   `pipeline_depth`, which code generation lowers (`LowerMultipleBuffering`), as it inserts the block syncs.
+
+## Streams and synchronization (`schedule`)
+
+`TACTICS_SYNC_MODE` in a packet's `env` chooses how streams and syncs are made; like `TACTICS_AGENT_PHASES`, every
+call carries it and the route fixes it at the episode's first call. `auto` (unset) is DaCe's scheduler: every GPU
+kernel on stream 0, a host wait before every host read, a grid barrier between every two stages of a persistent
+kernel, and no `schedule` phase, tool or move. `manual` adds the phase `schedule` between `scopes` and `scoped`
+(`tactics/stages/schedule.py`); a packet that does not name it among its agent's phases passes it with the `auto`
+defaults. Its moves work on GPU kernels and on CPU kernels with a persistent run only.
+
+- `list_schedule_moves` and `apply_schedule_move`: `assign-stream` (a GPU doall's component of its state on stream 0
+  to 3, DaCe's `gpu_stream_id`), `insert-sync` (`stream` or `device`: a `Sync` library node after an edge leaving GPU
+  work, its stream connector left to `GPUStreamWiring`; `grid`: a barrier state between two stages of a persistent
+  kernel), `remove-sync`, `mark-nowait` (a `CPU_Multicore` doall in a `CPU_Persistent` team). The labels are those of
+  the kernel's scheduled body, the SDFG its unit is rendered from: the session keeps each move as an edit and applies
+  the edits again, in order, every time the kernel is built. An edit records what its label stood for; when a later
+  move changed the kernel so that it no longer does, the build stops and names it.
+- The four moves are assumed moves (`ASSUMED_KINDS`): each needs a non-empty `because` saying why the ordering stays
+  correct, refused when empty. The journal keeps it and the answer shows it as `assumes: <because>`. The checker
+  below still refuses what it proves wrong.
+- `check_happens_before(sdfg)` runs after every move and before every build of the manual mode. Two accesses of one
+  array (one a write) by GPU work on two streams, or by stream-`s` work (`s` > 0) and the host, need a sync of the
+  first's stream (or the device) on a path between them, and GPU work no sync drains in its state must not touch
+  what another stream or the host touches in a state that can run after it. In a persistent body, two stages touching one array need
+  a grid barrier (or an `omp for` without `nowait`) between them, the wrap into the next loop iteration included. A
+  `nowait` doall may share data with a doall after it in its stage only at distance zero (same range, static
+  schedules, each element read at the iteration that wrote it); anything else is refused. A refusal names the edge
+  and the arrays.
+- `verify stress` (the default): the program with the schedule runs 5 times at the small check sizes, and each run's
+  outputs must match the serial schedule's (no schedule move) bit for bit. A journal's repeat checks nothing.
+- The GPU and persistent barrier rules are DaCe's own (`GridSyncPlacer`'s conflict rule, the per-component stream
+  scheduler); MegakernelLoops already drops the implicit barrier of every doall no node of its stage reads, so
+  `mark-nowait` meets only doalls read in their own stage.
 
 ## Mechanism
 
