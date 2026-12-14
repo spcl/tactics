@@ -100,15 +100,11 @@ def copy_scope_edges(
             )
 
 
-def scope_twin(state: SDFGState, entry: nodes.MapEntry) -> tuple[SDFGState, nodes.MapEntry]:
-    """A copy of the scope of ``entry`` and the access nodes it reads and writes, alone in a new state of a new SDFG
-    that has the containers they touch and the program's symbols. A probe that rewrites one doall copies that doall,
-    not the program: on cloudsc a copy of every container per probe made listing the moves take minutes.
-    """
+def twin_of(state: SDFGState, keep: dict[nodes.Node, None]) -> tuple[SDFGState, dict[nodes.Node, nodes.Node]]:
+    """``keep``'s nodes and the edges between them, copied into a new state of a new SDFG that has the program's
+    symbols and the containers they touch, and the copies by original."""
     sdfg = state.sdfg
     twin, twin_state = empty_twin(sdfg)
-    exit_node = cast(nodes.MapExit, state.exit_node(entry))
-    keep = scope_keep(state, entry, exit_node)
     edges = [edge for edge in state.edges() if edge.src in keep and edge.dst in keep]
     used = {n.data for n in keep if isinstance(n, nodes.AccessNode)}
     used |= {edge.data.data for edge in edges if edge.data.data is not None}
@@ -117,7 +113,24 @@ def scope_twin(state: SDFGState, entry: nodes.MapEntry) -> tuple[SDFGState, node
     copies = copy_scope_nodes(twin, twin_state, keep)
     copy_scope_edges(state, twin_state, keep, copies)
     twin.reset_cfg_list()
+    return twin_state, copies
+
+
+def scope_twin(state: SDFGState, entry: nodes.MapEntry) -> tuple[SDFGState, nodes.MapEntry]:
+    """A copy of the scope of ``entry`` and the access nodes it reads and writes, alone in a new state of a new SDFG
+    that has the containers they touch and the program's symbols. A probe that rewrites one doall copies that doall,
+    not the program: on cloudsc a copy of every container per probe made listing the moves take minutes.
+    """
+    exit_node = cast(nodes.MapExit, state.exit_node(entry))
+    twin_state, copies = twin_of(state, scope_keep(state, entry, exit_node))
     return twin_state, cast(nodes.MapEntry, copies[entry])
+
+
+def state_twin(state: SDFGState) -> tuple[SDFGState, dict[nodes.Node, nodes.Node]]:
+    """A copy of ``state`` with its nodes and the edges between them, alone in a new state of a new SDFG that has the
+    program's symbols and the containers they touch: probing a rewrite of the state copies that state, not the
+    program."""
+    return twin_of(state, dict.fromkeys(state.nodes()))
 
 
 def detached_twin(

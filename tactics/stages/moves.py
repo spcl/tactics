@@ -92,7 +92,7 @@ from dace.transformation.passes.vectorization.vectorize_map import VectorizeMap
 from dace.transformation.transformation import PatternTransformation
 
 from tactics.ir.comm import comm_class
-from tactics.ir.extract import detach, detached_twin, extract_cfg_nest, extract_map_nest, find_state_of_node
+from tactics.ir.extract import detach, detached_twin, extract_cfg_nest, extract_map_nest, find_state_of_node, state_twin
 from tactics.ir.introspect import Row
 from tactics.ir.names import in_order, is_call, top_level_map_entries
 from tactics.records import CRASHES, Record, Refusal, Refused
@@ -1708,15 +1708,26 @@ def guarded_doalls(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
             yield ((entry, state),)
 
 
+def map_if_trial(entry: nodes.MapEntry, state: SDFGState) -> tuple[SDFGState, nodes.MapEntry]:
+    """The state and map to try a guard hoist on: a copy of the state alone when it is a state of the program itself,
+    since the hoist decides on that state; else a copy of the whole program, since an enclosing scope can decide it."""
+    if state.sdfg is state.sdfg.root_sdfg:
+        twin_state, copies = state_twin(state)
+        return twin_state, cast(nodes.MapEntry, copies[entry])
+    trial = copy.deepcopy(state.sdfg.root_sdfg)
+    trial_state = state_of_map(trial, entry.map.label)
+    (trial_entry,) = [
+        n for n in trial_state.nodes() if isinstance(n, nodes.MapEntry) and n.map.label == entry.map.label
+    ]
+    return trial_state, trial_entry
+
+
 def plan_map_if(row: Row) -> Rewrite | str:
     entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
     if not MoveMapInvariantIfUp.may_apply_to_map(state, entry):
         return Refused(MAP_IF_REFUSED.format(map=entry.map.label), Refusal.DEPENDENCE)
     # tried on a copy: a refused lift may still have split the doall's state off or nested it
-    trial_state = state_of_map(copy.deepcopy(state.sdfg.root_sdfg), entry.map.label)
-    (trial_entry,) = [
-        n for n in trial_state.nodes() if isinstance(n, nodes.MapEntry) and n.map.label == entry.map.label
-    ]
+    trial_state, trial_entry = map_if_trial(entry, state)
     if not MoveMapInvariantIfUp().apply_to_map(trial_state, trial_entry):
         return Refused(MAP_IF_REFUSED.format(map=entry.map.label), Refusal.DEPENDENCE)
     return region_rewrite("MoveMapInvariantIfUp", state.sdfg, lambda: MoveMapInvariantIfUp().apply_to_map(state, entry))
