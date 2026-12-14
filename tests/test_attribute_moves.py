@@ -19,7 +19,7 @@ pytestmark = pytest.mark.e2e
 JOURNAL = [
     ["apply_move", {"kind": "doall-fusion", "labels": ["doall9", "doall10"]}],
     ["apply_move", {"kind": "tile-doall", "labels": ["doall6"], "tile_sizes": [32]}],
-    ["write_kernel", {"name": "kernel_0", "source": "sha256:00", "language": "cpp"}],
+    ["write_kernel", {"files": {"kernel_0.cpp": "sha256:00"}}],
 ]
 
 

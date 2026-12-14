@@ -13,6 +13,7 @@ from hpcagent_agent import judge_mcp
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import packets, prompt_build
 from hpcagent_bench.harness.routes import RouteRequest
+from hpcagent_bench.packets import PACKET_TOOLS_ENV
 from hpcagent_bench.plugin_api import Judge, JudgeAnswer
 
 from tactics import wire
@@ -206,3 +207,58 @@ def test_study_guides_reach_advance_phase(tactics_plugin: tuple[Plugin, ...], mo
     assert done is not None
     shown = done[1].to_json()["result"]["structuredContent"]
     assert (folder / "scopes.md").read_text(encoding="utf-8") in shown["text"]
+
+
+def advance_answer(tactics_plugin: tuple[Plugin, ...], env: Mapping[str, str], into: str) -> str:
+    """The text an agent of a packet with ``env`` reads when ``advance_phase`` moves it into ``into``."""
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
+
+    request = packet_call(tactics_plugin, env, "advance_phase")
+    done = mcp_answer(cast("Judge", None), request, answered_with({"status": "moved", "phase": into}, []))
+    assert done is not None
+    return str(done[1].to_json()["result"]["structuredContent"]["text"])
+
+
+def packet_env(name: str) -> dict[str, str]:
+    """The packet's ``env`` as its agent sees it, with the tools the bench adds to it."""
+    resolved = packets.resolve(name, "cpp")
+    return {**dict(resolved.env), PACKET_TOOLS_ENV: ",".join(resolved.tools)}
+
+
+#: A packet that offers request_transformation, reaches the kernels phase and sets no requests gate.
+ASKS = {PACKET_TOOLS_ENV: "advance_phase,request_transformation"}
+
+
+def test_missed_move_question_only_on_scoped_to_kernels(
+    tactics_plugin: tuple[Plugin, ...], plugin_answers: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(wire.TOOL_TEXTS_ENV, raising=False)
+
+    shown = {phase: advance_answer(tactics_plugin, ASKS, phase) for phase in ("scopes", "scoped", "kernels")}
+
+    assert shown["kernels"].endswith("\n" + plugin_answers.MISSED_MOVE)
+    assert plugin_answers.MISSED_MOVE not in shown["scopes"] + shown["scoped"]
+
+
+#: A packet whose agent reaches the kernels phase without request_transformation.
+WITHOUT_THE_TOOL = {PACKET_TOOLS_ENV: "advance_phase,write_kernel"}
+
+
+def test_a_packet_without_the_tool_never_shows_the_missed_move_question(
+    tactics_plugin: tuple[Plugin, ...], plugin_answers: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(wire.TOOL_TEXTS_ENV, raising=False)
+
+    shown = advance_answer(tactics_plugin, WITHOUT_THE_TOOL, "kernels")
+
+    assert plugin_answers.MISSED_MOVE not in shown
+
+
+def test_the_requests_gate_asks_instead_of_the_missed_move_question(
+    tactics_plugin: tuple[Plugin, ...], plugin_answers: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(wire.TOOL_TEXTS_ENV, raising=False)
+
+    shown = advance_answer(tactics_plugin, packet_env("tactics-full"), "kernels")
+
+    assert plugin_answers.MISSED_MOVE not in shown

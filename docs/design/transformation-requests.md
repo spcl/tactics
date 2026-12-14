@@ -1,3 +1,6 @@
+<!-- Copyright 2021-2026 ETH Zurich and the Tactics authors. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # Transformation requests
 
 [Designs](README.md) · [Stages](../stages.md) · [Move families](../move-families.md)
@@ -18,7 +21,7 @@ its cluster and kept out of every key.
 
 An agent that finds no fitting move may name one with `request_transformation` (packet `tactics-requests`; E1 runs
 without it, so requests never count in E1's cost). A request names the rows, describes the transformation, and gives at
-least five pairs of small programs, before and after: Python modules with one `@dace.program` each, or C
+least three pairs of small programs, before and after: Python modules with one `@dace.program` each, or C
 (`language: c`). It never changes the program.
 
 Checks, all without an LLM (`tactics/stages/requests.py`), each refusing with its reason:
@@ -26,7 +29,7 @@ Checks, all without an LLM (`tactics/stages/requests.py`), each refusing with it
 | Check | Refusal class |
 |---|---|
 | every row is in the current tree | `unknown-label` |
-| at least `MIN_EXAMPLES` (5) pairs | `argument` |
+| at least `MIN_EXAMPLES` (3) pairs | `argument` |
 | no example holds `LEAK_LINES` (3) consecutive lines of the task's NumPy reference | `argument` |
 | each Python `before` and `after` runs and defines one `@dace.program` | `argument` |
 | no pair is the same program after canonicalization (it would ask for nothing) | `argument` |

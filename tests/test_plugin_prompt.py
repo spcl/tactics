@@ -4,6 +4,8 @@
 finalize's library, reads what Tactics does right after the intro, and the agent's prompt carries the guide of its
 first phase, the one ``TACTICS_AGENT_PHASES`` names first."""
 
+import tomllib
+
 import pytest
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import config, packets, prompt_build
@@ -67,3 +69,23 @@ def test_a_packets_prompt_carries_the_guide_of_the_first_phase_its_agent_runs(re
     ]
 
     assert guides == [(PLUGIN / "prompt" / "phases" / f"{first}.md").read_text(encoding="utf-8")]
+
+
+#: The sentence every packet with kernel tools tells its agent (design 12.2).
+PREFER_MOVES = (
+    "Prefer a move whenever one does what you want: moves are checked, undoable and replayable. Edit kernel code "
+    "only for what no move offers."
+)
+
+
+def test_packets_with_kernel_tools_prefer_moves(registered: None) -> None:
+    own = tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))["packets"]
+    with_kernels = [name for name in own if "write_kernel" in packets.resolve(name, "cpp").tools]
+
+    told = {
+        name: [i.block.text for overlay in prompt_build.overlays_for((), name) for i in overlay.agent.insert]
+        for name in with_kernels
+    }
+
+    assert {"tactics-full", "tactics-full-no-moves", "tactics-subagents"} <= set(with_kernels)
+    assert all(PREFER_MOVES in texts for texts in told.values()), told.keys()

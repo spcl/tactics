@@ -1,3 +1,6 @@
+<!-- Copyright 2021-2026 ETH Zurich and the Tactics authors. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # Tactics
 
 Tactics lets an agent optimize a DaCe program only through legal, checked moves. A tactic is a
@@ -44,8 +47,8 @@ undoes it), `replace` overwrites earlier work (`write_kernel`, `unset_scope`, `u
 Each tool's phase is declared once in `tactics/wire.py` (`TOOLS`, read by both sides); the packets narrow them in
 `plugin/tactics/plugin.toml`. The [skill page](plugin/tactics/skills/tactics/SKILL.md#calls) lists every call.
 
-Six tools measure, so they hold a device slot: `get_performance`, `write_kernel`, `tune_kernel`, `finalize`,
-`tune_move` and `apply_moves` (`tactics/server.py`: `TIMED` plus `finalize`, `tune_move`, `apply_moves`). Every
+Seven tools measure, so they hold a device slot: `get_performance`, `write_kernel`, `time_kernel`, `tune_kernel`,
+`finalize`, `tune_move` and `apply_moves` (`tactics/server.py`: `MEASURING`). Every
 other program call answers at once without measuring and takes no device slot. Stages not reached yet run with
 their defaults on a copy, each kernel built in the first configuration of the sweep so that two measurements compare.
 The answer is reused until the program changes, and a kernel's until it does. What `get_performance` reports is in

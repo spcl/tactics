@@ -1,3 +1,6 @@
+<!-- Copyright 2021-2026 ETH Zurich and the Tactics authors. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # How Tactics is built and how to extend it
 
 [Overview](../README.md). What each stage decides is in [stages.md](stages.md); the tree the agent reads is in
@@ -70,6 +73,9 @@ what depends on the old program.
 **A packet.** Add `[packets.<key>]` to `plugin.toml`, usually with `extends`: tables merge key by key, lists replace.
 Prompt changes go in an overlay YAML listed under `overlays`; check the result with
 `python -m hpcagent_bench.prompt_build --packet <key> --show`, run from a bench checkout.
+
+**A user move.** A folder `<kind>/move.py` in a catalogue that `TACTICS_CATALOGUE` names, loaded without code changes:
+[user-moves.md](user-moves.md).
 
 **A subagent.** Add `plugin/tactics/agents/<name>.md` with `name` and `description` frontmatter and name it in a
 packet's `agents`. Its body is its whole system prompt, so it says what the tools do and where it stops.

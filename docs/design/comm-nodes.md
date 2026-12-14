@@ -1,3 +1,6 @@
+<!-- Copyright 2021-2026 ETH Zurich and the Tactics authors. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # Communication nodes in Tactics
 
 [Designs](README.md) · [Structure tree](../ir.md) · [Stages](../stages.md)
@@ -222,7 +225,7 @@ ever holds an MPI call.
 - `set_scope` refuses a selection that holds such a row: "communication stays outside kernels; scope the rows before
   and after lib_comm2 apart."
 - The default scopes cut at communication rows, so the compute between two exchanges is one kernel candidate.
-- The kernel phase lists no communication row, so `read_kernel` never shows MPI code. `write_kernel` refuses a source
+- The kernel phase lists no communication row, so `focus_kernel` never shows MPI code. `write_kernel` refuses a source
   that names an MPI, NCCL, or RCCL symbol. [Bench request B11](bench-requests.md) is the judge's side of the same
   rule.
 - Placement refuses a GPU target for a session with communication rows, with the reason "a program that communicates

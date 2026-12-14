@@ -51,6 +51,38 @@ The names differ from the bench's own `next_phase` tool, which the agent's tool 
   (DaCe's `MemoryEngineBulk`); `set-pipeline-depth` sets a kernel loop's
   `pipeline_depth`, which code generation lowers (`LowerMultipleBuffering`), as it inserts the block syncs.
 
+## The kernels phase: one kernel in focus
+
+The agent edits one kernel at a time; five verbs work around the kernel in focus:
+
+| Tool | Does | Answer |
+|---|---|---|
+| `list_kernels` | every kernel with its device, arguments, status (`untouched`, `edited`, `done`) and last time | the kernels |
+| `focus_kernel name=<k>` | makes `k` the only kernel the agent works on (reopens a done one) | its files: one per translation unit (`<k>.cpp`, or the host unit and `<k>_device.<cu|hip>`), and the read-only `<k>.contract.md` with the entry, the arguments, the oracle tolerance and what may change |
+| `write_kernel files={...}` | replaces units of the kernel in focus by file name, checks them against its oracle, links them when they match | the outcome, the time before (measured first when nothing measured it) and after, the kernels not done |
+| `time_kernel` | times the kernel in focus as it stands, as `write_kernel` times a source | the time |
+| `done_kernel` | marks the kernel in focus done and clears the focus | the next untouched kernel and the kernels not done |
+
+`write_kernel`, `time_kernel` and `done_kernel` refuse without a focus. Leaving the phase, in either direction, clears
+the focus, the done marks and the times.
+
+## Missed moves before the kernels phase
+
+The step from `scoped` into `kernels` leaves the moves behind, so it asks which transformations no move offered. With
+`TACTICS_REQUESTS_AT=kernels` (arm 4, `tactics-full`), `advance_phase` is refused with that question until the agent,
+since entering `scoped`, called `request_transformation` or passes `no_requests="<one line why>"`. The journal keeps
+the reason. Any other packet that offers `request_transformation` ends the answer of that step with one line asking
+for the missed moves. No other phase change asks.
+
+## Study overlays
+
+A study (`plugin/tactics/studies/tactics-phases/<arm>/`) sets `TACTICS_PHASE_GUIDES` (a folder of `<phase>.md`) and
+`TACTICS_TOOL_TEXTS` (a TOML of tool descriptions) in its packet's `env`. A packet's `env` reaches the judge only in
+each call's `params._meta` (`[judge_mcp] meta` in plugin.toml): a phase tool's answer carries the guide from the
+call's folder, and a folder without a guide of the phase reached is an error. The bench sends no `_meta` with
+`tools/list`, so the judge lists the tool texts of its own environment's `TACTICS_TOOL_TEXTS` and refuses a call whose
+packet names another file (a fused job, whose judge serves several setups, cannot use per-packet tool texts).
+
 ## Mechanism
 
 - The session keeps the phase and, for every phase the agent left, the program as it left it (`Session.saved()`,

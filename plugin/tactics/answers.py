@@ -387,9 +387,16 @@ def tune_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = 
     return {**wrapper(answer, ("result",)), "text": "\n".join([head, *table("values", values, TUNE_LEAD)])}
 
 
-def phase_answer(answer: dict[str, Any]) -> dict[str, Any]:
+#: The last line of the step into the kernels phase, in a packet that offers ``request_transformation``.
+MISSED_MOVE = (
+    "Missed a move in the structured or scoped phases? Ask with request_transformation (3+ before/after pairs)."
+)
+
+
+def phase_answer(answer: dict[str, Any], asks: bool = False) -> dict[str, Any]:
     """A phase tool's answer: its status and phase (``: reason`` when refused), the defaults it ran and the phases it
-    took back, the summary of the phase it left, then the guide of the phase it reached."""
+    took back, the summary of the phase it left, then the guide of the phase it reached; a step into the kernels
+    phase ends with :data:`MISSED_MOVE` when the packet ``asks`` for transformation requests."""
     step = record_of(answer, "phase")
     if step is None:
         return answer
@@ -399,6 +406,8 @@ def phase_answer(answer: dict[str, Any]) -> dict[str, Any]:
         text.append(str(step["summary"]))
     if answer.get("guide"):
         text.append(str(answer["guide"]))
+    if asks and (step["status"], step["phase"]) == ("moved", "kernels"):
+        text.append(MISSED_MOVE)
     return {**wrapper(answer, ("result", "guide")), "text": "\n".join(text)}
 
 
@@ -462,11 +471,14 @@ def guide_text(phase: str, guides: str = "") -> str | None:
     return None
 
 
-def agent_answer(name: str, answer: dict[str, Any], defaults: Mapping[str, object], guides: str = "") -> dict[str, Any]:
+def agent_answer(
+    name: str, answer: dict[str, Any], defaults: Mapping[str, object], guides: str = "", asks: bool = False
+) -> dict[str, Any]:
     """The judge's ``answer`` to the tool ``name`` as the agent reads it, wherever it is rendered: the agent-side tool or
     the judge's MCP endpoint. A phase tool's answer carries the guide from the folder ``guides`` names (the packet's
-    :data:`PHASE_GUIDES_ENV`; empty: the shipped guides)."""
+    :data:`PHASE_GUIDES_ENV`; empty: the shipped guides); ``advance_phase`` into the kernels phase asks for the moves
+    the agent missed when the packet ``asks`` (it offers ``request_transformation`` and sets no requests gate)."""
     if name in PHASE_TOOLS:
-        return phase_answer(with_guide(answer, guides))
+        return phase_answer(with_guide(answer, guides), asks and name == "advance_phase")
     render = RENDERED.get(name)
     return answer if render is None else render(answer, defaults)

@@ -1,9 +1,17 @@
+<!-- Copyright 2021-2026 ETH Zurich and the Tactics authors. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # Changelog
 
 ## 0.2.0 (2026-12-14)
 
 ### Added
 
+- **Packet `tactics-cpu-offload`** (tactics-phases Arm 2): structured moves, then the CPU scopes (kernels, `run-on-cpu` and its persistent form, schedules), precision moves off; no moves inside kernels and no kernel tools. A test pins the tools, phases and switched-off families of every experiment packet.
+- **Kernel phase around one focused kernel**: `focus_kernel` answers the kernel's files (one per translation unit) and a read-only `<kernel>.contract.md` (entry, arguments, oracle tolerance, what may change); `write_kernel files={...}` answers the time before and after and the kernels left; new `time_kernel` (times the kernel in focus as it stands) and `done_kernel` (closes it, names the next untouched kernel); `list_kernels` adds each kernel's status and last time. `write_kernel`, `time_kernel` and `done_kernel` refuse without a focus.
+- **Transformation requests before the kernels phase** (tactics-phases Arm 4): `tactics-full` sets `TACTICS_REQUESTS_AT=kernels` and offers `request_transformation`; `advance_phase` from `scoped` into `kernels` asks which transformations no move offered until the agent sends a request or `no_requests="<why>"`, which the journal keeps. `tactics-cpu-structured`, `tactics-gpu` and `tactics-cpu-offload` offer `request_transformation` too, its text in every study overlay. `tactics-full-no-moves` and `tactics-subagents` keep their tools and ask nothing. Other packets with `request_transformation` end the step into `kernels` with one missed-move line.
+- **User moves from the packet**: `TACTICS_CATALOGUE` in a packet's `env` reaches the judge in `params._meta`, the episode keeps its first call's folder, and a broken entry refuses that first call naming the entry. `docs/user-moves.md` shows an entry, how to try it, and the path from a request cluster to a move.
+- **Prefer moves**: the skill and every packet with kernel tools tell the agent to prefer a move whenever one does what it wants; the kernels guide asks for a hand edit only after `list_moves` on the kernel's rows offered nothing fitting.
 - **`tactics-phases` study support** (`plugin/tactics/studies/tactics-phases/`): packets `tactics-cpu-structured` and `tactics-gpu`, per-arm prompt/tool/phase overlays, and `TACTICS_TOOL_TEXTS` / `TACTICS_PHASE_GUIDES` environment override hooks.
 - **ICON `velocity_tendencies` optimization move and recipe**: new `compress-indices` legal move (`tactics/stages/compress_indices.py`) with symbolic-guard and runtime-fallback paths for CPU and GPU, plus the composed recipe (`tactics.recipes.icon_vt`: `optimize_icon_vt_sdfg`, `apply_icon_vt_recipe`, `IconVtConfig`).
 - **Blocked-FP composition and relayout cast adapter**: the relayout SDFG cast adapter moves to Tactics (`tactics/stages/fp_arena.py`) so `apply_requests` takes it as the injected cast callback; blocked-FP composition joins relayout's record-aware zip/unzip with FP-Arena's blocked storage lowering (`tactics/stages/blocked_fp.py`, `lower_blocked_fp`), with the Heat3D vertical slice and `icon_vt_layout_precision` example.
@@ -13,6 +21,11 @@
 
 ### Changed
 
+- **A transformation request takes 3 before/after pairs** (was 5).
+- **Precision moves off in `tactics-full`** (and `tactics-subagents`), as in every tactics-phases arm.
+- **`read_kernel` is removed**: `focus_kernel` hands over the kernel's files. `write_kernel` takes `files` (file name -> unit) instead of `name`, `source` and `language`; the plugin record hashes each written file.
+- **Study overlays reach the judge**: `TACTICS_PHASE_GUIDES` and `TACTICS_TOOL_TEXTS` ride in every call's `params._meta` (`[judge_mcp] meta`). A phase tool's answer carries the call's study guide; a call whose packet tool texts differ from the ones the judge listed (its own environment's) is refused.
+- **One wire table**: `plugin/tactics/wire.py` (a byte copy of `tactics/wire.py`) is deleted; the judge-side plugin imports `tactics.wire`, and the agent-side tools name their two constants themselves.
 - **No fallback references or serial builds**: a kernel without the bench's reference raises `ReferenceUnavailable` (the NumPy-function stand-in and the unchecked run are gone), a compiler that cannot link libomp refuses an OpenMP build, and an OpenMP pool that cannot be paused refuses the fork. `Reference.source` and the `reference` field of program and replay reports are removed.
 - **Requires `dace-extended>=1.1.4` and `hpcagent-bench>=1.1.0`** (CI against `v1.1.0`): migrated symbol premises (`declare_symbols`), grading/preset imports (`hpcagent_bench.plugin_api`), server helpers (`config_codes`, `service_server`), and shared-library build helpers (`hpcagent_bench.languages_build`).
 - **Requires `dace-relayout>=0.3.0` and `fp-arena>=0.3.0`** from PyPI (dropped git sources).
@@ -26,6 +39,7 @@
 
 ### Fixed
 
+- A study folder without a phase's guide raises instead of showing the shipped guide in its place.
 - **Answer isolation**: a spawned child answers in JSON only, never a pickle, and a request's examples run in a spawned, sealed child rather than in the session's process.
 - **Shared root refused**: the judge route refuses an episode without a per-agent folder, so its journal and call log never sit where other agents read them.
 - **Process cleanup**: a timed-out probe, remarks compile or C example check kills the tool's children too, a failed fork closes its pipe, and an answered child that hangs on exit is killed after a grace period.

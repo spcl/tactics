@@ -6,7 +6,7 @@ The body is one JSON-RPC message of MCP's streamable HTTP transport (JSON answer
 ``episode_id`` and ``rank``. ``tools/list`` gives every served tool with the schema of its pydantic model
 (:func:`~tactics.wire.mcp_tools`); ``tools/call`` runs exactly what
 ``POST /tactics/<tool>`` runs, with the identity
-fields (``kernel``, ``tokens``, ``disabled_families``, ``agent_phases``) in ``params._meta``, and answers the text the
+fields (``kernel``, ``tokens`` and the packet settings of :data:`~tactics.wire.IDENTITY`) in ``params._meta``, and answers the text the
 agent-side tool shows (:func:`~hpcagent_bench_plugins.tactics.answers.agent_answer`). Plain dicts, so the judge needs
 no MCP library.
 
@@ -52,10 +52,10 @@ class RpcAnswer(JudgeAnswer):
     error: dict[str, Any] | None = None
 
 
-def call_result(name: str, done: tuple[int, JudgeAnswer], guides: str) -> dict[str, Any]:
+def call_result(name: str, done: tuple[int, JudgeAnswer], guides: str, asks: bool = False) -> dict[str, Any]:
     """The route's answer to ``name`` as an MCP tool result: the agent's text and rendered answer (a phase tool's with
-    the guide from the folder ``guides`` names), or the error with its cause, so a client acting on the class reads
-    it."""
+    the guide from the folder ``guides`` names, and the missed-move question when the packet ``asks``), or the error
+    with its cause, so a client acting on the class reads it."""
     code, payload = done
     body = payload.to_json()
     if code != HTTPStatus.OK:
@@ -63,7 +63,7 @@ def call_result(name: str, done: tuple[int, JudgeAnswer], guides: str) -> dict[s
         if body.get("cause"):
             text += f" (cause: {body['cause']})"
         return {"content": [{"type": "text", "text": text}], "isError": True}
-    shown = agent_answer(name, body, MOVE_DEFAULTS, guides)
+    shown = agent_answer(name, body, MOVE_DEFAULTS, guides, asks)
     return {
         "content": [{"type": "text", "text": json.dumps(shown)}],
         "structuredContent": shown,
@@ -90,6 +90,17 @@ def packet_setting(meta: Mapping[str, object], key: str) -> str:
     if not isinstance(sent, list) or len(sent) > 1 or not all(isinstance(value, str) for value in sent):
         raise ValueError(f"_meta.{key} must be a list of at most one path, got {sent!r}")
     return str(sent[0]) if sent else ""
+
+
+def asks_for_requests(meta: Mapping[str, object]) -> bool:
+    """Whether the step into the kernels phase asks for missed moves: the packet offers ``request_transformation``
+    (``_meta.packet_tools``) and sets no ``requests_at`` gate, which asks before the step instead.
+
+    :raises ValueError: ``packet_tools`` is not a list, or ``requests_at`` not a list of at most one name."""
+    tools = meta.get("packet_tools", [])
+    if not isinstance(tools, list):
+        raise ValueError(f"_meta.packet_tools must be a list of tool names, got {tools!r}")
+    return "request_transformation" in tools and not packet_setting(meta, "requests_at")
 
 
 def unlisted_texts(meta: Mapping[str, object]) -> str | None:
@@ -143,7 +154,7 @@ def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
         arguments: Mapping[str, object] = raw_arguments if isinstance(raw_arguments, dict) else {}
         meta: Mapping[str, object] = raw_meta if isinstance(raw_meta, dict) else {}
         try:
-            unlisted, guides = unlisted_texts(meta), packet_setting(meta, "phase_guides")
+            unlisted, guides, asks = unlisted_texts(meta), packet_setting(meta, "phase_guides"), asks_for_requests(meta)
         except ValueError as err:
             return refused(body, answer_id, str(err))
         if unlisted is not None:
@@ -154,7 +165,7 @@ def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
         done = call(judge, name, {**arguments, **identity}, request.episode_id, bool(meta.get("terminal")))
         if done is None:
             return None
-        result = call_result(name, done, guides)
+        result = call_result(name, done, guides, asks)
     elif message_id is None:
         # a notification (``notifications/initialized``): accepted, nothing to answer
         return HTTPStatus.ACCEPTED, RpcAnswer()

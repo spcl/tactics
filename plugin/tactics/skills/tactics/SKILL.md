@@ -38,6 +38,9 @@ their own deltas, and the columns stay the same.
 
 ## Calls
 
+Prefer a move whenever one does what you want: moves are checked, undoable and replayable. Edit kernel code only for
+what no move offers.
+
 Every tool is served with what it does and its effect: reads are read-only, `add` changes the program (an inverse or
 another call undoes it), `replace` overwrites earlier work. The tool list carries these annotations. The phases run
 the tools in order, and packet guides add their own deltas.
@@ -70,7 +73,7 @@ records as tables under a `cells:`, `kernels:` or `transfers:` line.
 5. Hints outrank this page, in their order: a `failed` or `wrong result` kernel first (`rollback`), then `bytes
    spilled` (the body is too big: `doall-fission`), then `loop not vectorized` with the compiler's reason.
 6. If you think you need a transformation that no move offers (`list_moves` on the rows finds none), do not stop:
-   `request_transformation`. Explain what it does and when it is legal, and give at least 5 pairs of small programs
+   `request_transformation`. Explain what it does and when it is legal, and give at least 3 pairs of small programs
    of your own before and after it, in Python (one `@dace.program` each, run on random inputs) or C (`language: c`,
    compiled), each pair computing the same results. It is kept for a later round and changes nothing now.
 
@@ -101,7 +104,7 @@ records as tables under a `cells:`, `kernels:` or `transfers:` line.
 ## Moves
 
 Each line: the rows it takes, its arguments, what it does, when it pays or is refused. `list_move_kinds` gives the
-DaCe transformation behind each.
+DaCe transformation behind each, and lists user moves (family `authored`) with their own text.
 
 **Fusion and fission**
 - `for-fusion` `[for, for]`: adjacent loops over one range become one. It pays when the second reads what the first wrote.
@@ -161,9 +164,13 @@ The phases run in order: `structured`, `scopes`, `scoped`, `kernels`.
   device. `run-on-cpu-persistent` and `run-on-gpu-persistent` merge consecutive kernels into one persistent kernel
   (one launch, a barrier between them). `rollback` takes a placement back. `finalize_scope` places the rest and moves the copies into
   the program, where adjacent GPU kernels share them. Measure after it.
-- `list_kernels` shows each kernel's device, arguments and producers. `focus_kernel name=...` picks the kernel that
-  `write_kernel` and `tune_kernel` may change.
-- `read_kernel` gives the kernel's source. `write_kernel` takes a replacement with the same `extern "C"` entry, in
-  `cpp` or the GPU dialect `read_kernel` showed. It is linked only when it matches the kernel's oracle (`unchecked`
-  when there is none: only the whole program's check says whether it is right).
+- `list_kernels` shows each kernel's device, arguments, producers, status (`untouched`, `edited`, `done`) and last
+  time. `focus_kernel name=...` makes one kernel the only one you work on and answers its files: one per translation
+  unit (`<kernel>.cpp`; a GPU kernel adds its device unit) and the read-only `<kernel>.contract.md` (entry,
+  arguments, oracle tolerance, what may change).
+- `write_kernel files={...}` replaces units of the kernel in focus, by those file names, keeping the `extern "C"`
+  entry. It is linked only when it matches the kernel's oracle (`unchecked` when there is none: only the whole
+  program's check says whether it is right), and answers the kernel's time before and after and the kernels left.
+- `time_kernel` times the kernel in focus as it stands. `done_kernel` closes it, clears the focus and names the next
+  untouched kernel.
 - `tune_kernel` sweeps compilers and flags for one kernel and links the fastest correct build. Run it last.

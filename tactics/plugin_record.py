@@ -78,10 +78,13 @@ class EpisodeRecord(pydantic.BaseModel):
 
 
 def journal_entry(name: str, arguments: dict[str, Any]) -> JournalCall:
-    """One change of the journal as the record holds it: a written kernel's source as its SHA-256."""
-    if "source" in arguments:
-        digest = hashlib.sha256(str(arguments["source"]).encode("utf-8")).hexdigest()
-        arguments = {**arguments, "source": f"sha256:{digest}"}
+    """One change of the journal as the record holds it: each file of a written kernel as its SHA-256."""
+    if "files" in arguments:
+        files = {
+            file: f"sha256:{hashlib.sha256(str(text).encode('utf-8')).hexdigest()}"
+            for file, text in arguments["files"].items()
+        }
+        arguments = {**arguments, "files": files}
     return name, arguments
 
 

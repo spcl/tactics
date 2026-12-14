@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # MCP tool description overrides for tactics-phases Arm 4 (full GPU: all four phases, HIP/C++ kernels).
 
-write_kernel = "Replace the focused kernel's whole unit, keeping its extern \"C\" entry. Use language='hip' for GPU kernels and language='cpp' for CPU kernels, matching what read_kernel showed. The replacement is built, checked against the kernel oracle, and linked only when correct (status unchecked means verify with get_performance)."
+write_kernel = "Replace units of the focused kernel by the file names focus_kernel answered (.hip for GPU kernels, .cpp for CPU kernels), keeping its extern \"C\" entry. The replacement is built, checked against the kernel oracle, and linked only when correct (status unchecked means verify with get_performance); the answer gives the time before and after."
 
 tune_kernel = "Sweep compilers and flags (hipcc for GPU kernels, gcc/clang for CPU kernels) for the focused kernel and keep the fastest correct build."
 
 get_performance = "Check or time the GPU/CPU program: default (timing check) checks correctness at small sizes; timing fast times kernels and host/device transfers at half sizes; timing full times the graded sizes. Cold GPU builds take minutes on the first call, while unchanged kernels are reused. A correct program more than 3% slower than the fastest measured at the same timing rolls back automatically."
+
+request_transformation = "Ask for a transformation no move offers (list_moves on the rows found none): say what it does and when it is legal, and give at least 3 pairs of small programs of your own before and after it, in Python (one @dace.program each) or C. It is checked and kept for the next round; this program does not change."

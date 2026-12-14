@@ -35,7 +35,7 @@ from tactics.records import Record, Refusal, RefusalOutcome
 from tactics.stages.canonicalize import Targets, canonicalize
 
 #: The fewest example pairs a request takes: fewer cannot pin down a pattern.
-MIN_EXAMPLES = 5
+MIN_EXAMPLES = 3
 #: The extent every symbol of an example takes when its pair is run on random inputs.
 EXAMPLE_SIZE = 7
 #: Consecutive lines of the task's reference source that, found in an example, refuse it as a copy of the task.

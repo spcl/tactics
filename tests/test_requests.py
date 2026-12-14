@@ -11,7 +11,8 @@ from pathlib import Path
 import dace
 
 from tactics.records import Refusal
-from tactics.session import Session
+from tactics.server import answer
+from tactics.session import REQUESTS_QUESTION, Session
 from tactics.stages.requests import MIN_EXAMPLES, Example
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -144,3 +145,64 @@ def test_a_request_example_runs_outside_the_session_process() -> None:
     reason = example_refusal([probe] * MIN_EXAMPLES, Targets(), "")
     assert "pid=" in reason, reason
     assert f"pid={os.getpid()}" not in reason
+
+
+def before_kernels(tmp_path: Path, requests_at: str = "kernels") -> Session:
+    """A session in the phase scoped, the kernels phase next; ``requests_at`` as the packet sets it."""
+    sut = Session(
+        doubled.to_sdfg(simplify=True),
+        work_dir=str(tmp_path),
+        sizes={"N": 64},
+        agent_phases=("scoped", "kernels"),
+        requests_at=requests_at,
+    )
+    sut.canonicalize()
+    sut.enter_first_phase()
+    sut.describe()
+    return sut
+
+
+def test_advance_to_kernels_asks_for_requests_when_enabled(tmp_path: Path) -> None:
+    sut = before_kernels(tmp_path)
+
+    refused = answer(sut, "advance_phase", {}, None)
+
+    assert refused.error == REQUESTS_QUESTION and sut.phase == "scoped"
+
+
+def test_advance_to_kernels_with_no_requests_reason_passes(tmp_path: Path) -> None:
+    sut = before_kernels(tmp_path)
+
+    moved = answer(sut, "advance_phase", {"no_requests": "every transformation needed was a move"}, None)
+
+    assert (moved.error, sut.phase) == ("", "kernels")
+
+
+def test_advance_to_kernels_after_a_request_passes(tmp_path: Path) -> None:
+    sut = before_kernels(tmp_path)
+    row = next(iter(sut.row_index()))
+    asked = sut.request_transformation("reciprocal-division", "x / c -> x * (1/c)", [row], division_by_reciprocal())
+
+    moved = answer(sut, "advance_phase", {}, None)
+
+    assert asked.status == "recorded", asked.reason
+    assert (moved.error, sut.phase) == ("", "kernels")
+
+
+def test_requests_off_never_asks(tmp_path: Path) -> None:
+    sut = before_kernels(tmp_path, requests_at="")
+
+    moved = answer(sut, "advance_phase", {}, None)
+
+    assert (moved.error, sut.phase) == ("", "kernels")
+
+
+def test_request_needs_three_example_pairs(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    row = a_row(sut)
+
+    two = sut.request_transformation("r", "d", [row], division_by_reciprocal()[:2])
+    three = sut.request_transformation("r", "d", [row], division_by_reciprocal()[:3])
+
+    assert (two.status, two.refusal) == ("refused", Refusal.ARGUMENT)
+    assert (three.status, three.reason) == ("recorded", "")

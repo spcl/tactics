@@ -119,12 +119,12 @@ def test_a_kernel_whose_program_cannot_be_measured_is_undone_and_says_so(
     for _ in range(3):  # to the kernels phase: leaving the scopes gives every doall its default scope
         sut.next_phase()
     (kernel, *_) = sut.list_kernels()
-    source = sut.kernel_source(kernel.name)
+    files = sut.kernel_files(kernel.name)
     sut.focus_kernel(kernel.name)
     before = dict(sut.builds)
     monkeypatch.setattr(Session, "performance", fail)
 
-    reply = answer(sut, "write_kernel", {"name": kernel.name, "source": source, "language": "cpp"}, NO_DATA)
+    reply = answer(sut, "write_kernel", {"files": files}, NO_DATA)
 
     assert (
         reply.error == "KeyError: 'injected' (the program is unchanged; the session is intact, other calls still work)"

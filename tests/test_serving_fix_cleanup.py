@@ -47,6 +47,7 @@ from tactics.server import (
 )
 from tactics.session import (
     BatchResult,
+    KernelFocus,
     KernelOutcome,
     Move,
     MoveResult,
@@ -91,8 +92,7 @@ def test_applied_ignores_results_that_changed_nothing() -> None:
     assert applied(Reply(result=applied_move()))
     assert not applied(Reply(result=applied_move(), error="ValueError: gone"))
     assert not applied(Reply(result="a tree"))
-    assert not applied(Reply(result="a tree"), "view_tree")
-    assert applied(Reply(result="kernel_0"), "focus_kernel")
+    assert applied(Reply(result=KernelFocus(kernel="kernel_0", files={}, read_only=())))
     assert applied(Reply(result={"status": "applied"}))
     assert applied(Reply(result={"status": "ok"}))
     assert not applied(Reply(result={"status": "refused"}))
@@ -134,8 +134,10 @@ def test_tool_traits_derive_the_measuring_sets() -> None:
         "finalize",
         "tune_move",
         "apply_moves",
+        "time_kernel",
     }
     assert {tool for tool, traits in TOOL_DATA.items() if "takes_data" in traits} == {"tune_move"}
+    assert needs_data("time_kernel", {}, True), "time_kernel measures on the bench's data the session keeps"
     assert "apply_moves" not in {
         tool for tool, traits in TOOL_DATA.items() if "timed" in traits or "takes_data" in traits
     }
@@ -214,8 +216,9 @@ def test_tool_phases_come_from_the_wire_table() -> None:
         "finalize_scope": frozenset({PhaseName.SCOPES}),
         "list_kernels": frozenset({PhaseName.KERNELS}),
         "focus_kernel": frozenset({PhaseName.KERNELS}),
-        "read_kernel": frozenset({PhaseName.KERNELS}),
         "write_kernel": frozenset({PhaseName.KERNELS}),
+        "time_kernel": frozenset({PhaseName.KERNELS}),
+        "done_kernel": frozenset({PhaseName.KERNELS}),
         "tune_kernel": frozenset({PhaseName.KERNELS}),
     }
 
@@ -350,7 +353,7 @@ def test_goto_phase_validates_its_phase() -> None:
 
 # Reproducer: the journal's write_kernel checked:False had no wire spelling (plugin/tactics/routes/tactics.py).
 def test_write_kernel_spells_the_repeats_unchecked_build() -> None:
-    call = {"name": "k0", "source": "void k0() {}", "language": "cpp", "checked": False}
+    call = {"files": {"k0.cpp": "void k0() {}"}, "checked": False}
     assert WriteKernel.model_validate(call).model_dump(exclude_unset=True).get("checked") is not True
     assert "checked" not in WriteKernel.model_validate(call).model_dump()
 
@@ -360,7 +363,7 @@ def test_write_kernel_spells_the_repeats_unchecked_build() -> None:
 def test_an_agent_sent_checked_false_is_stripped_before_the_session() -> None:
     from tactics.mcp_server import checked_call
 
-    call = {"name": "k0", "source": "void k0() {}", "language": "cpp", "checked": False}
+    call = {"files": {"k0.cpp": "void k0() {}"}, "checked": False}
     answered = checked_call("write_kernel", call)
     assert isinstance(answered, tuple)
     name, arguments = answered

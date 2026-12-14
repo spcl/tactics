@@ -58,6 +58,7 @@ from tactics.server import (
     session_preset,
 )
 from tactics.session import Restored, Sweep, TuneResult
+from tactics.stages.authored import load_catalogue
 from tactics.stages.families import checked_families, family_of
 from tactics.stages.moves import ROLLBACK, size_argument
 from tactics.stages.performance import Performance
@@ -83,13 +84,15 @@ class Episode:
     measuring calls queue for a device slot. ``orphans`` keeps, per kernel, a finished change whose client had left, so
     that the client's retry reads the answer instead of repeating the change."""
 
-    __slots__ = ("families", "lock", "measuring", "orphans", "phases", "sessions")
+    __slots__ = ("families", "lock", "measuring", "orphans", "phases", "sessions", "settings")
 
     def __init__(self) -> None:
         #: The move families the episode switches off, fixed by its first call; ``None`` before it.
         self.families: tuple[str, ...] | None = None
         #: The phases the episode's agent runs, fixed by its first call; ``None`` before it.
         self.phases: tuple[str, ...] | None = None
+        #: The packet's catalogue folder and requests phase (:data:`PACKET_SETTINGS`), fixed by its first call.
+        self.settings: dict[str, str] | None = None
         self.lock = threading.Lock()
         self.measuring = threading.Lock()
         self.sessions: dict[str, SessionProcess] = {}
@@ -251,6 +254,51 @@ def fix_phases(episode: Episode, sent: object) -> str | None:
     return None
 
 
+#: The packet settings a call carries as one value each (plugin.toml ``[judge_mcp] meta``): the folder of user moves
+#: (``TACTICS_CATALOGUE``) and the phase entered only after a transformation request (``TACTICS_REQUESTS_AT``).
+PACKET_SETTINGS = ("catalogue", "requests_at")
+
+
+def sent_setting(key: str, sent: object) -> str:
+    """The one value of the packet setting ``key`` a call sent, or ``""``.
+
+    :raises ValueError: It sent more than one."""
+    values = [str(value) for value in first_call(sent)]
+    if len(values) > 1:
+        raise ValueError(f"{key} takes one value, got {values}")
+    return values[0] if values else ""
+
+
+def check_settings(settings: Mapping[str, str]) -> None:
+    """Check an episode's packet settings once, at its first call: the catalogue folder loads, the phase is one.
+
+    :raises ValueError: The catalogue is no folder or an entry does not load (``CatalogueError``, naming it), or
+        ``requests_at`` is no phase."""
+    catalogue, requests_at = settings["catalogue"], settings["requests_at"]
+    if catalogue and not Path(catalogue).is_dir():
+        raise ValueError(f"the packet's catalogue {catalogue} is no folder")
+    if catalogue:
+        load_catalogue(Path(catalogue))
+    if requests_at:
+        checked_phases([requests_at])
+
+
+def fix_settings(episode: Episode, body: Mapping[str, object]) -> str | None:
+    """Fix the episode's :data:`PACKET_SETTINGS` at its first call, checked then; why a call is refused, or ``None``."""
+    try:
+        sent = {key: sent_setting(key, body.get(key)) for key in PACKET_SETTINGS}
+        if episode.settings is None:
+            check_settings(sent)
+    except ValueError as err:
+        return str(err)
+    if episode.settings is None:
+        episode.settings = sent
+        return None
+    if episode.settings != sent:
+        return f"this episode's packet settings are {episode.settings}, fixed at its first call"
+    return None
+
+
 def first_call(sent: object) -> list[object]:
     """The families or phases a call says it runs (``sent``): a list as sent, else none."""
     return sent if isinstance(sent, list) else []
@@ -366,12 +414,22 @@ def session_of(
     journal = journal_of(episode_id, kernel)
     gpu = canonical_parallel_form_target() is Target.GPU
     root, families, phases = str(episode_root(episode_id)), episode.families or (), episode.phases or ()
-    preset = session_preset(judge.cfg.preset.text)
-    setup = Setup(kernel, preset, judge.cfg.datatype, gpu, root, disabled_families=families, agent_phases=phases)
+    preset, settings = session_preset(judge.cfg.preset.text), episode.settings or {}
+    setup = Setup(
+        kernel,
+        preset,
+        judge.cfg.datatype,
+        gpu,
+        root,
+        disabled_families=families,
+        agent_phases=phases,
+        catalogue=settings.get("catalogue", ""),
+        requests_at=settings.get("requests_at", ""),
+    )
     session = SessionProcess(setup)
     for tool, arguments in journal:
         repeated = session.call(tool, arguments, gone, slot=slot, timed=False)
-        if not applied(repeated, tool):
+        if not applied(repeated):
             session.close()
             raise LookupError(f"repeating {tool} {arguments} failed: {repeated.error or repeated.result}")
     episode.sessions[kernel] = session
@@ -420,7 +478,7 @@ def run_call(
     ):
         record_request(episode_id, kernel, arguments)
     if name in CHANGING and not reply.error:
-        for repeat in repeats_of(call, reply) if applied(reply, name) else []:
+        for repeat in repeats_of(call, reply) if applied(reply) else []:
             try:
                 record(episode_id, kernel, repeat)
             except OSError as err:
@@ -464,7 +522,11 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
         log_call(episode_id, kernel, call_entry(name, dict(body), Reply(error=str(err)), tokens))
         return HTTPStatus.BAD_REQUEST, JudgeError(error=f"{name}: {err}")
     episode = episode_of(episode_id)
-    refused = fix_families(episode, body.get("disabled_families")) or fix_phases(episode, body.get("agent_phases"))
+    refused = (
+        fix_families(episode, body.get("disabled_families"))
+        or fix_phases(episode, body.get("agent_phases"))
+        or fix_settings(episode, body)
+    )
     if refused is not None:
         log_call(episode_id, kernel, call_entry(name, args.model_dump(), Reply(error=refused), tokens))
         return HTTPStatus.BAD_REQUEST, JudgeError(error=f"{name}: {refused}")

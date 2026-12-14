@@ -31,6 +31,10 @@ class NoArgs(pydantic.BaseModel):
 #: The packet setting naming the move families a run switches off, comma-separated (``all``: every family). A
 #: packet's ``env`` reaches only this side, so every call carries it to the judge, which fixes it at the first.
 DISABLED_FAMILIES_ENV = "TACTICS_DISABLED_FAMILIES"
+#: The packet settings every call carries the same way: the folder of user moves, and the phase entered only after a
+#: transformation request (``tactics.stages.authored.CATALOGUE_ENV``, ``tactics.session.Session.requests_at``).
+CATALOGUE_ENV = "TACTICS_CATALOGUE"
+REQUESTS_AT_ENV = "TACTICS_REQUESTS_AT"
 
 
 def csv_env(var: str) -> list[str]:
@@ -55,7 +59,14 @@ def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, A
         kernel = http_json.assigned_kernel(payload)
         answer = http_json.post_judge(
             f"/{ROUTE}/{name}{query}",
-            {**payload, "kernel": kernel, "disabled_families": disabled_families(), "agent_phases": agent_phases()},
+            {
+                **payload,
+                "kernel": kernel,
+                "disabled_families": disabled_families(),
+                "agent_phases": agent_phases(),
+                "catalogue": csv_env(CATALOGUE_ENV),
+                "requests_at": csv_env(REQUESTS_AT_ENV),
+            },
         )
         # only finalize posts here, and its answer takes no move defaults
         return agent_answer(name, answer, {})

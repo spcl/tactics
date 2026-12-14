@@ -5,3 +5,5 @@
 advance_phase = "Move to the next phase (structured -> scopes -> scoped) and return its guide. This setup stops after scoped; Tactics builds the HIP/C++ kernels on defaults."
 
 get_performance = "Check or time the GPU/CPU program: default (timing check) checks correctness at small sizes; timing fast times kernels and host/device transfers at half sizes; timing full times the graded sizes. Cold GPU builds take minutes on the first call, while unchanged kernels are reused. A correct program more than 3% slower than the fastest measured at the same timing rolls back automatically."
+
+request_transformation = "Ask for a transformation no move offers (list_moves on the rows found none): say what it does and when it is legal, and give at least 3 pairs of small programs of your own before and after it, in Python (one @dace.program each) or C. It is checked and kept for the next round; this program does not change."

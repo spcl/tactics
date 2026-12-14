@@ -70,8 +70,8 @@ RECORD = f"{plugin_record.PLUGIN}.json"
 KERNEL = "loop_level_reasoning/fuse_diamond/fuse_diamond"
 #: The bench tools the packet replaces: each takes no code and sends the library finalize built.
 OVERRIDDEN = {"profile", "score", "submit"}
-#: Tools only one packet of its own serves, never tactics-full: transformation requests (E6) and the LLVM, MLIR and
-#: pass-move baselines, whose agents choose passes instead of moves.
+#: Tools one packet of its own serves, never tactics-full but for arm 4's transformation requests: requests (E6) and the
+#: LLVM, MLIR and pass-move baselines, whose agents choose passes instead of moves.
 PACKET_OWN_TOOLS = {
     "request_transformation": "tactics-requests",
     "set_llvm_passes": "tactics-llvm",
@@ -96,7 +96,7 @@ SLOT_CALLS: dict[str, dict[str, Any]] = {
     "set_scope": {"labels": ["map_0"]},
     "get_performance": {},
     "finalize": {},
-    "write_kernel": {"name": "kernel_0", "source": "x", "language": "cpp"},
+    "write_kernel": {"files": {"kernel_0.cpp": "x"}},
     "tune_kernel": {"name": "kernel_0"},
 }
 
@@ -451,8 +451,12 @@ def test_the_full_packet_serves_every_tool_and_lists_reads_as_read_only(over_mcp
     packet = PACKETS["tactics-full"].tools
     own = {tool: PACKETS[name].tools for tool, name in PACKET_OWN_TOOLS.items()}
 
-    assert sorted(packet) == sorted((*(t for t in TOOLS if t not in PACKET_OWN_TOOLS), *OVERRIDDEN))
-    assert all(tool in tools and tool not in packet for tool, tools in own.items())
+    # arm 4 asks for transformation requests before the kernels phase, so it offers request_transformation too
+    full = (t for t in TOOLS if t not in PACKET_OWN_TOOLS or t == "request_transformation")
+    assert sorted(packet) == sorted((*full, *OVERRIDDEN))
+    assert all(
+        tool in tools and (tool not in packet) is (tool != "request_transformation") for tool, tools in own.items()
+    )
     specs = {name: registry.REGISTRY[name].spec for name in TOOLS}
     hints = {name: spec.hints for name, spec in specs.items() if isinstance(spec, registry.Spec)}
     assert hints.keys() == TOOLS.keys()
@@ -463,7 +467,7 @@ def test_the_full_packet_serves_every_tool_and_lists_reads_as_read_only(over_mcp
         "list_moves",
         "list_scope_moves",
         "list_kernels",
-        "read_kernel",
+        "time_kernel",
         "applied_moves",
         "get_work_depth",
         "request_transformation",
@@ -705,7 +709,8 @@ def test_finalize_keeps_a_record_of_every_call_with_its_outcome_refusal_class_an
     ]
     assert data["first_write_kernel"] == 4
     assert [tool for tool, _ in data["journal"]] == ["apply_move", "write_kernel"], "the changes, refusals left out"
-    assert data["journal"][1][1]["source"] == f"sha256:{hashlib.sha256(b'x').hexdigest()}", "the source is hashed"
+    hashed = data["journal"][1][1]["files"]
+    assert hashed == {"kernel_0.cpp": f"sha256:{hashlib.sha256(b'x').hexdigest()}"}, "each written file is hashed"
 
 
 def test_an_episode_switches_families_off_at_its_first_call_for_its_whole_length(stub: Stub) -> None:
@@ -1042,9 +1047,9 @@ def test_the_full_packet_goes_from_structured_to_each_kernel_and_returns_to_the_
     closed = post("set_scope", episode=episode, labels=["doall0"])
     written = []
     for name in names:
-        post("focus_kernel", episode=episode, name=name)
-        source = post("read_kernel", episode=episode, name=name).answer["result"]
-        written.append(post("write_kernel", episode=episode, name=name, source=source, language="cpp"))
+        focused = post("focus_kernel", episode=episode, name=name).answer["result"]
+        units = {file: text for file, text in focused["files"].items() if file not in focused["read_only"]}
+        written.append(post("write_kernel", episode=episode, files=units))
     post("focus_kernel", episode=episode, name=names[0])
     tuned = post("tune_kernel", episode=episode, name=names[0], compilers=["gcc"])
     last = step("advance_phase")
@@ -1126,12 +1131,15 @@ def to_phase(episode: str, phase: str, kernel: str = KERNEL) -> None:
     raise AssertionError(f"{episode} never reached the phase {phase}")
 
 
-def kernel_round(episode: str, kernel: str = KERNEL) -> tuple[str, str]:
-    """``episode`` in the kernels phase (every doall its default scope), then the first kernel's name and source."""
+def kernel_round(episode: str, kernel: str = KERNEL) -> tuple[str, str, str]:
+    """``episode`` in the kernels phase (every doall its default scope) with its first kernel in focus: the kernel's
+    name, its host unit's file name and that unit's text."""
     to_phase(episode, "kernels", kernel)
     name = post("list_kernels", episode=episode, kernel=kernel).answer["result"][0]["name"]
-    assert post("focus_kernel", episode=episode, kernel=kernel, name=name).code == HTTPStatus.OK
-    return name, post("read_kernel", episode=episode, kernel=kernel, name=name).answer["result"]
+    focused = post("focus_kernel", episode=episode, kernel=kernel, name=name)
+    assert focused.code == HTTPStatus.OK
+    unit, source = next(iter(focused.answer["result"]["files"].items()))
+    return name, unit, source
 
 
 @pytest.mark.integration
@@ -1180,7 +1188,7 @@ def decoy(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> pathlib.Pa
 def test_a_written_kernel_is_checked_sealed_from_what_the_judge_hides_and_tuned(
     loaded: None, decoy: pathlib.Path
 ) -> None:
-    name, source = kernel_round("episode-kernel")
+    name, unit, source = kernel_round("episode-kernel")
     entry = re.search(rf"void {name}\([^)]*\)\s*\{{", source)
     assert entry is not None, source
     # the kernel skips its work if it reads the file, so its oracle calls a kernel outside the seal wrong
@@ -1188,12 +1196,10 @@ def test_a_written_kernel_is_checked_sealed_from_what_the_judge_hides_and_tuned(
     spying = f"#include <cstdio>\n{source[: entry.end()]}{guard}{source[entry.end() :]}"
     renamed = source.replace(f"void {name}(", f"void {name}_other(", 1)
 
-    including = post(
-        "write_kernel", "episode-kernel", name=name, source=f'{source}\n#include "{decoy}"\n', language="cpp"
-    ).answer
-    refused = post("write_kernel", episode="episode-kernel", name=name, source=renamed, language="cpp").answer
-    opening = post("write_kernel", "episode-kernel", name=name, source=spying, language="cpp").answer
-    written = post("write_kernel", episode="episode-kernel", name=name, source=source, language="cpp").answer
+    including = post("write_kernel", "episode-kernel", files={unit: f'{source}\n#include "{decoy}"\n'}).answer
+    refused = post("write_kernel", episode="episode-kernel", files={unit: renamed}).answer
+    opening = post("write_kernel", "episode-kernel", files={unit: spying}).answer
+    written = post("write_kernel", episode="episode-kernel", files={unit: source}).answer
     tuned = post("tune_kernel", episode="episode-kernel", name=name, compilers=["gcc"]).answer
 
     assert including["result"]["status"] == "build-failed", including
@@ -1578,7 +1584,7 @@ def test_a_finalized_program_is_a_library_the_judge_grades_correct(
     loaded: None, judge_url: str, kernel: str, tmp_path: pathlib.Path
 ) -> None:
     episode = f"episode-final-{kernel}"
-    name, _ = kernel_round(episode, kernel)
+    name, _, _ = kernel_round(episode, kernel)
     post("tune_kernel", episode=episode, kernel=kernel, name=name, compilers=["gcc"])
 
     final = post("finalize", episode=episode, kernel=kernel).answer["result"]
@@ -1664,3 +1670,46 @@ def test_a_finalized_gpu_program_is_a_two_unit_library_the_judge_grades_correct(
 
     grade = graded(judge_url, KERNEL, final, Language[backend.upper()])
     assert grade.build_ok is True and grade.correct is True, grade.detail
+
+
+def test_no_requests_reason_is_journaled(stub: Stub) -> None:
+    from tactics.session import PhaseStep
+
+    stub.replies["advance_phase"] = Reply(result=PhaseStep(status="moved", phase="kernels"))
+    route = sys.modules[ROUTES["tactics"].handler.__module__]
+    reason = "every transformation the kernels needed was a move"
+
+    judge = post("advance_phase", "episode-no-requests", no_requests=reason)
+
+    assert judge.code == HTTPStatus.OK, judge.answer
+    assert route.journal_of("episode-no-requests", KERNEL) == [("advance_phase", {"no_requests": reason})]
+
+
+#: A user move: DaCe's MapExpansion as the kind expand-doall.
+USER_MOVE = """
+from dace.transformation.dataflow import MapExpansion
+
+TRANSFORMATION = MapExpansion
+ROWS = ("map_entry",)
+TEXT = "a doall over several dimensions becomes one doall per dimension, nested"
+"""
+
+
+def test_user_move_folder_from_packet_env_is_listed(
+    stub: Stub, tactics_plugin: tuple[Plugin, ...], tmp_path: pathlib.Path
+) -> None:
+    from tactics.server import started_session
+
+    (tmp_path / "moves" / "expand-doall").mkdir(parents=True)
+    (tmp_path / "moves" / "expand-doall" / "move.py").write_text(USER_MOVE)
+    (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == PLUGIN]
+    assert block is not None
+    meta = judge_mcp.call_meta(block, {"kernel": KERNEL}, {"TACTICS_CATALOGUE": str(tmp_path / "moves")})
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_cpf", "_meta": meta}}
+    ROUTES["tactics"].handler(FakeJudge(), RouteRequest(HTTPMethod.POST, ["tactics", "mcp"], {}, call, "episode-user"))
+    (setup,) = stub.started
+
+    listed = CALLS["list_move_kinds"](started_session(setup, codegen="first"))
+
+    assert setup.catalogue == str(tmp_path / "moves")
+    assert isinstance(listed, list) and "expand-doall" in {kind.kind for kind in listed}

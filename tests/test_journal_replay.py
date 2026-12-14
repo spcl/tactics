@@ -48,7 +48,7 @@ def test_a_journaled_kernel_source_is_linked_again_even_where_its_check_would_no
     sut, name = one_kernel_session(tmp_path)
     source = "// edited by hand\n" + sut.kernel_source(name)
     monkeypatch.setattr(session_module, "measure_kernel", lambda *args: failed_verdict("strict", "flaky"))
-    repeat = {"name": name, "source": source, "language": "cpp", "checked": False}
+    repeat = {"files": {f"{name}.cpp": source}, "checked": False}
 
     reply = answer(sut, "write_kernel", repeat, NO_DATA, timed=False)
 

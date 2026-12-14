@@ -33,7 +33,7 @@ from tactics.replay import Context, Script, Solution, baseline, load_solution
 from tactics.records import KernelStatus, MoveStatus, spelled
 from tactics.server import Setup, session_preset, start
 from tactics.stages.families import ALL, checked_families
-from tactics.session import DEFAULTS_PREFIX, MoveResult, kernel_language
+from tactics.session import DEFAULTS_PREFIX, MoveResult
 
 __all__ = [
     "DefaultOptimizer",
@@ -201,12 +201,12 @@ def set_one_scope(kernel: str, pick: random.Random) -> None:
 
 
 def write_back(kernel: str, info: dict[str, str]) -> bool:
-    """``write_kernel`` of the source ``read_kernel`` showed, unchanged; whether its oracle checked it, which a sweep
+    """``write_kernel`` of the units ``focus_kernel`` showed, unchanged; whether its oracle checked it, which a sweep
     needs."""
     name = info["name"]
-    tool("focus_kernel", kernel, name=name)
-    source = tool("read_kernel", kernel, name=name)["result"]
-    done = tool("write_kernel", kernel, name=name, source=source, language=kernel_language(info["device"]))["result"]
+    focused = tool("focus_kernel", kernel, name=name)["result"]
+    units = {file: text for file, text in focused["files"].items() if file not in focused["read_only"]}
+    done = tool("write_kernel", kernel, files=units)["result"]
     if done["status"] not in (spelled(KernelStatus.OK), spelled(KernelStatus.UNCHECKED)):
         raise RuntimeError(f"write_kernel {name}: {done}")
     return bool(done["status"] == spelled(KernelStatus.OK))

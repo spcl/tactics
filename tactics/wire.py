@@ -54,6 +54,9 @@ IDENTITY = frozenset(
         "agent_phases",
         "tool_texts",
         "phase_guides",
+        "catalogue",
+        "requests_at",
+        "packet_tools",
     }
 )
 #: What ``http_json.post_judge`` adds to every body beside the identity; a route strips it before validation, never
@@ -89,7 +92,7 @@ ROLLBACK_SLOWDOWN = 3
 TUNE_SIZES_MIN = 1
 TUNE_SIZES_MAX = 4
 #: The fewest before/after program pairs a transformation request shows; mirrors :data:`tactics.stages.requests.MIN_EXAMPLES`.
-EXAMPLES_MIN = 5
+EXAMPLES_MIN = 3
 
 
 class Phase(enum.StrEnum):
@@ -108,6 +111,14 @@ class Args(pydantic.BaseModel):
 
 class NoArgs(Args):
     pass
+
+
+class AdvancePhase(Args):
+    no_requests: str | None = pydantic.Field(
+        default=None,
+        min_length=1,
+        description="One line why no transformation was missing, when the run asks for requests before this step.",
+    )
 
 
 class GetWorkDepth(Args):
@@ -180,7 +191,7 @@ class RequestTransformation(Args):
     rows: list[str] = pydantic.Field(description="The rows of the current tree it would apply to.")
     examples: list[ExamplePair] = pydantic.Field(
         min_length=EXAMPLES_MIN,
-        description="At least 5 pairs of small programs of your own, before and after; not the task.",
+        description="At least 3 pairs of small programs of your own, before and after; not the task.",
     )
 
 
@@ -370,13 +381,12 @@ class KernelName(Args):
     name: str = pydantic.Field(description="A kernel list_kernels named.")
 
 
-class WriteKernel(KernelName):
-    source: str = pydantic.Field(
-        description='The whole translation unit, with the entry read_kernel showed (same extern "C" name and '
-        "parameters, in order); a GPU kernel's host and device units joined as read_kernel joined them."
-    )
-    language: Literal["cpp", "cuda", "hip"] = pydantic.Field(
-        description="cpp for a CPU kernel; for a GPU kernel the dialect read_kernel showed (cuda or hip)."
+class WriteKernel(Args):
+    files: dict[str, str] = pydantic.Field(
+        min_length=1,
+        description="The focused kernel's units to replace, by the file names focus_kernel answered (not the "
+        'contract): each the whole translation unit, the entry keeping its extern "C" name and parameters in order. '
+        "A unit left out keeps its text.",
     )
     # What a rebuild's repeat passes: the source matched its oracle when written, so it builds unchecked.
     # Excluded, so only the journal's repeats carry it; an agent sending it is answered as if it had not.
@@ -438,7 +448,7 @@ def phases(*names: Phase) -> frozenset[Phase]:
 TOOLS: dict[str, ToolDef] = {
     "advance_phase": ToolDef(
         phases(Phase.ANY),
-        NoArgs,
+        AdvancePhase,
         "Leave this phase for the next one; the phases between run their defaults. The answer names the new phase and "
         "what ran on the way.",
     ),
@@ -478,7 +488,8 @@ TOOLS: dict[str, ToolDef] = {
     "list_move_kinds": ToolDef(
         phases(Phase.ANY),
         NoArgs,
-        "Every move kind: the tree rows it takes, the transformation it runs, what it does.",
+        "Every move kind, user moves (family authored) included: the tree rows it takes, the transformation it runs, "
+        "what it does.",
         Effect.READ,
     ),
     "list_moves": ToolDef(
@@ -561,7 +572,7 @@ TOOLS: dict[str, ToolDef] = {
         phases(Phase.ANY),
         RequestTransformation,
         "If you think you need a transformation no move offers (list_moves on the rows found none), ask for it: "
-        "explain what it does and when it is legal, and give at least 5 pairs of small programs of your own before and "
+        "explain what it does and when it is legal, and give at least 3 pairs of small programs of your own before and "
         "after it, in Python (one @dace.program each) or C, computing the same results. The request is checked and "
         "kept for a later round; it does not change this program.",
         Effect.READ,
@@ -598,19 +609,38 @@ TOOLS: dict[str, ToolDef] = {
         "copies move into the program, so a value that stays on the GPU between kernels is copied once. Answers each "
         "kernel's device and the copies; measure (get_performance) after it, not before.",
     ),
-    "list_kernels": ToolDef(phases(Phase.KERNELS), NoArgs, "Every kernel with its device and arguments.", Effect.READ),
+    "list_kernels": ToolDef(
+        phases(Phase.KERNELS),
+        NoArgs,
+        "Every kernel with its device, its arguments, its status (untouched, edited or done) and the last time "
+        "write_kernel or time_kernel measured.",
+        Effect.READ,
+    ),
     "focus_kernel": ToolDef(
         phases(Phase.KERNELS),
         KernelName,
-        "Scope your kernel work to one kernel: write_kernel and tune_kernel take only the kernel in focus.",
+        "Make one kernel the only one you work on: answers its files, one per translation unit, and its read-only "
+        "contract (entry, arguments, oracle tolerance, what may change). write_kernel, time_kernel and done_kernel "
+        "act on the kernel in focus.",
     ),
-    "read_kernel": ToolDef(phases(Phase.KERNELS), KernelName, "A kernel's current source.", Effect.READ),
     "write_kernel": ToolDef(
         phases(Phase.KERNELS),
         WriteKernel,
-        "Replace a kernel's source; it is built, checked against the kernel's oracle and linked only when it matches "
-        "(status unchecked: it has no oracle, so it is linked and the whole program checks it).",
+        "Replace units of the kernel in focus; they are built, checked against the kernel's oracle and linked only "
+        "when they match (status unchecked: it has no oracle, so it is linked and the whole program checks it). "
+        "Answers the kernel's time before and after, and the kernels not done yet.",
         Effect.REPLACE,
+    ),
+    "time_kernel": ToolDef(
+        phases(Phase.KERNELS),
+        NoArgs,
+        "Time the kernel in focus as it stands, at this run's sizes, as write_kernel times a source; changes nothing.",
+        Effect.READ,
+    ),
+    "done_kernel": ToolDef(
+        phases(Phase.KERNELS),
+        NoArgs,
+        "Mark the kernel in focus done and clear the focus; answers the next kernel no source was written for.",
     ),
     "tune_kernel": ToolDef(phases(Phase.KERNELS), TuneKernel, "Sweep compilers and flags for one kernel."),
     "get_performance": ToolDef(
