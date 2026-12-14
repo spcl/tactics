@@ -248,8 +248,11 @@ def test_an_unexpected_batch_failure_propagates_after_restore(tmp_path: Path, mo
     assert sut.describe() == tree and sut.applied == []
 
 
-# Reproducer: apply_moves keeps refusing TypeError (pinned refusal behavior)
-def test_a_type_error_batch_failure_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+# Reproducer (never remove): apply_moves answered a TypeError bug as the agent's refusal; only ValueError and
+# InvalidSDFGError are contract refusals, a bug fails as a crash (owner ruling D4)
+def test_a_type_error_inside_a_batch_fails_as_a_crash_after_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     sut = session(tmp_path)
     tree = sut.describe()
 
@@ -258,10 +261,10 @@ def test_a_type_error_batch_failure_is_refused(tmp_path: Path, monkeypatch: pyte
 
     monkeypatch.setattr(Session, "apply_move", bad)
 
-    done = sut.apply_moves([first_fusion(sut)])
+    with pytest.raises(TypeError, match="bad argument"):
+        sut.apply_moves([first_fusion(sut)])
 
-    assert done.status == "refused" and done.failed_at == 0 and done.substep == "apply"
-    assert "TypeError" in done.reason and sut.describe() == tree and sut.applied == []
+    assert sut.describe() == tree and sut.applied == []
 
 
 # Reproducer: unknown-kernel answers disagreed in wording and list formatting

@@ -66,7 +66,8 @@ TOOL_TEXTS_ENV = "TACTICS_TOOL_TEXTS"
 DEFAULT_PIPELINE_DEPTH = 2
 #: The largest trip count an unroll applies with when ``max_iterations`` is not given; mirrors ``PROBE_UNROLL``.
 DEFAULT_UNROLL_CAP = 16
-#: How many of the last changes ``rollback`` can take back.
+#: How many of the last changes ``rollback`` can take back, and the most moves one ``apply_moves`` takes; mirrors
+#: :data:`tactics.session.UNDO_DEPTH`.
 ROLLBACK_WINDOW = 8
 #: How many percent slower than the fastest measured program a program must be before ``get_performance`` rolls it back.
 ROLLBACK_SLOWDOWN = 3
@@ -193,9 +194,21 @@ class ApplyPassMove(Args):
     )
 
 
+class InScope(Args):
+    scope: str | None = pydantic.Field(
+        None,
+        description="The kernel whose body holds the rows, as list_kernels names it: every move of the phase scoped "
+        "names one. None: the whole program (the phase structured), and run-on-cpu, run-on-gpu and their -persistent "
+        "forms, whose labels are the kernels.",
+    )
+
+
 class ApplyMoves(Args):
     moves: list["ApplyMove"] = pydantic.Field(
-        min_length=1, description="The moves in order, each as apply_move takes it (labels as the tree has them then)."
+        min_length=1,
+        max_length=ROLLBACK_WINDOW,
+        description=f"1 to {ROLLBACK_WINDOW} moves in order, each as apply_move takes it (labels as the tree has them "
+        "then), so rollback reaches every one.",
     )
     verify: Literal["batch", "each", "none"] = pydantic.Field(
         default="batch",
@@ -208,7 +221,7 @@ class ApplyMoves(Args):
     )
 
 
-class ApplyMove(Labeled):
+class ApplyMove(Labeled, InScope):
     kind: str = pydantic.Field(description="A move kind list_moves offered.")
     tile_sizes: list[int] = pydantic.Field(
         default_factory=list,
@@ -315,14 +328,6 @@ class ApplyMove(Labeled):
     )
 
 
-class InScope(Args):
-    scope: str | None = pydantic.Field(
-        None,
-        description="The kernel whose body holds the rows, as list_kernels names it; none for run-on-cpu, run-on-gpu and "
-        "their -persistent forms, whose labels are the kernels.",
-    )
-
-
 class ListScopeMoves(ListMoves, InScope):
     pass
 
@@ -333,10 +338,6 @@ MOVE_DEFAULTS: dict[str, object] = {
     for name, field in ApplyMove.model_fields.items()
     if not field.is_required() and not field.exclude
 }
-
-
-class ApplyScopeMove(ApplyMove, InScope):
-    pass
 
 
 class RunDefaults(Args):
@@ -572,7 +573,7 @@ TOOLS: dict[str, ToolDef] = {
     ),
     "apply_scope_move": ToolDef(
         phases(Phase.SCOPES),
-        ApplyScopeMove,
+        ApplyMove,
         "A move of the scopes phase, as list_scope_moves listed it: run-on-* places kernels (rollback takes it back); "
         "a schedule or persistent run names its kernel (scope). A placed kernel is placed again with the change.",
     ),

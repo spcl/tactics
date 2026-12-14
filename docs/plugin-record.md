@@ -42,7 +42,7 @@ The shape:
 | `calls` | every call in the order it ran, without its arguments |
 | `status` | the call's outcome: `applied`, `illegal` or `not-found` for a labeled call, a kernel outcome (`ok`, `unchecked`, `refused`, `build-failed`, `wrong`) for `write_kernel`, `ok` for a call that changes nothing, and `failed` for an error or arguments that do not validate |
 | `refusal` | the class of a refusal, empty otherwise (next section) |
-| `forced` | `true` for a move the agent forced past DaCe's legality check (`for-to-doall` with `force`) |
+| `forced` | `true` for a move, or an `apply_moves` batch holding one, the agent forced past DaCe's legality check (`for-to-doall` with `force`) |
 | `tokens` | the agent's cumulative tokens when it made the call; the bench sends them with every judge call |
 | `family` | the move's [family](move-families.md), `null` for a call that is not a move |
 | `disabled_families` | the families the run switched off ([move-families.md](move-families.md)) |

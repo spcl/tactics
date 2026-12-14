@@ -12,6 +12,7 @@ from dace.sdfg import nodes
 
 from tactics.server import answer
 from tactics.session import Session
+from tactics.wire import ApplyMoves
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -98,6 +99,22 @@ def test_a_tool_of_another_phase_is_refused_and_moves_inside_a_kernel_wait_for_t
     assert "phase scopes" in early_scope.error and "structured" in early_scope.error
     assert "scoped" in scoped_move.error
     assert "phase scoped, structured" in late_move.error and "in the phase scopes" in late_move.error
+
+
+# Reproducer (never remove): ApplyMove had no scope field, so apply_moves could not name a kernel in the scoped phase
+def test_apply_moves_through_the_wire_takes_a_scope_in_the_scoped_phase() -> None:
+    sut = fresh()
+    sut.next_phase()
+    sut.set_scope([doalls(sut)[0]])
+    sut.next_phase()
+    (kernel,) = (info.name for info in sut.list_kernels())
+    (tile, *_) = sut.list_moves("tile-doall", scope=kernel)
+    move = {"kind": tile.kind, "labels": list(tile.labels), "scope": kernel, "tile_sizes": [4]}
+
+    done = answer(sut, "apply_moves", ApplyMoves.model_validate({"moves": [move], "verify": "none"}).model_dump(), None)
+
+    assert not done.error and done.result.status == "applied"
+    assert done.result.results[0].scope == kernel
 
 
 def test_a_default_stage_of_a_later_phase_names_its_phase_and_the_way_there() -> None:

@@ -599,11 +599,19 @@ def session_inputs(
     :param params_override: Scalar parameters the data is drawn at instead of the preset's (a fast timing's half
         sizes)."""
     scoped = setup if setup.preset == preset else dataclasses.replace(setup, preset=preset)
-    inputs, reference = bench_data(scoped, params_override)
+    return with_closure(setup, session, bench_data(scoped, params_override))
+
+
+def with_closure(
+    setup: Setup, session: Session, drawn: tuple[dict[str, np.ndarray], Reference]
+) -> tuple[dict[str, np.ndarray], Reference]:
+    """``drawn``, the bench's inputs and reference, with the program's closure arrays added to a copy of the inputs;
+    the inputs are kept on ``session`` for kernel probes."""
+    inputs, reference = drawn
     kernel = corpus_kernel(setup.kernel)
     if kernel is None:
         raise LookupError(f"{setup.kernel!r} has no corpus kernel to load inputs from")
-    inputs |= closure_inputs(kernel.program(), session.sdfg)
+    inputs = inputs | closure_inputs(kernel.program(), session.sdfg)
     session.keep_bench_inputs(inputs)
     return inputs, reference
 
@@ -625,8 +633,12 @@ def keep_check_rung_inputs(setup: Setup, session: Session) -> None:
 
 
 def check_data(setup: Setup, session: Session) -> CheckData:
-    """What ``apply_moves`` checks its program on: the bench's data at :data:`CHECK_RUNG`, and the sizes it binds."""
-    inputs, reference = session_inputs(setup, session, CHECK_RUNG)
+    """What ``apply_moves`` checks its program on: the bench's data at :data:`CHECK_RUNG`, and the sizes it binds.
+    The draw and its reference are made once per session (:attr:`Session.check_draw`); the closure arrays and the
+    sizes follow the program."""
+    if session.check_draw is None:
+        session.check_draw = bench_data(dataclasses.replace(setup, preset=CHECK_RUNG))
+    inputs, reference = with_closure(setup, session, session.check_draw)
     kernel = corpus_kernel(setup.kernel)
     if kernel is None:
         raise LookupError(f"{setup.kernel!r} has no corpus kernel to load check sizes from")

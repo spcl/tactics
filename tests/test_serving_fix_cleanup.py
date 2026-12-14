@@ -12,7 +12,9 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any, cast
 
+import dace
 import pytest
+from dace.sdfg.state import LoopRegion
 from hpcagent_agent.plugins import Plugin
 
 from tactics.paths import REPO_ROOT
@@ -417,6 +419,32 @@ def test_a_tune_move_without_a_kept_size_is_no_change(tactics_plugin: tuple[Plug
         values=[TunedValue(sizes=(32,), status=TunedValueStatus.KEPT, time_us=1.0, correct=True)],
     )
     assert routes.call_entry("tune_move", {"kind": "tile-doall"}, Reply(result=kept), None).status == "kept"
+
+
+N = dace.symbol("N", dtype=dace.int64)
+
+
+@dace.program
+def scatter(perm: dace.int64[N], x: dace.float64[N], out: dace.float64[N]) -> None:
+    for i in range(N):
+        out[perm[i]] = x[i] * 2.0
+
+
+# Reproducer (never remove): the plugin record of a batch lost the forced flag and the refused move's class
+# (plugin/tactics/routes/tactics.py call_entry reads both off the result).
+def test_a_forced_move_in_a_batch_is_recorded_forced(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> None:
+    routes = load_routes(tactics_plugin)
+    sut = Session(scatter.to_sdfg(simplify=True), work_dir=str(tmp_path))
+    (loop,) = (row for row, (obj, _) in sut.row_index().items() if isinstance(obj, LoopRegion))
+    move = {"kind": "for-to-doall", "labels": [loop]}
+    refused = sut.apply_moves([move], verify="none")
+    forced = sut.apply_moves([{**move, "force": True}], verify="none")
+
+    refused_entry = routes.call_entry("apply_moves", {"moves": [move]}, Reply(result=refused), None)
+    forced_entry = routes.call_entry("apply_moves", {"moves": [move]}, Reply(result=forced), None)
+
+    assert (refused_entry.status, refused_entry.refusal, refused_entry.forced) == ("refused", "dependence", False)
+    assert (forced_entry.status, forced_entry.refusal, forced_entry.forced) == ("applied", "", True)
 
 
 # Reproducer: assert vanished under python -O in the journal replay (plugin/tactics/routes/tactics.py repeats_of).

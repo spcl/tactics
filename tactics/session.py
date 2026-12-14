@@ -851,7 +851,8 @@ class BatchResult(Record):
     """What ``apply_moves`` did: every move ``applied``, checked as ``verify`` asked; or ``refused``, the program as
     before the batch. A refusal names the move (``failed_at``, from 0), the substep that failed (``apply``: the move
     was refused; ``check``: the program it left computes wrong at the small check sizes) and why. An expected
-    validation failure is refused; any other exception rolls the batch back and propagates to the caller.
+    contract refusal (``ValueError``, ``InvalidSDFGError``) is refused; any other exception, a check that cannot build
+    or run the program included, rolls the batch back and propagates to the caller.
     ``unchecked`` says why no numerical check ran (verify none or no reference)."""
 
     status: Literal["applied", "refused"]
@@ -860,6 +861,11 @@ class BatchResult(Record):
     substep: Literal["apply", "check"] | None = None
     reason: str = ""
     unchecked: str = ""
+    #: Why the batch changed nothing, as the refused move's class (:class:`~tactics.records.Refusal`); ``None`` once
+    #: ``applied``, and for a program found wrong by the check, which no class names.
+    refusal: RefusalOutcome | None = None
+    #: Whether a move of the batch was applied with ``force``, past a check that refused it.
+    forced: bool = False
     #: After an applied batch, the subtree it rewrote (or the whole tree), as :attr:`MoveResult.tree`.
     tree: str = ""
 
@@ -996,6 +1002,7 @@ class Session:
         "first_builds",
         "sweep_cells",
         "check_sizes",
+        "check_draw",
         "oracles_out_of_time",
         "oracles_failed",
         "bench_inputs",
@@ -1117,6 +1124,9 @@ class Session:
         self.sweep_cells: dict[SweepKey, dict[Variant, VariantCell]] = {}
         # the sizes a kernel's oracle falls back to when it cannot finish at ``sizes``; None: no bound on the oracle
         self.check_sizes: dict[str, SymbolValue] | None = None
+        #: The bench's inputs at the check rung and their reference, drawn once: the reference runs the bench's oracle,
+        #: and neither changes with the program. ``None`` until the first check.
+        self.check_draw: tuple[dict[str, np.ndarray], Reference] | None = None
         # the oracles (by source) that did not finish at ``sizes``, so a retry does not spend their budget again
         self.oracles_out_of_time: set[str] = set()
         # the oracles (by source) that did not finish at the check sizes, with why, so a retry spends no oracle
@@ -1565,7 +1575,9 @@ class Session:
 
     def check_numerics(self, check: CheckData) -> str:
         """Why the program computes wrong at the check sizes, or ``""``: built on a trial (the session is untouched)
-        with stage 5's first configuration and run once against the reference."""
+        with stage 5's first configuration and run once against the reference.
+
+        :raises RuntimeError: The program does not build or run; that is no wrong result."""
         trial = self.trial()
         trial.sizes, trial.codegen = dict(check.sizes), "first"
         try:
@@ -1573,7 +1585,8 @@ class Session:
         finally:
             shutil.rmtree(trial.work_dir, ignore_errors=True)
         if report.error:
-            return f"the program does not build or run: {report.error}"
+            # no move is to blame for a compiler or environment failure: naming one would send the agent after it
+            raise RuntimeError(f"the batch check could not build or run the program: {report.error}")
         if report.correct is False:
             return f"the outputs {report.mismatched} differ from the reference"
         return ""
@@ -1586,8 +1599,8 @@ class Session:
     ) -> BatchResult:
         """Apply ``moves`` (each the arguments of :meth:`apply_move`) in order and check the program numerically at the
         check sizes (``check``; none: no check). All or nothing: the first move refused or found wrong takes
-        the whole batch back, and the answer names it; an unexpected error takes the batch back and propagates.
-        Each applied move stays its own change, so ``rollback`` takes back the last.
+        the whole batch back, and the answer names it; any other error takes the batch back and propagates. At most
+        :data:`UNDO_DEPTH` moves, each its own change, so ``rollback`` reaches every one.
 
         ``verify`` says how often the program is checked (spcl/tactics#128): ``batch`` checks the program the batch
         leaves once, and only when that is wrong checks prefixes from the first to name the first wrong move;
@@ -1599,10 +1612,38 @@ class Session:
                 substep="apply",
                 reason=f"verify takes {', '.join(VERIFY_MODES)}, not {verify!r}",
                 unchecked="not checked (verify refused)",
+                refusal=Refusal.ARGUMENT,
+            )
+        if len(moves) > UNDO_DEPTH:
+            return BatchResult(
+                status="refused",
+                failed_at=None,
+                substep="apply",
+                reason=f"a batch takes at most {UNDO_DEPTH} moves, as many as rollback reaches; got {len(moves)}: "
+                "split it",
+                unchecked="not checked (batch refused)",
+                refusal=Refusal.ARGUMENT,
             )
         saved, history = self.saved(), list(self.history)
+        try:
+            return self.applied_batch(moves, check, verify, saved, history)
+        except BaseException:
+            self.restore(saved)
+            self.history[:] = history
+            raise
+
+    def applied_batch(
+        self,
+        moves: Sequence[Mapping[str, Any]],
+        check: CheckData | None,
+        verify: VerifyMode,
+        saved: Checkpoint,
+        history: list[Checkpoint],
+    ) -> BatchResult:
+        """:meth:`apply_moves` past its argument checks; a refusal restores ``saved`` and ``history`` itself, and
+        the caller restores them when this raises."""
         results: list[MoveResult] = []
-        checking = verify != "none" and check is not None and check.reference is not None
+        checked = check if verify != "none" and check is not None and check.reference is not None else None
         if verify == "none":
             unchecked = "not checked (verify none): performance checks the program"
         elif check is None or check.reference is None:
@@ -1611,37 +1652,48 @@ class Session:
             unchecked = ""
         after: list[Checkpoint] = []
 
-        def refused(index: int, substep: Literal["apply", "check"], reason: str) -> BatchResult:
+        def refused(
+            index: int, substep: Literal["apply", "check"], reason: str, refusal: Refusal | None = None
+        ) -> BatchResult:
             self.restore(saved)
             self.history[:] = history
-            return BatchResult(status="refused", failed_at=index, substep=substep, reason=reason, unchecked=unchecked)
+            return BatchResult(
+                status="refused",
+                failed_at=index,
+                substep=substep,
+                reason=reason,
+                unchecked=unchecked,
+                refusal=refusal,
+                forced=any(result.forced for result in results),
+            )
 
         for index, arguments in enumerate(moves):
             try:
                 result = self.apply_move(**arguments)
-            except (ValueError, KeyError, LookupError, RuntimeError, TypeError, dace.sdfg.InvalidSDFGError) as err:
-                return refused(index, "apply", f"{type(err).__name__}: {err}")
-            except BaseException:
-                self.restore(saved)
-                self.history[:] = history
-                raise
+            except ValueError as err:
+                return refused(index, "apply", f"{type(err).__name__}: {err}", Refusal.ARGUMENT)
+            except dace.sdfg.InvalidSDFGError as err:
+                return refused(index, "apply", f"{type(err).__name__}: {err}", Refusal.OTHER)
             if result.status is not MoveStatus.APPLIED:
-                return refused(index, "apply", str(result.reason) or result.status.name.lower())
+                return refused(index, "apply", str(result.reason) or result.status.name.lower(), result.refusal)
             results.append(result)
-            if checking and verify == "each":
-                assert check is not None, "checking needs the check data"
-                wrong = self.check_numerics(check)
+            if checked is not None and verify == "each":
+                wrong = self.check_numerics(checked)
                 if wrong:
                     return refused(index, "check", wrong)
-            elif checking and index < len(moves) - 1:
+            elif checked is not None and index < len(moves) - 1:
                 after.append(self.saved())
-        if checking and verify == "batch":
-            assert check is not None, "checking needs the check data"
-            wrong = self.check_numerics(check)
+        if checked is not None and verify == "batch":
+            wrong = self.check_numerics(checked)
             if wrong:
-                first, reason = self.first_wrong(after, check, wrong)
+                first, reason = self.first_wrong(after, checked, wrong)
                 return refused(first, "check", reason)
-        return BatchResult(status="applied", results=tuple(results), unchecked=unchecked)
+        return BatchResult(
+            status="applied",
+            results=tuple(results),
+            unchecked=unchecked,
+            forced=any(result.forced for result in results),
+        )
 
     def first_wrong(self, after: Sequence[Checkpoint], check: CheckData, last_wrong: str) -> tuple[int, str]:
         """The first wrong move of a failed batch; a later move may repair a wrong prefix, so prefixes are not

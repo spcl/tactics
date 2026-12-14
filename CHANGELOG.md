@@ -13,6 +13,7 @@
 
 ### Changed
 
+- **`apply_moves` contract**: a batch takes 1 to 8 moves, so `rollback` reaches every one. Only a contract refusal (`ValueError`, `InvalidSDFGError`) or a wrong result refuses a batch: any other exception fails as the call's error, and a check that cannot build or run the program raises instead of blaming move 0. The answer carries the refused move's class (`refusal`) and `forced`, which the plugin record keeps. The check's inputs and reference are drawn once per session (`Session.check_draw`) instead of once per batch.
 - **No fallback references or serial builds**: a kernel without the bench's reference raises `ReferenceUnavailable` (the NumPy-function stand-in and the unchecked run are gone), a compiler that cannot link libomp refuses an OpenMP build, and an OpenMP pool that cannot be paused refuses the fork. `Reference.source` and the `reference` field of program and replay reports are removed.
 - **Requires `dace-extended>=1.1.4` and `hpcagent-bench>=1.1.0`** (CI against `v1.1.0`): migrated symbol premises (`declare_symbols`), grading/preset imports (`hpcagent_bench.plugin_api`), server helpers (`config_codes`, `service_server`), and shared-library build helpers (`hpcagent_bench.languages_build`).
 - **Requires `dace-relayout>=0.3.0` and `fp-arena>=0.3.0`** from PyPI (dropped git sources).
@@ -26,6 +27,7 @@
 
 ### Fixed
 
+- `apply_move` and `apply_moves` take `scope` through the wire (`ApplyMove` is `InScope`), so both work in the `scoped` phase.
 - **Answer isolation**: a spawned child answers in JSON only, never a pickle, and a request's examples run in a spawned, sealed child rather than in the session's process.
 - **Shared root refused**: the judge route refuses an episode without a per-agent folder, so its journal and call log never sit where other agents read them.
 - **Process cleanup**: a timed-out probe, remarks compile or C example check kills the tool's children too, a failed fork closes its pipe, and an answered child that hangs on exit is killed after a grace period.
