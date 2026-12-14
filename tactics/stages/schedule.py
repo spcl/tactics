@@ -147,7 +147,7 @@ Item = Doall | SyncNode | DataEdge | StageEdge
 
 def node_name(state: dace.SDFGState, node: nodes.Node) -> str:
     if isinstance(node, nodes.AccessNode):
-        return node.data
+        return str(node.data)
     if isinstance(node, nodes.ExitNode):
         return str(state.entry_node(node).map.label)
     if isinstance(node, nodes.MapEntry):
@@ -250,8 +250,8 @@ def schedule_items(sdfg: dace.SDFG) -> dict[str, Item]:
             chain = chain_of(region)
             for after, before in zip(chain, [*chain[1:], None], strict=True):
                 if is_grid_sync(after):
-                    (barrier,) = [n for n in after.nodes() if isinstance(n, Sync)]  # type: ignore[union-attr]
-                    syncs.append(SyncNode(barrier, after, True))  # type: ignore[arg-type]
+                    (barrier,) = [n for n in after.nodes() if isinstance(n, Sync)]
+                    syncs.append(SyncNode(barrier, after, True))
                     continue
                 if device is dtypes.DeviceType.CPU and isinstance(after, dace.SDFGState):
                     doalls += [Doall(n, after, True) for n in after.nodes() if worksharing(after, n)]
@@ -460,7 +460,7 @@ def ancestors(state: dace.SDFGState, node: nodes.Node) -> OrderedSet[nodes.Node]
 
 def reached(node: nodes.Node, step: Callable[[nodes.Node], Iterable[nodes.Node]]) -> OrderedSet[nodes.Node]:
     """Every node ``step`` leads to from ``node``, transitively."""
-    seen: OrderedSet[nodes.Node] = OrderedSet()
+    seen: OrderedSet[nodes.Node] = OrderedSet([])
     pending = [node]
     while pending:
         for neighbour in step(pending.pop()):
@@ -660,7 +660,7 @@ def distance_zero_refusal(state: dace.SDFGState, entry: nodes.MapEntry, later: n
     zero along the doall's parameters); nothing else is provably independent."""
     if not worksharing(state, later):
         return f"{node_name(state, later)} is no doall of the same iterations: the nowait doall needs a barrier"
-    first, then = entry.map, later.map  # type: ignore[union-attr]
+    first, then = entry.map, later.map
     static = dtypes.OMPScheduleType.Static
     if first.omp_schedule != static or then.omp_schedule != static:
         return "a thread takes the same iterations of both only under static schedules"

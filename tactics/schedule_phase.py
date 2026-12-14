@@ -169,9 +169,8 @@ def apply_schedule_move(
         )
         return refused(kind, names, scope, why, MoveStatus.NOT_FOUND)
     edit = ScheduleEdit(scope, kind, names[0], item_text(item), stream, sync)
-    why = apply_edit(body, edit, items)
-    if why is not None:
-        return refused(kind, names, scope, why)
+    if (broken := apply_edit(body, edit, items)) is not None:
+        return refused(kind, names, scope, broken)
     if found := check_happens_before(body):
         return refused(
             kind, names, scope, Refused(f"the schedule would race: {violations_text(found)}", Refusal.DEPENDENCE)
