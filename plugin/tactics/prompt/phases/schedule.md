@@ -1,5 +1,5 @@
 ## Phase: schedule
-Only when the run synchronizes by hand (`TACTICS_SYNC_MODE=manual`). You order the work of GPU kernels and of
+Only when this setup schedules by hand. You order the work of GPU kernels and of
 persistent CPU kernels yourself; a CPU kernel without a persistent run has nothing to schedule. `list_schedule_moves`
 names each kernel's doalls (`doall<k>`), syncs (`sync<k>`) and edges (`edge<k>`) with what each stands for, and the
 moves on them: `assign-stream` puts a GPU doall and what is connected to it on stream 0 to 3, `insert-sync` adds a
@@ -7,8 +7,8 @@ host wait for a stream (`sync stream`) or the whole GPU (`sync device`) after an
 of every thread (`sync grid`) between two stages of a persistent kernel, `remove-sync` takes one out, and
 `mark-nowait` drops the implicit barrier of a doall of a persistent CPU kernel. `apply_schedule_move` checks every
 move: two accesses of one array on different streams, a host read of what a stream other than 0 wrote, and two
-stages of a persistent kernel touching one array must be ordered by a sync, and a nowait doall may share data with
-the doall after it only element by element. A move that leaves a race is refused, and the refusal names the edge and
+stages of a persistent kernel touching one array must be ordered by a sync, and a nowait doall may share an array
+with work after it in its stage only element by element (the same element at the same iteration). A move that leaves a race is refused, and the refusal names the edge and
 the arrays. Every move is an assumption: `because` (required) says why the ordering stays
 correct, and the answer repeats it as `assumes: ...`. With `verify stress` (the default) the program also runs 5 times at the small check sizes and must match
 the serial schedule bit for bit. Labels change after every move: list again. `rollback` takes one move back.

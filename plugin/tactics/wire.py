@@ -21,6 +21,7 @@ __all__ = [
     "MOVE_DEFAULTS",
     "ROUTE",
     "SCHEDULE_STREAMS",
+    "STRESS_RUNS",
     "SYNC_MODE_ENV",
     "TOOLS",
     "TOOL_TEXTS_ENV",
@@ -84,6 +85,9 @@ TUNE_SIZES_MAX = 4
 #: How many GPU streams the schedule phase assigns, 0 to this minus one; the manual mode builds with as many
 #: concurrent streams (DaCe's ``compiler.cuda.max_concurrent_streams``).
 SCHEDULE_STREAMS = 4
+#: How often verify stress runs the program with a manual schedule; each run must match the serial schedule bit
+#: for bit.
+STRESS_RUNS = 5
 #: The fewest before/after program pairs a transformation request shows; mirrors :data:`tactics.stages.requests.MIN_EXAMPLES`.
 EXAMPLES_MIN = 5
 
@@ -312,7 +316,14 @@ class ApplyMove(Labeled, InScope):
     container: str | None = pydantic.Field(
         None,
         description="sink-invariant-code: the temporary whose statements move into the loop or doall; "
-        "change-precision: the internal float array; compress-indices: the read-only integer index array.",
+        "change-precision: the internal float array; compress-indices: the read-only integer index array; "
+        "lift-transient: the temporary of the doall's body; privatize-transient, set-lifetime (labels []): the "
+        "temporary.",
+    )
+    lifetime: Literal["scope", "program", "persistent"] | None = pydantic.Field(
+        None,
+        description="set-lifetime (labels [], container): scope allocates it where it is used, program once per "
+        "call, persistent once across calls.",
     )
     fp_mode: str | None = pydantic.Field(
         None, description="set-fp-mode (labels [], scope: the kernel): strict-ieee, contract-fma or fast-math."
@@ -457,7 +468,8 @@ class ApplyScheduleMove(Args):
     )
     verify: Literal["stress", "none"] = pydantic.Field(
         "stress",
-        description="stress (default): besides the static happens-before check, build the program, run it 5 times at "
+        description=f"stress (default): besides the static happens-before check, build the program, run it {STRESS_RUNS} "
+        "times at "
         "the small check sizes and compare every output bit for bit with the serial schedule; none: the static "
         "check only.",
     )
@@ -659,9 +671,9 @@ TOOLS: dict[str, ToolDef] = {
         ApplyScheduleMove,
         "Apply one schedule move as list_schedule_moves listed it. Every move is checked statically: two accesses of "
         "one array on different streams, a host read after a GPU write, and two stages of a persistent kernel must be "
-        "ordered by a sync, and a nowait doall may share data only element by element with what follows it; a move "
-        "that breaks this is refused, and the refusal names the edge. With verify stress the program also runs 5 "
-        "times against the serial schedule. Every move is assumed correct on your word: because (required, never "
+        "ordered by a sync, and a nowait doall may share an array only element by element with what follows it; a move "
+        "that breaks this is refused, and the refusal names the edge. With verify stress the program also runs "
+        f"{STRESS_RUNS} times against the serial schedule. Every move is assumed correct on your word: because (required, never "
         "empty) says why the ordering holds; the answer repeats it. kind rollback takes the last change back.",
     ),
     "list_kernels": ToolDef(phases(Phase.KERNELS), NoArgs, "Every kernel with its device and arguments.", Effect.READ),

@@ -16,6 +16,7 @@ from dace.libraries.standard.nodes.sync import Sync, SyncScope
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
 
+from tactics import schedule_phase
 from tactics.records import MoveStatus, Refusal
 from tactics.schedule_phase import apply_schedule_move, list_schedule_moves, scheduled_body, stress_refusal
 from tactics.server import TOOL_PHASES, answer, phase_refusal
@@ -277,6 +278,55 @@ def test_happens_before_host_read_without_wait() -> None:
     assert check_happens_before(sdfg) == [], "a device wait orders the copy back after the producer"
 
 
+def looping_gpu_state() -> dace.SDFG:
+    """A time loop whose one state reads ``B`` on stream 0 (consumer), waits for stream 0, then writes ``B`` on
+    stream 1 (producer): ordered inside one iteration, and nothing drains stream 1 before the next iteration reads."""
+    sdfg = dace.SDFG("looping_gpu_state")
+    for name in ("A", "B", "C"):
+        sdfg.add_array(name, [N], dace.float64, storage=dtypes.StorageType.GPU_Global)
+    loop = LoopRegion("time", "t < 4", "t", "t = 0", "t = t + 1")
+    sdfg.add_node(loop, is_start_block=True)
+    state = loop.add_state("body", is_start_block=True)
+    consumer_exit = state.add_mapped_tasklet(
+        "consumer",
+        {"i": "0:N"},
+        {"x": dace.Memlet("B[i]")},
+        "y = x * 2.0",
+        {"y": dace.Memlet("C[i]")},
+        schedule=dtypes.ScheduleType.GPU_Device,
+        external_edges=True,
+    )[2]
+    producer_entry = state.add_mapped_tasklet(
+        "producer",
+        {"i": "0:N"},
+        {"a": dace.Memlet("A[i]")},
+        "b = a + 1.0",
+        {"b": dace.Memlet("B[i]")},
+        schedule=dtypes.ScheduleType.GPU_Device,
+        external_edges=True,
+    )[1]
+    wait = Sync("wait_consumer", scope=SyncScope.STREAM)
+    wait.gpu_stream_id = 0
+    state.add_node(wait)
+    state.add_nedge(consumer_exit, wait, dace.Memlet())
+    state.add_nedge(wait, producer_entry, dace.Memlet())
+    for node in state.nodes():
+        if isinstance(node, (nodes.MapEntry, nodes.MapExit)):
+            node.gpu_stream_id = 1 if node.map.label == "producer_map" else 0
+    sdfg.validate()
+    return sdfg
+
+
+def test_happens_before_flags_loop_carried_race_in_one_state() -> None:
+    # Reproducer (never remove): stream work no sync drains was only compared with other states, so the producer
+    # on stream 1 racing the next iteration's consumer in the same looping state passed the check.
+    sdfg = looping_gpu_state()
+
+    found = check_happens_before(sdfg)
+
+    assert [v.where for v in found] == ["producer_map (stream 1) in body -> consumer_map in body (B)"]
+
+
 def test_insert_sync_then_remove_sync_roundtrip() -> None:
     sdfg = two_gpu_kernels()
     apply_edit(sdfg, edit("assign-stream", label_of(sdfg, "doall consumer"), stream=1))
@@ -294,9 +344,9 @@ def test_insert_sync_then_remove_sync_roundtrip() -> None:
 # The static check on a persistent CPU kernel's barriers and nowait doalls
 
 
-def persistent_body(consumer_offset: int) -> dace.SDFG:
-    """A ``CPU_Persistent`` team whose one stage runs two worksharing doalls, the second reading ``B[i +
-    consumer_offset]`` of what the first writes as ``B[i]``; the first keeps its implicit barrier."""
+def persistent_body(second_in: str, second_out: str = "C[i]") -> dace.SDFG:
+    """A ``CPU_Persistent`` team whose one stage runs two worksharing doalls: the first writes ``B[i]`` from ``A[i]``
+    and keeps its implicit barrier, the second reads ``second_in`` and writes ``second_out``."""
     body = dace.SDFG("team_body")
     for name in ("A", "B", "C"):
         body.add_array(name, [N], dace.float64)
@@ -304,7 +354,7 @@ def persistent_body(consumer_offset: int) -> dace.SDFG:
     b = stage.add_access("B")
     first_entry = stage.add_mapped_tasklet(
         "first",
-        {"i": "1:N-1"},
+        {"i": "1:N-2"},
         {"a": dace.Memlet("A[i]")},
         "b = a + 1.0",
         {"b": dace.Memlet("B[i]")},
@@ -312,33 +362,35 @@ def persistent_body(consumer_offset: int) -> dace.SDFG:
         external_edges=True,
         output_nodes={"B": b},
     )[1]
+    read = second_in.split("[")[0]
     stage.add_mapped_tasklet(
         "second",
-        {"i": "1:N-1"},
-        {"x": dace.Memlet(f"B[i + {consumer_offset}]")},
+        {"i": "1:N-2"},
+        {"x": dace.Memlet(second_in)},
         "y = x * 2.0",
-        {"y": dace.Memlet("C[i]")},
+        {"y": dace.Memlet(second_out)},
         schedule=dtypes.ScheduleType.CPU_Multicore,
         external_edges=True,
-        input_nodes={"B": b},
+        input_nodes={"B": b} if read == "B" else None,
     )
     for entry in [n for n in stage.nodes() if isinstance(n, nodes.MapEntry)]:
         entry.map.omp_schedule = dtypes.OMPScheduleType.Static
     first_entry.map.omp_nowait = False
+    written = {"B", "C", second_out.split("[")[0]}
     outer = dace.SDFG("team")
     for name in ("A", "B", "C"):
         outer.add_array(name, [N], dace.float64)
     state = outer.add_state("launch")
-    nested = state.add_nested_sdfg(body, {"A"}, {"B", "C"})
+    nested = state.add_nested_sdfg(body, {"A"}, written)
     entry, exit_ = state.add_map("team", {"t": "0:1"}, schedule=dtypes.ScheduleType.CPU_Persistent)
     state.add_memlet_path(state.add_read("A"), entry, nested, dst_conn="A", memlet=dace.Memlet("A[0:N]"))
-    for name in ("B", "C"):
+    for name in sorted(written):
         state.add_memlet_path(nested, exit_, state.add_write(name), src_conn=name, memlet=dace.Memlet(f"{name}[0:N]"))
     return outer
 
 
 def test_mark_nowait_refused_on_loop_carried_boundary() -> None:
-    sdfg = persistent_body(consumer_offset=1)
+    sdfg = persistent_body("B[i + 1]")
 
     applied = apply_edit(sdfg, edit("mark-nowait", label_of(sdfg, "doall first")))
     found = check_happens_before(sdfg)
@@ -349,12 +401,36 @@ def test_mark_nowait_refused_on_loop_carried_boundary() -> None:
 
 
 def test_mark_nowait_accepted_at_distance_zero() -> None:
-    sdfg = persistent_body(consumer_offset=0)
+    sdfg = persistent_body("B[i]")
 
     applied = apply_edit(sdfg, edit("mark-nowait", label_of(sdfg, "doall first")))
 
     assert applied is None
     assert check_happens_before(sdfg) == []
+
+
+def test_mark_nowait_refused_on_write_after_read() -> None:
+    # Reproducer (never remove): the nowait check followed only what the nowait doall writes, so a later doall
+    # overwriting A[i + 1], which a slower thread of the nowait doall still reads as A[i], went through.
+    sdfg = persistent_body("B[i]", "A[i + 1]")
+    apply_edit(sdfg, edit("mark-nowait", label_of(sdfg, "doall first")))
+
+    found = check_happens_before(sdfg)
+
+    assert [v.where for v in found] == ["edge first_map -> second_map in stage (A)"]
+    assert "not distance zero" in found[0].reason
+
+
+def test_mark_nowait_refused_on_write_after_write() -> None:
+    # Reproducer (never remove): the nowait check missed a later doall writing B[i + 1] while the nowait doall still
+    # writes B[i] on another thread: the last writer of an element depended on the threads' timing.
+    sdfg = persistent_body("A[i]", "B[i + 1]")
+    apply_edit(sdfg, edit("mark-nowait", label_of(sdfg, "doall first")))
+
+    found = check_happens_before(sdfg)
+
+    assert [v.where for v in found] == ["edge first_map -> second_map in stage (B)"]
+    assert "not distance zero" in found[0].reason
 
 
 # The persistent jacobi2d timestep (acceptance)
@@ -401,6 +477,67 @@ def test_manual_cpu_persistent_schedule_builds_and_matches_bitwise(tmp_path: Pat
     )
     assert stress_refusal(sut, sut.schedule, check) == ""
     assert sut.check_numerics(check) == ""
+
+
+def test_stress_builds_both_schedules_afresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Reproducer (never remove): the stress trials copied the session's built kernels, and default_builds skips a
+    # kernel with a build, so after a measurement the serial and the manual trial linked the same library and a racy
+    # schedule passed verify stress.
+    sut, kernel = persistent_jacobi(tmp_path)
+    check = jacobi_data()
+    sut.default_builds([kernel])
+    built = sut.builds[kernel]
+    trials: list[Session] = []
+    trial = Session.trial
+
+    def kept_trial(session: Session) -> Session:
+        trials.append(trial(session))
+        return trials[-1]
+
+    monkeypatch.setattr(Session, "trial", kept_trial)
+    (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
+    edits = (ScheduleEdit(kernel, "insert-sync", edge.labels[0], edge.current, None, "grid"),)
+
+    refusal = stress_refusal(sut, edits, check)
+
+    assert refusal == ""
+    assert len(trials) == 2, "one serial and one manual trial"
+    assert trials[1].builds[kernel] is not built, "the manual trial builds its own schedule"
+
+
+def test_move_that_breaks_a_schedule_edit_is_refused_on_that_move(tmp_path: Path) -> None:
+    # Reproducer (never remove): a later move that changed a scheduled kernel went through, and the stale schedule
+    # edit failed only at the next build, far from the call that broke it.
+    sut, kernel = persistent_jacobi(tmp_path)
+    (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
+    apply_schedule_move(
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none", because=BECAUSE
+    )
+    schedule = sut.schedule
+
+    with pytest.raises(ValueError, match=r"insert-sync edge0"):
+        sut.unset_scope(kernel)
+
+    assert sut.schedule == schedule and kernel in sut.kernels(), "the refused move changed nothing"
+
+
+def test_serial_digest_is_built_once_per_program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut, kernel = persistent_jacobi(tmp_path)
+    check = jacobi_data()
+    (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
+    edits = (ScheduleEdit(kernel, "insert-sync", edge.labels[0], edge.current, None, "grid"),)
+    stress_refusal(sut, edits, check)
+    runs: list[int] = []
+    program_runs = schedule_phase.program_runs
+
+    def counted(session: Session, made: tuple[ScheduleEdit, ...], data: CheckData, count: int) -> list[str] | str:
+        runs.append(len(made))
+        return program_runs(session, made, data, count)
+
+    monkeypatch.setattr(schedule_phase, "program_runs", counted)
+
+    assert stress_refusal(sut, edits, check) == ""
+    assert runs == [1], "only the manual schedule builds again; the serial digest is kept"
 
 
 def test_undo_phase_restores_streams_and_syncs(tmp_path: Path) -> None:
