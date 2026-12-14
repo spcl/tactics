@@ -26,6 +26,10 @@
 - An oracle that failed at the check sizes is not run again in the same session.
 - Agent-facing prompt and skill text: no benchmark names, no repository links, the 3% rollback guard stated once, no semicolons.
 
+### Removed
+
+- **`tune_kernel`** (the per-kernel compiler and flag sweep tool), with its journal repeat and `Session.sweep(variant=)`; `finalize` still sweeps every kernel without a written source.
+
 ### Fixed
 
 - `apply_move` and `apply_moves` take `scope` through the wire (`ApplyMove` is `InScope`), so both work in the `scoped` phase.

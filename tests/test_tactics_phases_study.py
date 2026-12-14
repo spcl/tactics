@@ -43,7 +43,7 @@ def test_tactics_phases_packets_configure_expected_phases_families_and_tools(
     assert gpu_env["TACTICS_AGENT_PHASES"] == "structured,scopes,scoped"
     assert gpu_env["TACTICS_DISABLED_FAMILIES"] == "precision"
     assert {"advance_phase", "set_scope", "apply_scope_move", "finalize_scope"} <= set(gpu.tools)
-    assert not ({"list_kernels", "focus_kernel", "read_kernel", "write_kernel", "tune_kernel"} & set(gpu.tools))
+    assert not ({"list_kernels", "focus_kernel", "read_kernel", "write_kernel"} & set(gpu.tools))
 
 
 @pytest.mark.parametrize("arm", ["structured", "gpu", "full-gpu"])

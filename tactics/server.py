@@ -55,7 +55,6 @@ from tactics.session import (
     Session,
     Stage,
     Stopped,
-    Sweep,
     TuneResult,
     VerifyMode,
 )
@@ -181,8 +180,8 @@ APPLIED_STATUSES = frozenset({"applied", "moved", "ok", "unchecked", "kept"})
 
 def may_have_changed(result: object) -> bool:
     """Whether a call's result may have changed the program: an applied move, scope, kernel source or phase step did,
-    and a sweep, tuning or restore may have (its record does not say, so :func:`repeats_of` filters the ones without
-    a winner). Any other shape (a tree, a listing, an error's payload) did not."""
+    and a tuning or restore may have (:func:`repeats_of` repeats only a kept size or a rollback). Any other shape (a
+    tree, a listing, an error's payload) did not."""
     if isinstance(result, MoveResult):
         return result.status is MoveStatus.APPLIED
     if isinstance(result, PlaceResult):
@@ -193,7 +192,7 @@ def may_have_changed(result: object) -> bool:
         return result.status == "moved"
     if isinstance(result, BatchResult):
         return result.status == "applied"
-    return isinstance(result, (Sweep, TuneResult, Restored))
+    return isinstance(result, (TuneResult, Restored))
 
 
 def with_tree(
@@ -279,7 +278,6 @@ CALLS: dict[str, Callable[..., object]] = {
     "focus_kernel": Session.focus_kernel,
     "read_kernel": Session.kernel_source,
     "write_kernel": focused(Session.set_kernel_source),
-    "tune_kernel": focused(Session.sweep),
     "get_performance": unmeasured,
     "tune_move": with_tree(Session.tune_move),
     "set_llvm_passes": set_llvm_pipeline,
@@ -324,7 +322,6 @@ def wants_fast(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
 #: hold a device slot, ``takes_data`` calls measure inside the call itself and take the bench's data as arguments.
 TOOL_DATA: dict[str, frozenset[str]] = {
     "write_kernel": frozenset({"timed", "measuring"}),
-    "tune_kernel": frozenset({"timed", "measuring"}),
     "get_performance": frozenset({"timed", "measuring"}),
     "finalize": frozenset({"measuring"}),
     "tune_move": frozenset({"measuring", "takes_data"}),
@@ -362,8 +359,8 @@ def loads_session_data(tool: str, arguments: Mapping[str, Any], timed: bool) -> 
 
 
 #: Tools whose calls change the session's program; one that fails, its timed answer included, leaves it as it was.
-#: A fresh session repeats them to be the program the agent left: a sweep too, finalize sweeps no written kernel, and a
-#: tune_move as the move it kept, and a get_performance as the rollbacks that restored the fastest version.
+#: A fresh session repeats them to be the program the agent left: a tune_move as the move it kept, and a
+#: get_performance as the rollbacks that restored the fastest version.
 CHANGING = frozenset(
     {
         "advance_phase",
@@ -378,7 +375,6 @@ CHANGING = frozenset(
         "finalize_scope",
         "focus_kernel",
         "write_kernel",
-        "tune_kernel",
         "tune_move",
         "get_performance",
         "set_llvm_passes",

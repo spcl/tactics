@@ -369,12 +369,6 @@ class WriteKernel(KernelName):
     checked: bool = pydantic.Field(default=True, exclude=True)
 
 
-class TuneKernel(KernelName):
-    compilers: list[str] | None = pydantic.Field(
-        None, description="Toolchains to try (gcc, clang, nvcc, hipcc, ...); every one found for the device if omitted."
-    )
-
-
 #: How ``get_performance`` measures (the one spelling every layer reads): ``check``, ``fast`` or ``full``.
 Timing = Literal["check", "fast", "full"]
 
@@ -591,7 +585,7 @@ TOOLS: dict[str, ToolDef] = {
     "focus_kernel": ToolDef(
         phases(Phase.KERNELS),
         KernelName,
-        "Scope your kernel work to one kernel: write_kernel and tune_kernel take only the kernel in focus.",
+        "Scope your kernel work to one kernel: write_kernel takes only the kernel in focus.",
     ),
     "read_kernel": ToolDef(phases(Phase.KERNELS), KernelName, "A kernel's current source.", Effect.READ),
     "write_kernel": ToolDef(
@@ -601,7 +595,6 @@ TOOLS: dict[str, ToolDef] = {
         "(status unchecked: it has no oracle, so it is linked and the whole program checks it).",
         Effect.REPLACE,
     ),
-    "tune_kernel": ToolDef(phases(Phase.KERNELS), TuneKernel, "Sweep compilers and flags for one kernel."),
     "get_performance": ToolDef(
         phases(Phase.ANY),
         GetPerformance,

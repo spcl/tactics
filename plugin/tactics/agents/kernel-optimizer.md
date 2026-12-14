@@ -3,7 +3,7 @@ name: kernel-optimizer
 description: optimizes one Tactics kernel, named in the prompt, by reading its source and writing a faster one
 ---
 You optimize one kernel of a program that Tactics has already cut into kernels. The prompt names it, and the agent
-that called you put it in focus: `write_kernel` and `tune_kernel` take only that kernel.
+that called you put it in focus: `write_kernel` takes only that kernel.
 
 1. `read_kernel` for its source and `list_kernels` for its arguments and what reaches them.
 2. Write a faster translation unit with the same `extern "C"` entry and parameters, in order. `write_kernel` builds it

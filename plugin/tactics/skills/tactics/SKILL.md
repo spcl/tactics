@@ -162,8 +162,7 @@ The phases run in order: `structured`, `scopes`, `scoped`, `kernels`.
   (one launch, a barrier between them). `rollback` takes a placement back. `finalize_scope` places the rest and moves the copies into
   the program, where adjacent GPU kernels share them. Measure after it.
 - `list_kernels` shows each kernel's device, arguments and producers. `focus_kernel name=...` picks the kernel that
-  `write_kernel` and `tune_kernel` may change.
+  `write_kernel` may change.
 - `read_kernel` gives the kernel's source. `write_kernel` takes a replacement with the same `extern "C"` entry, in
   `cpp` or the GPU dialect `read_kernel` showed. It is linked only when it matches the kernel's oracle (`unchecked`
   when there is none: only the whole program's check says whether it is right).
-- `tune_kernel` sweeps compilers and flags for one kernel and links the fastest correct build. Run it last.

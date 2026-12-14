@@ -13,7 +13,6 @@ import pytest
 from hpcagent_bench.harness.routes import ROUTES
 
 from tactics.server import MEASURING, Reply, Setup
-from tactics.session import Sweep
 
 #: Each tool's predefined answer, shaped as the session's own.
 REPLIES: dict[str, Reply] = {
@@ -28,7 +27,6 @@ REPLIES: dict[str, Reply] = {
     "focus_kernel": Reply(result="kernel_0"),
     "read_kernel": Reply(result="void kernel_0(double* A, double* B) {}"),
     "write_kernel": Reply(result={"status": "ok", "reason": ""}),
-    "tune_kernel": Reply(result=Sweep(kernel="kernel_0", cells=4, winner="gcc-O3", config=None)),
     "get_performance": Reply(result=None),
     "applied_moves": Reply(result=[]),
     "finalize": Reply(result={"library": "/shared/tactics/libfuse_diamond.so", "workspace_bytes": "0"}),

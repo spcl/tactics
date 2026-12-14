@@ -58,7 +58,7 @@ from tactics.server import (
     move_text,
     session_preset,
 )
-from tactics.session import Restored, Sweep, TuneResult
+from tactics.session import Restored, TuneResult
 from tactics.stages.families import checked_families, family_of
 from tactics.stages.moves import ROLLBACK, size_argument
 from tactics.stages.performance import Performance
@@ -327,10 +327,6 @@ def repeats_of(call: Call, reply: Reply) -> list[Call]:
     name, arguments = call
     if name == "write_kernel":
         return [(name, {**arguments, "checked": False})]
-    if name == "tune_kernel":
-        if not isinstance(reply.result, Sweep):
-            raise LookupError(f"repeating {name} needs its sweep, got {reply.result!r}")
-        return [] if reply.result.winner is None else [(name, {**arguments, "variant": reply.result.winner})]
     if name == "tune_move":
         if not isinstance(reply.result, TuneResult):
             raise LookupError(f"repeating {name} needs what it measured, got {reply.result!r}")

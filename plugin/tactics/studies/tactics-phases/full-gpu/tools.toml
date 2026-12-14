@@ -4,6 +4,4 @@
 
 write_kernel = "Replace the focused kernel's whole unit, keeping its extern \"C\" entry. Use language='hip' for GPU kernels and language='cpp' for CPU kernels, matching what read_kernel showed. The replacement is built, checked against the kernel oracle, and linked only when correct (status unchecked means verify with get_performance)."
 
-tune_kernel = "Sweep compilers and flags (hipcc for GPU kernels, gcc/clang for CPU kernels) for the focused kernel and keep the fastest correct build."
-
 get_performance = "Check or time the GPU/CPU program: default (timing check) checks correctness at small sizes; timing fast times kernels and host/device transfers at half sizes; timing full times the graded sizes. Cold GPU builds take minutes on the first call, while unchanged kernels are reused. A correct program more than 3% slower than the fastest measured at the same timing rolls back automatically."

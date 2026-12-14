@@ -56,7 +56,6 @@ from tactics.session import (
     PlaceResult,
     Restored,
     Session,
-    Sweep,
     TunedValue,
     TunedValueStatus,
     TuneResult,
@@ -86,7 +85,6 @@ def test_applied_ignores_results_that_changed_nothing() -> None:
     assert not may_have_changed("a tree")
     assert not may_have_changed(None)
     assert not may_have_changed([applied_move()])
-    assert may_have_changed(Sweep(kernel="k0", cells=1, winner=None, config=None))
     assert may_have_changed(TuneResult(kind="tile-doall", labels=(), values=[]))
     assert may_have_changed(Restored(fastest_us=1.0, now_us=2.0, rolled_back=0))
     assert applied(Reply(result=applied_move()))
@@ -125,12 +123,10 @@ def test_wants_check_is_the_one_verify_gate() -> None:
 def test_tool_traits_derive_the_measuring_sets() -> None:
     assert {tool for tool, traits in TOOL_DATA.items() if "timed" in traits} == {
         "write_kernel",
-        "tune_kernel",
         "get_performance",
     }
     assert {tool for tool, traits in TOOL_DATA.items() if "measuring" in traits} == {
         "write_kernel",
-        "tune_kernel",
         "get_performance",
         "finalize",
         "tune_move",
@@ -217,7 +213,6 @@ def test_tool_phases_come_from_the_wire_table() -> None:
         "focus_kernel": frozenset({PhaseName.KERNELS}),
         "read_kernel": frozenset({PhaseName.KERNELS}),
         "write_kernel": frozenset({PhaseName.KERNELS}),
-        "tune_kernel": frozenset({PhaseName.KERNELS}),
     }
 
 
@@ -448,12 +443,10 @@ def test_a_forced_move_in_a_batch_is_recorded_forced(tactics_plugin: tuple[Plugi
 
 
 # Reproducer: assert vanished under python -O in the journal replay (plugin/tactics/routes/tactics.py repeats_of).
-def test_repeating_a_sweep_or_measurement_without_its_answer_is_a_lookup_error(
+def test_repeating_a_measurement_without_its_answer_is_a_lookup_error(
     tactics_plugin: tuple[Plugin, ...],
 ) -> None:
     routes = load_routes(tactics_plugin)
-    with pytest.raises(LookupError, match="needs its sweep"):
-        routes.repeats_of(("tune_kernel", {}), Reply(result="no sweep"))
     with pytest.raises(LookupError, match="needs what it measured"):
         routes.repeats_of(("tune_move", {}), Reply(result="no measurement"))
 
