@@ -282,7 +282,14 @@ class ApplyMove(Labeled):
     container: str | None = pydantic.Field(
         None,
         description="sink-invariant-code: the temporary whose statements move into the loop or doall; "
-        "change-precision: the internal float array; compress-indices: the read-only integer index array.",
+        "change-precision: the internal float array; compress-indices: the read-only integer index array; "
+        "lift-transient: the temporary of the doall's body; privatize-transient, set-lifetime (labels []): the "
+        "temporary.",
+    )
+    lifetime: Literal["scope", "program", "persistent"] | None = pydantic.Field(
+        None,
+        description="set-lifetime (labels [], container): scope allocates it where it is used, program once per "
+        "call, persistent once across calls.",
     )
     fp_mode: str | None = pydantic.Field(
         None, description="set-fp-mode (labels [], scope: the kernel): strict-ieee, contract-fma or fast-math."

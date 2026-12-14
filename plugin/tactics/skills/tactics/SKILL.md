@@ -143,6 +143,7 @@ DaCe transformation behind each.
 
 **Layout, vectorization, schedules**
 - `relayout` `[]` with `operation`, first: store an argument as the loops read it (permute, block, split, pad, shuffle, cast, zip/unzip). `finalize` refuses a `cast`.
+- `lift-transient` `[doall]` with `container` / `privatize-transient` `[]` with `container`: a temporary of the doall's body moves out to the program (one slab per iteration) / back in. `set-lifetime` `[]` with `container`, `lifetime` (`scope`, `program`, `persistent`): when a temporary is allocated.
 - `set-fp-mode` `[]` with `scope`, `fp_mode` / `change-precision` `[]` with `container`, `dtype`: per-kernel FP flags / internal precision, both checked within rounding.
 - `persistent-kernel` `[for|state|doall ...]` with `scope`: consecutive rows run as one persistent kernel, with one run per kernel.
 - `vectorize-doall` `[doall]` with `lanes`, `isa`: outermost doall as SIMD tiles with a masked tail. Apply it last and read it with `c=`.

@@ -1,7 +1,8 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """ICON velocity_tendencies optimization recipe: config propagation, parallelization and fusion, loop cleanup,
-hoisting and local memory reduction, tiling, index-set compression, layout permutation, and GPU/CPU offload."""
+hoisting and local memory reduction, tiling, layout permutation, GPU/CPU offload, transient lifting (session) and
+persistent lifetimes. No array changes its element type: index-set compression and integer narrowing are not part of it."""
 
 from __future__ import annotations
 
@@ -10,8 +11,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-import dace
-import sympy
 from dace import SDFG, dtypes
 from dace.sdfg import nodes
 from dace.sdfg.propagation import propagate_memlets_sdfg
@@ -28,69 +27,28 @@ from dace.transformation.passes.loop_local_memory_reduction import LoopLocalMemo
 from dace.transformation.passes.loop_to_reduce import LoopToReduce
 from dace.transformation.passes.offset_loop_and_maps import OffsetLoopsAndMaps
 from dace.transformation.passes.scalar_fission import ScalarFission
+from dace.transformation.passes.set_lifetime import set_lifetime
 from dace.transformation.passes.simplification.continue_to_condition import ContinueToCondition
+from ordered_set import OrderedSet
 
 from tactics.ir.introspect import tree_rows
+from tactics.records import MoveStatus
 from tactics.session import Session
-from tactics.stages.compress_indices import (
-    IndexConstraint,
-    compress_index_arrays,
-    fold_index_accesses,
-    index_candidates,
-)
-from tactics.stages.moves import COMPRESS_INDICES, PROPAGATE_CONFIG, config_names
+from tactics.stages.moves import PROPAGATE_CONFIG, config_names
+from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
 
 __all__ = [
-    "ICON_VT_BLK_MULTI",
-    "ICON_VT_BLK_SINGLE",
     "ICON_VT_FIXED_CONFIG",
-    "ICON_VT_IDX_ARRAYS",
     "IconVtConfig",
     "RecipeReport",
     "RecipeStep",
     "apply_icon_vt_recipe",
     "optimize_icon_vt_sdfg",
+    "run_storage_moves",
 ]
 
 #: Always-fixed ICON velocity_tendencies namelist flags.
 ICON_VT_FIXED_CONFIG: dict[str, int] = {"lextra_diffu": 1, "ldeepatmo": 0}
-
-#: ICON velocity_tendencies neighbor-index arrays narrowed to uint16 under ``nproma * nblks_* < 65536``.
-ICON_VT_IDX_ARRAYS: tuple[str, ...] = (
-    "__CG_p_patch__CG_cells__m_edge_idx",
-    "__CG_p_patch__CG_cells__m_neighbor_idx",
-    "__CG_p_patch__CG_edges__m_cell_idx",
-    "__CG_p_patch__CG_edges__m_quad_idx",
-    "__CG_p_patch__CG_edges__m_vertex_idx",
-    "__CG_p_patch__CG_verts__m_cell_idx",
-    "__CG_p_patch__CG_verts__m_edge_idx",
-)
-
-#: ICON velocity_tendencies single-block index arrays folded to literal ``1`` under single-block precondition.
-ICON_VT_BLK_SINGLE: tuple[str, ...] = (
-    "__CG_p_patch__CG_cells__m_neighbor_blk",
-    "__CG_p_patch__CG_edges__m_cell_blk",
-    "__CG_p_patch__CG_edges__m_vertex_blk",
-    "__CG_p_patch__CG_verts__m_cell_blk",
-)
-
-#: ICON velocity_tendencies multi-block index arrays narrowed to uint8 under ``nblks_* < 256``.
-ICON_VT_BLK_MULTI: tuple[str, ...] = (
-    "__CG_p_patch__CG_cells__m_edge_blk",
-    "__CG_p_patch__CG_edges__m_quad_blk",
-    "__CG_p_patch__CG_verts__m_edge_blk",
-)
-
-#: Default symbolic constraints matching ICON velocity_tendencies Stage 5.
-ICON_VT_SINGLE_BLOCK_GUARD = "__CG_p_patch__m_nblks_c == 1 && __CG_p_patch__m_nblks_v == 1"
-ICON_VT_IDX_UINT16_GUARD = (
-    "__CG_global_data__m_nproma * __CG_p_patch__m_nblks_c < 65536 && "
-    "__CG_global_data__m_nproma * __CG_p_patch__m_nblks_e < 65536 && "
-    "__CG_global_data__m_nproma * __CG_p_patch__m_nblks_v < 65536"
-)
-ICON_VT_BLK_UINT8_GUARD = (
-    "__CG_p_patch__m_nblks_c < 256 && __CG_p_patch__m_nblks_e < 256 && __CG_p_patch__m_nblks_v < 256"
-)
 
 
 @dataclass(frozen=True)
@@ -102,14 +60,6 @@ class IconVtConfig:
     tile_sizes: tuple[int, ...] = (64,)
     gpu_block: tuple[int, ...] = ()
     offset_fortran_loops: bool = False
-    compress_indices: bool = True
-    fold_single_block: bool = True
-    index_arrays_uint16: tuple[str, ...] = ICON_VT_IDX_ARRAYS
-    block_arrays_single: tuple[str, ...] = ICON_VT_BLK_SINGLE
-    block_arrays_uint8: tuple[str, ...] = ICON_VT_BLK_MULTI
-    single_block_guard: str | None = ICON_VT_SINGLE_BLOCK_GUARD
-    idx_uint16_guard: str | None = ICON_VT_IDX_UINT16_GUARD
-    blk_uint8_guard: str | None = ICON_VT_BLK_UINT8_GUARD
     layout_permutations: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     persistent_transients: bool = True
 
@@ -134,41 +84,18 @@ class RecipeReport:
         return [step.name for step in self.steps if step.status == "applied"]
 
 
-def matching_arrays(sdfg: SDFG, names: tuple[str, ...]) -> list[str]:
-    """Names from ``names`` (including ``gpu_<name>`` clones after offload) present in ``sdfg.arrays``."""
-    found: list[str] = []
-    for name in names:
-        if name in sdfg.arrays:
-            found.append(name)
-        elif f"gpu_{name}" in sdfg.arrays:
-            found.append(f"gpu_{name}")
-    return found
-
-
-def guard_symbols_present(sdfg: SDFG, guard: str | None) -> list[IndexConstraint]:
-    """Return ``[IndexConstraint(guard)]`` when every symbol in ``guard`` is declared on ``sdfg``, else empty."""
-    if not guard or not guard.strip():
-        return []
-    known = set(sdfg.symbols) | set(sdfg.arrays) | {str(s) for s in sdfg.free_symbols}
-    constraint = IndexConstraint(guard.strip())
-    parsed = dace.symbolic.pystr_to_symbolic(constraint.python_expr())
-    needed = {str(s) for s in parsed.free_symbols} if isinstance(parsed, sympy.Basic) else set()
-    return [constraint] if needed <= known else []
-
-
-def promote_transients_persistent(sdfg: SDFG) -> int:
-    """Promote every non-register SDFG-lifetime transient in ``sdfg`` (root and nested) to ``Persistent``."""
-    count = 0
-    for graph in sdfg.all_sdfgs_recursive():
-        for desc in graph.arrays.values():
-            if (
-                desc.transient
-                and desc.lifetime == dtypes.AllocationLifetime.SDFG
-                and desc.storage != dtypes.StorageType.Register
-            ):
-                desc.lifetime = dtypes.AllocationLifetime.Persistent
-                count += 1
-    return count
+def program_lifetime_arrays(sdfg: SDFG) -> list[str]:
+    """The temporaries of ``sdfg`` (root and nested) allocated once per call outside registers, which the GPU recipe
+    keeps across calls."""
+    names = OrderedSet(
+        name
+        for graph in sdfg.all_sdfgs_recursive()
+        for name, desc in graph.arrays.items()
+        if desc.transient
+        and desc.lifetime == dtypes.AllocationLifetime.SDFG
+        and desc.storage != dtypes.StorageType.Register
+    )
+    return sorted(names)
 
 
 def apply_layout_permutations(sdfg: SDFG, permutations: Mapping[str, tuple[str, ...]]) -> int:
@@ -267,40 +194,6 @@ def run_stage3_hoist_and_reduce(sdfg: SDFG) -> RecipeStep:
     return RecipeStep("hoist-and-reduce-memory", "applied", f"hoisted={hoisted}, llmr={len(shrunk)}")
 
 
-def run_stage5_compress_indices(sdfg: SDFG, config: IconVtConfig) -> RecipeStep:
-    """Stage 5: fold single-valued block arrays and demote neighbor/block index arrays to uint16/uint8."""
-    if not config.compress_indices:
-        return RecipeStep("compress-indices", "skipped", "disabled in config")
-    details: list[str] = []
-    if config.fold_single_block:
-        single_blk = matching_arrays(sdfg, config.block_arrays_single)
-        single_guard = guard_symbols_present(sdfg, config.single_block_guard)
-        if single_blk and single_guard:
-            folded = fold_index_accesses(sdfg, single_blk, "1", constraints=single_guard)
-            if folded:
-                details.append(f"folded {folded} single-block array(s)")
-    idx_targets = matching_arrays(sdfg, config.index_arrays_uint16)
-    blk_targets = matching_arrays(sdfg, config.block_arrays_uint8)
-    if not idx_targets and not blk_targets:
-        idx_targets = index_candidates(sdfg)
-    if idx_targets:
-        idx_constraints = guard_symbols_present(sdfg, config.idx_uint16_guard)
-        count = compress_index_arrays(
-            sdfg, idx_targets, dtypes.uint16, constraints=idx_constraints, name_suffix="uint16"
-        )
-        if count:
-            details.append(f"uint16({count})")
-    if blk_targets:
-        blk_constraints = guard_symbols_present(sdfg, config.blk_uint8_guard)
-        count = compress_index_arrays(sdfg, blk_targets, dtypes.uint8, constraints=blk_constraints, name_suffix="uint8")
-        if count:
-            details.append(f"uint8({count})")
-    if not details:
-        return RecipeStep("compress-indices", "skipped", "no candidate integer index arrays found")
-    sdfg.validate()
-    return RecipeStep("compress-indices", "applied", ", ".join(details))
-
-
 def optimize_icon_vt_sdfg(sdfg: SDFG, config: IconVtConfig | None = None) -> tuple[SDFG, RecipeReport]:
     """Run the full ICON velocity_tendencies pipeline on a copy of ``sdfg`` and return ``(optimized, report)``."""
     cfg = config or IconVtConfig()
@@ -319,11 +212,41 @@ def optimize_icon_vt_sdfg(sdfg: SDFG, config: IconVtConfig | None = None) -> tup
     if cfg.target == "gpu":
         offload_to_gpu(out)
         finalize_for_target(out, "gpu", validate=True)
-        promoted = promote_transients_persistent(out) if cfg.persistent_transients else 0
-        steps.append(RecipeStep("gpu-offload", "applied", f"offloaded to GPU; persistent_transients={promoted}"))
-    steps.append(run_stage5_compress_indices(out, cfg))
+        steps.append(RecipeStep("gpu-offload", "applied", "offloaded to GPU"))
+        if cfg.persistent_transients:
+            report = set_lifetime(out, "persistent", program_lifetime_arrays(out))
+            detail = f"persistent: {len(report.changed)}, refused: {sorted(report.refused.values())}"
+            steps.append(RecipeStep("set-lifetime", "applied" if report.changed else "skipped", detail))
     out.validate()
     return out, RecipeReport(tuple(steps))
+
+
+def run_storage_moves(session: Session, persistent: bool) -> list[RecipeStep]:
+    """Lift every temporary ``lift-transient`` lists, then, when ``persistent``, keep every temporary allocated once
+    per call across calls with ``set-lifetime``: the moves' own checks decide what is legal."""
+    steps: list[RecipeStep] = []
+    lifted: list[str] = []
+    while listed := session.list_moves(LIFT_TRANSIENT):
+        move = listed[0]
+        res = session.apply_move(LIFT_TRANSIENT, move.labels, container=move.container)
+        if res.status is not MoveStatus.APPLIED:
+            raise RuntimeError(f"listed {LIFT_TRANSIENT} {move.labels} {move.container} did not apply: {res.reason}")
+        lifted.append(f"{move.container}@{move.labels[0]}")
+    steps.append(
+        RecipeStep("lift-transients", "applied" if lifted else "skipped", f"lifted {lifted}" if lifted else "none")
+    )
+    if not persistent:
+        return steps
+    wanted = program_lifetime_arrays(session.sdfg)
+    kept: list[str] = []
+    for move in session.list_moves(SET_LIFETIME):
+        if move.lifetime == "persistent" and move.container in wanted:
+            res = session.apply_move(SET_LIFETIME, (), container=move.container, lifetime="persistent")
+            if res.status is not MoveStatus.APPLIED:
+                raise RuntimeError(f"listed {SET_LIFETIME} {move.container} persistent did not apply: {res.reason}")
+            kept.append(str(move.container))
+    steps.append(RecipeStep("set-lifetime", "applied" if kept else "skipped", f"persistent: {sorted(kept)}"))
+    return steps
 
 
 def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -> RecipeReport:
@@ -382,27 +305,7 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
             )
         )
 
-    if cfg.compress_indices:
-        compressed: list[str] = []
-        idx_names = matching_arrays(session.sdfg, cfg.index_arrays_uint16) or index_candidates(session.sdfg)
-        idx_guard = cfg.idx_uint16_guard if guard_symbols_present(session.sdfg, cfg.idx_uint16_guard) else None
-        for name in idx_names:
-            res = session.apply_move(COMPRESS_INDICES, (), container=name, dtype="uint16", guard=idx_guard)
-            if res.status.name == "APPLIED":
-                compressed.append(f"{name}:uint16")
-        blk_names = matching_arrays(session.sdfg, cfg.block_arrays_uint8)
-        blk_guard = cfg.blk_uint8_guard if guard_symbols_present(session.sdfg, cfg.blk_uint8_guard) else None
-        for name in blk_names:
-            res = session.apply_move(COMPRESS_INDICES, (), container=name, dtype="uint8", guard=blk_guard)
-            if res.status.name == "APPLIED":
-                compressed.append(f"{name}:uint8")
-        steps.append(
-            RecipeStep(
-                "compress-indices",
-                "applied" if compressed else "skipped",
-                ", ".join(compressed) if compressed else "no candidate index arrays compressed",
-            )
-        )
+    steps += run_storage_moves(session, cfg.target == "gpu" and cfg.persistent_transients)
 
     session.default_scopes()
     placed = session.place()

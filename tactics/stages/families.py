@@ -25,7 +25,7 @@ FAMILIES: dict[str, frozenset[str]] = {
     "library": frozenset(
         {"lib-before", "lib-after", "lib-into", "split-blocking", "inline-library", "set-library-implementation"}
     ),
-    "layout": frozenset({"relayout"}),
+    "layout": frozenset({"relayout", "lift-transient", "privatize-transient", "set-lifetime"}),
     "precision": frozenset({"set-fp-mode", "change-precision"}),
     "vectorize": frozenset({"vectorize-doall"}),
     "schedule": frozenset(

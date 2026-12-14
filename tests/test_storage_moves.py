@@ -1,0 +1,257 @@
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The storage moves: ``lift-transient`` moves a doall body's temporary out to the program, ``privatize-transient``
+moves it back, and ``set-lifetime`` sets when a temporary is allocated. Each is listed only where its check accepts
+it, applies, rolls back, and replays from the journal to the same program."""
+
+from pathlib import Path
+
+import dace
+import numpy as np
+import pytest
+from dace.sdfg import nodes
+from helpers import content_of
+
+from tactics.records import MoveStatus
+from tactics.server import answer, applied
+from tactics.session import Session
+from tactics.stages.moves import ROLLBACK
+from tactics.stages.storage import LIFT_TRANSIENT, PRIVATIZE_TRANSIENT, SET_LIFETIME
+
+ROWS, COLS = 5, 4
+NO_DATA: tuple[dict[str, np.ndarray], None] = ({}, None)
+
+
+def elementwise(state: dace.SDFGState, src: str, src_index: str, dst: str, code: str, dst_index: str = "k") -> None:
+    """``dst[dst_index] = f(src[src_index])`` for ``k`` in ``0:K``, as one doall with a Python statement."""
+    state.add_mapped_tasklet(
+        f"{dst}_from_{src}",
+        {"k": "0:K"},
+        {"x": dace.Memlet(f"{src}[{src_index}]")},
+        f"y = {code}",
+        {"y": dace.Memlet(f"{dst}[{dst_index}]")},
+        external_edges=True,
+    )
+
+
+def transient_in_a_doall_body(read_first: bool = False) -> dace.SDFG:
+    """``doall i: {tmp = 2 * A[i]; B[i] = reversed(tmp) + 1}`` with ``tmp[K]`` the body's own temporary;
+    ``read_first`` reads ``tmp`` before writing it, so its value would cross from one call of the body to the next."""
+    body = dace.SDFG("row_body")
+    for name in ("N", "K", "i"):
+        body.add_symbol(name, dace.int64)
+    body.add_array("a", ["N", "K"], dace.float64)
+    body.add_array("b", ["N", "K"], dace.float64)
+    body.add_array("tmp", ["K"], dace.float64, transient=True)
+    first = body.add_state("first", is_start_block=True)
+    second = body.add_state_after(first, "second")
+    fill, flip = (second, first) if read_first else (first, second)
+    elementwise(fill, "a", "i, k", "tmp", "x * 2.0")
+    elementwise(flip, "tmp", "K - 1 - k", "b", "x + 1.0", "i, k")
+
+    sdfg = dace.SDFG("rows_through_a_temporary" + ("_read_first" if read_first else ""))
+    sdfg.add_symbol("N", dace.int64)
+    sdfg.add_symbol("K", dace.int64)
+    sdfg.add_array("A", ["N", "K"], dace.float64)
+    sdfg.add_array("B", ["N", "K"], dace.float64)
+    state = sdfg.add_state("rows", is_start_block=True)
+    entry, exit_ = state.add_map("rows", {"i": "0:N"})
+    nest = state.add_nested_sdfg(body, {"a"}, {"b"}, {"N": "N", "K": "K", "i": "i"})
+    state.add_memlet_path(state.add_read("A"), entry, nest, dst_conn="a", memlet=dace.Memlet("A[0:N, 0:K]"))
+    state.add_memlet_path(nest, exit_, state.add_write("B"), src_conn="b", memlet=dace.Memlet("B[0:N, 0:K]"))
+    sdfg.validate()
+    return sdfg
+
+
+def temporary_sized_by_an_assigned_symbol() -> dace.SDFG:
+    """``M = N + 1; tmp[M]`` allocated once per call: no program-wide lifetime fits a shape that ``M`` sizes."""
+    sdfg = dace.SDFG("temporary_sized_by_an_assigned_symbol")
+    sdfg.add_symbol("N", dace.int64)
+    sdfg.add_symbol("M", dace.int64)
+    sdfg.add_array("A", ["N"], dace.float64)
+    sdfg.add_array("tmp", ["M"], dace.float64, transient=True, lifetime=dace.AllocationLifetime.SDFG)
+    start = sdfg.add_state("start", is_start_block=True)
+    use = sdfg.add_state("use")
+    sdfg.add_edge(start, use, dace.InterstateEdge(assignments={"M": "N + 1"}))
+    use.add_mapped_tasklet(
+        "fill",
+        {"i": "0:N"},
+        {"x": dace.Memlet("A[i]")},
+        "y = x",
+        {"y": dace.Memlet("tmp[i]")},
+        external_edges=True,
+    )
+    sdfg.validate()
+    return sdfg
+
+
+def session_of(sdfg: dace.SDFG, tmp_path: Path) -> Session:
+    return Session(sdfg, work_dir=str(tmp_path), sizes={"N": ROWS, "K": COLS})
+
+
+def lifted(tmp_path: Path, read_first: bool = False) -> Session:
+    """A session of :func:`transient_in_a_doall_body` with ``tmp`` lifted by its listed move."""
+    if read_first:
+        with pytest.warns(UserWarning, match='uninitialized transient "tmp"'):
+            sdfg = transient_in_a_doall_body(read_first)
+    else:
+        sdfg = transient_in_a_doall_body(read_first)
+    sut = session_of(sdfg, tmp_path)
+    (move,) = sut.list_moves(LIFT_TRANSIENT)
+    result = sut.apply_move(LIFT_TRANSIENT, move.labels, container=move.container)
+    assert result.status is MoveStatus.APPLIED, result
+    return sut
+
+
+def nests_owning_tmp(sdfg: dace.SDFG) -> list[tuple[object, ...]]:
+    """The shape of ``tmp`` in every nest that declares it as its own temporary."""
+    return [
+        tuple(nested.arrays["tmp"].shape)
+        for nested in sdfg.all_sdfgs_recursive()
+        if nested.parent is not None and "tmp" in nested.arrays and nested.arrays["tmp"].transient
+    ]
+
+
+def tasklets(sdfg: dace.SDFG) -> list[nodes.Tasklet]:
+    return [node for node, _ in sdfg.all_nodes_recursive() if isinstance(node, nodes.Tasklet)]
+
+
+def test_lift_transient_is_listed_on_the_doall_with_the_body_temporary() -> None:
+    sut = Session(transient_in_a_doall_body(), sizes={"N": ROWS, "K": COLS})
+
+    listed = sut.list_moves(LIFT_TRANSIENT)
+
+    assert [(move.labels, move.container) for move in listed] == [(("doall0",), "tmp")]
+
+
+def test_a_lifted_temporary_holds_one_slab_per_iteration_and_the_results_stay(tmp_path: Path) -> None:
+    rng = np.random.default_rng(0)
+    a = rng.standard_normal((ROWS, COLS))
+    expected = 2.0 * a[:, ::-1] + 1.0
+
+    sut = lifted(tmp_path)
+    out = np.zeros_like(a)
+    sut.sdfg(A=a, B=out, N=ROWS, K=COLS)
+
+    desc = sut.sdfg.arrays["tmp"]
+    # a one-dimensional array is Fortran-packed too, so the pass appends the doall's dimension
+    assert desc.transient and [str(d) for d in desc.shape] == ["K", "N"]
+    assert desc.lifetime is dace.AllocationLifetime.SDFG
+    assert nests_owning_tmp(sut.sdfg) == [], "the body reads the slab it is passed"
+    np.testing.assert_allclose(out, expected)
+
+
+def test_privatize_transient_moves_a_lifted_temporary_back_into_the_body(tmp_path: Path) -> None:
+    sut = lifted(tmp_path)
+    (move,) = sut.list_moves(PRIVATIZE_TRANSIENT)
+
+    result = sut.apply_move(PRIVATIZE_TRANSIENT, (), container=move.container)
+
+    assert result.status is MoveStatus.APPLIED, result
+    assert move.container == "tmp" and "tmp" not in sut.sdfg.arrays
+    assert nests_owning_tmp(sut.sdfg) == [(dace.symbol("K"),)]
+    a = np.random.default_rng(1).standard_normal((ROWS, COLS))
+    out = np.zeros_like(a)
+    sut.sdfg(A=a, B=out, N=ROWS, K=COLS)
+    np.testing.assert_array_equal(out, 2.0 * a[:, ::-1] + 1.0)
+
+
+def test_privatize_refuses_a_temporary_whose_value_crosses_calls_of_the_body(tmp_path: Path) -> None:
+    sut = lifted(tmp_path, read_first=True)
+
+    listed = sut.list_moves(PRIVATIZE_TRANSIENT)
+    result = sut.apply_move(PRIVATIZE_TRANSIENT, (), container="tmp")
+
+    assert listed == []
+    assert result.status is MoveStatus.ILLEGAL
+    assert "carry values between calls" in result.reason
+
+
+def test_set_lifetime_refuses_a_program_lifetime_for_a_shape_an_assigned_symbol_sizes(tmp_path: Path) -> None:
+    sut = Session(temporary_sized_by_an_assigned_symbol(), work_dir=str(tmp_path), sizes={"N": ROWS})
+
+    listed = {(move.container, move.lifetime) for move in sut.list_moves(SET_LIFETIME)}
+    refused = sut.apply_move(SET_LIFETIME, (), container="tmp", lifetime="persistent")
+    scoped = sut.apply_move(SET_LIFETIME, (), container="tmp", lifetime="scope")
+
+    assert listed == {("tmp", "scope")}
+    assert refused.status is MoveStatus.ILLEGAL and "'M'" in refused.reason and "assigned" in refused.reason
+    assert scoped.status is MoveStatus.APPLIED, scoped
+    assert sut.sdfg.arrays["tmp"].lifetime is dace.AllocationLifetime.Scope
+
+
+def test_set_lifetime_refuses_the_lifetime_the_array_has(tmp_path: Path) -> None:
+    sut = lifted(tmp_path)
+
+    listed = {move.lifetime for move in sut.list_moves(SET_LIFETIME) if move.container == "tmp"}
+    same = sut.apply_move(SET_LIFETIME, (), container="tmp", lifetime="program")
+
+    assert listed == {"scope", "persistent"}
+    assert same.status is MoveStatus.ILLEGAL and "already has lifetime" in same.reason
+
+
+def test_each_storage_move_rolls_back_to_the_program_before_it(tmp_path: Path) -> None:
+    sut = session_of(transient_in_a_doall_body(), tmp_path)
+    start = content_of(sut.sdfg)
+    (move,) = sut.list_moves(LIFT_TRANSIENT)
+    sut.apply_move(LIFT_TRANSIENT, move.labels, container="tmp")
+    after_lift = content_of(sut.sdfg)
+
+    sut.apply_move(SET_LIFETIME, (), container="tmp", lifetime="persistent")
+    sut.apply_move(ROLLBACK, ())
+    back_to_lift = content_of(sut.sdfg)
+    sut.apply_move(ROLLBACK, ())
+
+    assert back_to_lift == after_lift
+    assert content_of(sut.sdfg) == start
+
+
+def test_the_storage_moves_add_no_tasklet_and_leave_every_tasklet_python(tmp_path: Path) -> None:
+    sut = session_of(transient_in_a_doall_body(), tmp_path)
+    before = len(tasklets(sut.sdfg))
+
+    (move,) = sut.list_moves(LIFT_TRANSIENT)
+    sut.apply_move(LIFT_TRANSIENT, move.labels, container="tmp")
+    sut.apply_move(SET_LIFETIME, (), container="tmp", lifetime="persistent")
+    sut.apply_move(SET_LIFETIME, (), container="tmp", lifetime="scope")
+    sut.apply_move(PRIVATIZE_TRANSIENT, (), container="tmp")
+
+    assert len(tasklets(sut.sdfg)) == before
+    assert {t.language for t in tasklets(sut.sdfg)} == {dace.Language.Python}
+
+
+def test_a_journal_of_storage_moves_replays_to_the_same_program(tmp_path: Path) -> None:
+    sut = session_of(transient_in_a_doall_body(), tmp_path / "made")
+    (move,) = sut.list_moves(LIFT_TRANSIENT)
+    calls = [
+        {"kind": LIFT_TRANSIENT, "labels": list(move.labels), "container": "tmp"},
+        {"kind": SET_LIFETIME, "labels": [], "container": "tmp", "lifetime": "persistent"},
+        {"kind": SET_LIFETIME, "labels": [], "container": "tmp", "lifetime": "scope"},
+        {"kind": PRIVATIZE_TRANSIENT, "labels": [], "container": "tmp"},
+    ]
+    replayed = session_of(transient_in_a_doall_body(), tmp_path / "replayed")
+
+    made = [answer(sut, "apply_move", call, NO_DATA, timed=False) for call in calls]
+    again = [answer(replayed, "apply_move", call, NO_DATA, timed=False) for call in calls]
+
+    assert all(applied(reply) for reply in made + again), made + again
+    assert content_of(replayed.sdfg) == content_of(sut.sdfg)
+    assert [m.kind for m in replayed.applied] == [call["kind"] for call in calls]
+
+
+if __name__ == "__main__":
+    import tempfile
+
+    test_lift_transient_is_listed_on_the_doall_with_the_body_temporary()
+    for case in (
+        test_a_lifted_temporary_holds_one_slab_per_iteration_and_the_results_stay,
+        test_privatize_transient_moves_a_lifted_temporary_back_into_the_body,
+        test_privatize_refuses_a_temporary_whose_value_crosses_calls_of_the_body,
+        test_set_lifetime_refuses_a_program_lifetime_for_a_shape_an_assigned_symbol_sizes,
+        test_set_lifetime_refuses_the_lifetime_the_array_has,
+        test_each_storage_move_rolls_back_to_the_program_before_it,
+        test_the_storage_moves_add_no_tasklet_and_leave_every_tasklet_python,
+        test_a_journal_of_storage_moves_replays_to_the_same_program,
+    ):
+        with tempfile.TemporaryDirectory() as folder:
+            case(Path(folder))
