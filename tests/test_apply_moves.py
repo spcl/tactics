@@ -265,8 +265,31 @@ def test_a_batch_build_error_is_not_blamed_on_move_zero(tmp_path: Path, monkeypa
 
     monkeypatch.setattr(Session, "check_program", no_compiler)
 
-    with pytest.raises(RuntimeError, match="could not build or run the program: c\\+\\+: command not found"):
-        sut.apply_moves(tiles(sut, 2), check())
+    done = sut.apply_moves(tiles(sut, 2), check())
 
+    assert (done.status, done.failed_at, done.substep) == ("refused", 1, "check")
+    assert "could not build or run the program: c++: command not found" in done.reason
     assert len(builds) == 1, "no prefix is rebuilt to find a move to blame"
+    assert sut.describe() == tree and sut.applied == []
+
+
+# Reproducer (never remove): check_numerics raised RuntimeError on a failed build and apply_moves no longer caught it,
+# so a batch whose check or move could not build raised out of the call instead of answering a refused batch.
+def test_a_move_whose_build_fails_refuses_the_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = session(tmp_path)
+    tree = sut.describe()
+    moves = tiles(sut, 2)
+    apply_move = Session.apply_move
+
+    def failing_second(self: Session, **arguments: Any) -> Any:
+        if arguments["labels"] == moves[1]["labels"]:
+            raise RuntimeError("nvcc: build failed")
+        return apply_move(self, **arguments)
+
+    monkeypatch.setattr(Session, "apply_move", failing_second)
+
+    done = sut.apply_moves(moves, check(), verify="none")
+
+    assert (done.status, done.failed_at, done.substep, done.refusal) == ("refused", 1, "apply", Refusal.OTHER)
+    assert "nvcc: build failed" in done.reason
     assert sut.describe() == tree and sut.applied == []

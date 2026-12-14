@@ -226,53 +226,14 @@ def keep_episode_record(episode_id: str, kernel: str, final: object, families: t
         print(f"tactics: the plugin record of {episode_id} was not written: {err}", file=sys.stderr)
 
 
-def fix_families(episode: Episode, sent: object) -> str | None:
-    """Fix the episode's switched-off move families at its first call; why a call is refused, or ``None``. A call
-    that names other families than the first did is refused: a run switches families off for its whole length."""
-    try:
-        fixed: tuple[str, ...] = tuple(sorted(checked_families(str(name) for name in first_call(sent))))
-    except ValueError as err:
-        return str(err)
-    if episode.families is None:
-        episode.families = fixed
-        return None
-    if episode.families != fixed:
-        return f"this episode switched off {list(episode.families)} at its first call; a call cannot change that"
-    return None
+def sent_sync_mode(sent: object) -> str:
+    """The synchronization mode a call names (``TACTICS_SYNC_MODE``); none named: ``auto``.
 
-
-def fix_phases(episode: Episode, sent: object) -> str | None:
-    """Fix the phases the episode's agent runs at its first call; why a call is refused, or ``None``. A call naming
-    other phases than the first did is refused: a packet fixes them for the whole run."""
-    try:
-        manual = episode.sync_mode == SyncMode.MANUAL  # fixed before the phases, which depend on it
-        fixed = tuple(p.value for p in checked_phases((str(name) for name in first_call(sent)), manual))
-    except ValueError as err:
-        return str(err)
-    if episode.phases is None:
-        episode.phases = fixed
-        return None
-    if episode.phases != fixed:
-        return f"this episode's agent runs the phases {list(episode.phases)}, fixed at its first call"
-    return None
-
-
-def fix_sync_mode(episode: Episode, sent: object) -> str | None:
-    """Fix the episode's synchronization mode at its first call; why a call is refused, or ``None``. A call naming
-    another mode than the first did is refused: a packet fixes it for the whole run, and the phases with it."""
+    :raises ValueError: It names more than one, or no mode."""
     names = [str(name) for name in first_call(sent)]  # the meta map sends every setting as a comma list
     if len(names) > 1:
-        return f"TACTICS_SYNC_MODE names one mode, not {names}"
-    try:
-        fixed = checked_sync_mode(names[0] if names else "").value
-    except ValueError as err:
-        return str(err)
-    if episode.sync_mode is None:
-        episode.sync_mode = fixed
-        return None
-    if episode.sync_mode != fixed:
-        return f"this episode synchronizes {episode.sync_mode}, fixed at its first call"
-    return None
+        raise ValueError(f"TACTICS_SYNC_MODE names one mode, not {names}")
+    return checked_sync_mode(names[0] if names else "").value
 
 
 #: The packet settings a call carries as one value each (plugin.toml ``[judge_mcp] meta``): the folder of user moves
@@ -290,32 +251,47 @@ def sent_setting(key: str, sent: object) -> str:
     return values[0] if values else ""
 
 
-def check_settings(settings: Mapping[str, str]) -> None:
-    """Check an episode's packet settings once, at its first call: the catalogue folder loads, the phase is one.
+def check_settings(settings: Mapping[str, str], manual: bool) -> None:
+    """Check an episode's packet settings once, at its first call: the catalogue folder loads, the phase is one of the
+    synchronization mode's (``manual``: the mode has the ``schedule`` phase).
 
     :raises ValueError: The catalogue is no folder or an entry does not load (``CatalogueError``, naming it), or
-        ``requests_at`` is no phase."""
+        ``requests_at`` is no phase of the mode."""
     catalogue, requests_at = settings["catalogue"], settings["requests_at"]
     if catalogue and not Path(catalogue).is_dir():
         raise ValueError(f"the packet's catalogue {catalogue} is no folder")
     if catalogue:
         load_catalogue(Path(catalogue))
     if requests_at:
-        checked_phases([requests_at])
+        checked_phases([requests_at], manual)
 
 
-def fix_settings(episode: Episode, body: Mapping[str, object]) -> str | None:
-    """Fix the episode's :data:`PACKET_SETTINGS` at its first call, checked then; why a call is refused, or ``None``."""
+def fix_first_call(episode: Episode, body: Mapping[str, object]) -> str | None:
+    """Fix the episode's switched-off move families, synchronization mode, agent phases and :data:`PACKET_SETTINGS`
+    at its first call; why a call is refused, or ``None``. Every setting is checked before any is recorded, so a
+    refused first call fixes none. A later call naming other settings than the first did is refused: a packet fixes
+    them for the whole run."""
     try:
-        sent = {key: sent_setting(key, body.get(key)) for key in PACKET_SETTINGS}
+        families = tuple(sorted(checked_families(str(name) for name in first_call(body.get("disabled_families")))))
+        sync_mode = sent_sync_mode(body.get("sync_mode"))
+        manual = sync_mode == SyncMode.MANUAL  # the phases and the requests phase depend on the mode
+        named = (str(name) for name in first_call(body.get("agent_phases")))
+        phases = tuple(phase.value for phase in checked_phases(named, manual))
+        settings = {key: sent_setting(key, body.get(key)) for key in PACKET_SETTINGS}
         if episode.settings is None:
-            check_settings(sent)
+            check_settings(settings, manual)
     except ValueError as err:
         return str(err)
-    if episode.settings is None:
-        episode.settings = sent
+    if episode.families is None or episode.sync_mode is None or episode.phases is None or episode.settings is None:
+        episode.families, episode.sync_mode, episode.phases, episode.settings = families, sync_mode, phases, settings
         return None
-    if episode.settings != sent:
+    if episode.families != families:
+        return f"this episode switched off {list(episode.families)} at its first call; a call cannot change that"
+    if episode.sync_mode != sync_mode:
+        return f"this episode synchronizes {episode.sync_mode}, fixed at its first call"
+    if episode.phases != phases:
+        return f"this episode's agent runs the phases {list(episode.phases)}, fixed at its first call"
+    if episode.settings != settings:
         return f"this episode's packet settings are {episode.settings}, fixed at its first call"
     return None
 
@@ -539,12 +515,7 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
         log_call(episode_id, kernel, call_entry(name, dict(body), Reply(error=str(err)), tokens))
         return HTTPStatus.BAD_REQUEST, JudgeError(error=f"{name}: {err}")
     episode = episode_of(episode_id)
-    refused = (
-        fix_families(episode, body.get("disabled_families"))
-        or fix_sync_mode(episode, body.get("sync_mode"))
-        or fix_phases(episode, body.get("agent_phases"))
-        or fix_settings(episode, body)
-    )
+    refused = fix_first_call(episode, body)
     if refused is not None:
         log_call(episode_id, kernel, call_entry(name, args.model_dump(), Reply(error=refused), tokens))
         return HTTPStatus.BAD_REQUEST, JudgeError(error=f"{name}: {refused}")

@@ -9,10 +9,11 @@ from pathlib import Path
 
 import dace
 import pytest
+from dace import dtypes
 
 from tactics.records import KernelStatus
 from tactics.server import CALLS
-from tactics.session import CONTRACT_SUFFIX, Session
+from tactics.session import CONTRACT_SUFFIX, KernelOutcome, Session
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -124,3 +125,51 @@ def test_a_kernel_verb_without_a_focus_is_refused(tmp_path: Path, tool: str, arg
 
     with pytest.raises(ValueError, match="no kernel is in focus: call focus_kernel first"):
         CALLS[tool](sut, **arguments)
+
+
+# Reproducer (never remove): focus_kernel changed the focus and reopened the kernel before it built the contract, so a
+# contract that could not be built left the session focused on a kernel the agent never got.
+def test_a_contract_that_fails_leaves_the_focus_unchanged(tmp_path: Path) -> None:
+    sut, first, second = two_kernel_session(tmp_path)
+    sut.done_kernel()
+    sut.focus_kernel(second)
+    sut.default_kernel(first).boundary.standalone_sdfg.arrays["c"].dtype = dtypes.pointer(dace.float64)
+
+    with pytest.raises(ValueError, match="the output c of kernel .* has no NumPy dtype"):
+        sut.focus_kernel(first)
+
+    assert sut.focus == second and first in sut.kernels_done
+
+
+# Reproducer (never remove): kernel_contract indexed the arrays with every output, so a kernel output passed as a
+# symbol raised a KeyError instead of listing it.
+def test_a_symbol_output_is_listed_without_a_dtype(tmp_path: Path) -> None:
+    sut, first, _ = two_kernel_session(tmp_path)
+    del sut.default_kernel(first).boundary.standalone_sdfg.arrays["c"]
+
+    contract = sut.kernel_contract(first)
+
+    assert "- `c`: output\n" in contract and "- `c`: symbol\n" in contract
+
+
+# Reproducer (never remove): kernel_times outlived a reset of the builds, so write_kernel answered the time of a
+# library no longer linked as its time before.
+def test_write_kernel_times_before_again_after_the_builds_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sut, first, _ = two_kernel_session(tmp_path)
+    sut.write_kernel(units(sut, first), reps=1)
+    sut.program_change("set-lifetime", "every kernel builds again", lambda: None)
+    timed: list[str] = []
+    kernel_time = Session.kernel_time
+
+    def counted(session: Session, name: str, reps: int) -> KernelOutcome:
+        timed.append(name)
+        return kernel_time(session, name, reps)
+
+    monkeypatch.setattr(Session, "kernel_time", counted)
+
+    written = sut.write_kernel(units(sut, first), reps=1)
+
+    assert timed == [first], "the time before is measured again on the default build"
+    assert written.before_us is not None

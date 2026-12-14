@@ -276,6 +276,7 @@ from tactics.stages.storage import (
     privatization_refusal,
     privatize_candidates,
 )
+from tactics.stages.stress import SerialRuns
 from tactics.stages.variants import Variant, VariantCell, build_workers, device_variants, select_variant
 from tactics.stages.vectorize import VECTORIZE_DOALL
 from tactics.wire import Timing
@@ -942,9 +943,9 @@ VERIFY_MODES: tuple[str, ...] = get_args(VerifyMode)
 class BatchResult(Record):
     """What ``apply_moves`` did: every move ``applied``, checked as ``verify`` asked; or ``refused``, the program as
     before the batch. A refusal names the move (``failed_at``, from 0), the substep that failed (``apply``: the move
-    was refused; ``check``: the program it left computes wrong at the small check sizes) and why. An expected
-    contract refusal (``ValueError``, ``InvalidSDFGError``) is refused; any other exception, a check that cannot build
-    or run the program included, rolls the batch back and propagates to the caller.
+    was refused; ``check``: the program it left computes wrong, or does not build or run, at the small check sizes) and
+    why. A contract refusal (``ValueError``, ``InvalidSDFGError``) and a failed build or run (``RuntimeError``) of a
+    move or check are refused. Any other exception rolls the batch back and propagates to the caller.
     ``unchecked`` says why no numerical check ran (verify none or no reference)."""
 
     status: Literal["applied", "refused"]
@@ -1121,7 +1122,7 @@ class Session:
         "agent_phases",
         "sync_mode",
         "schedule",
-        "serial_digest",
+        "serial_runs",
         "phase",
         "phase_exits",
         "phase_starts",
@@ -1167,9 +1168,9 @@ class Session:
         self.sync_mode = checked_sync_mode(sync_mode)
         #: The schedule phase's edits of the kernels' scheduled bodies, in the order they were applied.
         self.schedule: tuple[ScheduleEdit, ...] = ()
-        #: The serial schedule's output digest at the check sizes, keyed by what its build depends on (program
-        #: version, persistent kernels, sizes): the stress check of every schedule move compares against it.
-        self.serial_digest: tuple[tuple[object, ...], str] | None = None
+        #: The serial schedule's runs at the check sizes, keyed by what they depend on
+        #: (:func:`~tactics.schedule_phase.serial_key`): the stress check of every schedule move compares against them.
+        self.serial_runs: SerialRuns | None = None
         #: The phases the agent runs, in order; the session starts in the first (:meth:`enter_first_phase`).
         self.agent_phases = checked_phases(agent_phases, self.sync_mode is SyncMode.MANUAL)
         #: The phase the agent is in.
@@ -1367,6 +1368,7 @@ class Session:
         # the rows and the kernel graph hold nodes of the program just dropped
         self.rows, self.kernel_deps = None, None
         self.sources, self.builds, self.prepared = saved.sources, saved.builds, saved.prepared
+        self.kernel_times = {}  # timed against builds the restored program may no longer link
         self.measured = saved.measured
         self.gpu_choices = saved.gpu_choices
         self.device_moves = saved.device_moves
@@ -1507,7 +1509,7 @@ class Session:
         self.costs_skipped = None
         self.kernel_deps = None
         self.sources, self.builds, self.prepared = {}, {}, {}
-        self.measured = None
+        self.measured, self.kernel_times = None, {}
 
     def inherit_view(self, issued: Mapping[str, int], opened: bool, language: Language | None) -> None:
         """Give the rows a change made in place of the rows it consumed those rows' view: open when one of them was
@@ -1811,17 +1813,27 @@ class Session:
                 return refused(index, "apply", f"{type(err).__name__}: {err}", Refusal.ARGUMENT)
             except dace.sdfg.InvalidSDFGError as err:
                 return refused(index, "apply", f"{type(err).__name__}: {err}", Refusal.OTHER)
+            except (NotImplementedError, RecursionError):
+                raise  # a bug of Tactics or DaCe, as any other exception: restored and propagated
+            except RuntimeError as err:  # a build or run of the move failed: the move is refused
+                return refused(index, "apply", f"{type(err).__name__}: {err}", Refusal.OTHER)
             if result.status is not MoveStatus.APPLIED:
                 return refused(index, "apply", str(result.reason) or result.status.name.lower(), result.refusal)
             results.append(result)
             if checked is not None and verify == "each":
-                wrong = self.check_numerics(checked)
+                try:
+                    wrong = self.check_numerics(checked)
+                except RuntimeError as err:
+                    return refused(index, "check", str(err))
                 if wrong:
                     return refused(index, "check", wrong)
             elif checked is not None and index < len(moves) - 1:
                 after.append(self.saved())
         if checked is not None and verify == "batch":
-            wrong = self.check_numerics(checked)
+            try:
+                wrong = self.check_numerics(checked)
+            except RuntimeError as err:  # the program the whole batch leaves: the check after its last move
+                return refused(len(moves) - 1, "check", str(err))
             if wrong:
                 first, reason = self.first_wrong(after, checked, wrong)
                 return refused(first, "check", reason)
@@ -1837,7 +1849,10 @@ class Session:
         monotone and only a forward scan can name the first. The caller restores the pre-batch program afterwards."""
         for index, checkpoint in enumerate(after):
             self.restore(checkpoint)
-            wrong = self.check_numerics(check)
+            try:
+                wrong = self.check_numerics(check)
+            except RuntimeError as err:  # the prefix through this move does not build or run
+                return index, str(err)
             if wrong:
                 return index, wrong
         return len(after), last_wrong
@@ -2246,6 +2261,7 @@ class Session:
         with self.atomic():
             change()
             self.unplaced, self.sources, self.builds, self.measured = None, {}, {}, None
+            self.kernel_times = {}
             return self.recorded(
                 MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=(), reason=reason, warning=warning)
             )
@@ -2272,6 +2288,7 @@ class Session:
             self.bump()
             program.validate()
             self.unplaced, self.sources, self.builds, self.measured = None, {}, {}, None
+            self.kernel_times = {}
             return self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=move.kind, labels=names, reason=move.text))
 
     def in_persistent_run(self, scope: str | None, state: ControlFlowBlock | None, body: dace.SDFG) -> bool:
@@ -3441,6 +3458,7 @@ class Session:
         use_kernel_library(ext, build.archive, src, runtime)
         self.builds[name] = build
         self.measured = None
+        self.kernel_times.pop(name, None)  # timed with the library just replaced
 
     def optimize_kernel(self, name: str) -> KernelLibrary:
         """Stage 5 default: render the kernel's CPF unit, build it with the first configuration stage 6 sweeps for
@@ -3489,10 +3507,10 @@ class Session:
         """Scope the kernel work to the kernel ``name``, reopening it when it was done: its files, one per
         translation unit, and its read-only contract."""
         focus: str = self.kernel(name).name
+        contract = f"{focus}{CONTRACT_SUFFIX}"
+        files = {**self.kernel_files(focus), contract: self.kernel_contract(focus)}  # before the state changes
         self.focus = focus
         self.kernels_done.discard(focus)
-        contract = f"{focus}{CONTRACT_SUFFIX}"
-        files = {**self.kernel_files(focus), contract: self.kernel_contract(focus)}
         return KernelFocus(kernel=focus, files=files, read_only=(contract,))
 
     def focused_kernel(self) -> str:
@@ -3556,7 +3574,17 @@ class Session:
             "Oracle: the kernel's NumPy oracle at the check sizes; each output passes at its precision's band:",
         ]
         for arg in outputs:
-            band = tolerance_band(output_precision(np.empty(0, arrays[arg].dtype.as_numpy_dtype())))
+            if arg not in arrays:
+                lines.append(f"- `{arg}`: symbol")
+                continue
+            try:
+                dtype = arrays[arg].dtype.as_numpy_dtype()
+            except (TypeError, NotImplementedError) as err:
+                raise ValueError(
+                    f"the output {arg} of kernel {name} is {arrays[arg].dtype.to_string()}, which has no NumPy dtype "
+                    f"to grade it at: {err}"
+                ) from err
+            band = tolerance_band(output_precision(np.empty(0, dtype)))
             lines.append(
                 f"- `{arg}`: rtol {band.rtol:g}, atol {band.atol:g} (plus eps_acc * sqrt(l) for a sum of l terms)"
             )
