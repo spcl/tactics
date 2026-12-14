@@ -12,7 +12,7 @@ import pydantic
 from hpcagent_agent.tools import http_json, profile_tool, score, submit
 from hpcagent_agent.tools.registry import Hints, Setup, Spec, tool
 from hpcagent_bench_plugins.tactics.answers import agent_answer, profile_answer, score_answer
-from hpcagent_bench_plugins.tactics.wire import AGENT_PHASES_ENV, MOVE_DEFAULTS, ROUTE, Effect, NoArgs
+from hpcagent_bench_plugins.tactics.wire import AGENT_PHASES_ENV, MOVE_DEFAULTS, ROUTE, SYNC_MODE_ENV, Effect, NoArgs
 
 #: The MCP annotations of each effect. Every call reaches only the judge's own Tactics session.
 HINTS = {
@@ -41,6 +41,11 @@ def agent_phases() -> list[str]:
     return csv_env(AGENT_PHASES_ENV)
 
 
+def sync_mode() -> list[str]:
+    """The packet's synchronization mode (``TACTICS_SYNC_MODE``), which every call carries like the phases."""
+    return csv_env(SYNC_MODE_ENV)
+
+
 def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, Any]]:
     """The tool ``name``: its call posted to the judge (``query`` appended to its route), and the answer as the
     agent reads it (:mod:`answers`)."""
@@ -49,7 +54,13 @@ def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, A
         kernel = http_json.assigned_kernel(payload)
         answer = http_json.post_judge(
             f"/{ROUTE}/{name}{query}",
-            {**payload, "kernel": kernel, "disabled_families": disabled_families(), "agent_phases": agent_phases()},
+            {
+                **payload,
+                "kernel": kernel,
+                "disabled_families": disabled_families(),
+                "agent_phases": agent_phases(),
+                "sync_mode": sync_mode(),
+            },
         )
         return agent_answer(name, answer, MOVE_DEFAULTS)
 

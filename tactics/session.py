@@ -216,7 +216,7 @@ from tactics.stages.performance import (
     offload_report,
     time_program,
 )
-from tactics.stages.phases import PHASE_ORDER, PhaseName, checked_phases
+from tactics.stages.phases import PhaseName, checked_phases, phase_order
 from tactics.stages.placement import (
     Placement,
     Transfer,
@@ -238,6 +238,7 @@ from tactics.stages.precision import (
 )
 from tactics.stages.requests import Example, Request, RequestResult, example_refusal
 from tactics.stages.requests import refused as request_refused
+from tactics.stages.schedule import ScheduleEdit, SyncMode, checked_sync_mode
 from tactics.stages.scopes import (
     is_parallel_kernel,
     lower_default_scopes,
@@ -788,7 +789,14 @@ Measured = tuple[dict[str, np.ndarray], Reference | None, int, Codegen, Performa
 #: A sweep winner's identity: the kernel, the text of its units, the sizes it was timed at, and the FP mode.
 SweepKey = tuple[str, tuple[str, ...], tuple[tuple[str, SymbolValue], ...], str | None]
 #: A first build's identity: the kernel, its device and body, its sizes, its FP mode, and the CPU pipeline.
-FirstBuildKey = tuple[str, tuple[str, ...], tuple[tuple[str, SymbolValue], ...], str | None, tuple[str, str] | None]
+FirstBuildKey = tuple[
+    str,
+    tuple[str, ...],
+    tuple[tuple[str, SymbolValue], ...],
+    str | None,
+    tuple[str, str] | None,
+    tuple[ScheduleEdit, ...],
+]
 
 
 def kept(build: KernelBuild, folder: Path) -> KernelBuild:
@@ -944,6 +952,7 @@ class Checkpoint:
     pipeline: tuple[str, str] | None
     persistent: frozenset[tuple[str, str]]
     made_by_last: tuple[int, frozenset[str]]
+    schedule: tuple[ScheduleEdit, ...]
 
 
 class PublishingCache[K, V](dict[K, V]):
@@ -1017,6 +1026,8 @@ class Session:
         "disabled_families",
         "authored",
         "agent_phases",
+        "sync_mode",
+        "schedule",
         "phase",
         "phase_exits",
         "phase_starts",
@@ -1037,6 +1048,7 @@ class Session:
         disabled_families: Iterable[str] = (),
         catalogue: Mapping[str, AuthoredMove] | None = None,
         agent_phases: Iterable[str] = (),
+        sync_mode: str = "",
     ) -> None:
         """:param sizes: Value of every symbol, used to validate and time kernels (stages 5 to 7).
         :param codegen: How a kernel without a build of its own is built when the program is timed or finalized:
@@ -1048,10 +1060,16 @@ class Session:
             default.
         :param agent_phases: The phases the agent runs (:mod:`~tactics.stages.phases`); none named: every phase.
             Every other phase runs its default when the agent passes it.
-        :raises ValueError: A name in ``disabled_families`` is no family or in ``agent_phases`` no phase, or a
-            catalogue entry does not load."""
+        :param sync_mode: ``auto`` (empty: the same) or ``manual`` (:mod:`~tactics.stages.schedule`): only the manual
+            mode has the ``schedule`` phase.
+        :raises ValueError: A name in ``disabled_families`` is no family or in ``agent_phases`` no phase, ``sync_mode``
+            no mode, or a catalogue entry does not load."""
+        #: How streams and synchronization are made; ``manual`` adds the ``schedule`` phase.
+        self.sync_mode = checked_sync_mode(sync_mode)
+        #: The schedule phase's edits of the kernels' scheduled bodies, in the order they were applied.
+        self.schedule: tuple[ScheduleEdit, ...] = ()
         #: The phases the agent runs, in order; the session starts in the first (:meth:`enter_first_phase`).
-        self.agent_phases = checked_phases(agent_phases)
+        self.agent_phases = checked_phases(agent_phases, self.sync_mode is SyncMode.MANUAL)
         #: The phase the agent is in.
         self.phase: PhaseName = self.agent_phases[0]
         #: The program as the agent left each phase it left, for :meth:`prev_phase`.
@@ -1214,6 +1232,7 @@ class Session:
             self.pipeline,
             self.persistent,
             self.made_by_last,
+            self.schedule,
         )
 
     def restore(self, saved: Checkpoint) -> None:
@@ -1242,6 +1261,7 @@ class Session:
         self.pipeline = saved.pipeline
         self.persistent = saved.persistent
         self.made_by_last = saved.made_by_last
+        self.schedule = saved.schedule
 
     def namer_back(self, kept: Namer, live: Iterable[str]) -> Namer:
         """The namer for the program ``kept`` named, back in place of this one: ``kept``'s names, but no counter lower
@@ -1666,6 +1686,8 @@ class Session:
                 return f"{phase}: {len(kernels)} default scopes"
         if phase is PhaseName.KERNELS:
             return f"{phase}: nothing now (finalize builds every kernel)"
+        if phase is PhaseName.SCHEDULE:
+            return f"{phase}: DaCe's streams and syncs"
         return f"{phase}: no move inside the kernels"
 
     def close_phase(self, phase: PhaseName) -> str | None:
@@ -1683,7 +1705,8 @@ class Session:
 
     def enter_first_phase(self) -> tuple[str, ...]:
         """Run the defaults of the phases before the agent's first; what they did. Called once, after canonicalization."""
-        ran = [line for phase in PHASE_ORDER[: PHASE_ORDER.index(self.phase)] for line in self.pass_phase(phase)]
+        order = phase_order(self.sync_mode is SyncMode.MANUAL)
+        ran = [line for phase in order[: order.index(self.phase)] for line in self.pass_phase(phase)]
         self.history.clear()
         self.phase_starts[self.phase] = len(self.applied)
         return tuple(ran)
@@ -1700,7 +1723,8 @@ class Session:
         exit_point = self.saved()
         with self.atomic():
             ran = [closed] if (closed := self.close_phase(self.phase)) else []
-            for phase in PHASE_ORDER[PHASE_ORDER.index(self.phase) + 1 : PHASE_ORDER.index(target)]:
+            order = phase_order(self.sync_mode is SyncMode.MANUAL)
+            for phase in order[order.index(self.phase) + 1 : order.index(target)]:
                 ran += self.pass_phase(phase)
         summary = self.phase_summary(moves)
         self.phase_exits[self.phase] = exit_point
@@ -1740,7 +1764,7 @@ class Session:
         """Back to the earlier phase ``phase``, every phase after it taken back (:meth:`prev_phase` until there); for
         a later phase, ``advance_phase``."""
         try:
-            (wanted,) = checked_phases([phase])
+            (wanted,) = checked_phases([phase], self.sync_mode is SyncMode.MANUAL)
         except ValueError as err:
             return PhaseStep(status="refused", phase=self.phase, reason=str(err))
         if wanted not in self.agent_phases or self.agent_phases.index(wanted) >= self.agent_phases.index(self.phase):
@@ -3077,9 +3101,22 @@ class Session:
             ext = self.kernel(name)
             out = self.work_dir / name / "kernel"
             self.sources[name] = schedule_kernel(
-                ext, node_boundary(ext), out, persistent={loop for kernel, loop in self.persistent if kernel == name}
+                ext,
+                node_boundary(ext),
+                out,
+                persistent=self.persistent_of(name),
+                edits=self.schedule_of(name),
+                manual=self.sync_mode is SyncMode.MANUAL,
             )
         return self.sources[name]
+
+    def persistent_of(self, name: str) -> frozenset[str]:
+        """The blocks of kernel ``name`` that run as its one persistent kernel."""
+        return frozenset(loop for kernel, loop in self.persistent if kernel == name)
+
+    def schedule_of(self, name: str) -> tuple[ScheduleEdit, ...]:
+        """The schedule phase's edits of kernel ``name``, in order."""
+        return tuple(edit for edit in self.schedule if edit.kernel == name)
 
     def mode_of(self, name: str) -> str | None:
         """The floating-point mode ``set-fp-mode`` fixed for kernel ``name``, or ``None``: its sweep picks one."""
@@ -3518,7 +3555,8 @@ class Session:
     def first_build_key(self, name: str) -> FirstBuildKey:
         ext = self.kernel(name)
         body = (kernel_device(ext), ext.standalone_sdfg.hash_sdfg(), *strings(ext.abi_order))
-        return name, body, tuple(sorted(self.kernel_sizes(name).items())), self.mode_of(name), self.pipeline
+        sizes = tuple(sorted(self.kernel_sizes(name).items()))
+        return name, body, sizes, self.mode_of(name), self.pipeline, self.schedule_of(name)
 
     def remember_first_build(self, name: str, key: FirstBuildKey) -> KernelBuild:
         """The kernel's bound build, copied out of its work folder and kept as the first build of ``key``."""
@@ -3707,6 +3745,7 @@ class Session:
             catalogue=self.authored,
             agent_phases=self.agent_phases,
             disabled_families=self.disabled_families,
+            sync_mode=self.sync_mode,
         )
         # a winner or first build the trial makes is keyed by its source and sizes, so it also serves the session
         copied.swept, copied.swept_dir = PublishingCache(self.swept), self.swept_dir
@@ -3719,6 +3758,7 @@ class Session:
         copied.unplaced = copy.deepcopy(self.unplaced)
         copied.unlaid, copied.layout = self.unlaid, self.layout
         copied.kernel_modes, copied.pipeline, copied.persistent = self.kernel_modes, self.pipeline, self.persistent
+        copied.schedule = self.schedule
         # the copied kernels link this session's libraries, so the trial measures them instead of rebuilding defaults
         copied.sources, copied.builds = dict(self.sources), dict(self.builds)
         return copied

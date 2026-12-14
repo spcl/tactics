@@ -20,6 +20,8 @@ __all__ = [
     "MCP_PATH",
     "MOVE_DEFAULTS",
     "ROUTE",
+    "SCHEDULE_STREAMS",
+    "SYNC_MODE_ENV",
     "TOOLS",
     "TOOL_TEXTS_ENV",
     "TUNE_SIZES_MAX",
@@ -42,7 +44,9 @@ ROUTE = "tactics"
 MCP_PATH = "mcp"
 
 #: Body fields the transport adds to every request; never a tool argument.
-IDENTITY = frozenset({"kernel", "rank", "episode_id", "optimizer", "tokens", "disabled_families", "agent_phases"})
+IDENTITY = frozenset(
+    {"kernel", "rank", "episode_id", "optimizer", "tokens", "disabled_families", "agent_phases", "sync_mode"}
+)
 #: What ``http_json.post_judge`` adds to every body beside the identity; a route strips it before validation, never
 #: validating it as a tool's argument.
 CALL_REPORT = frozenset(
@@ -59,6 +63,9 @@ CALL_REPORT = frozenset(
 #: The packet setting naming the phases its agent runs, comma-separated; unset, every phase. Like the families, a
 #: packet's ``env`` reaches only the agent's side, so every call carries it to the judge, which fixes it at the first.
 AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
+#: The packet setting choosing how streams and synchronization are made: ``auto`` (unset: DaCe's scheduler) or
+#: ``manual`` (the agent's ``schedule`` phase). Every call carries it, and the judge fixes it at the first, as the phases.
+SYNC_MODE_ENV = "TACTICS_SYNC_MODE"
 #: Optional TOML file overriding MCP tool (and argument) descriptions served by ``tools/list``.
 TOOL_TEXTS_ENV = "TACTICS_TOOL_TEXTS"
 
@@ -73,6 +80,9 @@ ROLLBACK_SLOWDOWN = 3
 #: The fewest and most sizes one ``tune_move`` call tries; the most mirrors :data:`tactics.session.MAX_TUNED_VALUES`.
 TUNE_SIZES_MIN = 1
 TUNE_SIZES_MAX = 4
+#: How many GPU streams the schedule phase assigns, 0 to this minus one; the manual mode builds with as many
+#: concurrent streams (DaCe's ``compiler.cuda.max_concurrent_streams``).
+SCHEDULE_STREAMS = 4
 #: The fewest before/after program pairs a transformation request shows; mirrors :data:`tactics.stages.requests.MIN_EXAMPLES`.
 EXAMPLES_MIN = 5
 
@@ -82,6 +92,7 @@ class Phase(enum.StrEnum):
 
     STRUCTURED = "structured"
     SCOPES = "scopes"
+    SCHEDULE = "schedule"
     SCOPED = "scoped"
     KERNELS = "kernels"
     ANY = "any"
@@ -399,8 +410,50 @@ class Effect(enum.StrEnum):
 
 
 class GotoPhase(Args):
-    phase: Literal["structured", "scopes", "scoped", "kernels"] = pydantic.Field(
-        description="An earlier phase to return to: structured, scopes, scoped or kernels (one the run gives the agent)."
+    phase: Literal["structured", "scopes", "schedule", "scoped", "kernels"] = pydantic.Field(
+        description="An earlier phase to return to: structured, scopes, schedule, scoped or kernels (one the run gives "
+        "the agent)."
+    )
+
+
+class ListScheduleMoves(Args):
+    kind: Literal["assign-stream", "insert-sync", "remove-sync", "mark-nowait"] | None = pydantic.Field(
+        None, description="Only moves of this kind."
+    )
+    scope: str | None = pydantic.Field(None, description="Only the moves of this kernel, as list_kernels names it.")
+
+
+class ApplyScheduleMove(Args):
+    kind: Literal["assign-stream", "insert-sync", "remove-sync", "mark-nowait", "rollback"] = pydantic.Field(
+        description="A move list_schedule_moves listed, or rollback (labels []) to take the last change back."
+    )
+    labels: list[str] = pydantic.Field(
+        description="One label list_schedule_moves printed: a doall (assign-stream, mark-nowait), an edge "
+        "(insert-sync) or a sync (remove-sync); none for rollback."
+    )
+    scope: str | None = pydantic.Field(None, description="The kernel the label belongs to; none for rollback.")
+    stream: int | None = pydantic.Field(
+        None,
+        ge=0,
+        lt=SCHEDULE_STREAMS,
+        description=f"assign-stream: the GPU stream the doall and everything connected to it issue on (0 to "
+        f"{SCHEDULE_STREAMS - 1}).",
+    )
+    sync: Literal["stream", "device", "grid"] | None = pydantic.Field(
+        None,
+        description="insert-sync: stream (the host waits for the edge's source stream), device (the host waits for "
+        "the whole GPU) or grid (a barrier of every thread of a persistent kernel, on an edge inside it).",
+    )
+    because: str = pydantic.Field(
+        "",
+        description="Required for every move but rollback: why the ordering stays correct, which you assert (the "
+        "static check refuses only what it proves wrong). The answer repeats it as assumes: <because>.",
+    )
+    verify: Literal["stress", "none"] = pydantic.Field(
+        "stress",
+        description="stress (default): besides the static happens-before check, build the program, run it 5 times at "
+        "the small check sizes and compare every output bit for bit with the serial schedule; none: the static "
+        "check only.",
     )
 
 
@@ -582,6 +635,24 @@ TOOLS: dict[str, ToolDef] = {
         "Finish the scopes: what no run-on move placed gets its default device, and the GPU kernels' host/device "
         "copies move into the program, so a value that stays on the GPU between kernels is copied once. Answers each "
         "kernel's device and the copies; measure (get_performance) after it, not before.",
+    ),
+    "list_schedule_moves": ToolDef(
+        phases(Phase.SCHEDULE),
+        ListScheduleMoves,
+        "The schedule move candidates, per kernel: assign-stream on a GPU doall, insert-sync on an edge whose ends may "
+        "race, remove-sync on a sync, mark-nowait on a doall of a persistent CPU kernel. Each names the doall, edge or "
+        "sync by a label of this listing, and says what it orders.",
+        Effect.READ,
+    ),
+    "apply_schedule_move": ToolDef(
+        phases(Phase.SCHEDULE),
+        ApplyScheduleMove,
+        "Apply one schedule move as list_schedule_moves listed it. Every move is checked statically: two accesses of "
+        "one array on different streams, a host read after a GPU write, and two stages of a persistent kernel must be "
+        "ordered by a sync, and a nowait doall may share data only element by element with what follows it; a move "
+        "that breaks this is refused, and the refusal names the edge. With verify stress the program also runs 5 "
+        "times against the serial schedule. Every move is assumed correct on your word: because (required, never "
+        "empty) says why the ordering holds; the answer repeats it. kind rollback takes the last change back.",
     ),
     "list_kernels": ToolDef(phases(Phase.KERNELS), NoArgs, "Every kernel with its device and arguments.", Effect.READ),
     "focus_kernel": ToolDef(

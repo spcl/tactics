@@ -133,6 +133,7 @@ def test_tool_traits_derive_the_measuring_sets() -> None:
         "finalize",
         "tune_move",
         "apply_moves",
+        "apply_schedule_move",
     }
     assert {tool for tool, traits in TOOL_DATA.items() if "takes_data" in traits} == {"tune_move"}
     assert "apply_moves" not in {
@@ -211,6 +212,8 @@ def test_tool_phases_come_from_the_wire_table() -> None:
         "list_scope_moves": frozenset({PhaseName.SCOPES}),
         "apply_scope_move": frozenset({PhaseName.SCOPES}),
         "finalize_scope": frozenset({PhaseName.SCOPES}),
+        "list_schedule_moves": frozenset({PhaseName.SCHEDULE}),
+        "apply_schedule_move": frozenset({PhaseName.SCHEDULE}),
         "list_kernels": frozenset({PhaseName.KERNELS}),
         "focus_kernel": frozenset({PhaseName.KERNELS}),
         "read_kernel": frozenset({PhaseName.KERNELS}),

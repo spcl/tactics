@@ -1,0 +1,484 @@
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
+"""The ``schedule`` phase of ``TACTICS_SYNC_MODE=manual``: its gate, its moves, the static happens-before check and
+the stress check, on hand-built GPU states (no device needed) and on a persistent CPU jacobi2d time loop."""
+
+import copy
+from pathlib import Path
+
+import dace
+import numpy as np
+import pytest
+from dace import dtypes
+from dace.libraries.standard.nodes.sync import Sync, SyncScope
+from dace.sdfg import nodes
+from dace.sdfg.state import LoopRegion
+
+from tactics.records import MoveStatus, Refusal
+from tactics.schedule_phase import apply_schedule_move, list_schedule_moves, scheduled_body, stress_refusal
+from tactics.server import TOOL_PHASES, answer, phase_refusal
+from tactics.session import CheckData, Session
+from tactics.stages.canonicalize import Targets
+from tactics.stages.performance import Reference
+from tactics.stages.phases import PhaseName, checked_phases
+from tactics.stages.schedule import (
+    ASSUMED_KINDS,
+    ScheduleEdit,
+    apply_edit,
+    check_happens_before,
+    item_text,
+    schedule_items,
+)
+
+N = dace.symbol("N", dtype=dace.int64)
+T = dace.symbol("T", dtype=dace.int64)
+SIZE, STEPS = 24, 4
+MANUAL = "manual"
+#: What the agent asserts for an assumed schedule move.
+BECAUSE = "a barrier more orders more; it cannot break an order"
+
+
+@dace.program
+def jacobi2d(A: dace.float64[N, N], B: dace.float64[N, N]) -> None:
+    for _ in range(T):
+        for i, j in dace.map[1 : N - 1, 1 : N - 1]:
+            B[i, j] = 0.2 * (A[i, j] + A[i, j - 1] + A[i, j + 1] + A[i + 1, j] + A[i - 1, j])
+        for i, j in dace.map[1 : N - 1, 1 : N - 1]:
+            A[i, j] = 0.2 * (B[i, j] + B[i, j - 1] + B[i, j + 1] + B[i + 1, j] + B[i - 1, j])
+
+
+def jacobi_data() -> CheckData:
+    rng = np.random.default_rng(7)
+    a, b = rng.random((SIZE, SIZE)), np.zeros((SIZE, SIZE))
+    want_a, want_b = a.copy(), b.copy()
+    for _ in range(STEPS):
+        want_b[1:-1, 1:-1] = 0.2 * (
+            want_a[1:-1, 1:-1] + want_a[1:-1, :-2] + want_a[1:-1, 2:] + want_a[2:, 1:-1] + want_a[:-2, 1:-1]
+        )
+        want_a[1:-1, 1:-1] = 0.2 * (
+            want_b[1:-1, 1:-1] + want_b[1:-1, :-2] + want_b[1:-1, 2:] + want_b[2:, 1:-1] + want_b[:-2, 1:-1]
+        )
+    reference = Reference({"A": want_a, "B": want_b}, 1e-12, 1e-12)
+    return CheckData({"A": a, "B": b}, reference, {"N": SIZE, "T": STEPS})
+
+
+def persistent_jacobi(tmp_path: Path, gpu: bool = False) -> tuple[Session, str]:
+    """jacobi2d in the manual mode, its time loop one kernel that runs persistent, in the schedule phase."""
+    sut = Session(
+        jacobi2d.to_sdfg(simplify=True),
+        targets=Targets(gpu=gpu),
+        work_dir=str(tmp_path),
+        sizes={"N": SIZE, "T": STEPS},
+        sync_mode=MANUAL,
+    )
+    sut.canonicalize()
+    sut.enter_first_phase()
+    assert sut.next_phase().phase == PhaseName.SCOPES
+    (loop,) = [label for label in sut.row_index() if label.startswith("for")]
+    kernel = sut.set_scope([loop]).reason
+    if gpu:
+        assert sut.apply_move("run-on-gpu-persistent", [kernel]).status is MoveStatus.APPLIED
+    else:
+        assert sut.apply_move("persistent-kernel", [loop], scope=kernel).status is MoveStatus.APPLIED
+    assert sut.next_phase().phase == PhaseName.SCHEDULE
+    return sut, kernel
+
+
+def timestep_syncs(body: dace.SDFG) -> int:
+    """The barriers of the time loop of the persistent body (the loop whose own states hold them): Sync library nodes
+    per timestep."""
+    counts = [
+        sum(isinstance(n, Sync) for state in r.nodes() if isinstance(state, dace.SDFGState) for n in state.nodes())
+        for r in body.all_control_flow_regions(recursive=True)
+        if isinstance(r, LoopRegion)
+    ]
+    (count,) = [c for c in counts if c]
+    return count
+
+
+def tasklets(sdfg: dace.SDFG) -> list[nodes.Tasklet]:
+    return [n for n, _ in sdfg.all_nodes_recursive() if isinstance(n, nodes.Tasklet)]
+
+
+def added_tasklets_are_python(before: dace.SDFG, after: dace.SDFG) -> bool:
+    """Every tasklet ``after`` holds beyond ``before``'s is a Python tasklet (house rule: C++ only for libraries)."""
+    known = {t.label for t in tasklets(before)}
+    return all(t.language == dtypes.Language.Python for t in tasklets(after) if t.label not in known)
+
+
+def two_gpu_kernels(host_reads: bool = False) -> dace.SDFG:
+    """The state ``launch`` runs a GPU doall writing ``B``, and the state ``use`` after it a GPU doall reading it;
+    with ``host_reads``, ``launch`` copies ``B`` back to the host and a host tasklet reads it instead."""
+    sdfg = dace.SDFG("two_gpu_kernels")
+    for name in ("A", "B", "C"):
+        sdfg.add_array(name, [N], dace.float64, storage=dtypes.StorageType.GPU_Global)
+    sdfg.add_array("hostB", [N], dace.float64)
+    sdfg.add_array("hostC", [N], dace.float64)
+    state = sdfg.add_state("launch")
+    b = state.add_access("B")
+    state.add_mapped_tasklet(
+        "producer",
+        {"i": "0:N"},
+        {"a": dace.Memlet("A[i]")},
+        "b = a + 1.0",
+        {"b": dace.Memlet("B[i]")},
+        schedule=dtypes.ScheduleType.GPU_Device,
+        external_edges=True,
+        output_nodes={"B": b},
+    )
+    if host_reads:
+        host_b = state.add_access("hostB")
+        state.add_nedge(b, host_b, dace.Memlet("B[0:N]"))
+        state.add_mapped_tasklet(
+            "reader",
+            {"i": "0:N"},
+            {"x": dace.Memlet("hostB[i]")},
+            "y = x * 2.0",
+            {"y": dace.Memlet("hostC[i]")},
+            schedule=dtypes.ScheduleType.Sequential,
+            external_edges=True,
+            input_nodes={"hostB": host_b},
+        )
+    else:
+        use = sdfg.add_state_after(state, "use")
+        use.add_mapped_tasklet(
+            "consumer",
+            {"i": "0:N"},
+            {"x": dace.Memlet("B[i]")},
+            "y = x * 2.0",
+            {"y": dace.Memlet("C[i]")},
+            schedule=dtypes.ScheduleType.GPU_Device,
+            external_edges=True,
+        )
+    sdfg.validate()
+    return sdfg
+
+
+def edit(kind: str, label: str, stream: int | None = None, sync: str | None = None) -> ScheduleEdit:
+    return ScheduleEdit("k", kind, label, "", stream, sync)
+
+
+def label_of(sdfg: dace.SDFG, text: str) -> str:
+    """The listing label of the one item of ``sdfg`` whose text holds ``text``."""
+    (label,) = [label for label, item in schedule_items(sdfg).items() if text in item_text(item)]
+    return label
+
+
+# The gate
+
+
+def test_schedule_phase_closed_in_auto_mode(tmp_path: Path) -> None:
+    sut = Session(jacobi2d.to_sdfg(simplify=True), work_dir=str(tmp_path))
+
+    refused = apply_schedule_move(sut, "insert-sync", ["edge0"], scope="k", sync="grid", because=BECAUSE)
+
+    assert PhaseName.SCHEDULE not in sut.agent_phases
+    assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
+    assert "TACTICS_SYNC_MODE=manual" in refused.reason
+    with pytest.raises(ValueError, match="TACTICS_SYNC_MODE=manual"):
+        checked_phases(["schedule"])
+
+
+def test_wire_tables_list_schedule_moves_only_in_phase(tmp_path: Path) -> None:
+    sut, _ = persistent_jacobi(tmp_path)
+
+    in_schedule = phase_refusal(sut, "apply_schedule_move", {"kind": "insert-sync"})
+    sut.next_phase()
+    in_scoped = phase_refusal(sut, "list_schedule_moves", {})
+
+    assert TOOL_PHASES["list_schedule_moves"] == TOOL_PHASES["apply_schedule_move"] == frozenset({PhaseName.SCHEDULE})
+    assert all(PhaseName.SCHEDULE not in phases for tool, phases in TOOL_PHASES.items() if "schedule" not in tool)
+    assert in_schedule is None
+    assert in_scoped is not None and "phase schedule" in in_scoped
+
+
+def test_skipped_schedule_phase_runs_auto_defaults(tmp_path: Path) -> None:
+    sut = Session(
+        jacobi2d.to_sdfg(simplify=True),
+        work_dir=str(tmp_path),
+        sync_mode=MANUAL,
+        agent_phases=("structured", "scopes", "scoped"),
+    )
+    sut.canonicalize()
+    sut.enter_first_phase()
+    sut.next_phase()
+
+    step = sut.next_phase()
+
+    assert step.phase == PhaseName.SCOPED
+    assert "schedule: DaCe's streams and syncs" in step.ran
+    assert sut.schedule == ()
+
+
+def test_schedule_move_without_because_is_refused(tmp_path: Path) -> None:
+    sut, kernel = persistent_jacobi(tmp_path)
+    (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
+
+    unsaid = apply_schedule_move(sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none")
+    said = apply_schedule_move(
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none", because=BECAUSE
+    )
+
+    assert (unsaid.status, unsaid.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
+    assert "because" in unsaid.reason
+    assert said.status is MoveStatus.APPLIED and said.warning == f"assumes: {BECAUSE}"
+    assert ASSUMED_KINDS == frozenset({"assign-stream", "insert-sync", "remove-sync", "mark-nowait"})
+
+
+# The static check on GPU streams (hand-built, no device)
+
+
+def test_happens_before_flags_cross_stream_raw() -> None:
+    sdfg = two_gpu_kernels()
+    consumer = label_of(sdfg, "doall consumer")
+
+    applied = apply_edit(sdfg, edit("assign-stream", consumer, stream=1))
+    found = check_happens_before(sdfg)
+
+    assert applied is None
+    assert [v.where for v in found] == ["producer_map (stream 0) in launch -> consumer_map in use (B)"]
+    assert "stream 0" in found[0].reason
+
+
+def test_assign_stream_refused_on_race() -> None:
+    sdfg = two_gpu_kernels()
+    before = check_happens_before(sdfg)
+
+    apply_edit(sdfg, edit("assign-stream", label_of(sdfg, "doall producer"), stream=2))
+
+    assert before == [], "every doall on stream 0, DaCe's default, races nothing"
+    assert any("(B)" in v.where for v in check_happens_before(sdfg))
+
+
+def test_happens_before_accepts_synced_streams() -> None:
+    sdfg = two_gpu_kernels()
+    pristine = copy.deepcopy(sdfg)
+    apply_edit(sdfg, edit("assign-stream", label_of(sdfg, "doall consumer"), stream=1))
+
+    synced = apply_edit(sdfg, edit("insert-sync", label_of(sdfg, "edge producer_map -> B"), sync="stream"))
+
+    (wait,) = [n for n in sdfg.start_block.nodes() if isinstance(n, Sync)]
+    assert synced is None
+    assert check_happens_before(sdfg) == []
+    assert (wait.scope, wait.gpu_stream_id) == (SyncScope.STREAM, 0), "it waits for the producer's stream"
+    assert added_tasklets_are_python(pristine, sdfg)
+
+
+def test_happens_before_host_read_without_wait() -> None:
+    sdfg = two_gpu_kernels(host_reads=True)
+    apply_edit(sdfg, edit("assign-stream", label_of(sdfg, "doall producer"), stream=1))
+
+    found = check_happens_before(sdfg)
+    apply_edit(sdfg, edit("insert-sync", label_of(sdfg, "edge producer_map -> B"), sync="device"))
+
+    assert [v.where for v in found] == ["producer_map -> copy B -> hostB in launch (B)"]
+    assert check_happens_before(sdfg) == [], "a device wait orders the copy back after the producer"
+
+
+def test_insert_sync_then_remove_sync_roundtrip() -> None:
+    sdfg = two_gpu_kernels()
+    apply_edit(sdfg, edit("assign-stream", label_of(sdfg, "doall consumer"), stream=1))
+    racing = copy.deepcopy(sdfg)
+    apply_edit(sdfg, edit("insert-sync", label_of(sdfg, "edge producer_map -> B"), sync="stream"))
+
+    removed = apply_edit(sdfg, edit("remove-sync", label_of(sdfg, "stream 0 sync")))
+
+    assert removed is None
+    assert not any(isinstance(n, Sync) for n in sdfg.start_block.nodes())
+    assert [v.where for v in check_happens_before(sdfg)] == [v.where for v in check_happens_before(racing)]
+    assert added_tasklets_are_python(racing, sdfg)
+
+
+# The static check on a persistent CPU kernel's barriers and nowait doalls
+
+
+def persistent_body(consumer_offset: int) -> dace.SDFG:
+    """A ``CPU_Persistent`` team whose one stage runs two worksharing doalls, the second reading ``B[i +
+    consumer_offset]`` of what the first writes as ``B[i]``; the first keeps its implicit barrier."""
+    body = dace.SDFG("team_body")
+    for name in ("A", "B", "C"):
+        body.add_array(name, [N], dace.float64)
+    stage = body.add_state("stage")
+    b = stage.add_access("B")
+    first_entry = stage.add_mapped_tasklet(
+        "first",
+        {"i": "1:N-1"},
+        {"a": dace.Memlet("A[i]")},
+        "b = a + 1.0",
+        {"b": dace.Memlet("B[i]")},
+        schedule=dtypes.ScheduleType.CPU_Multicore,
+        external_edges=True,
+        output_nodes={"B": b},
+    )[1]
+    stage.add_mapped_tasklet(
+        "second",
+        {"i": "1:N-1"},
+        {"x": dace.Memlet(f"B[i + {consumer_offset}]")},
+        "y = x * 2.0",
+        {"y": dace.Memlet("C[i]")},
+        schedule=dtypes.ScheduleType.CPU_Multicore,
+        external_edges=True,
+        input_nodes={"B": b},
+    )
+    for entry in [n for n in stage.nodes() if isinstance(n, nodes.MapEntry)]:
+        entry.map.omp_schedule = dtypes.OMPScheduleType.Static
+    first_entry.map.omp_nowait = False
+    outer = dace.SDFG("team")
+    for name in ("A", "B", "C"):
+        outer.add_array(name, [N], dace.float64)
+    state = outer.add_state("launch")
+    nested = state.add_nested_sdfg(body, {"A"}, {"B", "C"})
+    entry, exit_ = state.add_map("team", {"t": "0:1"}, schedule=dtypes.ScheduleType.CPU_Persistent)
+    state.add_memlet_path(state.add_read("A"), entry, nested, dst_conn="A", memlet=dace.Memlet("A[0:N]"))
+    for name in ("B", "C"):
+        state.add_memlet_path(nested, exit_, state.add_write(name), src_conn=name, memlet=dace.Memlet(f"{name}[0:N]"))
+    return outer
+
+
+def test_mark_nowait_refused_on_loop_carried_boundary() -> None:
+    sdfg = persistent_body(consumer_offset=1)
+
+    applied = apply_edit(sdfg, edit("mark-nowait", label_of(sdfg, "doall first")))
+    found = check_happens_before(sdfg)
+
+    assert applied is None
+    assert [v.where for v in found] == ["edge first_map -> second_map in stage (B)"]
+    assert "not distance zero" in found[0].reason
+
+
+def test_mark_nowait_accepted_at_distance_zero() -> None:
+    sdfg = persistent_body(consumer_offset=0)
+
+    applied = apply_edit(sdfg, edit("mark-nowait", label_of(sdfg, "doall first")))
+
+    assert applied is None
+    assert check_happens_before(sdfg) == []
+
+
+# The persistent jacobi2d timestep (acceptance)
+
+
+def test_persistent_jacobi2d_needs_two_syncs_per_timestep_cpu(tmp_path: Path) -> None:
+    sut, kernel = persistent_jacobi(tmp_path)
+    labels = [m.labels[0] for m in list_schedule_moves(sut, "remove-sync", scope=kernel)]
+
+    refusals = [
+        apply_schedule_move(sut, "remove-sync", [label], scope=kernel, verify="none", because=BECAUSE)
+        for label in labels
+    ]
+
+    assert timestep_syncs(scheduled_body(sut, kernel)) == 2
+    assert len(refusals) == 2
+    assert all((r.status, r.refusal) == (MoveStatus.ILLEGAL, Refusal.DEPENDENCE) for r in refusals)
+    assert "edge stage_doall0 -> state0_0_0" in refusals[0].reason and "(A, B)" in refusals[0].reason
+    assert "edge state0_0_0 -> next iteration" in refusals[1].reason
+    assert sut.check_numerics(jacobi_data()) == ""
+
+
+def test_manual_cpu_persistent_schedule_builds_and_matches_bitwise(tmp_path: Path) -> None:
+    """Owner acceptance: insert a barrier, remove it again, a nowait refused; built, run five times and bit for bit the
+    serial schedule's outputs, and correct against the reference."""
+    sut, kernel = persistent_jacobi(tmp_path)
+    check = jacobi_data()
+    before = scheduled_body(sut, kernel)
+    required = {m.current for m in list_schedule_moves(sut, "remove-sync", scope=kernel)}
+    (extra,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
+    inserted = apply_schedule_move(
+        sut, "insert-sync", list(extra.labels), scope=kernel, sync="grid", check=check, because=BECAUSE
+    )
+    (added,) = [m for m in list_schedule_moves(sut, "remove-sync", scope=kernel) if m.current not in required]
+    removed = apply_schedule_move(sut, "remove-sync", list(added.labels), scope=kernel, check=check, because=BECAUSE)
+    inserted_again = apply_schedule_move(
+        sut, "insert-sync", list(extra.labels), scope=kernel, sync="grid", check=check, because=BECAUSE
+    )
+
+    assert inserted.status is removed.status is inserted_again.status is MoveStatus.APPLIED, removed.reason
+    assert added_tasklets_are_python(before, scheduled_body(sut, kernel))
+    assert list_schedule_moves(sut, "mark-nowait", scope=kernel) == [], (
+        "MegakernelLoops already drops the implicit barrier of every doall no node of its stage reads"
+    )
+    assert stress_refusal(sut, sut.schedule, check) == ""
+    assert sut.check_numerics(check) == ""
+
+
+def test_undo_phase_restores_streams_and_syncs(tmp_path: Path) -> None:
+    sut, kernel = persistent_jacobi(tmp_path)
+    (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
+    applied = apply_schedule_move(
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none", because=BECAUSE
+    )
+    barriers = sum(isinstance(n, Sync) for n, _ in scheduled_body(sut, kernel).all_nodes_recursive())
+
+    step = sut.prev_phase()
+
+    assert applied.status is MoveStatus.APPLIED
+    assert barriers == 3
+    assert step.phase == PhaseName.SCOPES and sut.schedule == ()
+    assert sum(isinstance(n, Sync) for n, _ in scheduled_body(sut, kernel).all_nodes_recursive()) == 2
+
+
+def test_rollback_of_schedule_moves(tmp_path: Path) -> None:
+    sut, kernel = persistent_jacobi(tmp_path)
+    (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
+    apply_schedule_move(
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none", because=BECAUSE
+    )
+
+    undone = apply_schedule_move(sut, "rollback", [])
+
+    assert (undone.status, undone.reason) == (MoveStatus.APPLIED, "undid insert-sync")
+    assert sut.schedule == ()
+    assert sum(isinstance(n, Sync) for n, _ in scheduled_body(sut, kernel).all_nodes_recursive()) == 2
+
+
+def test_journaled_schedule_move_replays_to_the_same_sdfg(tmp_path: Path) -> None:
+    sut, kernel = persistent_jacobi(tmp_path / "live")
+    (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
+    call = {
+        "kind": "insert-sync",
+        "labels": list(edge.labels),
+        "scope": kernel,
+        "sync": "grid",
+        "verify": "none",
+        "because": BECAUSE,
+    }
+    live = answer(sut, "apply_schedule_move", call, None)
+    replayed, _ = persistent_jacobi(tmp_path / "replay")
+
+    repeat = answer(replayed, "apply_schedule_move", call, None, timed=False)
+
+    assert live.error == "" and repeat.error == ""
+    assert replayed.schedule == sut.schedule
+    assert scheduled_body(replayed, kernel).hash_sdfg() == scheduled_body(sut, kernel).hash_sdfg()
+
+
+# GPU (ault): the persistent jacobi2d's grid barriers, and the stress check catching a race
+
+
+@pytest.mark.gpu
+def test_persistent_jacobi2d_needs_two_syncs_per_timestep_gpu(tmp_path: Path) -> None:
+    sut, kernel = persistent_jacobi(tmp_path, gpu=True)
+    labels = [m.labels[0] for m in list_schedule_moves(sut, "remove-sync", scope=kernel)]
+
+    refusals = [
+        apply_schedule_move(sut, "remove-sync", [label], scope=kernel, verify="none", because=BECAUSE)
+        for label in labels
+    ]
+
+    assert timestep_syncs(scheduled_body(sut, kernel)) == 2
+    assert all((r.status, r.refusal) == (MoveStatus.ILLEGAL, Refusal.DEPENDENCE) for r in refusals)
+    assert any("-> next iteration" in r.reason for r in refusals)
+    assert sut.check_numerics(jacobi_data()) == ""
+
+
+@pytest.mark.gpu
+def test_stress_verify_catches_racy_schedule(tmp_path: Path) -> None:
+    sut, kernel = persistent_jacobi(tmp_path, gpu=True)
+    (between,) = [m.labels[0] for m in list_schedule_moves(sut, "remove-sync", scope=kernel)][:1]
+    racy = (*sut.schedule, ScheduleEdit(kernel, "remove-sync", between, ""))
+
+    why = stress_refusal(sut, racy, jacobi_data())
+
+    assert "differ bit for bit from the serial schedule" in why

@@ -72,6 +72,8 @@ from tactics.records import CRASHES
 from tactics.stages.expand import pin_pure_without_library
 from tactics.stages.moves import MAX_BLOCK_DIMS  # the one definition lives in moves
 from tactics.stages.placement import kernel_device
+from tactics.stages.schedule import ASSIGN_STREAM, ScheduleEdit, apply_edits, check_happens_before, violations_text
+from tactics.wire import SCHEDULE_STREAMS
 
 # Suffix of a GPU kernel's device unit: ``<kernel>_device.cu`` (``.hip``) beside the host unit ``<kernel>.cu``.
 DEVICE_UNIT_SUFFIX = "_device"
@@ -441,18 +443,20 @@ def thread_block_maps(sdfg: dace.SDFG) -> bool:
     )
 
 
-def schedule_kernel(
-    ext: ExternalCall, boundary: Boundary, out_dir: Path, persistent: AbstractSet[str] = frozenset()
-) -> KernelSource:
-    """The kernel for the device stage 4 placed ``ext`` on, rendered by CPF into ``<out_dir>/<kernel>.cpp``,
-    ``.cu`` or ``.hip``, whose one entry is ``ext``'s symbol; the loops labeled ``persistent`` run as one persistent
-    kernel each (:func:`persistent_loops`)."""
+def scheduled_kernel(
+    ext: ExternalCall,
+    boundary: Boundary,
+    persistent: AbstractSet[str] = frozenset(),
+    edits: Sequence[ScheduleEdit] = (),
+) -> dace.SDFG:
+    """The body of kernel ``ext`` as its unit is rendered from: scheduled for its device, the loops labeled
+    ``persistent`` run as one persistent kernel each (:func:`persistent_loops`), then the ``edits`` of the schedule
+    phase applied in order."""
     device = kernel_device(ext)
-    form = kernel_form(device)
     if persistent and device == "gpu":
         # shortcut: a block the agent set that is not 1-D still conflicts; refuse it at set-schedule-gpu if it shows
         boundary = with_megakernel_blocks(boundary, persistent)
-    sdfg = form.schedule(boundary)
+    sdfg = kernel_form(device).schedule(boundary)
     if persistent:
         persistent_loops(sdfg, device, persistent)
     elif device == "gpu" and launches(sdfg) > 1 and not thread_block_maps(sdfg):
@@ -460,8 +464,32 @@ def schedule_kernel(
         # shortcut: DaCe's megakernel takes flat kernels only, so a body with thread-block maps (a block reduction)
         # launches per doall; upgrade when MegaKernelOptimization keeps an inner block's size
         MegaKernelOptimization().apply_pass(sdfg, {})
+    apply_edits(sdfg, edits)
+    return sdfg
+
+
+def schedule_kernel(
+    ext: ExternalCall,
+    boundary: Boundary,
+    out_dir: Path,
+    persistent: AbstractSet[str] = frozenset(),
+    edits: Sequence[ScheduleEdit] = (),
+    manual: bool = False,
+) -> KernelSource:
+    """The kernel for the device stage 4 placed ``ext`` on, rendered by CPF into ``<out_dir>/<kernel>.cpp``,
+    ``.cu`` or ``.hip``, whose one entry is ``ext``'s symbol (:func:`scheduled_kernel`). In the ``manual``
+    synchronization mode the body passes :func:`check_happens_before` first, and its streams run concurrently.
+
+    :raises ValueError: In the manual mode, the body holds a race no sync orders."""
+    device = kernel_device(ext)
+    form = kernel_form(device)
+    sdfg = scheduled_kernel(ext, boundary, persistent, edits)
+    if manual and (found := check_happens_before(sdfg)):
+        raise ValueError(f"kernel {ext.name} is not built: its schedule races: {violations_text(found)}")
     sdfg.name = ext.name  # pyright: ignore[reportAttributeAccessIssue]  # a DaCe Property, not read-only
-    with new_gpu_codegen():
+    # DaCe's offloading pins every stream to the default one (-1); streams the agent assigned run concurrently
+    streams = SCHEDULE_STREAMS if any(edit.kind == ASSIGN_STREAM for edit in edits) else -1
+    with new_gpu_codegen(), dace.config.set_temporary("compiler", "cuda", "max_concurrent_streams", value=streams):
         rendering = cpf.render(sdfg, language=form.language)
     out_dir.mkdir(parents=True, exist_ok=True)
     unit = out_dir / f"{ext.name}{form.suffix}"

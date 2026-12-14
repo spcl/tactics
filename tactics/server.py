@@ -39,6 +39,7 @@ from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, bind_children_mem
 from tactics.build.toolchain import SymbolValue
 from tactics.corpus.bench import CorpusKernel, corpus_kernel, preset_sizes
 from tactics.records import CRASHES, KernelStatus, MoveStatus, Record
+from tactics.schedule_phase import apply_schedule_move, list_schedule_moves
 from tactics.session import (
     TIMING_DEFAULT,
     TIMING_FAST,
@@ -273,6 +274,8 @@ CALLS: dict[str, Callable[..., object]] = {
     "return_to_phase": Session.goto_phase,
     "apply_scope_move": with_tree(Session.apply_move),
     "finalize_scope": Session.finalize_scope,
+    "list_schedule_moves": list_schedule_moves,
+    "apply_schedule_move": apply_schedule_move,
     "list_kernels": Session.list_kernels,
     "focus_kernel": Session.focus_kernel,
     "read_kernel": Session.kernel_source,
@@ -297,8 +300,11 @@ VERIFY_NONE: VerifyMode = "none"
 
 
 def wants_check(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
-    """Whether the call checks the program at the check sizes: an ``apply_moves`` whose ``verify`` is not
-    :data:`VERIFY_NONE`, unless the call is a rebuild's repeat (``timed`` false), which never checks."""
+    """Whether the call checks the program at the check sizes: an ``apply_moves`` or ``apply_schedule_move`` whose
+    ``verify`` is not :data:`VERIFY_NONE`, unless the call is a rebuild's repeat (``timed`` false), which never
+    checks."""
+    if tool == "apply_schedule_move":
+        return timed and arguments.get("verify", "stress") != VERIFY_NONE
     return tool == "apply_moves" and timed and arguments.get("verify", VERIFY_DEFAULT) != VERIFY_NONE
 
 
@@ -327,6 +333,7 @@ TOOL_DATA: dict[str, frozenset[str]] = {
     "finalize": frozenset({"measuring"}),
     "tune_move": frozenset({"measuring", "takes_data"}),
     "apply_moves": frozenset({"measuring"}),
+    "apply_schedule_move": frozenset({"measuring"}),
 }
 
 #: Tools whose answer carries :meth:`Session.performance`; a move answers at once and is measured on request.
@@ -374,6 +381,7 @@ CHANGING = frozenset(
         "unset_scope",
         "apply_scope_move",
         "finalize_scope",
+        "apply_schedule_move",
         "focus_kernel",
         "write_kernel",
         "tune_kernel",
@@ -441,6 +449,8 @@ class Setup:
     disabled_families: tuple[str, ...] = ()
     #: The phases the agent runs (:mod:`tactics.stages.phases`); empty: every phase.
     agent_phases: tuple[str, ...] = ()
+    #: How streams and synchronization are made (:mod:`tactics.stages.schedule`): ``auto`` (empty) or ``manual``.
+    sync_mode: str = ""
 
 
 class Reply(Record):
@@ -544,6 +554,7 @@ def started_session(setup: Setup, codegen: Codegen = "sweep") -> Session:
         codegen=codegen,
         disabled_families=setup.disabled_families,
         agent_phases=setup.agent_phases,
+        sync_mode=setup.sync_mode,
     )
     session.bench = BenchTarget(kernel.short_name, setup.datatype, setup.gpu)
     session.distributed = distributed_arguments(kernel.short_name)
