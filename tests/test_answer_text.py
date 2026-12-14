@@ -12,9 +12,9 @@ from hpcagent_agent.plugins import Plugin
 
 from tactics.stages.moves import move_kinds
 
-#: The most characters ``list_move_kinds`` answers with every family on and a GPU target: today's 6075 and a little
-#: headroom. A new kind raises it in the same change, so the answer never grows unnoticed.
-KINDS_ANSWER_MAX_CHARS = 6300
+#: The most characters ``list_move_kinds`` answers with every family on and a GPU target: today's 6528 (lift-transient,
+#: privatize-transient and set-lifetime added) and a little headroom. A new kind raises it in the same change, so the answer never grows unnoticed.
+KINDS_ANSWER_MAX_CHARS = 6750
 
 
 @pytest.fixture(scope="module")
