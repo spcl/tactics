@@ -241,7 +241,10 @@ def unrelated_record_program() -> dace.SDFG:
             else:
                 scope.add_out_connector(connector)
     tasklet = fill.add_tasklet(
-        "filltask", {"xv_in", "yv_in"}, {"xv", "yv", "c"}, "xv = xv_in + 1.0\nyv = yv_in + 2.0\nc = xv_in + yv_in"
+        "filltask",
+        {"xv_in": None, "yv_in": None},
+        {"xv": None, "yv": None, "c": None},
+        "xv = xv_in + 1.0\nyv = yv_in + 2.0\nc = xv_in + yv_in",
     )
     fill.add_edge(fill.add_read("X"), None, entry, "IN_X", dace.Memlet("X[0:8]"))
     fill.add_edge(entry, "OUT_X", tasklet, "xv_in", dace.Memlet("X[i]"))
