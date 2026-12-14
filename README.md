@@ -124,7 +124,9 @@ SDFG 'blur_steps'
 
 Rows print as in [the IR](docs/ir.md): `for`, `state`, `doall`, `lib_*`, with reads, writes and labels.
 A move retires the labels it took ([labels](docs/ir.md#labels-and-names), `apply_move` help).
-The [skill page](plugin/tactics/skills/tactics/SKILL.md) has the full vocabulary and the moves.
+The [skill page](plugin/tactics/skills/tactics/SKILL.md) has the full vocabulary and the moves, and every packet
+that names the skill carries it in its prompt. [docs/moves.md](docs/moves.md) lists every move kind: its rows,
+arguments, family, whether it is checked or assumed, its inverse and its phase.
 
 ## Install and test
 

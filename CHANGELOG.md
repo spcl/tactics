@@ -10,6 +10,8 @@
 - **Check-by-default and fast/full timing modes** in `get_performance`, with sound rung-table trip-count gating, shared deterministic trial caches, and isolated oracle timeouts.
 - **Strict typing gate**: `pyright` added alongside `mypy --strict` across the codebase and tests.
 - The wheel ships `reference_solutions/README.md` as package data.
+- **Move API reference**: `list_moves labels=[...]` lists only the legal moves whose rows hold every label (an unknown label is refused by name). `list_move_kinds` answers one compact line per kind with its arguments (`MOVE_ARGS`), family, legality and inverse. `LEGALITY` labels every kind `checked` or `assumed` and `INVERSE` names exact inverse pairs (`tactics/stages/families.py`; `INVERSE` replaces the session's `UNDONE_BY`). `scripts/gen_moves_doc.py` generates `docs/moves.md` and the skill page's table, and a test keeps both in step.
+- **Skill page in the prompt**: every packet that names the tactics skill inserts `SKILL.md` into both prompts (`prompt/skill.yaml`), with a "Checked and assumed moves" section.
 
 ### Changed
 

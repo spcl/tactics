@@ -253,7 +253,7 @@ def test_a_label_a_rollback_drops_is_never_handed_out_again(program: DaceProgram
 @PROGRAMS
 def test_a_removed_label_never_comes_back_along_a_chain_of_moves(program: DaceProgram) -> None:
     """Along a chain of moves, a removed row's label never names a new row. Only an undo brings labels back, with
-    the rows they named (an exact inverse of the last move is answered by one, ``UNDONE_BY``)."""
+    the rows they named (an exact inverse of the last move is answered by one, ``INVERSE``)."""
     session = time_session(program)
     removed: set[str] = set()
     for _ in range(CHAIN):

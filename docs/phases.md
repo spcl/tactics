@@ -33,6 +33,8 @@ The names differ from the bench's own `next_phase` tool, which the agent's tool 
 
 ## Moves of the phases (P5, P6)
 
+[moves.md](moves.md) names the phase of every move kind.
+
 - `apply_moves moves=[...]`: several moves in order, all or nothing; by default the final program is built and run
   once at the smallest preset against the reference (`verify=batch`). If it is wrong, earlier prefixes find the first
   wrong move. `verify=each` checks every prefix; `verify=none` checks nothing. The answer names the first move refused

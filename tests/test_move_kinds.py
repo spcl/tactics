@@ -3,10 +3,14 @@
 """The move catalog the agent reads: every kind with the tree rows it takes and the transformation it runs, and the
 skill page naming every kind."""
 
+import inspect
 import re
 
+from helpers import load_script
+
 from tactics.paths import REPO_ROOT
-from tactics.stages.moves import MOVE_SHAPES, move_kinds
+from tactics.session import Session
+from tactics.stages.moves import MOVE_ARGS, MOVE_SHAPES, move_kinds
 
 PAGE = REPO_ROOT / "plugin" / "tactics" / "skills" / "tactics" / "SKILL.md"
 #: A backticked kebab-case token with one of these parts reads as a move name (``kernel-optimizer`` does not).
@@ -59,3 +63,24 @@ def test_the_plugin_pages_name_only_move_kinds_that_exist() -> None:
 
     assert named, "no move named on any plugin page"
     assert sorted(entry for entry in named if entry[1] not in MOVE_SHAPES) == []
+
+
+def test_every_move_kind_lists_its_arguments_and_family() -> None:
+    sut = {kind.kind: kind for kind in move_kinds()}
+    taken = inspect.signature(Session.apply_move).parameters
+
+    assert sorted(MOVE_ARGS) == sorted(MOVE_SHAPES)
+    assert sorted({name.rstrip("?") for kind in sut.values() for name in kind.args} - taken.keys()) == []
+    assert (sut["vectorize-doall"].args, sut["vectorize-doall"].family) == (("lanes", "isa?"), "vectorize")
+    assert (sut["set-schedule-gpu"].args[0], sut["tile-doall"].inverse) == ("scope", "untile-doall")
+    assert sut["rollback"].family is None
+
+
+def test_moves_doc_matches_the_registry() -> None:
+    """``docs/moves.md`` and the skill page's table are generated; run ``python scripts/gen_moves_doc.py`` after a
+    change to the move kinds."""
+    sut = load_script("gen_moves_doc")
+
+    assert sut.DOC.read_text(encoding="utf-8") == sut.moves_page()
+    page = PAGE.read_text(encoding="utf-8")
+    assert page == sut.with_block(page, sut.skill_block())

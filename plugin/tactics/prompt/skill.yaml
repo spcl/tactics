@@ -1,0 +1,12 @@
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The tactics skill page in the prompt of every packet that names the skill: the bench only offers a packet's skills,
+# so an agent could skip the page. It follows what Tactics does.
+agent:
+  insert:
+    - after: tactics
+      block: {id: tactics_skill, text: "file:../skills/tactics/SKILL.md"}
+task:
+  insert:
+    - after: tactics
+      block: {id: tactics_skill, text: "file:../skills/tactics/SKILL.md"}

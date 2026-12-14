@@ -39,8 +39,9 @@ from helpers import (
 )
 
 from tactics.records import MoveStatus
-from tactics.session import UNDONE_BY, Move, MoveResult, Session
-from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, config_names
+from tactics.session import Move, MoveResult, Session
+from tactics.stages.families import INVERSE
+from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, SIZED, config_names
 from tactics.stages.vectorize import VECTORIZE_DOALL
 
 #: Kinds the fixture programs cannot apply as listed (they need values, a scope or a device); each has its own case
@@ -122,7 +123,8 @@ def uncovered_moves_after(session: Session, name: str, found: list[Outcome], out
     session answers it with ``rollback`` itself (its own test below)."""
     covered = {kind for _, kind, _, _ in found}
     for move in session.list_moves():
-        if move.kind in OWN_CASES or move.kind in covered or move.kind == UNDONE_BY.get(outer.kind):
+        answered_by_rollback = move.kind == INVERSE.get(outer.kind) and move.kind not in SIZED
+        if move.kind in OWN_CASES or move.kind in covered or answered_by_rollback:
             continue
         applied, differs = applied_then_rolled_back(session, move)
         if applied:
