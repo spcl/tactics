@@ -13,7 +13,6 @@ cluster. Without ``--kernels`` every corpus kernel is tried, which takes hours: 
 """
 
 import argparse
-import json
 import os
 import pathlib
 import re
@@ -21,6 +20,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import Literal
+
+import pydantic
 
 from tactics.build.grading import DEFAULT_DATATYPE
 from tactics.corpus.bench import iter_dace_kernels
@@ -29,6 +31,25 @@ from tactics.server import Setup, start
 from tactics.stages.authored import CATALOGUE_ENV, load_move
 from tactics.stages.gate import GateReport, example_failures, site_failures
 from tactics.stages.requests import Example
+
+#: The ``--examples`` file: a list of input and output pairs.
+EXAMPLES: pydantic.TypeAdapter[list[Example]] = pydantic.TypeAdapter(list[Example])
+
+
+class GateOutcome(pydantic.BaseModel):
+    """The gate's verdict on an authored move, written for its review; ``suite`` is ``None`` when not run."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
+
+    kind: str
+    examples: int
+    example_failures: list[str]
+    sites: int
+    site_failures: list[str]
+    suite: bool | None
+    gate: Literal["passed", "failed"]
+    review: Literal["pending"] = "pending"
+
 
 #: The tests the suite step runs: the unit marker set of CI (``pyproject.toml``).
 SUITE_MARKERS = "not integration and not judge and not e2e and not cloudsc and not gpu and not vendor and not mpi"
@@ -75,7 +96,7 @@ def main() -> None:
 
     move = load_move(args.entry)
     kind = validated_kind(move.kind)
-    examples = [Example.model_validate(pair) for pair in json.loads(args.examples.read_text("utf-8"))]
+    examples = EXAMPLES.validate_json(args.examples.read_text("utf-8"))
     previous = os.environ.get(CATALOGUE_ENV)
     with tempfile.TemporaryDirectory(prefix="gate-") as work_dir:
         work = pathlib.Path(work_dir)
@@ -101,22 +122,16 @@ def main() -> None:
             else:
                 os.environ[CATALOGUE_ENV] = previous
     passed = report.passed and suite is not False
-    args.out.write_text(
-        json.dumps(
-            {
-                "kind": kind,
-                "examples": len(examples),
-                "example_failures": report.example_failures,
-                "sites": report.sites,
-                "site_failures": report.site_failures,
-                "suite": suite,
-                "gate": "passed" if passed else "failed",
-                "review": "pending",
-            },
-            indent=2,
-        )
-        + "\n"
+    outcome = GateOutcome(
+        kind=kind,
+        examples=len(examples),
+        example_failures=report.example_failures,
+        sites=report.sites,
+        site_failures=report.site_failures,
+        suite=suite,
+        gate="passed" if passed else "failed",
     )
+    args.out.write_text(outcome.model_dump_json(indent=2) + "\n")
     print(f"{kind}: gate {'passed' if passed else 'failed'} ({report.sites} sites) -> {args.out}")
     sys.exit(0 if passed else 1)
 
