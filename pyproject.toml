@@ -24,17 +24,18 @@ classifiers = [
 ]
 dependencies = [
     "numpy",
-    "pydantic>=2",
+    "pydantic>=2.14.4",
     # tactics.settings: the TACTICS_* and TOOLCHAIN_* environment variables as typed settings.
-    "pydantic-settings>=2.12",
+    "pydantic-settings>=2.16.4",
     "sympy",
     # DaCe's einsum of three or more operands imports it, but DaCe lists it only under its testing extras.
-    "opt-einsum>=3.0",
+    "opt-einsum>=3.4.0",
     # DaCe extended (import dace), released from the ThrudPrimrose/dace fork; never also install spcl's PyPI `dace`.
     "dace-extended>=1.1.4",
     "dace-relayout>=0.3.0",
-    # tactics.mcp_server: the tools as an MCP server (the low-level Server of the 2.x SDK).
-    "mcp>=2.3",
+    # tactics.mcp_server: the tools as an MCP server (the low-level Server of the 2.x SDK) and its anyio event loop.
+    "mcp>=2.3.0",
+    "anyio>=4.16.0",
 ]
 
 [project.scripts]
@@ -45,9 +46,10 @@ tactics-mcp = "tactics.mcp_server:main"
 # composition over FP-Arena's lowering (DaCe extended comes with tactics itself).
 fparena = ["fp-arena>=0.3.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
-# functions that grade, finalize or emit the corpus, so a plain install never pulls the bench.
-# tree-sitter-language-pack 2.x dropped get_parser, which bench 1.0.5 imports.
-bench = ["hpcagent-bench>=1.1.0", "tree-sitter-language-pack<2"]
+# functions that grade, finalize or emit the corpus, so a plain install never pulls the bench. tactics_bench imports
+# hpcagent_agent, the bench's agent package (the bench pins its exact version).
+# tree-sitter-language-pack 2.x dropped get_parser, which bench 1.1.0 still imports.
+bench = ["hpcagent-bench>=1.1.0", "hpcagent-agent", "tree-sitter-language-pack<2"]
 
 [dependency-groups]
 dev = [
@@ -59,6 +61,10 @@ dev = [
     "pyyaml",
     "types-PyYAML",
     "pytest",
+    # tests/test_bench_plugin.py drives the bench's Anthropic runner against a stub client.
+    "anthropic",
+    # tests/comm_programs.py and the MPI rank tests run DaCe's MPI frontend.
+    "mpi4py",
     "pytest-cov",
     "pytest-timeout",
     "pytest-xdist",
