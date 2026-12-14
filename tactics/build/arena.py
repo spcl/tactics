@@ -5,13 +5,17 @@ that binds its arguments once and times repeated calls (the grade itself is :mod
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import math
 import mmap
 import os
+import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from multiprocessing import resource_tracker
+from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
@@ -390,13 +394,46 @@ class DeviceCall:
     inputs: dict[str, np.ndarray]
     sizes: Mapping[str, SymbolValue]
     reps: int
+    #: Per output, the shared memory block (:func:`output_blocks`) the child writes it to.
+    output_blocks: dict[str, str] = field(default_factory=dict)
 
 
 class DeviceResult(Result):
-    """A device measurement: the kernel's outputs, read back once, and its time per call."""
+    """A device measurement's time per call; its outputs are in the call's output blocks."""
 
-    outputs: dict[str, np.ndarray]
     time_us: float
+
+
+@contextlib.contextmanager
+def output_blocks(host: Mapping[str, np.ndarray], names: Sequence[str]) -> Iterator[dict[str, SharedMemory]]:
+    """A shared memory block per output in ``names``, the size of its buffer in ``host``, freed on exit: a spawned
+    child writes its outputs there and answers in JSON, never in a pickle the parent would have to load."""
+    blocks = {name: SharedMemory(create=True, size=max(host[name].nbytes, 1)) for name in names}
+    try:
+        yield blocks
+    finally:
+        for block in blocks.values():
+            block.close()
+            block.unlink()
+
+
+def block_array(block: SharedMemory, like: np.ndarray) -> np.ndarray:
+    """``block`` seen as an array of ``like``'s shape and dtype."""
+    return np.ndarray(like.shape, like.dtype, buffer=block.buf)
+
+
+def write_block(name: str, array: np.ndarray) -> None:
+    """``array`` into the parent's shared memory block ``name``; the parent alone frees the block."""
+    # shortcut: Python 3.12 has no track=False, so the attach is unregistered by hand; drop it with 3.12 support
+    if sys.version_info >= (3, 13):
+        block = SharedMemory(name=name, track=False)
+    else:
+        block = SharedMemory(name=name)
+        resource_tracker.unregister(f"/{block.name}", "shared_memory")  # the tracker keys POSIX names with "/"
+    try:
+        block_array(block, array)[...] = array
+    finally:
+        block.close()
 
 
 def call_device(call: DeviceCall) -> DeviceResult:
@@ -417,7 +454,9 @@ def call_device(call: DeviceCall) -> DeviceResult:
         outputs, time_us = time_device_reps(fn, args, memory, call.output_names, call.restore, host, call.reps)
     finally:
         memory.free()
-    return DeviceResult(outputs=outputs, time_us=time_us)
+    for name, array in outputs.items():
+        write_block(call.output_blocks[name], array)
+    return DeviceResult(time_us=time_us)
 
 
 def diff_stats(a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> tuple[float, float]:

@@ -169,7 +169,7 @@ def test_a_child_killed_by_sigkill_fails_as_the_kernel_stage_reads_a_kill() -> N
     """Issue #126: the kernel stage tells a killed check (unchecked: out of memory) from a broken kernel by these
     errors, so a forked and a spawned child must keep failing exactly so."""
     forked = run_isolated(killed_by_sigkill, Done, timeout=ISOLATION_TIMEOUT_S)
-    spawned = run_spawned(killed_by_sigkill, None, timeout=ISOLATION_TIMEOUT_S)
+    spawned = run_spawned(killed_by_sigkill, None, Done, timeout=ISOLATION_TIMEOUT_S)
     assert isinstance(forked, Failure) and isinstance(spawned, Failure)
     assert (forked.error, spawned.error) == KILLED_ERRORS
 
@@ -360,7 +360,7 @@ def spawned_child_mask_after_openmp_bound_the_caller(answers: Any) -> None:
     """As :func:`child_mask_after_openmp_bound_the_caller`, for a spawned child (a GPU session's program)."""
     full = sorted(os.sched_getaffinity(0))
     os.sched_setaffinity(0, {full[0]})  # what libomp's binding does to the thread that starts it
-    answers.put((full, run_spawned(spawned_mask, None)))
+    answers.put((full, run_spawned(spawned_mask, None, Mask)))
 
 
 def in_fresh_process(target: Callable[..., None], *arguments: object) -> Any:  # noqa: ANN401 -- what target put

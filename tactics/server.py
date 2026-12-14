@@ -16,7 +16,6 @@ import functools
 import hashlib
 import importlib
 import inspect
-import json
 import multiprocessing
 import os
 import shutil
@@ -36,6 +35,7 @@ import dace
 import numpy as np
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import external_calls
+from pydantic import BaseModel
 
 from tactics.build.grading import ProgramRule
 from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, bind_children_memory, restrict_cpus
@@ -84,6 +84,16 @@ if TYPE_CHECKING:
     from hpcagent_bench.harness.judge_scheduler import DeviceSlot
 
 
+class AppliedLine(BaseModel):
+    """One line of ``applied_moves.jsonl``: a graded library, its digest, and the moves that made it."""
+
+    library: str
+    sha256: str
+    moves: list[MoveResult]
+    kernels: dict[str, str]
+    device_code: bool
+
+
 def finalize(session: Session) -> Final:
     """The session's program assembled into the folder the judge and the agent share, one folder per session."""
     from hpcagent_bench.harness.sandbox import shared_dir
@@ -94,17 +104,15 @@ def finalize(session: Session) -> Final:
     final = session.finalize(Path(tempfile.mkdtemp(prefix="final-", dir=folder)))
     # every score and submit finalizes first, so each graded library's moves are on record beside it
     digest = hashlib.sha256(final.library.read_bytes()).hexdigest()
-    moves = [move.model_dump(mode="json") for move in session.applied]
-    device_code = bool(final.device_source)
-    line = {
-        "library": str(final.library),
-        "sha256": digest,
-        "moves": moves,
-        "kernels": final.kernels,
-        "device_code": device_code,
-    }
+    line = AppliedLine(
+        library=str(final.library),
+        sha256=digest,
+        moves=list(session.applied),
+        kernels=final.kernels,
+        device_code=bool(final.device_source),
+    )
     with (folder / "applied_moves.jsonl").open("a", encoding="utf-8") as log:
-        log.write(json.dumps(line) + "\n")
+        log.write(line.model_dump_json() + "\n")
     return final
 
 

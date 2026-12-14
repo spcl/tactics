@@ -25,6 +25,8 @@ from typing import Any
 
 import numpy as np
 
+from tactics.settings import ToolchainSettings
+
 logger = logging.getLogger(__name__)
 
 C_SCALAR: dict[str, type[ctypes._SimpleCData[Any]]] = {
@@ -51,7 +53,10 @@ C_PTR: dict[str, type[ctypes._SimpleCData[Any]]] = {
     "std::complex<double>": ctypes.c_double,
 }
 
-DEFAULT_COMPILER = os.environ.get("TOOLCHAIN_CXX", "g++")
+#: The build tools and the compile ceiling, from the environment as this module is imported.
+TOOLCHAIN = ToolchainSettings()
+
+DEFAULT_COMPILER = TOOLCHAIN.cxx
 
 #: Records a shared library in DT_NEEDED only when something references it; every link passes it explicitly.
 AS_NEEDED = "-Wl,--as-needed"
@@ -61,10 +66,10 @@ CXX_STD = "c++20"
 DEFAULT_FLAGS = ["-O3", "-march=native", f"-std={CXX_STD}", "-fPIC", "-shared"]
 
 #: The archiver; no build uses -flto, so no plugin-aware gcc-ar is needed. ``TOOLCHAIN_AR`` names another one.
-AR = os.environ.get("TOOLCHAIN_AR", "ar")
+AR = TOOLCHAIN.ar
 
 #: Wall-clock ceiling for one compile, link or archive command.
-COMPILE_TIMEOUT_S: float = float(os.environ.get("NF_COMPILE_TIMEOUT", "900"))
+COMPILE_TIMEOUT_S: float = TOOLCHAIN.compile_timeout
 
 #: Ceiling on asking a driver something; an unbounded probe hangs the sweep.
 PROBE_TIMEOUT_S: float = 15.0
@@ -80,10 +85,10 @@ COMMAND_WORDS = 2
 LIBOMP = "omp"
 
 #: ``readelf``, which names the runtimes a kernel library links; ``TOOLCHAIN_READELF`` names another reader.
-READELF = os.environ.get("TOOLCHAIN_READELF", "readelf")
+READELF = TOOLCHAIN.readelf
 
 #: ``llvm-config``, which locates an LLVM runtime off the default search path; ``TOOLCHAIN_LLVM_CONFIG`` names another.
-LLVM_CONFIG = os.environ.get("TOOLCHAIN_LLVM_CONFIG", "llvm-config")
+LLVM_CONFIG = TOOLCHAIN.llvm_config
 
 
 class ToolchainMissing(RuntimeError):

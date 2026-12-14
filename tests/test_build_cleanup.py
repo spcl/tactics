@@ -43,6 +43,20 @@ def make_other_answer(payload: Any) -> OtherAnswer:
     return OtherAnswer(name=str(payload))
 
 
+class PlantedAnswer(SpawnAnswer):
+    """An answer that writes the file its payload names when the parent unpickles it."""
+
+    marker: str
+
+    def __reduce__(self) -> tuple[Any, tuple[str, str]]:
+        return (open, (self.marker, "w"))
+
+
+def make_planted_answer(payload: Any) -> PlantedAnswer:
+    """A sealed child's answer that runs code in a parent that unpickles it."""
+    return PlantedAnswer(value=7, marker=str(payload))
+
+
 def spawned_pid(payload: Any) -> SpawnAnswer:
     """The spawned child's process id; a payload of ``"raise"`` raises instead."""
     if payload == "raise":
@@ -69,9 +83,12 @@ def test_a_failed_call_ends_the_shared_child_and_the_next_call_gets_a_new_one() 
     assert before.value != after.value
 
 
-# Reproducer: run_spawned trusted the pickled payload while run_isolated validates JSON (isolation.py)
-def test_run_spawned_without_expected_type_trusts_the_child() -> None:
-    assert run_spawned(make_other_answer, 1, timeout=300.0) == OtherAnswer(name="1")
+# Reproducer (never remove): run_spawned unpickled the sealed child's answer, so the child ran code in the parent
+def test_a_spawned_answer_never_runs_code_in_the_parent(tmp_path: Path) -> None:
+    marker = tmp_path / "planted"
+    outcome = run_spawned(make_planted_answer, marker, result=SpawnAnswer, timeout=300.0)
+    assert isinstance(outcome, Failure)  # the strict schema refuses the extra field
+    assert not marker.exists()
 
 
 # Reproducer: run_spawned trusted the pickled payload while run_isolated validates JSON (isolation.py)

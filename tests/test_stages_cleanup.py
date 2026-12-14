@@ -10,6 +10,7 @@ import dace
 import numpy as np
 import pytest
 
+from tactics.build import arena
 from tactics.build.arena import DeviceCall, DeviceResult
 from tactics.build.grading import Expected
 from tactics.build.isolation import Failure
@@ -125,10 +126,10 @@ def test_gpu_timing_without_comparison_downloads_nothing(tmp_path: Path, monkeyp
     captured: list[DeviceCall] = []
 
     def fake_spawned(
-        target: object, payload: DeviceCall, timeout: float | None = None, result: object = None
+        target: object, payload: DeviceCall, result: object, timeout: float | None = None
     ) -> DeviceResult | Failure:
         captured.append(payload)
-        return DeviceResult(outputs={}, time_us=1.0)
+        return DeviceResult(time_us=1.0)
 
     monkeypatch.setattr(kernel_stage, "run_spawned", fake_spawned)
     result = measure_on_gpu(tmp_path / "libk.so", make_source(tmp_path), {"a": np.zeros(4)}, None, {}, 1)
@@ -142,10 +143,11 @@ def test_gpu_comparison_still_downloads_outputs(tmp_path: Path, monkeypatch: pyt
     captured: list[DeviceCall] = []
 
     def fake_spawned(
-        target: object, payload: DeviceCall, timeout: float | None = None, result: object = None
+        target: object, payload: DeviceCall, result: object, timeout: float | None = None
     ) -> DeviceResult | Failure:
         captured.append(payload)
-        return DeviceResult(outputs={"a": np.zeros(4)}, time_us=1.0)
+        arena.write_block(payload.output_blocks["a"], np.zeros(4))
+        return DeviceResult(time_us=1.0)
 
     monkeypatch.setattr(kernel_stage, "run_spawned", fake_spawned)
     expected = Expected(outputs={"a": np.zeros(4)}, lengths={})

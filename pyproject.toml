@@ -25,6 +25,8 @@ classifiers = [
 dependencies = [
     "numpy",
     "pydantic>=2",
+    # tactics.settings: the TACTICS_* and TOOLCHAIN_* environment variables as typed settings.
+    "pydantic-settings>=2.12",
     "pyyaml",
     "sympy",
     # DaCe's einsum of three or more operands imports it, but DaCe lists it only under its testing extras.

@@ -12,12 +12,13 @@ end then compiles what the moves left."""
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+
+from pydantic import TypeAdapter
 
 from tactics.build.pipelines import (
     ERROR_TAIL,
@@ -121,19 +122,18 @@ class PassProgram:
         return tuple(move for move in self.moves if move.ir == ir)
 
 
+#: :class:`PassProgram` to and from the JSON pipeline string the session keeps.
+PROGRAM_JSON: TypeAdapter[PassProgram] = TypeAdapter(PassProgram)
+
+
 def spec_text(program: PassProgram) -> str:
     """``program`` as the pipeline string the session keeps."""
-    moves = [[move.ir, move.kind, [list(pair) for pair in move.arguments]] for move in program.moves]
-    return json.dumps({"phase": program.phase, "moves": moves}, separators=(",", ":"))
+    return PROGRAM_JSON.dump_json(program).decode()
 
 
 def parsed(spec: str) -> PassProgram:
     """The program :func:`spec_text` wrote."""
-    raw = json.loads(spec)
-    moves = tuple(
-        PassMove(ir, kind, tuple((str(k), str(v)) for k, v in arguments)) for ir, kind, arguments in raw["moves"]
-    )
-    return PassProgram(str(raw["phase"]), moves)
+    return PROGRAM_JSON.validate_json(spec)
 
 
 def integer_text(value: object) -> str:

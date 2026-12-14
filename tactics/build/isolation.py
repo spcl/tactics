@@ -23,6 +23,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from tactics.settings import TacticsSettings
+
 #: OpenMP runtimes whose thread pool must be torn down before a fork.
 OMP_RUNTIME_SONAMES = ("libgomp.so.1", "libomp.so.5", "libomp.so", "libiomp5.so", "libomp.dylib")
 
@@ -129,7 +131,7 @@ def bind_memory(nodes: set[int]) -> None:
 
 def sealed_argv(argv: list[str]) -> list[str]:
     """``argv`` as a session holding agent code runs it: an agent's compile could ``#include`` the judge's secrets."""
-    keep = os.environ.get(SEAL_KEEP_ENV)
+    keep = TacticsSettings().seal_keep
     if keep is None:
         return argv
     from hpcagent_bench import seal
@@ -139,7 +141,7 @@ def sealed_argv(argv: list[str]) -> list[str]:
 
 def enter_seal() -> None:
     """Seal this child of a session holding agent code, as the bench seals a graded child."""
-    keep = os.environ.get(SEAL_KEEP_ENV)
+    keep = TacticsSettings().seal_keep
     if keep is None:
         return
     from hpcagent_bench import seal
@@ -250,11 +252,11 @@ def timeout_reached(error: str, limit: float) -> bool:
 
 
 def run_spawned[T: Result](
-    target: Callable[[Any], T], payload: Any, timeout: float | None = None, result: type[T] | None = None
+    target: Callable[[Any], T], payload: Any, result: type[T], timeout: float | None = None
 ) -> T | Failure:
     """:func:`run_isolated` in a freshly spawned interpreter: a CUDA context does not survive a fork. ``target``
-    and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force. ``result`` checks the
-    child's answer is that :class:`Result` (as :func:`run_isolated` parses it); ``None`` trusts it, as before."""
+    and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force. The child answers in JSON,
+    parsed as ``result`` as :func:`run_isolated` parses it: a child running agent code must not send a pickle."""
     timeout = child_timeout(timeout)
     shared = SPAWNED_CHILD.get()
     if shared is not None:
@@ -263,15 +265,14 @@ def run_spawned[T: Result](
     receiver, sender = context.Pipe(duplex=False)
     # a spawned interpreter starts from this process's mask, which an initialized libomp may have narrowed
     child = context.Process(
-        target=spawned_entry, args=(target, payload, sender, set(CHILD_CPUS.cpus), set(CHILD_MEMORY.nodes))
+        target=spawned_entry, args=(target, payload, result, sender, set(CHILD_CPUS.cpus), set(CHILD_MEMORY.nodes))
     )
     child.start()
     assert child.pid is not None, "a started process has a pid"
     sender.close()
     try:
-        outcome: T | Failure = spawned_result(receiver, child, timeout)
-        if result is not None and not isinstance(outcome, Failure) and not isinstance(outcome, result):
-            return Failure(error=f"child produced {type(outcome).__name__}, not {result.__name__}")
+        outcome = next_answer(receiver, child, timeout, result)
+        child.join()
         return outcome
     except BaseException:  # the caller was stopped: its child must not stay on the device
         child.kill()
@@ -280,21 +281,6 @@ def run_spawned[T: Result](
     finally:
         receiver.close()
         drop_openmp_registration(child.pid)
-
-
-def spawned_result(receiver: Any, child: Any, timeout: float) -> Any:
-    """The spawned child's result, or a :class:`Failure` when it runs past ``timeout`` or dies before sending one."""
-    if not receiver.poll(timeout):
-        child.kill()
-        child.join()
-        return timeout_failure(timeout)
-    try:
-        result = receiver.recv()
-    except EOFError:  # the child exited, or was killed by a signal, without sending
-        child.join()
-        return Failure(error=f"crashed (exit code {child.exitcode})")
-    child.join()
-    return result
 
 
 class SpawnedChild:
@@ -307,14 +293,12 @@ class SpawnedChild:
         self.requests: Any = None
         self.answers: Any = None
 
-    def call[T: Result](
-        self, target: Callable[[Any], T], payload: Any, timeout: float, result: type[T] | None
-    ) -> T | Failure:
+    def call[T: Result](self, target: Callable[[Any], T], payload: Any, timeout: float, result: type[T]) -> T | Failure:
         """``target(payload)`` in the child, or a :class:`Failure` on an exception, crash, timeout or bad result."""
         if self.child is None:
             self.start()
         try:
-            self.requests.send((target, payload))
+            self.requests.send((target, payload, result))
             answer = next_answer(self.answers, self.child, timeout, result)
         except BaseException:  # the caller was stopped: its child must not stay on the device
             self.stop()
@@ -371,23 +355,26 @@ def one_spawned_child() -> Iterator[None]:
         child.stop()
 
 
-def next_answer[T: Result](receiver: Any, child: Any, timeout: float, result: type[T] | None) -> T | Failure:
-    """A :class:`SpawnedChild`'s answer to its last request; on a timeout, crash or bad result the child is killed
-    and the answer is a :class:`Failure` worded as :func:`spawned_result` words it."""
+def next_answer[T: Result](receiver: Any, child: Any, timeout: float, result: type[T]) -> T | Failure:
+    """A spawned child's next answer, its JSON parsed as ``result``; on a timeout the child is killed. A child that
+    dies before answering fails as a crash."""
     if not receiver.poll(timeout):
         child.kill()
         child.join()
         return timeout_failure(timeout)
     try:
-        answer: T | Failure = receiver.recv()
+        buf = receiver.recv_bytes()
     except EOFError:  # the child exited, or was killed by a signal, without sending
         child.join()
         return Failure(error=f"crashed (exit code {child.exitcode})")
-    if result is not None and not isinstance(answer, Failure) and not isinstance(answer, result):
-        child.kill()
-        child.join()
-        return Failure(error=f"child produced {type(answer).__name__}, not {result.__name__}")
-    return answer
+    return parse_result(buf, result)
+
+
+def typed_answer(answer: object, result: type[Result]) -> Result:
+    """``answer`` when it is a ``result`` or a :class:`Failure`, else the failure that names both types."""
+    if isinstance(answer, (result, Failure)):
+        return answer
+    return Failure(error=f"child produced {type(answer).__name__}, not {result.__name__}")
 
 
 def spawned_calls_entry(requests: Any, answers: Any, cpus: set[int], nodes: set[int]) -> None:
@@ -400,23 +387,27 @@ def spawned_calls_entry(requests: Any, answers: Any, cpus: set[int], nodes: set[
         enter_seal()
     except BaseException as e:
         requests.recv()
-        answers.send(error_result(e))
+        answers.send_bytes(error_result(e).model_dump_json().encode())
         return
     while True:
         try:
-            target, payload = requests.recv()
+            target, payload, result = requests.recv()
         except EOFError:
             return
         try:
-            answer: Result = target(payload)
+            answer = typed_answer(target(payload), result)
+            text = answer.model_dump_json()
         except BaseException as e:
             answer = error_result(e)
-        answers.send(answer)
+            text = answer.model_dump_json()
+        answers.send_bytes(text.encode())
         if isinstance(answer, Failure):
             return
 
 
-def spawned_entry(target: Callable[[Any], Result], payload: Any, sender: Any, cpus: set[int], nodes: set[int]) -> None:
+def spawned_entry(
+    target: Callable[[Any], Result], payload: Any, result: type[Result], sender: Any, cpus: set[int], nodes: set[int]
+) -> None:
     """The spawned child's body, on the CPUs Tactics chose (``cpus``) and with its memory on ``nodes``; a Python
     exception comes back as an error."""
     faulthandler.disable()  # a child's segfault must not dump the parent's stack
@@ -424,10 +415,10 @@ def spawned_entry(target: Callable[[Any], Result], payload: Any, sender: Any, cp
         pin_cpus(cpus)
         bind_memory(nodes)
         enter_seal()
-        result = target(payload)
+        text = typed_answer(target(payload), result).model_dump_json()
     except BaseException as e:
-        result = error_result(e)
-    sender.send(result)
+        text = error_result(e).model_dump_json()
+    sender.send_bytes(text.encode())
     sender.close()
 
 

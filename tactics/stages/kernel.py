@@ -34,11 +34,13 @@ from tactics.build.arena import (
     DeviceCall,
     DeviceResult,
     accumulating_outputs,
+    block_array,
     bounded_oracle,
     call_device,
     call_native,
     diff_stats,
     make_inputs,
+    output_blocks,
     run_oracle,
 )
 from tactics.build.flags import cuda_base_flags, hip_base_flags
@@ -344,23 +346,27 @@ def measure_on_gpu(
 ) -> KernelNumbers | Failure:
     """The GPU twin, called in a freshly spawned interpreter: a child forked from a process that already holds a
     device context cannot use the device. The comparison runs here, so this process never touches the device."""
-    call = DeviceCall(
-        str(shared),
-        src.symbol,
-        list(src.abi_order),
-        raw_signature(src.unit.read_text(), src.symbol),
-        # without a comparison there is nothing to grade: leave the outputs on the device, as the CPU path skips
-        # its snapshot when there is nothing to compare.
-        list(src.boundary.outputs) if expected is not None else [],
-        accumulating_outputs(src.boundary, inputs),
-        inputs,
-        sizes,
-        reps,
-    )
-    res = run_spawned(call_device, call, result=DeviceResult)
-    if isinstance(res, Failure):
-        return res
-    return kernel_numbers(expected, res.outputs, res.time_us)
+    # without a comparison there is nothing to grade: leave the outputs on the device, as the CPU path skips its
+    # snapshot when there is nothing to compare.
+    names = list(src.boundary.outputs) if expected is not None else []
+    with output_blocks(inputs, names) as blocks:
+        call = DeviceCall(
+            str(shared),
+            src.symbol,
+            list(src.abi_order),
+            raw_signature(src.unit.read_text(), src.symbol),
+            names,
+            accumulating_outputs(src.boundary, inputs),
+            inputs,
+            sizes,
+            reps,
+            {name: block.name for name, block in blocks.items()},
+        )
+        res = run_spawned(call_device, call, DeviceResult)
+        if isinstance(res, Failure):
+            return res
+        outputs = {name: block_array(block, inputs[name]).copy() for name, block in blocks.items()}
+    return kernel_numbers(expected, outputs, res.time_us)
 
 
 @dataclass(frozen=True, slots=True)
