@@ -51,7 +51,7 @@ fparena = ["fp-arena>=0.3.0"]
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench. tactics_bench imports
 # hpcagent_agent, the bench's agent package (the bench pins its exact version).
 # tree-sitter-language-pack 2.x dropped get_parser, which bench 1.1.0 still imports.
-bench = ["hpcagent-bench>=1.1.0", "hpcagent-agent", "tree-sitter-language-pack<2"]
+bench = ["hpcagent-bench>=1.1.2", "hpcagent-agent>=1.1.2", "tree-sitter-language-pack<2"]
 
 [dependency-groups]
 dev = [
