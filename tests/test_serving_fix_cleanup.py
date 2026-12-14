@@ -397,8 +397,8 @@ def test_an_unserved_wire_tool_answers_not_implemented(
 def test_a_non_string_kind_has_no_family(tactics_plugin: tuple[Plugin, ...]) -> None:
     routes = load_routes(tactics_plugin)
     entry = routes.call_entry("apply_move", {"kind": 5}, Reply(error="ValueError: no"), None)
-    assert entry["family"] is None
-    assert entry["status"] == "failed"
+    assert entry.family is None
+    assert entry.status == "failed"
 
 
 # Reproducer: a tune_move that kept nothing was journaled as applied
@@ -410,13 +410,13 @@ def test_a_tune_move_without_a_kept_size_is_no_change(tactics_plugin: tuple[Plug
         labels=("doall0",),
         values=[TunedValue(sizes=(32,), status=TunedValueStatus.MEASURED, time_us=1.0, correct=True)],
     )
-    assert routes.call_entry("tune_move", {"kind": "tile-doall"}, Reply(result=measured), None)["status"] == "ok"
+    assert routes.call_entry("tune_move", {"kind": "tile-doall"}, Reply(result=measured), None).status == "ok"
     kept = TuneResult(
         kind="tile-doall",
         labels=("doall0",),
         values=[TunedValue(sizes=(32,), status=TunedValueStatus.KEPT, time_us=1.0, correct=True)],
     )
-    assert routes.call_entry("tune_move", {"kind": "tile-doall"}, Reply(result=kept), None)["status"] == "kept"
+    assert routes.call_entry("tune_move", {"kind": "tile-doall"}, Reply(result=kept), None).status == "kept"
 
 
 # Reproducer: assert vanished under python -O in the journal replay (plugin/tactics/routes/tactics.py repeats_of).
@@ -457,7 +457,7 @@ def test_unwritable_calls_and_records_are_counted(
     monkeypatch.setattr(routes, "journal_file", broken)
     before = dict(routes.DROPPED)
     try:
-        routes.log_call("episode-full", "k0", {"tool": "view_tree"})
+        routes.log_call("episode-full", "k0", routes.CallEntry(tool="view_tree", status="ok"))
         assert routes.DROPPED["calls"] == before["calls"] + 1
         routes.keep_episode_record("episode-full", "k0", {"kernels": {}}, ())
         assert routes.DROPPED["records"] == before["records"] + 1

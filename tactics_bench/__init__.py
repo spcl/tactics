@@ -28,7 +28,7 @@ from hpcagent_bench.harness.task import Task
 from hpcagent_bench.spec import resolve_preset
 
 import reference_solutions
-from tactics.plugin_record import SCHEMA, episode_record, keep_capped
+from tactics.plugin_record import SCHEMA, JournalCall, episode_record, keep_capped
 from tactics.replay import Context, Script, Solution, baseline, load_solution
 from tactics.records import KernelStatus, MoveStatus, spelled
 from tactics.server import Setup, session_preset, start
@@ -60,12 +60,12 @@ def reference_solution(kernel: str) -> Solution | None:
     return load_solution(path) if path.is_file() else None
 
 
-def applied_journal(applied: Sequence[MoveResult]) -> list[list[object]]:
+def applied_journal(applied: Sequence[MoveResult]) -> list[JournalCall]:
     """The changes a column made, as the plugin record's journal holds an agent's tool calls."""
     return [
-        ["run_defaults", {"stage": move.kind.removeprefix(DEFAULTS_PREFIX)}]
+        ("run_defaults", {"stage": move.kind.removeprefix(DEFAULTS_PREFIX)})
         if move.kind.startswith(DEFAULTS_PREFIX)
-        else ["apply_move", {"kind": move.kind, "labels": list(move.labels)}]
+        else ("apply_move", {"kind": move.kind, "labels": list(move.labels)})
         for move in applied
     ]
 
@@ -109,14 +109,16 @@ class ReferenceOptimizer(FlavorOptimizer):
             weakref.finalize(submission, shutil.rmtree, str(out), ignore_errors=True)
         return submission
 
-    def keep_episode_record(self, kernel: str, journal: list[list[object]], kernels: int, replayed: bool) -> None:
+    def keep_episode_record(self, kernel: str, journal: list[JournalCall], kernels: int, replayed: bool) -> None:
         """The column's plugin record, beside the library in the episode's folder; none without one."""
         if self._workdir is None:
             return
         reference = replayed if self.references else None
-        data = episode_record(kernel, [], journal, kernels, reference, families=sorted(checked_families(self.families)))
+        record = episode_record(
+            kernel, [], journal, kernels, reference, families=sorted(checked_families(self.families))
+        )
         try:
-            keep_capped(lambda record: self.keep_record(SCHEMA, record), data)
+            keep_capped(lambda data: self.keep_record(SCHEMA, data), record)
         except ValueError as err:
             print(f"{self.fname}: the plugin record was not written: {err}", file=sys.stderr)
 

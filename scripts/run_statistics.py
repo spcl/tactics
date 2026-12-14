@@ -16,6 +16,8 @@ from typing import Any
 from hpcagent_bench.harness import results_db
 from hpcagent_bench.stats import plugin_records
 
+from tactics.plugin_record import EpisodeRecord, LoggedCall
+
 #: The plugin whose records this script reads, and the record schema it understands.
 PLUGIN = "tactics"
 #: The record versions this script reads; version 2 changed what labels a journal names, not the shape.
@@ -46,30 +48,30 @@ def episode_tokens(db: pathlib.Path) -> dict[tuple[str, str], dict[str, int]]:
         return {(str(row[0]), str(row[1])): dict(zip(TOKEN_COLUMNS, map(int, row[2:]))) for row in conn.execute(query)}
 
 
-def forced_moves_kept(calls: list[dict[str, Any]]) -> list[int]:
+def forced_moves_kept(calls: list[LoggedCall]) -> list[int]:
     """The indices of the forced moves no later ``rollback`` took back; each rollback takes back the last applied change."""
     kept: list[tuple[int, bool]] = []
     for call in calls:
-        if call["status"] != "applied":
+        if call.status != "applied":
             continue
-        if call.get("kind") == "rollback":
+        if call.kind == "rollback":
             if kept:
                 kept.pop()
         else:
-            kept.append((call["index"], bool(call.get("forced", False))))  # records before the field have none
+            kept.append((call.index, call.forced))
     return [index for index, forced in kept if forced]
 
 
-def row_of(data: dict[str, Any]) -> dict[str, Any]:
+def row_of(record: EpisodeRecord) -> dict[str, Any]:
     """The counts of one record."""
-    calls: list[dict[str, Any]] = data["calls"]
-    statuses = Counter(str(call["status"]) for call in calls)
+    calls = record.calls
+    statuses = Counter(call.status for call in calls)
     refused = sum(statuses[status] for status in REFUSED)
     applied = statuses["applied"]
-    classes = Counter(str(call["refusal"]) for call in calls if call["status"] in REFUSED)
-    tokens = [call["tokens"] for call in calls if isinstance(call.get("tokens"), int)]
-    first = data["first_write_kernel"]
-    before = next((call["tokens"] for call in calls if call["index"] == first), None) if first is not None else None
+    classes = Counter(call.refusal for call in calls if call.status in REFUSED)
+    tokens = [call.tokens for call in calls if call.tokens is not None]
+    first = record.first_write_kernel
+    before = next((call.tokens for call in calls if call.index == first), None) if first is not None else None
     last = tokens[-1] if tokens else None
     forced = forced_moves_kept(calls)
     return {
@@ -81,13 +83,11 @@ def row_of(data: dict[str, Any]) -> dict[str, Any]:
         "build_failures": statuses[BUILD_FAILED],
         "wrong_results": statuses[WRONG],
         "forced": len(forced),
-        "wrong_after_forced": sum(
-            1 for call in calls if forced and call["index"] > forced[0] and call["status"] == WRONG
-        ),
+        "wrong_after_forced": sum(1 for call in calls if forced and call.index > forced[0] and call.status == WRONG),
         "tokens_at_last_call": last,
         "tokens_before_write": before,
         "tokens_after_write": last - before if last is not None and isinstance(before, int) else None,
-        "truncated": bool(data.get("truncated", False)),
+        "truncated": record.truncated,
     }
 
 
@@ -104,10 +104,9 @@ def rows(db: pathlib.Path, setup_prefix: str) -> list[dict[str, Any]]:
             raise ValueError(
                 f"{episode}: record schema {kept.record.schema_version}, this script reads {sorted(SCHEMAS)}"
             )
-        data = kept.record.data
-        assert isinstance(data, dict), "a Tactics record is a JSON object"
+        record = EpisodeRecord.model_validate(kept.record.data)
         spent = tokens.get((setup, episode), dict.fromkeys(TOKEN_COLUMNS, 0))
-        out.append({"setup": setup, "episode": episode, "kernel": kernel, **row_of(data), **spent})
+        out.append({"setup": setup, "episode": episode, "kernel": kernel, **row_of(record), **spent})
     return out
 
 

@@ -13,14 +13,15 @@ there on is attributed together as ``kernel code``.
 """
 
 import argparse
-import json
 import math
 import pathlib
 from collections import defaultdict
 from typing import Any
 
+import pydantic
+
 from tactics.build.grading import DEFAULT_DATATYPE
-from tactics.plugin_record import REISSUING_SCHEMAS, SCHEMA
+from tactics.plugin_record import JOURNAL_LINE, REISSUING_SCHEMAS, SCHEMA, EpisodeRecord, JournalCall
 from tactics.server import FEEDBACK_CODEGEN, Setup, answer, applied, start
 from tactics.session import Session
 from tactics.stages.families import family_of
@@ -33,12 +34,38 @@ KERNEL_CODE = "kernel code"
 NO_FAMILY = "other"
 
 
-def journal_from_file(path: pathlib.Path) -> list[list[Any]]:
+class AttributedCall(pydantic.BaseModel):
+    """One replayed call: the program's time after it and its speedup over the program before it."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
+
+    index: int
+    tool: str
+    kind: str | None
+    family: str
+    time_us: float
+    ratio: float
+
+
+class Attribution(pydantic.BaseModel):
+    """The replayed calls and the log-share per family; ``unreplayed`` counts the calls no source replays."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
+
+    kernel: str
+    preset: str
+    rows: list[AttributedCall]
+    log_share_per_family: dict[str, float]
+    replayed: int
+    unreplayed: dict[str, int]
+
+
+def journal_from_file(path: pathlib.Path) -> list[JournalCall]:
     """The route's journal file: one ``[tool, arguments]`` per line."""
-    return [json.loads(line) for line in path.read_text("utf-8").splitlines() if line.strip()]
+    return [JOURNAL_LINE.validate_json(line) for line in path.read_text("utf-8").splitlines() if line.strip()]
 
 
-def journal_from_db(db: pathlib.Path, setup: str, episode: str, kernel: str) -> tuple[list[list[Any]], int]:
+def journal_from_db(db: pathlib.Path, setup: str, episode: str, kernel: str) -> tuple[list[JournalCall], int]:
     """The journal the episode's newest plugin record holds, and the record's schema version."""
     # deferred: only this way of reading needs the bench's statistics
     from hpcagent_bench.stats import plugin_records
@@ -46,12 +73,10 @@ def journal_from_db(db: pathlib.Path, setup: str, episode: str, kernel: str) -> 
     kept = plugin_records.load(db, setup=setup, episode=episode, plugin="tactics")
     if not kept:
         raise SystemExit(f"no tactics record of {episode} in {db}")
-    data = kept[-1].record.data
-    if not isinstance(data, dict) or data.get("kernel") != kernel:
+    record = EpisodeRecord.model_validate(kept[-1].record.data)
+    if record.kernel != kernel:
         raise SystemExit(f"the record of {episode} is not of kernel {kernel}")
-    journal = data["journal"]
-    assert isinstance(journal, list), "a record's journal is a list"
-    return [list(call) for call in journal if isinstance(call, list)], kept[-1].record.schema_version
+    return record.journal, kept[-1].record.schema_version
 
 
 def measured(session: Session, data: tuple[dict[str, Any], Reference | None], repeats: int) -> tuple[float, float]:
@@ -67,11 +92,16 @@ def measured(session: Session, data: tuple[dict[str, Any], Reference | None], re
 
 
 def attribute(
-    session: Session, data: tuple[dict[str, Any], Reference | None], journal: list[list[Any]], repeats: int
-) -> dict[str, Any]:
+    session: Session,
+    data: tuple[dict[str, Any], Reference | None],
+    journal: list[JournalCall],
+    repeats: int,
+    kernel: str,
+    preset: str,
+) -> Attribution:
     """One row per replayed call and the log-share per family; the baseline is the program before the first call."""
     before, spread_before = measured(session, data, repeats)
-    rows: list[dict[str, Any]] = []
+    rows: list[AttributedCall] = []
     shares: dict[str, float] = defaultdict(float)
     replayed = 0
     for index, (tool, arguments) in enumerate(journal):
@@ -88,12 +118,28 @@ def attribute(
         family = (family_of(kind) if isinstance(kind, str) else None) or NO_FAMILY
         counted = 1.0 if 1 / noise <= ratio <= noise else ratio
         shares[family] += math.log(counted)
-        rows.append({"index": index, "tool": tool, "kind": kind, "family": family, "time_us": after, "ratio": counted})
+        rows.append(
+            AttributedCall(
+                index=index,
+                tool=tool,
+                kind=kind if isinstance(kind, str) else None,
+                family=family,
+                time_us=after,
+                ratio=counted,
+            )
+        )
         before, spread_before = after, spread_after
         replayed += 1
     # from the first written kernel on, the record holds no source to replay: those calls go unattributed, together
     unreplayed = {KERNEL_CODE: len(journal) - replayed} if replayed < len(journal) else {}
-    return {"rows": rows, "log_share_per_family": dict(shares), "replayed": replayed, "unreplayed": unreplayed}
+    return Attribution(
+        kernel=kernel,
+        preset=preset,
+        rows=rows,
+        log_share_per_family=dict(shares),
+        replayed=replayed,
+        unreplayed=unreplayed,
+    )
 
 
 def main() -> None:
@@ -123,9 +169,9 @@ def main() -> None:
     session, inputs, reference = start(Setup(args.kernel, args.preset, args.datatype, args.gpu), codegen="first")
     # a version-1 journal names the labels rewind handed out again
     session.reissue_dropped_labels = schema in REISSUING_SCHEMAS
-    result = attribute(session, (inputs, reference), journal, args.repeats)
-    args.out.write_text(json.dumps({"kernel": args.kernel, "preset": args.preset, **result}, indent=2), "utf-8")
-    print(f"{result['replayed']} of {len(journal)} calls replayed -> {args.out}")
+    result = attribute(session, (inputs, reference), journal, args.repeats, args.kernel, args.preset)
+    args.out.write_text(result.model_dump_json(indent=2), "utf-8")
+    print(f"{result.replayed} of {len(journal)} calls replayed -> {args.out}")
 
 
 if __name__ == "__main__":

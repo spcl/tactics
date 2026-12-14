@@ -50,6 +50,7 @@ from tokenizers import Tokenizer
 
 from tactics.build.grading import DEFAULT_DATATYPE
 from tactics.paths import REPO_ROOT
+from tactics.plugin_record import JOURNAL_LINE
 from tactics.server import CALLS, TIMED, Reply, Setup, answer, session_data, started_session
 from tactics.stages.performance import Performance
 
@@ -187,8 +188,7 @@ def journal_calls(lines: Iterable[str]) -> Iterator[tuple[str, dict[str, Any]]]:
     """``[tool, arguments]`` per line, as Tactics' move journal writes them."""
     for line in lines:
         if line.strip():
-            tool, arguments = json.loads(line)
-            yield str(tool), dict(arguments)
+            yield JOURNAL_LINE.validate_json(line)
 
 
 @dataclass(frozen=True, slots=True)

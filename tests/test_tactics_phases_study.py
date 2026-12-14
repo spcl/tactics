@@ -85,6 +85,21 @@ def test_tool_texts_env_fails_loudly_on_missing_file_or_unknown_tool(
         plugin_wire.mcp_tools(["get_performance"])
 
 
+def test_tool_texts_env_refuses_an_entry_of_another_shape(
+    plugin_wire: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bad = tmp_path / "bad.toml"
+    monkeypatch.setenv(plugin_wire.TOOL_TEXTS_ENV, str(bad))
+    for entry in (
+        "[get_performance]\nsummary = 'x'\n",
+        "[get_performance]\nargs = {kernel = 3}\n",
+        "get_performance = 3\n",
+    ):
+        bad.write_text(entry, encoding="utf-8")
+        with pytest.raises(ValueError, match="TACTICS_TOOL_TEXTS"):
+            plugin_wire.mcp_tools(["get_performance"])
+
+
 @pytest.mark.parametrize(
     ("arm", "phases"),
     [
