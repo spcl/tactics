@@ -475,7 +475,8 @@ def bench_data(
     kernel, data, inputs = bench_draw(setup, params_override)
     renames = kernel.renames()
     try:
-        expected = compiled_reference(kernel.spec, dict(data))
+        # the bench ships no type information (its names are Unknown); the declared return type is this one
+        expected: dict[str, np.ndarray] = compiled_reference(kernel.spec, dict(data))
     except ReferenceUnavailable as err:
         hint = f"; set {KERNELBENCH_DIR_VAR} to a KernelBench checkout" if "KernelBench" in str(err) else ""
         raise ReferenceUnavailable(f"{setup.kernel}: the bench has no reference outputs: {err}{hint}") from err
