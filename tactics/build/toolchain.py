@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from dace.ordered import OrderedSet
 
 logger = logging.getLogger(__name__)
 
@@ -386,11 +387,11 @@ class CudaToolchain:
 
 def path_executables(exe: str) -> list[str]:
     """Every distinct ``exe`` on PATH, resolved through symlinks, in PATH order."""
-    found: dict[str, None] = {}
+    found: OrderedSet[str] = OrderedSet()
     for directory in os.environ.get("PATH", "").split(os.pathsep):
         candidate = Path(directory) / exe
         if candidate.is_file() and os.access(candidate, os.X_OK):
-            found.setdefault(str(candidate.resolve()), None)
+            found.add(str(candidate.resolve()))
     return list(found)
 
 
@@ -520,15 +521,15 @@ class WarningLedger:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.kinds: dict[str, dict[str, None]] = {}
+        self.kinds: dict[str, OrderedSet[str]] = {}
 
     def first_report(self, tool: str, kinds: str) -> bool:
         """Record ``kinds`` for ``tool``; whether it is new and within :data:`WARN_BUDGET`."""
         with self.lock:
-            seen = self.kinds.setdefault(tool, {})
+            seen = self.kinds.setdefault(tool, OrderedSet())
             if kinds in seen or len(seen) >= WARN_BUDGET:
                 return False
-            seen[kinds] = None
+            seen.add(kinds)
             return True
 
     def clear(self) -> None:

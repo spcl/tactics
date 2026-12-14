@@ -12,6 +12,7 @@ from typing import Literal
 
 import dace
 from dace.libraries.standard.nodes.external_call import IN_PREFIX, OUT_PREFIX, ExternalCall, data_name
+from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg import utils as sdutil
 from dace.sdfg.graph import MultiConnectorEdge
@@ -110,8 +111,8 @@ PROGRAM = Fact((Producer("program"),))
 
 
 def merge(*facts: Fact) -> Fact:
-    producers = dict.fromkeys(p for fact in facts for p in fact.producers)
-    carried = dict.fromkeys(loop for fact in facts for loop in fact.carried)
+    producers = OrderedSet(p for fact in facts for p in fact.producers)
+    carried = OrderedSet(loop for fact in facts for loop in fact.carried)
     return Fact(tuple(sorted(producers, key=Producer.label)), tuple(carried))
 
 
@@ -136,9 +137,9 @@ class Outcome:
 class Tracker:
     """Kernels in visit order and each ``(consumer, role, arg)`` edge; a loop's last visit is its fixpoint."""
 
-    kernels: dict[str, None]
+    kernels: OrderedSet[str]
     edges: dict[tuple[str, str, str], ArgEdge]
-    written: dict[str, None]
+    written: OrderedSet[str]
 
 
 def assign(env: Env, assignments: dict[str, str]) -> Env:
@@ -161,10 +162,10 @@ def record(tracker: Tracker, consumer: str, arg: str, role: Role, fact: Fact) ->
     tracker.edges[(consumer, role, arg)] = ArgEdge(consumer, arg, role, fact.producers, fact.carried)
 
 
-def view_roots(state: SDFGState) -> tuple[dict[int, None], dict[int, str]]:
+def view_roots(state: SDFGState) -> tuple[OrderedSet[int], dict[int, str]]:
     """View-binding edges (they move no data) and each view node's viewed container. A view with no binding is
     skipped when it carries no memlet; one that does is refused."""
-    bindings: dict[int, None] = {}
+    bindings: OrderedSet[int] = OrderedSet()
     roots: dict[int, str] = {}
     for node in state.data_nodes():
         if isinstance(node.desc(state.sdfg), dace.data.View):
@@ -173,7 +174,7 @@ def view_roots(state: SDFGState) -> tuple[dict[int, None], dict[int, str]]:
                 if any(not edge.data.is_empty() for edge in state.all_edges(node)):
                     raise UnsupportedProgram(f"view {node.data!r} in state {state.label!r} binds no container")
                 continue
-            bindings[id(binding)] = None
+            bindings.add(id(binding))
             roots[id(node)] = root.data
     return bindings, roots
 
@@ -192,7 +193,7 @@ def apply_access(
     node: nodes.AccessNode,
     env: Env,
     facts: dict[int, Fact],
-    bindings: dict[int, None],
+    bindings: OrderedSet[int],
     roots: dict[int, str],
     tracker: Tracker,
 ) -> None:
@@ -204,12 +205,12 @@ def apply_access(
     )
     if writes:
         env[container] = facts[id(node)]
-        tracker.written[container] = None
+        tracker.written.add(container)
 
 
 def apply_kernel(state: SDFGState, node: ExternalCall, env: Env, facts: dict[int, Fact], tracker: Tracker) -> None:
     """Record ``node`` and the producers reaching each of its arguments."""
-    tracker.kernels[node.label] = None
+    tracker.kernels.add(node.label)
     for edge in state.in_edges(node):
         if edge.dst_conn and edge.dst_conn.startswith(IN_PREFIX):
             record(tracker, node.label, data_name(edge.dst_conn), "input", edge_source(state, facts, edge))
@@ -327,7 +328,7 @@ def kernel_dependencies(sdfg: dace.SDFG) -> KernelGraph:
         kernels = [n for state in sd.states() for n in state.nodes() if isinstance(n, ExternalCall)]
         if sd is not sdfg and kernels:
             raise UnsupportedProgram(f"ExternalCall {kernels[0].label!r} sits inside nested SDFG {sd.name!r}")
-    tracker = Tracker({}, {}, {})
+    tracker = Tracker(OrderedSet(), {}, OrderedSet())
     names = [name for name, desc in sdfg.arrays.items() if not desc.transient] + sorted(sdfg.free_symbols)
     outcome = region_flow(sdfg, dict.fromkeys(names, PROGRAM), tracker)
     final = join(outcome.normal, outcome.returns) or {}

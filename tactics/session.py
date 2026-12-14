@@ -30,6 +30,7 @@ import dace
 import numpy as np
 import pydantic
 from dace.libraries.standard.nodes.external_call import ExternalCall, data_name, external_calls
+from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.performance_evaluation.helpers import get_uuid
 from dace.sdfg.state import ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
@@ -1372,11 +1373,11 @@ class Session:
         if not opened and language is None:
             return
         rows = self.row_index()
-        fresh: dict[str, None] = {}
+        fresh: OrderedSet[str] = OrderedSet()
         for label in rows:
             match = ROW_NAME.match(label)
             if match is not None and int(match["index"]) >= issued.get(match["kind"], 0):
-                fresh[label] = None
+                fresh.add(label)
         for label in fresh:
             obj, state = rows[label]
             if any(row in fresh for row in enclosing_rows(obj, state)):

@@ -23,6 +23,7 @@ from functools import partial
 
 import dace
 from dace.libraries.standard.nodes.external_call import ExternalCall, data_name, external_calls, in_conn, out_conn
+from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.state import (
     AbstractControlFlowRegion,
@@ -190,31 +191,31 @@ def lower_nests_to_external_call(sdfg: dace.SDFG) -> list[tuple[ExternalCall, Bo
 Extract = Callable[[str], Boundary]
 
 
-def runs_between(state: SDFGState, members: dict[nodes.Node, None]) -> nodes.Node | None:
+def runs_between(state: SDFGState, members: OrderedSet[nodes.Node]) -> nodes.Node | None:
     """A node outside ``members`` that the group feeds and that feeds the group back, so would run inside it."""
     frontier = [e.dst for member in members for e in state.out_edges(member) if e.dst not in members]
-    seen = dict.fromkeys(frontier)
+    seen = OrderedSet(frontier)
     while frontier:
         node = frontier.pop()
         for edge in state.out_edges(node):
             if edge.dst in members:
                 return node
             if edge.dst not in seen:
-                seen[edge.dst] = None
+                seen.add(edge.dst)
                 frontier.append(edge.dst)
     return None
 
 
-def group_members(state: SDFGState, entries: Sequence[nodes.Node]) -> dict[nodes.Node, None]:
+def group_members(state: SDFGState, entries: Sequence[nodes.Node]) -> OrderedSet[nodes.Node]:
     """The nodes of ``state`` a kernel of the maps (or calls) ``entries`` takes, in order: each one's own nodes, and
     the access nodes one writes and another reads."""
-    members: dict[nodes.Node, None] = {}
+    members: OrderedSet[nodes.Node] = OrderedSet()
     for entry in entries:
-        members.update(dict.fromkeys(doall_nodes(state, entry)))
+        members.update(doall_nodes(state, entry))
     exits = [state.exit_node(entry) if isinstance(entry, nodes.MapEntry) else entry for entry in entries]
     for node in state.data_nodes():
         if any(e.src in exits for e in state.in_edges(node)) and any(e.dst in entries for e in state.out_edges(node)):
-            members[node] = None
+            members.add(node)
     return members
 
 

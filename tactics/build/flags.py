@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from dace.ordered import OrderedSet
+
 #: FP modes, strictest first.
 FP_LEVELS: tuple[str, ...] = ("strict-ieee", "contract-fma", "fast-math")
 
@@ -67,7 +69,7 @@ def cost_flags(family: str, model: str) -> list[str]:
 def flag_matrix(family: str) -> list[tuple[str, str, list[str]]]:
     """``(fp_level, cost_model, flags)`` per cell for ``family``, one per distinct flag set."""
     matrix: list[tuple[str, str, list[str]]] = []
-    seen: dict[tuple[str, ...], None] = {}
+    seen: OrderedSet[tuple[str, ...]] = OrderedSet()
     base = list(BASE_FLAGS)
     for level in FP_LEVELS:
         for model in COST_MODELS:
@@ -75,7 +77,7 @@ def flag_matrix(family: str) -> list[tuple[str, str, list[str]]]:
             key = tuple(flags)
             if key in seen:
                 continue
-            seen[key] = None
+            seen.add(key)
             matrix.append((level, model, flags))
     return matrix
 
