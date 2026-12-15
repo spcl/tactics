@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The compilers on PATH, the one OpenMP runtime every build links (LLVM libomp), the CUDA and HIP runtimes, and the C
 signature parsing that binds a kernel entry through ctypes. Imports no DaCe; subprocess probes are cached."""
@@ -123,9 +123,10 @@ def tool_path(name: str, env_var: str) -> str:
 
 @functools.lru_cache(maxsize=None, typed=True)
 def compiler_family(compiler: str) -> str:
-    """``llvm`` (clang, flang, icx, icpx, ifx) or ``gnu`` (gcc, g++, gfortran, default)."""
+    """``llvm`` (clang, flang, icx, icpx, ifx, and ROCm's clang-based hipcc, amdclang) or ``gnu`` (gcc, g++, gfortran,
+    default)."""
     base = Path(compiler).name.lower()
-    return "llvm" if "clang" in base or "flang" in base or base.startswith(("icx", "icpx", "ifx")) else "gnu"
+    return "llvm" if "clang" in base or "flang" in base or base.startswith(("icx", "icpx", "ifx", "hipcc")) else "gnu"
 
 
 def tool_stdout(cmd: list[str], timeout: float = PROBE_TIMEOUT_S) -> str | None:

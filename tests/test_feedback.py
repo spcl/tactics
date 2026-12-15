@@ -33,6 +33,14 @@ ptxas info    : Function properties for k
 ptxas info    : Used 40 registers, 368 bytes cmem[0]
     0 bytes stack frame, 16 bytes spill stores, 16 bytes spill loads
 """
+AMD_REMARKS = """remark: k.hip:4:1: Function Name: extcall_0 [-Rpass-analysis=kernel-resource-usage]
+remark: k.hip:4:1:     VGPRs: 96 [-Rpass-analysis=kernel-resource-usage]
+remark: k.hip:4:1:     AGPRs: 0 [-Rpass-analysis=kernel-resource-usage]
+remark: k.hip:4:1:     ScratchSize [bytes/lane]: 16 [-Rpass-analysis=kernel-resource-usage]
+remark: k.hip:4:1:     SGPRs Spill: 2 [-Rpass-analysis=kernel-resource-usage]
+remark: k.hip:4:1:     VGPRs Spill: 5 [-Rpass-analysis=kernel-resource-usage]
+remark: k.hip:4:1:     Occupancy [waves/SIMD]: 5 [-Rpass-analysis=kernel-resource-usage]
+"""
 
 
 def verdict(time_us: float = 10.0, md_rel: float = 0.0, error: str = "") -> KernelVerdict:
@@ -94,6 +102,19 @@ def test_the_cost_model_verdict_is_no_vectorizer_hint() -> None:
     remarks = "k.cpp:3:5: missed: not vectorized: vectorization is not profitable.\n" + GCC_REMARKS
 
     assert vectorizer_reasons(remarks) == ["control flow in loop", "complicated access pattern"]
+
+
+def test_amd_resource_remarks_give_registers_and_spills() -> None:
+    # Reproducer (never remove): Beverin MI300A hipcc (ROCm 7.2, clang-based) was classed gnu, got gcc's
+    # -fopt-info flag, and its VGPR/spill remarks were never read, so the register hints stayed empty.
+    from tactics.build.toolchain import compiler_family
+    from tactics.stages.feedback import remark_flags
+
+    hipcc = "/opt/rocm-7.2.0/bin/hipcc"
+    assert compiler_family(hipcc) == "llvm"
+    assert "-Rpass-analysis=kernel-resource-usage" in remark_flags(hipcc)
+    assert spills(AMD_REMARKS) == (96, 7)
+    assert "extcall_0: 7 bytes spilled at 96 registers" in report([evidence(remarks=AMD_REMARKS)])
 
 
 def test_register_spills_suggest_fission_and_vectorizer_reasons_carry_their_advice() -> None:
