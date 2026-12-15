@@ -93,10 +93,15 @@ NP_DTYPES |= {"complex64": "complex64", "complex128": "complex128", "double": "f
 NP_DTYPES |= {f"{name}_t": name for name in ("int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64")}
 
 #: SymPy function heads DaCe prints in symbolic expressions -> a Python operator.
-BINARY_OPS = {"int_floor": ast.FloorDiv, "__int_floor": ast.FloorDiv, "int_floor_ni": ast.FloorDiv, "ipow": ast.Pow}
-BINARY_OPS |= {"py_floor": ast.FloorDiv, "FtnModulo": ast.Mod}  # Fortran's MODULO floors, as Python's % does
+#: ``int_floor_ni`` is DaCe's runtime ``int_floor_ni`` (dace/math.h), which rounds toward minus infinity: Python's ``//``.
+BINARY_OPS = {"int_floor_ni": ast.FloorDiv, "ipow": ast.Pow}
+BINARY_OPS |= {"py_floor": ast.FloorDiv, "PyFloor": ast.FloorDiv, "FtnModulo": ast.Mod}  # Fortran's MODULO floors
 BINARY_OPS |= {"Mod": ast.Mod, "PyMod": ast.Mod, "py_mod": ast.Mod, "left_shift": ast.LShift, "right_shift": ast.RShift}
 BINARY_OPS |= {"bitwise_and": ast.BitAnd, "bitwise_or": ast.BitOr, "bitwise_xor": ast.BitXor}
+#: DaCe's ``int_floor`` is C's ``/``, which truncates toward zero (``__int_floor`` is its operator-derived variant).
+TRUNCATING_DIVISIONS = frozenset({"int_floor", "__int_floor"})
+#: The module's ``int_floor``: exact on integer scalars and arrays, where Python's ``//`` would floor.
+INT_FLOOR_SOURCE = "def int_floor(a, b):\n    return np.sign(a) * np.sign(b) * (np.abs(a) // np.abs(b))\n"
 BUILTINS = {"Min": "min", "Max": "max", "Abs": "abs"}
 
 #: Reduction -> how a write-conflict resolution combines accumulator and value.
@@ -180,6 +185,10 @@ PYTHON_EXACT = frozenset({"float64", "complex128"})
 def binary_call(node: ast.Call) -> ast.AST | None:
     """``node`` as a binary operator: the SymPy function heads DaCe prints in symbolic expressions."""
     name = node.func.id if isinstance(node.func, ast.Name) else ""
+    if name in TRUNCATING_DIVISIONS and len(node.args) == 2:
+        return ast.copy_location(
+            ast.Call(func=ast.Name(id="int_floor", ctx=ast.Load()), args=node.args, keywords=[]), node
+        )
     if name in BINARY_OPS and len(node.args) == 2:
         return ast.copy_location(ast.BinOp(node.args[0], BINARY_OPS[name](), node.args[1]), node)
     return None
@@ -1255,10 +1264,9 @@ def module(fn_name: str, args: list[str], body: list[str], constants: Mapping[st
     if constants:
         function = "\n".join(constant_line(name, value) for name, value in constants.items()) + "\n\n\n" + function
     imports = "import math\n\nimport numpy as np\n" if re.search(r"\bmath\.", function) else "import numpy as np\n"
-    # a half spectrum's extent is an integer division, which DaCe spells as a call
-    imports += "from operator import floordiv as int_floor\n" if "int_floor(" in function else ""
     # a DaCe precondition guard calls abort()
-    guard = "\n\ndef abort():\n    raise RuntimeError('DaCe precondition violated')\n" if "abort(" in function else ""
+    guard = f"\n\n{INT_FLOOR_SOURCE}" if "int_floor(" in function else ""
+    guard += "\n\ndef abort():\n    raise RuntimeError('DaCe precondition violated')\n" if "abort(" in function else ""
     if f"{ROUND}(" in function:
         guard += f"\n\ndef {ROUND}(x):\n    whole = np.trunc(x)\n    return whole + np.copysign(np.abs(x - whole) >= 0.5, x)\n"
     source = f"{imports}{guard}\n\n{function}\n"
