@@ -1717,7 +1717,7 @@ def scaled(body: str) -> str:
 def test_a_request_made_in_scoped_survives_a_rebuild_from_the_journal(loaded: None) -> None:
     # Reproducer (never remove): a session rebuilt from the journal in scoped forgot the agent's transformation
     # requests, so the requests gate asked again and the rebuilt session listed none.
-    gate: dict[str, object] = {"requests_at": ["kernels"]}
+    gate: dict[str, Any] = {"requests_at": ["kernels"]}
     for _ in range(2):
         post("advance_phase", "episode-requests", **gate)
     tree = str(post("get_cpf", "episode-requests", **gate).answer["result"])

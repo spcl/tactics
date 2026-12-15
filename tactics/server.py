@@ -21,7 +21,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.util import Finalize
@@ -76,7 +76,7 @@ from tactics.stages.moves import (
 )
 from tactics.stages.performance import Performance, Reference
 from tactics.stages.phases import PhaseName
-from tactics.stages.requests import RequestResult
+from tactics.stages.requests import Example, RequestResult
 from tactics.wire import TOOLS, Phase, Timing
 
 if TYPE_CHECKING:
@@ -240,7 +240,7 @@ def set_mlir_pipeline(session: Session, pipeline: str) -> MoveResult:
 
 
 def request_named_transformation(
-    session: Session, name: str, description: str, rows: list[str], examples: list[dict[str, Any]]
+    session: Session, name: str, description: str, rows: list[str], examples: Sequence[Example | Mapping[str, str]]
 ) -> RequestResult:
     """The transformation ``name`` recorded for the authoring step; the program is unchanged."""
     return session.request_transformation(

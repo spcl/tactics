@@ -26,6 +26,7 @@ from dace.sdfg.state import ConditionalBlock, ControlFlowRegion, ReturnBlock
 from helpers import nest_to_python, run_emitted, sdfg_to_python
 
 from tactics.ir.emit_python import (
+    INT_FLOOR_SOURCE,
     Names,
     UnsupportedNest,
     expr,
@@ -765,13 +766,38 @@ def test_two_kernels_of_equal_length_load_as_two_modules() -> None:
 
 
 @pytest.mark.parametrize("a, b", [(7, 2), (-7, 2), (7, -2), (-7, -2), (8, 4), (0, 3)])
-def test_dace_integer_division_heads_become_python_operators_with_their_meaning(a: int, b: int) -> None:
+def test_dace_integer_division_heads_become_python_with_their_meaning(a: int, b: int) -> None:
     names = Names(frozenset(), frozenset())
-    floor_text, ceil_text = expr("int_floor(a, b)", names), expr("int_ceil(a, b)", names)
+    env = {"a": a, "b": b, "np": np}
+    exec(INT_FLOOR_SOURCE, env)  # noqa: S102 -- the helper the emitted module defines
+    heads = {name: eval(expr(f"{name}(a, b)", names), env) for name in ("int_floor", "py_floor", "PyFloor")}  # noqa: S307
+    ceil_text = expr("int_ceil(a, b)", names)
 
-    assert "int_floor" not in floor_text and "int_ceil" not in ceil_text
-    assert eval(floor_text, {"a": a, "b": b}) == math.floor(a / b)  # noqa: S307 -- the emitted expression
-    assert eval(ceil_text, {"a": a, "b": b}) == math.ceil(a / b)  # noqa: S307
+    assert heads == {"int_floor": math.trunc(a / b), "py_floor": a // b, "PyFloor": a // b}
+    assert "int_ceil" not in ceil_text and eval(ceil_text, env) == math.ceil(a / b)  # noqa: S307
+
+
+# Reproducer (never remove): the emitter read int_floor as Python's floor and had no PyFloor, so xsbench's
+# ``(lo + hi) // 2`` raised NameError; DaCe's int_floor is C's truncation, py_floor and PyFloor are Python's floor.
+@pytest.mark.parametrize("spelling", ["int_floor", "py_floor", "PyFloor"])
+def test_each_division_spelling_gives_what_the_compiled_sdfg_gives_on_negative_operands(spelling: str) -> None:
+    sdfg = dace.SDFG(f"division_{spelling}")
+    for name in ("a", "b", "o"):
+        sdfg.add_array(name, [4], dace.int64)
+    state = sdfg.add_state()
+    entry, exit_node = state.add_map("m", {"i": "0:4"})
+    tasklet = state.add_tasklet("divide", {"x", "y"}, {"z"}, f"z = {spelling}(x, y)")
+    state.add_memlet_path(state.add_read("a"), entry, tasklet, dst_conn="x", memlet=dace.Memlet("a[i]"))
+    state.add_memlet_path(state.add_read("b"), entry, tasklet, dst_conn="y", memlet=dace.Memlet("b[i]"))
+    state.add_memlet_path(tasklet, exit_node, state.add_write("o"), src_conn="z", memlet=dace.Memlet("o[i]"))
+    a, b = np.array([-7, 7, -7, 8], np.int64), np.array([2, -2, -2, 4], np.int64)
+    compiled = np.zeros(4, np.int64)
+    sdfg(a=a.copy(), b=b.copy(), o=compiled)
+    source, lowered = sdfg_to_python(sdfg)
+
+    emitted = run_emitted(source, "kernel", lowered, {"a": a, "b": b}, {})["o"]
+
+    assert emitted.tolist() == compiled.tolist()
 
 
 # Reproducer: ceiling() in a loop bound reached the oracle undefined (#52, conv2d_gelu_global_avg_pool)

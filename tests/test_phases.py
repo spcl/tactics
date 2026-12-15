@@ -105,9 +105,8 @@ def test_a_tool_of_another_phase_is_refused_and_moves_inside_a_kernel_wait_for_t
 def test_apply_moves_through_the_wire_takes_a_scope_in_the_scoped_phase() -> None:
     sut = fresh()
     sut.next_phase()
-    sut.set_scope([doalls(sut)[0]])
+    kernel = sut.set_scope([doalls(sut)[0]]).reason
     sut.next_phase()
-    (kernel,) = (info.name for info in sut.list_kernels())
     (tile, *_) = sut.list_moves("tile-doall", scope=kernel)
     move = {"kind": tile.kind, "labels": list(tile.labels), "scope": kernel, "tile_sizes": [4]}
 

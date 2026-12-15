@@ -136,7 +136,7 @@ def test_a_study_without_a_phase_guide_raises(plugin_answers: ModuleType, tmp_pa
         plugin_answers.guide_text("kernels", str(tmp_path))
 
 
-class RouteAnswer(JudgeAnswer):
+class RouteAnswer(JudgeAnswer):  # type: ignore[misc]  # mypy sees hpcagent_bench as untyped (ignore_missing_imports)
     """What the route answers a tool call with, as the endpoint reads it."""
 
     tool: str
