@@ -15,7 +15,6 @@ from dace import SDFG, dtypes
 from dace.sdfg import nodes
 from dace.sdfg.propagation import propagate_memlets_sdfg
 from dace.transformation.dataflow import MapCollapse, MapTiling
-from dace.transformation.interstate import LoopToMap
 from dace.transformation.interstate.sdfg_nesting import InlineSDFG
 from dace.transformation.pass_pipeline import Pipeline
 from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
@@ -32,6 +31,7 @@ from dace.transformation.passes.simplification.continue_to_condition import Cont
 from ordered_set import OrderedSet
 
 from tactics.ir.introspect import tree_rows
+from tactics.ir.loops import parallelize_loops
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.moves import PROPAGATE_CONFIG, config_names
@@ -156,7 +156,7 @@ def run_stage1_parallelize_fuse(sdfg: SDFG) -> RecipeStep:
     Pipeline([ScalarFission()]).apply_pass(sdfg, {})
     sdfg.simplify(skip=["ArrayElimination"])
     propagate_memlets_sdfg(sdfg)
-    mapped = sdfg.apply_transformations_repeated(LoopToMap, permissive=True)
+    mapped, kept = parallelize_loops(sdfg, permissive=True)
     sdfg.simplify(skip=["ArrayElimination"])
     inlined = sdfg.apply_transformations_repeated(InlineSDFG)
     sdfg.simplify(skip=["ArrayElimination"])
@@ -167,7 +167,8 @@ def run_stage1_parallelize_fuse(sdfg: SDFG) -> RecipeStep:
     return RecipeStep(
         "parallelize-and-fuse",
         "applied",
-        f"reduces={lifted}, mapped={mapped}, inlined={inlined}, collapsed={collapsed}, fused={fused}",
+        f"reduces={lifted}, mapped={mapped}, inlined={inlined}, collapsed={collapsed}, fused={fused}"
+        + (f", loops kept: {'; '.join(kept)}" if kept else ""),
     )
 
 

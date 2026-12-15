@@ -31,11 +31,12 @@ from dace.transformation.dataflow import (
     RedundantSecondArray,
     TrivialMapElimination,
 )
-from dace.transformation.interstate import LoopToMap
 from relayout.ops import ArraySpec, Block, Permute, run
 from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.passes.sdfg.unzip_array import unzip_array
 from relayout.passes.sdfg.zip_arrays import zip_arrays
+
+from tactics.ir.loops import parallelize_loops
 
 if TYPE_CHECKING:
     from fp_arena.transformations.blocked_storage import BlockedBinding, BlockedLoweringResult
@@ -107,10 +108,10 @@ def prepare_pointwise(sdfg: dace.SDFG) -> None:
     """The Heat3D experiment sequence: the pointwise map form whose slice copies, trivial maps and redundant
     arrays are gone, so blocked lowering sees one map per update reading and writing the interfaces directly."""
     sdfg.simplify()
-    sdfg.apply_transformations_repeated(LoopToMap)
+    parallelize_loops(sdfg)
     sdfg.simplify()
     sdfg.apply_transformations_repeated(MapCollapse)
-    sdfg.apply_transformations_repeated(LoopToMap)
+    parallelize_loops(sdfg)
     sdfg.apply_transformations_repeated(TrivialMapElimination)
     sdfg.apply_transformations_repeated(OTFMapFusion)
     sdfg.apply_transformations_repeated(MapFusionVertical)
