@@ -28,8 +28,9 @@ from tactics.settings import TacticsSettings
 #: OpenMP runtimes whose thread pool must be torn down before a fork.
 OMP_RUNTIME_SONAMES = ("libgomp.so.1", "libomp.so.5", "libomp.so", "libiomp5.so", "libomp.dylib")
 
-#: Sonames of LLVM libomp (``libiomp5`` is its Intel alias; ``libomp.dylib`` is its macOS name).
-LIBOMP_SONAMES = ("libomp.so.5", "libomp.so", "libiomp5.so", "libomp.dylib")
+#: A symbol only LLVM libomp exports. It identifies the runtime by what it is, not by its soname: ROCm and LLVM
+#: installs alias libomp as ``libgomp.so.1``.
+LIBOMP_SYMBOL = "__kmpc_fork_call"
 
 #: ``omp_soft_pause`` of ``omp_pause_resource_t`` (OpenMP 5.0); unlike a hard pause it keeps threadprivate data.
 OMP_PAUSE_SOFT = 1
@@ -174,10 +175,19 @@ def pause_openmp_pools() -> None:
         pause.argtypes = [ctypes.c_int]
         pause.restype = ctypes.c_int
         # LLVM libomp refuses only when it has no pool (never initialized) or already paused: nothing to pause
-        if pause(OMP_PAUSE_SOFT) != 0 and soname not in LIBOMP_SONAMES:
+        if pause(OMP_PAUSE_SOFT) != 0 and not is_libomp(lib):
             raise RuntimeError(
                 f"{soname}: omp_pause_resource_all(soft) failed, so its pool would stay up across the fork"
             )
+
+
+def is_libomp(lib: ctypes.CDLL) -> bool:
+    """Whether ``lib`` is LLVM libomp, under whichever soname it was loaded."""
+    try:
+        lib[LIBOMP_SYMBOL]
+    except AttributeError:
+        return False
+    return True
 
 
 def drop_openmp_registration(pid: int) -> None:

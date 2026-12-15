@@ -27,7 +27,6 @@ from tactics.build import isolation
 from tactics.build.isolation import (
     ERROR_CHARS,
     HAS_AFFINITY,
-    LIBOMP_SONAMES,
     OPENMP_REGISTRATION,
     Failure,
     Result,
@@ -294,6 +293,10 @@ def test_a_child_using_libomp_leaves_no_registration_behind() -> None:
     assert len(pids) == ISOLATED_RUNS, f"a child failed: {results}"
     left = [pid for pid in pids if Path(OPENMP_REGISTRATION.format(pid=pid, uid=os.getuid())).exists()]
     assert not left, f"children {left} left their libomp registration in shared memory"
+
+
+#: Sonames LLVM libomp installs under; the name differs by install.
+LIBOMP_SONAMES = ("libomp.so.5", "libomp.so", "libiomp5.so")
 
 
 def start_libomp() -> None:

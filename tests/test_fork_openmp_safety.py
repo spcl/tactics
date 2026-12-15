@@ -13,6 +13,7 @@ import select
 import shutil
 import subprocess
 import warnings
+from collections.abc import Callable
 from pathlib import Path
 from typing import Never
 
@@ -177,6 +178,42 @@ def test_a_mapped_runtime_without_the_pause_symbol_refuses_the_fork(monkeypatch:
 
     monkeypatch.setattr(ctypes, "CDLL", fake_cdll)
     with pytest.raises(RuntimeError, match="omp_pause_resource_all"):
+        pause_openmp_pools()
+
+
+class FakeRuntime:
+    """A mapped OpenMP runtime whose soft pause returns ``status``; it is LLVM libomp when it has ``__kmpc_fork_call``."""
+
+    def __init__(self, status: int, symbols: tuple[str, ...]) -> None:
+        self.omp_pause_resource_all = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int)(lambda kind: status)
+        self.symbols = symbols
+
+    def __getitem__(self, name: str) -> object:
+        if name not in self.symbols:
+            raise AttributeError(name)
+        return object()
+
+
+def only_gomp_soname(runtime: FakeRuntime) -> Callable[..., object]:
+    def fake_cdll(name: str, mode: int = 0) -> object:
+        if name == "libgomp.so.1":
+            return runtime
+        raise OSError("not loaded in this process")
+
+    return fake_cdll
+
+
+# Reproducer (never remove): Beverin smoke 807114, the ROCm judge image maps LLVM libomp as libgomp.so.1
+# (/opt/omp/llvm/lib/libgomp.so.1 -> libomp.so). Its pause refuses when no pool is up, and every finalize failed with
+# "libgomp.so.1: omp_pause_resource_all(soft) failed".
+def test_libomp_loaded_as_libgomp_with_no_pool_lets_the_fork_go_ahead(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ctypes, "CDLL", only_gomp_soname(FakeRuntime(1, ("__kmpc_fork_call",))))
+    pause_openmp_pools()
+
+
+def test_a_gnu_libgomp_whose_pause_fails_refuses_the_fork(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ctypes, "CDLL", only_gomp_soname(FakeRuntime(-1, ())))
+    with pytest.raises(RuntimeError, match=r"omp_pause_resource_all\(soft\) failed"):
         pause_openmp_pools()
 
 
