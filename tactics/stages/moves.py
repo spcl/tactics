@@ -2518,25 +2518,22 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
             "ConfigPropagation (config_values: for each scalar argument or free symbol, the list of values you expect "
             "at run time)"
         ),
-        (
-            "the program becomes if (arguments equal one of the listed value tuples) the program specialized for "
-            "them, else as it was."
-        ),
+        "one body specialized per listed value tuple, the original body for any other call.",
     ),
     SPECIALIZE_SYMBOL: (
         "specialize_variant (symbol: a scalar argument or free symbol; value: the one value it has on every call)",
-        "the program is fixed to that value and keeps no body for any other, so a call with another value is wrong.",
+        "fixed to that value, with no body for any other.",
     ),
     COMPRESS_INDICES: (
         ("compress_index_arrays (containers: read-only integer index arrays; dtype: uint8, uint16, int8 or int16)"),
-        "a first-call range check picks a narrowed body clone when every value fits, else the original.",
+        "a first-call range check picks a narrowed body when every value fits, else the original.",
     ),
     COMPRESS_INDICES_ASSUMED: (
         (
             "narrow_index_arrays (containers: read-only integer index arrays; dtype: uint8, uint16, int8 or int16; "
             "because: why every value fits)"
         ),
-        "the body reads containers narrowed, with no check and no other body.",
+        "the body reads containers narrowed, unchecked.",
     ),
     VECTORIZE_DOALL: (
         "VectorizeMap (lanes: per vectorized dimension, innermost last; isa)",
