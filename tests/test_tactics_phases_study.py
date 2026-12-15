@@ -293,6 +293,23 @@ def test_every_setup_reads_one_structured_guide_up_to_its_target_facts() -> None
     assert len(shared) == 1
 
 
+# Reproducer (never remove): the gpu and full-gpu guides and tool texts named HIP and `.hip` alone, so a CUDA agent on
+# GH200 read unit names its kernels never have (0.2.4, the Daint runs)
+def test_no_study_text_names_one_gpu_backend_alone() -> None:
+    texts = [
+        path
+        for setup in SETUPS
+        for path in (STUDIES_DIR / setup).rglob("*")
+        if path.suffix in {".md", ".toml", ".yaml"}
+    ]
+    lines = [line for path in texts for line in path.read_text(encoding="utf-8").splitlines()]
+
+    assert len(texts) > 0
+    assert [
+        line for line in lines if re.search(r"\bHIP\b|\.hip\b", line) and not re.search(r"\bCUDA\b|\.cu\b", line)
+    ] == []
+
+
 #: The study setups with an agent packet: packet -> (its setup folder, the phases its agent runs).
 STUDY_ARMS = {
     "tactics-cpu-structured": ("structured", ("structured",)),

@@ -3,5 +3,5 @@ Moves on the whole program. `get_performance timing=fast` gives each kernel's ti
 kernel you work on with `view_tree`, and rank its loops with `get_work_depth`. `list_moves` with their labels lists the
 legal moves, and `apply_move` applies one. A move answers at once without a time: measure with `get_performance`
 after a move or a few that belong together. `tune_move` tries several sizes of one move.
-Target: a GPU (HIP) and the CPU. This setup runs all four phases: `structured`, `scopes`, `scoped` and
+Target: a GPU (CUDA or HIP) and the CPU. This setup runs all four phases: `structured`, `scopes`, `scoped` and
 `kernels`. `advance_phase` goes on to `scopes`, where you group the loops into kernels and place them.
