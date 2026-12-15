@@ -293,9 +293,10 @@ def test_every_setup_reads_one_structured_guide_up_to_its_target_facts() -> None
     assert len(shared) == 1
 
 
-#: The agent arms of the study: packet -> (its setup folder, the phases its agent runs).
+#: The study setups with an agent packet: packet -> (its setup folder, the phases its agent runs).
 STUDY_ARMS = {
     "tactics-cpu-structured": ("structured", ("structured",)),
+    "tactics-cpu-offload": ("cpu-offload", ("structured", "scopes")),
     "tactics-gpu": ("gpu", ("structured", "scopes", "scoped")),
     "tactics-full": ("full-gpu", ("structured", "scopes", "scoped", "kernels")),
 }
