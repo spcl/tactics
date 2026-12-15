@@ -15,6 +15,7 @@ from dace.libraries.comm.nodes.node import CommNode
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.libraries.standard.nodes.copy.common import INPUT_CONNECTOR_NAME, OUTPUT_CONNECTOR_NAME
 from dace.libraries.standard.nodes.external_call import ExternalCall
+from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.state import (
     AbstractControlFlowRegion,
@@ -327,7 +328,7 @@ def rename_connectors(state: SDFGState, node: nodes.NestedSDFG, renames: dict[st
 
 def unique_library_labels(sdfg: dace.SDFG) -> None:
     """Rename each library node whose label an earlier one holds, nested SDFGs included."""
-    taken: dict[str, None] = {}
+    taken: OrderedSet[str] = OrderedSet()
     for node, parent in sdfg.all_nodes_recursive():
         if not isinstance(node, nodes.LibraryNode):
             continue
@@ -335,7 +336,7 @@ def unique_library_labels(sdfg: dace.SDFG) -> None:
             # LibraryNode sets name and label alike; keep them equal. DaCe's Node stub declares label read-only,
             # though LibraryNode's label is a writable Property
             node.name = node.label = find_new_name(node.label, taken)  # pyright: ignore[reportAttributeAccessIssue]
-        taken[node.label] = None
+        taken.add(node.label)
 
 
 def library_family(node: nodes.CodeNode) -> str:

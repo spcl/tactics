@@ -15,6 +15,7 @@ import sympy
 from dace import dtypes
 from dace.frontend.operations import detect_reduction_type
 from dace.libraries.standard.nodes.external_call import one_element
+from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.graph import SubgraphView
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, LoopRegion, SDFGState
@@ -63,15 +64,15 @@ def empty_twin(sdfg: dace.SDFG) -> tuple[dace.SDFG, SDFGState]:
     return twin, twin.add_state(is_start_block=True)
 
 
-def scope_keep(state: SDFGState, entry: nodes.MapEntry, exit_node: nodes.MapExit) -> dict[nodes.Node, None]:
+def scope_keep(state: SDFGState, entry: nodes.MapEntry, exit_node: nodes.MapExit) -> OrderedSet[nodes.Node]:
     """The scope of ``entry`` with the access nodes it reads and writes, keyed for membership tests."""
     outer = [e.src for e in state.in_edges(entry)] + [e.dst for e in state.out_edges(exit_node)]
     body: list[nodes.Node] = list(state.all_nodes_between(entry, exit_node) or ())
-    return dict.fromkeys([*(n for n in outer if isinstance(n, nodes.AccessNode)), entry, exit_node, *body])
+    return OrderedSet([*(n for n in outer if isinstance(n, nodes.AccessNode)), entry, exit_node, *body])
 
 
 def copy_scope_nodes(
-    twin: dace.SDFG, twin_state: SDFGState, keep: dict[nodes.Node, None]
+    twin: dace.SDFG, twin_state: SDFGState, keep: OrderedSet[nodes.Node]
 ) -> dict[nodes.Node, nodes.Node]:
     """Copies of ``keep`` in ``twin_state``, nested SDFGs reparented to the twin."""
     memo: dict[int, object] = {}
@@ -88,7 +89,7 @@ def copy_scope_nodes(
 def copy_scope_edges(
     state: SDFGState,
     twin_state: SDFGState,
-    keep: dict[nodes.Node, None],
+    keep: OrderedSet[nodes.Node],
     copies: dict[nodes.Node, nodes.Node],
 ) -> None:
     """The edges of ``state`` inside ``keep``, copied between the copied nodes."""

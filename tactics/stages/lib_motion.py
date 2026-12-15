@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 import dace
+import networkx as nx
 import sympy
 from dace import data, dtypes, subsets, symbolic_facts
 from dace.libraries.comm import utils as comm_utils
@@ -20,6 +21,7 @@ from dace.libraries.comm.nodes import Allreduce, Irecv, Isend, Recv, ReduceScatt
 from dace.libraries.comm.nodes.node import NonblockingCommNode, disjoint, in_place
 from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.libraries.standard.nodes.sync import Sync, SyncScope
+from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.state import (
     BreakBlock,
@@ -190,18 +192,10 @@ def effect_of(state: SDFGState, node: nodes.CodeNode) -> Effect:
     return Effect(reads, writes, frozenset(symbols), read_extents=extents[0], write_extents=extents[1])
 
 
-def reaching(graph: Any, start: Any, forward: bool) -> set[Any]:
-    """The nodes reachable from ``start`` (exclusive) along the graph's edges, or against them."""
-    seen: set[Any] = set()
-    stack = [start]
-    while stack:
-        node = stack.pop()
-        nxt = graph.successors(node) if forward else graph.predecessors(node)
-        for other in nxt:
-            if other not in seen:
-                seen.add(other)
-                stack.append(other)
-    return seen
+def reaching(graph: Any, start: Any, forward: bool) -> OrderedSet[Any]:
+    """The nodes reachable from ``start`` (exclusive) along the graph's edges, or against them, in node order."""
+    found = nx.descendants(graph.nx, start) if forward else nx.ancestors(graph.nx, start)
+    return OrderedSet(n for n in graph.nodes() if n in found)
 
 
 def in_state_refusal(state: SDFGState, node: nodes.CodeNode, effect: Effect, earlier: bool) -> str | None:

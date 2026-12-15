@@ -405,11 +405,11 @@ class CudaToolchain:
 
 def path_executables(exe: str) -> list[str]:
     """Every distinct ``exe`` on PATH, resolved through symlinks, in PATH order."""
-    found: dict[str, None] = {}
+    found: dict[str, None] = {}  # an ordered set without dace.ordered: this module must import without dace
     for directory in os.environ.get("PATH", "").split(os.pathsep):
         candidate = Path(directory) / exe
         if candidate.is_file() and os.access(candidate, os.X_OK):
-            found.setdefault(str(candidate.resolve()), None)
+            found[str(candidate.resolve())] = None
     return list(found)
 
 
@@ -539,7 +539,7 @@ class WarningLedger:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.kinds: dict[str, dict[str, None]] = {}
+        self.kinds: dict[str, dict[str, None]] = {}  # ordered sets, dace-free as above
 
     def first_report(self, tool: str, kinds: str) -> bool:
         """Record ``kinds`` for ``tool``; whether it is new and within :data:`WARN_BUDGET`."""

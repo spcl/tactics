@@ -23,6 +23,7 @@ classifiers = [
     "Topic :: Software Development :: Compilers",
 ]
 dependencies = [
+    "networkx",
     "numpy",
     "pydantic>=2.14.4",
     # tactics.settings: the TACTICS_* and TOOLCHAIN_* environment variables as typed settings.
@@ -58,6 +59,7 @@ dev = [
     "pre-commit",
     "mypy",
     "pyright[nodejs]",
+    "types-networkx",
     # tests/helpers.py reads YAML; the package itself does not.
     "pyyaml",
     "types-PyYAML",
@@ -161,6 +163,7 @@ markers = [
     "gpu: needs a CUDA device, never on CI",
     "vendor: needs a vendor compiler or library not installed on CI",
     "mpi: launches MPI ranks (mpirun, Open MPI)",
+    "bench_episodes: the plugin's [ci] episodes through the bench's judge and run_tuner; its own CI job (bench-plugin)",
     "cloudsc: every phase and random moves on canonicalized cloudsc_monolith against the bench reference; its own CI job",
 ]
 

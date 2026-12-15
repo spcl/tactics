@@ -32,6 +32,7 @@ import sympy
 from dace import data as dt
 from dace import dtypes, subsets, symbolic
 from dace.frontend.operations import detect_reduction_type
+from dace.ordered import OrderedSet
 from dace.properties import CodeBlock
 from dace.sdfg import nodes
 from dace.sdfg.graph import MultiConnectorEdge
@@ -443,47 +444,48 @@ def bind_nested_data(sdfg: dace.SDFG) -> None:
             inner.arrays[data] = copy.deepcopy(outer.arrays[data])
 
 
-def program_names(sdfg: dace.SDFG) -> set[str]:
+def program_names(sdfg: dace.SDFG) -> OrderedSet[str]:
     """Every data, symbol, map parameter and loop variable name of ``sdfg`` and its nested SDFGs."""
-    taken: set[str] = set()
+    taken: OrderedSet[str] = OrderedSet()
     for sd in sdfg.all_sdfgs_recursive():
-        taken |= set(sd.arrays) | set(sd.symbols)
+        taken.update([*sd.arrays, *sd.symbols])
     for entry, state in placed(sdfg, nodes.MapEntry):
-        taken |= set(strings(entry.map.params))
+        taken.update(strings(entry.map.params))
     for region in sdfg.all_control_flow_regions(recursive=True):
         if isinstance(region, LoopRegion) and region.loop_variable:
             taken.add(region.loop_variable)
     return taken
 
 
-def own_bindings(sdfg: dace.SDFG) -> dict[str, None]:
+def own_bindings(sdfg: dace.SDFG) -> OrderedSet[str]:
     """The symbols ``sdfg`` itself binds, nested SDFGs excluded: interstate assignment targets and loop variables."""
-    bound = dict.fromkeys(k for e in sdfg.all_interstate_edges() for k in e.data.assignments)
+    bound = OrderedSet(k for e in sdfg.all_interstate_edges() for k in e.data.assignments)
     for region in sdfg.all_control_flow_regions():
         if isinstance(region, LoopRegion) and region.loop_variable:
-            bound[region.loop_variable] = None
+            bound.add(region.loop_variable)
     return bound
 
 
-def fresh_name(base: str, taken: set[str]) -> str:
+def fresh_name(base: str, taken: OrderedSet[str]) -> str:
     """``base_<k>`` for the first ``k`` not in ``taken``, which it then joins."""
     name = next(f"{base}_{k}" for k in range(len(taken) + 1) if f"{base}_{k}" not in taken)
     taken.add(name)
     return name
 
 
-def own_names(sdfg: dace.SDFG) -> set[str]:
+def own_names(sdfg: dace.SDFG) -> OrderedSet[str]:
     """The data, symbols, bindings and map parameters of ``sdfg`` itself, nested SDFGs excluded."""
-    names = set(sdfg.arrays) | set(sdfg.symbols) | own_bindings(sdfg).keys()
-    return names | {p for e, s in placed(sdfg, nodes.MapEntry) if s.sdfg is sdfg for p in strings(e.map.params)}
+    names = OrderedSet([*sdfg.arrays, *sdfg.symbols, *own_bindings(sdfg)])
+    names.update(p for e, s in placed(sdfg, nodes.MapEntry) if s.sdfg is sdfg for p in strings(e.map.params))
+    return names
 
 
-def enclosing_names(sdfg: dace.SDFG) -> set[str]:
+def enclosing_names(sdfg: dace.SDFG) -> OrderedSet[str]:
     """The :func:`own_names` of every SDFG enclosing ``sdfg``."""
-    enclosing: set[str] = set()
+    enclosing: OrderedSet[str] = OrderedSet()
     parent = sdfg.parent_sdfg
     while parent is not None:
-        enclosing |= own_names(parent)
+        enclosing.update(own_names(parent))
         parent = parent.parent_sdfg
     return enclosing
 
