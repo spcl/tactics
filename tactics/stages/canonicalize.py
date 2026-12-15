@@ -133,8 +133,8 @@ def structural_cleanup(sdfg: dace.SDFG, forward_copies: bool = True, normalize_b
 
 
 def move_cleanup(sdfg: dace.SDFG, normalize_bodies: bool = True) -> None:
-    """:func:`structural_cleanup` after a move, without copy forwarding (see ``forward_copies``). ``normalize_bodies``:
-    :func:`map_bodies_normalized` of the program the move was planned on, so the cleanup keeps its form."""
+    """:func:`structural_cleanup` after a move, without copy forwarding (see ``forward_copies``). ``normalize_bodies``
+    off keeps the map bodies the stages after fusion flattened (``Session.finished``)."""
     structural_cleanup(sdfg, forward_copies=False, normalize_bodies=normalize_bodies)
 
 
@@ -220,12 +220,6 @@ def normalize_map_bodies(sdfg: dace.SDFG) -> None:
         for state in nsdfg.states():
             for body in innermost_bodies(state):
                 nest_state_subgraph(nsdfg, state, SubgraphView(state, body))
-
-
-def map_bodies_normalized(sdfg: dace.SDFG) -> bool:
-    """Whether every innermost map body of ``sdfg`` and its nests is in :func:`normalize_map_bodies`' form: true after
-    canonicalization and every move cleanup, false once the stages after fusion flattened single-state bodies."""
-    return not any(innermost_bodies(state) for nested in sdfg.all_sdfgs_recursive() for state in nested.states())
 
 
 def narrow_nested_memlets(sdfg: dace.SDFG) -> None:
