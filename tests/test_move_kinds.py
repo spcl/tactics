@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The move catalog the agent reads: every kind with the tree rows it takes and the transformation it runs, and the
-source of the prompt's skill pages naming every kind."""
+prompt's skill pages naming every kind a packet offers."""
 
 import inspect
 import re
@@ -13,8 +13,8 @@ from tactics.paths import REPO_ROOT
 from tactics.session import Session
 from tactics.stages.moves import MOVE_ARGS, MOVE_SHAPES, move_kinds
 
-#: The source of every packet's skill page (``scripts/gen_moves_doc.py``): it names every kind.
-PAGE = REPO_ROOT / "plugin" / "tactics" / "prompt" / "skill-source.md"
+#: The skill pages the packets' prompts carry (``scripts/gen_moves_doc.py``).
+PAGES = REPO_ROOT / "plugin" / "tactics" / "prompt" / "skill"
 #: A backticked kebab-case token with one of these parts reads as a move name (``kernel-optimizer`` does not).
 MOVE_WORDS = frozenset(
     {
@@ -47,13 +47,15 @@ def test_every_move_kind_is_listed_with_the_tree_rows_it_takes_in_order() -> Non
     assert sut["doall-fission"].runs == "MapFission" and "doall-fusion" in sut["doall-fission"].does
 
 
-def test_the_skill_page_names_every_move_kind() -> None:
-    page = PAGE.read_text()
+def test_the_skill_pages_name_every_move_kind_a_packet_offers() -> None:
+    pages = "".join(page.read_text() for page in sorted(PAGES.glob("*.md")))
+    # no packet offers the precision family, so no page names its kinds
+    offered = [kind.kind for kind in move_kinds() if kind.family != "precision"]
 
     # the prose names a kind in backticks, the generated table at the start of a line
-    unnamed = [kind for kind in MOVE_SHAPES if f"`{kind}`" not in page and f"\n{kind}(" not in page]
+    unnamed = [kind for kind in offered if f"`{kind}`" not in pages and f"\n{kind}(" not in pages]
 
-    assert not unnamed
+    assert offered and not unnamed
 
 
 def test_the_plugin_pages_name_only_move_kinds_that_exist() -> None:
