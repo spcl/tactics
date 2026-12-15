@@ -5,6 +5,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **Loops are lifted by DaCe's `ParallelizeLoops`**: the ICON VT recipe and the blocked-FP preparation no longer call `LoopToMap` directly. The recipe states its `permissive` mode through the pass and names every loop it keeps with DaCe's refusal in its step detail, and both log the refusals. The inlined nested-SDFG emitter emits `break` for a return itself instead of rewriting the emitted `return` lines.
+
 ### Added
 
 - **`specialize-symbol`**: an assumed move (family `specialize`, arguments `symbol`, `value`, required `because`) that fixes one scalar argument or free symbol to one value and keeps no body for any other. It reuses DaCe's `specialize_variant`, the path `propagate-config` bakes its variants with, and is refused before any change without `because`, for a name that is no argument or symbol, for a container the program writes, and once the program has kernels.
