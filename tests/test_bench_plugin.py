@@ -242,6 +242,18 @@ def test_the_route_get_cpf_answer_states_fast_availability(loaded: None) -> None
     assert result.endswith("timing=fast: available for this kernel, at half this run's sizes")
 
 
+def test_agent_paths_name_every_plugin_module_the_agent_tools_import() -> None:
+    imported = sorted(
+        f"{name}.py"
+        for tool in sorted((PLUGIN / "tools").glob("*.py"))
+        for name in re.findall(r"^from hpcagent_bench_plugins\.tactics\.(\w+) import", tool.read_text(), re.MULTILINE)
+    )
+    manifest = tomllib.loads((PLUGIN / "plugin.toml").read_text())
+
+    assert imported, "the agent-side tools import a plugin module"
+    assert imported == sorted(manifest["agent_paths"]), "the fail-closed agent bind allowlist"
+
+
 def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: None) -> None:
     from hpcagent_bench_plugins.tactics.answers import PHASE_TOOLS
 

@@ -3,11 +3,17 @@
 
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-15)
 
 ### Fixed
 
-- **Phase filter gates the move tools**: `apply_move`, `apply_moves` (each move) and `tune_move` refuse a kind of a phase the agent does not run (`run-on-cpu` and `persistent-kernel` in arm 2), naming the kind and the agent's phases. The `hip_base_flags` GFX probe (`rocminfo`) runs once per process. A spawned child gets the offload environment only on a GPU target and reads it before the seal. The `bench` extra needs `hpcagent-bench` and `hpcagent-agent` `>=1.1.4`.
+- **Phase filter gates the move tools**: `apply_move`, `apply_moves` (each move) and `tune_move` refuse a kind of a phase the agent does not run (`run-on-cpu` and `persistent-kernel` in arm 2), naming the kind and the agent's phases. The `hip_base_flags` GFX probe (`rocminfo`) runs once per process. A spawned child gets the offload environment only on a GPU target and reads it before the seal. The `bench` extra needs `hpcagent-bench` and `hpcagent-agent` `>=1.1.5` (experiment `TACTICS_*` settings reach the agent), and Tactics needs `dace-extended>=1.1.12`.
+- **Agent containers bind the plugin module the tools import**: `plugin.toml` names `answers.py` in `agent_paths`, which the bench's fail-closed agent bind allowlist (1.1.5) requires; a test checks that `agent_paths` names every plugin module the agent-side tools import.
+- **Finalize in the ROCm judge**: `pause_openmp_pools` tells LLVM libomp from GNU libgomp by the `__kmpc_fork_call` symbol under any soname, so the ROCm image's libomp mapped as `libgomp.so.1` no longer fails every finalize with "omp_pause_resource_all(soft) failed".
+- **First builds keyed on persistent blocks**: `FirstBuildKey` carries the kernel's sorted persistent blocks, so two kernels that differ only there no longer share a first build.
+- **GPU kernels measured and built as the bench grades them**: device timings, the spawned build and the HIP flags follow the bench's scoring on MI300A.
+- **hipcc register and spill hints**: HIP kernels get AMD resource remarks, and a spill names its unit per vendor ("80 bytes", "7 registers").
+- **`list_moves` filters**: `kind`, `scope` and `labels` reach `Session.list_moves` by name, so a filtered call no longer fails.
 
 ### Changed
 

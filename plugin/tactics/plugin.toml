@@ -7,6 +7,8 @@ description = "Whole-program DaCe optimization: legal moves, scoped kernels, pla
 openmp = "libomp"
 # The routes import the benchmark through hpcagent_bench.plugin_api only; `plugins check` enforces it.
 api = 1
+# Beyond the folders every agent container binds (tools, skills, prompt, agents): what the agent-side tools import.
+agent_paths = ["answers.py"]
 
 # The repository's packages, built into the judge's interpreter. Their dependencies are the benchmark's own, at its
 # pins.
