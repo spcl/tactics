@@ -7,6 +7,7 @@ import inspect
 import re
 
 from helpers import load_script
+from ordered_set import OrderedSet
 
 from tactics.paths import REPO_ROOT
 from tactics.session import Session
@@ -87,3 +88,29 @@ def test_moves_doc_matches_the_registry() -> None:
     assert {name: sut.page_path(name).read_text(encoding="utf-8") for name in sut.PAGES} == {
         name: sut.prompt_page(disabled, gpu, phases) for name, (disabled, gpu, phases) in sut.PAGES.items()
     }
+
+
+# Reproducer (never remove): prompt_page dropped a table row when any kind it names was not offered, which lost the
+# advice for the offered kinds of the row, and the CPU pages still said kernels run on the GPU or in a device library.
+def test_a_table_row_keeps_the_kinds_offered_and_goes_when_none_is() -> None:
+    sut = load_script("gen_moves_doc")
+    unoffered = OrderedSet(["lib-after"])
+
+    assert sut.drop_unoffered("| a call in a loop | `lib-before`, `lib-after`, `lib-into` |", unoffered) == (
+        "| a call in a loop | `lib-before`, `lib-into` |"
+    )
+    assert sut.drop_unoffered("| a call | `lib-after` |", unoffered) is None
+    assert sut.drop_unoffered("| you see | try |", unoffered) == "| you see | try |"
+
+
+def test_the_cpu_pages_name_no_gpu_and_the_gpu_pages_keep_the_gpu_text() -> None:
+    sut = load_script("gen_moves_doc")
+    pages = {name: sut.page_path(name).read_text(encoding="utf-8") for name in sut.PAGES}
+
+    cpu = [name for name, (_, gpu, _) in sut.PAGES.items() if not gpu]
+
+    assert cpu
+    assert [name for name in cpu if "GPU" in pages[name] or "device library" in pages[name]] == []
+    assert all(
+        "a device library" in pages[name] and "gpu-only" not in pages[name] for name in sut.PAGES if name not in cpu
+    )

@@ -11,7 +11,7 @@ Rows print as `for`, `while`, `if`, `state`, `doall` and `lib_*`, with reads, wr
 | `doalls=<k>` | on a closed state: its doalls and library calls |
 | `num_states=<k>` | the states under a loop or doall |
 | `accum=(y += over i)` | the doall adds into `y` across `i`, and `accum=(y +=)` means each iteration adds into its own element |
-| `[<implementation>]` | how a library call is built: the fastest this host has (`OpenBLAS`, `FFTW3`, a device library), until you set another |
+| `[<implementation>]` | how a library call is built: the fastest this host has (`OpenBLAS`, `FFTW3`), until you set another |
 
 - **Names.** Labels are never reused, and a move retires the labels it took. Arguments keep the program's names.
 - **What shows.** A closed state is one line. `view_tree expand=[labels]` opens a state (its doalls as rows) or a
@@ -25,8 +25,7 @@ Rows print as `for`, `while`, `if`, `state`, `doall` and `lib_*`, with reads, wr
 - **Order.** Inside a state, doalls are ordered only by the data they share. Between two states everything in the
   first finishes before the second starts, so doalls of different states never fuse: fuse the loops around them.
   Loops and branches hold states.
-- **Kernels.** By default each top-level doall (with what it holds) or library call is one kernel, run on CPU threads
-  or on the GPU. A kernel is a scope that can hold several rows. A top-level loop stays on the host and launches the
+- **Kernels.** By default each top-level doall (with what it holds) or library call is one kernel. A kernel is a scope that can hold several rows. A top-level loop stays on the host and launches the
   kernels in it.
 
 ## Answers

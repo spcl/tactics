@@ -15,8 +15,10 @@ from hpcagent_bench.harness.prompts import build_prompt
 from hpcagent_bench.harness.task import Task
 
 from tactics.paths import REPO_ROOT
+from tactics.server import kinds_offered
 from tactics.stages.families import checked_families
-from tactics.stages.phases import checked_phases
+from tactics.stages.moves import MOVE_SHAPES
+from tactics.stages.phases import PhaseName, checked_phases
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
 ABOUT = (PLUGIN / "prompt" / "about.md").read_text(encoding="utf-8")
@@ -140,3 +142,41 @@ def test_a_packet_without_moves_carries_no_moves_page(registered: None) -> None:
 
     assert "tactics" not in resolved.skills
     assert not [text for text in inserted_texts("tactics-full-no-moves") if "## The tree" in text]
+
+
+def phases_of(packet: str) -> list[PhaseName]:
+    """The phases ``packet``'s agent runs (``TACTICS_AGENT_PHASES``, unset or empty: every phase)."""
+    env = dict(packets.resolve(packet, "cpp").env)
+    manual = env.get("TACTICS_SYNC_MODE") == "manual"
+    return list(checked_phases([name for name in env.get("TACTICS_AGENT_PHASES", "").split(",") if name], manual))
+
+
+# Reproducer (never remove): the base tactics packet and tactics-requests run the structured phase only but took the
+# page built for every phase (run-on-cpu, set-schedule-cpu, persistent-kernel, set-fp-mode), and the CPU offload packet
+# took one with the scoped kinds it never runs.
+@pytest.mark.parametrize("packet", SKILLED)
+def test_the_skill_page_of_every_packet_names_the_kinds_its_session_offers_and_no_other(
+    registered: None, packet: str
+) -> None:
+    pages = load_script("gen_moves_doc")
+    by_text = {pages.page_path(name).read_text(encoding="utf-8"): name for name in pages.PAGES}
+    (page,) = [text for text in inserted_texts(packet) if text in by_text]
+    gpu = "cpu" not in packet  # the CPU packets of the studies run on a CPU target
+    offered = {kind.kind for kind in kinds_offered(disabled_families(packet), gpu, phases_of(packet))}
+
+    named = {kind for kind in MOVE_SHAPES if f"`{kind}`" in page or f"\n{kind}(" in page}
+
+    assert named == offered
+
+
+# Reproducer (never remove): the prefer-moves sentence told every packet to "Edit kernel code only for what no move
+# offers", also the arms without a kernels phase that sending_code_no_kernels.md forbids to edit code.
+def test_no_packet_without_write_kernel_is_told_to_edit_kernel_code(registered: None) -> None:
+    own = tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))["packets"]
+    without = [name for name in own if "write_kernel" not in packets.resolve(name, "cpp").tools]
+
+    told = [name for name in without if any("Edit kernel code" in text for text in inserted_texts(name))]
+
+    assert {"tactics-cpu-structured", "tactics-gpu", "tactics-cpu-offload"} <= set(without)
+    assert told == []
+    assert any("Prefer a move" in text for text in inserted_texts("tactics-gpu"))

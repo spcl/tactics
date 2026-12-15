@@ -326,7 +326,8 @@ def named(kind: str, text: str) -> bool:
 def test_every_study_arm_reads_the_prefer_moves_text_and_none_forces_requests(
     tactics_plugin: tuple[Plugin, ...], packet: str
 ) -> None:
-    (insert,) = prompt_build.load_overlay("tactics:prompt/prefer-moves.yaml").agent.insert
+    overlay = "prefer-moves" if "write_kernel" in packets.resolve(packet, "cpp").tools else "prefer-moves-no-kernels"
+    (insert,) = prompt_build.load_overlay(f"tactics:prompt/{overlay}.yaml").agent.insert
     agent, _ = arm_texts(tactics_plugin, packet)
 
     assert insert.block.text in agent
