@@ -771,6 +771,17 @@ def halving_refusal(kernel: CorpusKernel, rung: str) -> str | None:
     return None
 
 
+def trip_count_disagreement(kernel: CorpusKernel, rung: str, sizes: Mapping[str, SymbolValue]) -> str | None:
+    """The first declared trip count that ``sizes``, the bundle a fast timing binds, holds at another value than the
+    rung's, or None when every one stands. Halving leaves a trip count out, so a disagreement means the bundle times
+    a different algorithm than the full timing."""
+    at_rung = preset_sizes(kernel, rung)
+    for trip in sorted(kernel.spec.trip_counts):
+        if trip in at_rung and trip in sizes and sizes[trip] != at_rung[trip]:
+            return f"{trip} is {sizes[trip]} in the bundle and {at_rung[trip]} at the run's sizes"
+    return None
+
+
 def fast_availability(setup: Setup) -> str:
     """Whether ``timing=fast`` is available for ``setup``'s kernel, and why not when it is refused: the
     :func:`halving_refusal` reason, from the manifest alone (no build, no probe), so the first answer of a
@@ -805,6 +816,11 @@ def fast_data(setup: Setup, session: Session) -> FastBundle:
     half = half_preset_sizes(kernel, rung)
     inputs, reference = session_inputs(setup, session, setup.preset, {**kernel.spec.parameters.get(rung, {}), **half})
     sizes = session.sizes | half | symbol_inputs(session.sdfg, inputs)
+    if (reason := trip_count_disagreement(kernel, rung, sizes)) is not None:
+        raise ValueError(
+            f"fast timing would change a trip count: {reason}; measure correctness only (the default check) "
+            'or time this run\'s sizes (timing="full")'
+        )
     if session.check_sizes is None:
         session.check_sizes = check_rung_sizes(setup, session)
         keep_check_rung_inputs(setup, session)

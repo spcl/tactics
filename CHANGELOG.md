@@ -9,10 +9,12 @@
 
 - **No `copy-to-tma` on HIP**: the TMA unit is NVIDIA's, so `copy-to-tma` is a CUDA-only kind (`CUDA_ONLY`). A session on the HIP backend lists neither the kind nor its moves, and the generated skill pages, which describe HIP, no longer name it.
 - **Accumulation fallback matches the bench**: a writer `accumulation_lengths` cannot count takes the element count of the largest input array, as the bench's `largest_input_extent` does. It also counted the outputs and scratch, which gave a looser floor than the bench's grade.
+- **A fast timing refuses a bundle that changes a declared trip count**: `fast_data` compares the bound sizes with the run's rung and raises when a trip count the manifest declares differs, so a fast time never measures another algorithm than the full time. A corpus test fails when too few kernels declare trip counts to make the trip-count tests meaningful.
 
 ### Changed
 
 - **Direct imports declared, floors at the newest releases**: every third-party package imported by `tactics/`, `tactics_bench/` and `plugin/` is a declared dependency (tests and scripts in the dev group), with floors at the newest PyPI releases. Sets are `OrderedSet`, reachability uses networkx, and the `bench-plugin` CI job tests the bench plugin episodes against the bench version the `bench` extra resolves to.
+- **Guard-hoist trial on a state copy**: `plan_map_if` tries `MoveMapInvariantIfUp` on a copy of the doall's state when that state belongs to the program itself, and on a copy of the whole program only for a nested state, since an enclosing scope can decide it.
 
 ## 0.2.3 (2026-12-15)
 

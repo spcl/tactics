@@ -17,7 +17,7 @@ import pytest
 from pydantic import ValidationError
 
 from tactics import server
-from tactics.corpus.bench import CorpusKernel, corpus_kernel
+from tactics.corpus.bench import CorpusKernel, corpus_kernel, iter_dace_kernels
 from tactics.server import FAST_REPS, FEEDBACK_CODEGEN, FastBundle, Setup, timed_call
 from tactics.session import (
     TIMING_CHECK,
@@ -710,3 +710,42 @@ def test_a_session_copies_the_catalogue_it_is_given(tmp_path: Path) -> None:
     caller["expand-doall"] = cast("AuthoredMove", object())
 
     assert sut.authored is not caller and sut.authored == {}, "the caller's later edits do not reach the session"
+
+
+def fast_bundle_sizes(
+    monkeypatch: pytest.MonkeyPatch, session_sizes: dict[str, int], drawn: dict[str, np.ndarray]
+) -> dict[str, int]:
+    """The sizes :func:`server.fast_data` binds for a kernel with rung ``N=100, TSTEPS=40`` and a declared ``TSTEPS``."""
+    kernel = fake_kernel({"L": {"N": 100, "TSTEPS": 40}}, declared_trips=("TSTEPS",))
+    monkeypatch.setattr(server, "corpus_kernel", lambda name: kernel)
+    monkeypatch.setattr(server, "size_rung", lambda preset: "L")
+    monkeypatch.setattr(server, "session_inputs", lambda setup, session, preset, override=None: (drawn, None))
+    monkeypatch.setattr(server, "check_rung_sizes", lambda setup, session: {"N": 4})
+    monkeypatch.setattr(server, "keep_check_rung_inputs", lambda setup, session: None)
+    session = SimpleNamespace(sizes=session_sizes, sdfg=SimpleNamespace(free_symbols={"TSTEPS"}), check_sizes=None)
+    return cast("dict[str, int]", server.fast_data(Setup("k", "L", "float64", False), cast("Session", session))[2])
+
+
+# Reproducer: nothing checked the final fast bundle's trip counts, so data that rebound a declared trip count timed a
+# different algorithm than the full timing (tactics/server.py fast_data, spcl/tactics#135 audit).
+def test_a_fast_bundle_that_changes_a_declared_trip_count_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValueError, match=r"trip count: TSTEPS is 20 in the bundle and 40 at the run's sizes"):
+        fast_bundle_sizes(monkeypatch, {"N": 100, "TSTEPS": 40}, {"TSTEPS": np.asarray(20)})
+
+
+def test_a_fast_bundle_that_keeps_a_declared_trip_count_is_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert fast_bundle_sizes(monkeypatch, {"N": 100, "TSTEPS": 40}, {"TSTEPS": np.asarray(40)}) == {
+        "N": 50,
+        "TSTEPS": 40,
+    }
+
+
+# Reproducer: the corpus trip-count tests passed on a corpus that declares none, or whose declarations the rung tables
+# never carry (tests/test_fast_timing.py, spcl/tactics#135 audit).
+def test_the_corpus_declares_trip_counts_that_the_rung_tables_carry() -> None:
+    declaring = [k for k in iter_dace_kernels() if k.spec.trip_counts]
+
+    assert len(declaring) >= 20, "the corpus tests of trip counts would be vacuous"
+    for kernel in declaring:
+        carried = server.preset_sizes(kernel, "L")
+        assert any(trip in carried for trip in kernel.spec.trip_counts), kernel.short_name

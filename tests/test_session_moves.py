@@ -12,6 +12,7 @@ import json
 import os
 import re
 from collections import Counter
+from typing import Any
 
 import dace
 import numpy as np
@@ -22,11 +23,13 @@ from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, LoopRegion, SDFGState
 from dace.sdfg.utils import set_nested_sdfg_parent_references
 from dace.transformation.helpers import nest_state_subgraph
+from dace.transformation.interstate.move_map_invariant_if_up import MoveMapInvariantIfUp
 from helpers import apply_listed, assert_same_values, listed_move, session_and_reference
 
 from tactics.ir.names import normalize_labels, top_level_map_entries
 from tactics.records import MoveStatus, Refusal
 from tactics.session import MoveResult, Session
+from tactics.stages.moves import guarded_doalls, state_of_map
 
 N = dace.symbol("N", dtype=dace.int64)
 T = dace.symbol("T", dtype=dace.int64)
@@ -948,6 +951,61 @@ def test_a_guard_that_reads_the_doall_parameter_is_not_moved_above_it() -> None:
     assert labels == []
     assert result.status is MoveStatus.ILLEGAL and "MoveMapInvariantIfUp" in result.reason, result
     assert digest(sut.sdfg) == before
+
+
+def counted_program_copies(monkeypatch: pytest.MonkeyPatch, program: dace.SDFG) -> list[int]:
+    copies: list[int] = []
+    original = copy.deepcopy
+
+    def counted(value: object, memo: dict[int, Any] | None = None) -> Any:
+        if value is program:
+            copies.append(1)
+        return original(value, memo)
+
+    monkeypatch.setattr("tactics.stages.moves.copy.deepcopy", counted)
+    return copies
+
+
+# Reproducer: one list_moves on fv3_dycore at M took ~46 s, each of its 56 guarded doalls deep-copying the whole
+# program to trial the hoist (spcl/tactics#137).
+def test_trialing_a_guarded_doall_copies_its_state_not_the_program(monkeypatch: pytest.MonkeyPatch) -> None:
+    sut, _ = session_and_reference(two_guarded_maps)
+    copies = counted_program_copies(monkeypatch, sut.sdfg)
+
+    moves = sut.list_moves("hoist-invariant-guard")
+
+    assert moves, "the guarded doalls are still listed"
+    assert copies == [], "a trial copies the state the guard is in, never the whole program"
+
+
+def test_listing_a_guarded_doall_leaves_the_program_as_it_was() -> None:
+    sut, _ = session_and_reference(two_guarded_maps)
+    before = digest(sut.sdfg)
+
+    moves = sut.list_moves("hoist-invariant-guard")
+
+    assert moves
+    assert digest(sut.sdfg) == before, "the trial runs on a copy"
+
+
+# Reproducer: the hoist is trialed on a copy of the state alone; a case the pass would decide from the rest of the
+# program would list a move that apply refuses, or drop one it takes (spcl/tactics#137).
+@pytest.mark.parametrize("program", [guarded_map, two_guarded_maps, parameter_guarded_map])
+def test_a_guarded_doall_is_listed_exactly_when_a_full_trial_hoists_it(program: DaceProgram) -> None:
+    sut, _ = session_and_reference(program)
+    listed = {move.labels for move in sut.list_moves("hoist-invariant-guard")}
+
+    for rows in guarded_doalls(sut.sdfg):
+        entry, state = rows[0]
+        assert state is not None, "a guarded doall is a node of a state"
+        trial = copy.deepcopy(state.sdfg.root_sdfg)
+        trial_state = state_of_map(trial, entry.map.label)
+        (trial_entry,) = [
+            n for n in trial_state.nodes() if isinstance(n, nodes.MapEntry) and n.map.label == entry.map.label
+        ]
+        hoists = MoveMapInvariantIfUp().apply_to_map(trial_state, trial_entry)
+
+        assert ((entry.map.label,) in listed) == hoists, entry.map.label
 
 
 # refusals that never touch the graph
