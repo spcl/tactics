@@ -818,7 +818,7 @@ def fast_data(setup: Setup, session: Session) -> FastBundle:
     sizes = session.sizes | half | symbol_inputs(session.sdfg, inputs)
     if (reason := trip_count_disagreement(kernel, rung, sizes)) is not None:
         raise ValueError(
-            f"fast timing would change a trip count: {reason}; measure correctness only (the default check) "
+            f"fast timing would change a trip count: {reason}. Measure correctness only (the default check) "
             'or time this run\'s sizes (timing="full")'
         )
     if session.check_sizes is None:
