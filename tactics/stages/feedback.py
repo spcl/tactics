@@ -124,14 +124,19 @@ def vector_advice(reason: str) -> str:
     return next((advice for phrase, advice in VECTOR_ADVICE if phrase in reason.lower()), DEFAULT_VECTOR_ADVICE)
 
 
-def spills(remarks: str) -> tuple[int, int]:
+def spills(remarks: str) -> tuple[int, str]:
     """``(registers, spilled)`` from ``ptxas -v`` (registers, spill store bytes) or clang's AMDGPU
-    ``kernel-resource-usage`` remarks (VGPRs, SGPR plus VGPR spills): the most registers any function uses, and
-    every spill."""
+    ``kernel-resource-usage`` remarks (VGPRs, spilled SGPRs plus VGPRs): the most registers any function uses, and
+    every spill with its unit (empty: none)."""
     registers = [int(n) for n in re.findall(r"Used (\d+) registers", remarks) + re.findall(r"VGPRs: (\d+)", remarks)]
-    stores = re.findall(r"(\d+) bytes spill stores", remarks) + re.findall(r"[SV]GPRs Spill: (\d+)", remarks)
-    spilled = sum(int(n) for n in stores)
-    return max(registers, default=0), spilled
+    stored = sum(int(n) for n in re.findall(r"(\d+) bytes spill stores", remarks))
+    spilled = sum(int(n) for n in re.findall(r"[SV]GPRs Spill: (\d+)", remarks))
+    parts = []
+    if stored:
+        parts.append(f"{stored} bytes")
+    if spilled:
+        parts.append(f"{spilled} registers")
+    return max(registers, default=0), " and ".join(parts)
 
 
 def failed_hint(kernel: str, error: str, origin: Origin | None, last: str) -> str:
@@ -159,9 +164,7 @@ def hints(ev: Evidence, share: float, origin: Origin | None = None, last: str = 
         out.append((HOT, f"{k} is {share:.0%} of kernel time ({verdict.time_us:.1f} us) -> optimize it first."))
     registers, spilled = spills(ev.remarks)
     if spilled:
-        out.append(
-            (SPILLS, f"{k}: {spilled} bytes spilled at {registers} registers -> loop body too big, try fission.")
-        )
+        out.append((SPILLS, f"{k}: {spilled} spilled at {registers} registers -> loop body too big, try fission."))
     reasons = vectorizer_reasons(ev.remarks)[:VECTOR_REASONS]
     out += [(NOT_VECTORIZED, f"{k}: loop not vectorized: {r} -> {vector_advice(r)}.") for r in reasons]
     return out

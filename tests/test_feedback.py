@@ -60,8 +60,8 @@ def test_clang_reasons_stop_before_the_remark_flag() -> None:
 
 
 def test_ptxas_spills_add_up_over_functions_and_report_the_most_registers() -> None:
-    assert spills(PTXAS_REMARKS) == (40, 80)
-    assert spills("") == (0, 0)
+    assert spills(PTXAS_REMARKS) == (40, "80 bytes")
+    assert spills("") == (0, "")
 
 
 def test_a_wrong_result_comes_first_and_a_failed_build_before_it() -> None:
@@ -113,8 +113,8 @@ def test_amd_resource_remarks_give_registers_and_spills() -> None:
     hipcc = "/opt/rocm-7.2.0/bin/hipcc"
     assert compiler_family(hipcc) == "llvm"
     assert "-Rpass-analysis=kernel-resource-usage" in remark_flags(hipcc)
-    assert spills(AMD_REMARKS) == (96, 7)
-    assert "extcall_0: 7 bytes spilled at 96 registers" in report([evidence(remarks=AMD_REMARKS)])
+    assert spills(AMD_REMARKS) == (96, "7 registers")
+    assert "extcall_0: 7 registers spilled at 96 registers" in report([evidence(remarks=AMD_REMARKS)])
 
 
 def test_register_spills_suggest_fission_and_vectorizer_reasons_carry_their_advice() -> None:

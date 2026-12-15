@@ -151,6 +151,24 @@ def phases_of(packet: str) -> list[PhaseName]:
     return list(checked_phases([name for name in env.get("TACTICS_AGENT_PHASES", "").split(",") if name], manual))
 
 
+#: The targets each packet with a skill page runs on (False: CPU, True: GPU): the launch's language picks it, so it is
+#: listed here, never read off the packet's name. A packet that runs on both must name the same kinds for both.
+PACKET_TARGETS: dict[str, tuple[bool, ...]] = {
+    "tactics": (False, True),
+    "tactics-requests": (False, True),
+    "tactics-cpu-structured": (False,),
+    "tactics-cpu-offload": (False,),
+    "tactics-gpu": (True,),
+    "tactics-full": (True,),
+    "tactics-full-manual-sync": (True,),
+    "tactics-subagents": (True,),
+}
+
+
+def test_every_packet_with_a_skill_page_has_its_targets_listed(registered: None) -> None:
+    assert set(SKILLED) <= set(PACKET_TARGETS), sorted(set(SKILLED) - set(PACKET_TARGETS))
+
+
 # Reproducer (never remove): the base tactics packet and tactics-requests run the structured phase only but took the
 # page built for every phase (run-on-cpu, set-schedule-cpu, persistent-kernel, set-fp-mode), and the CPU offload packet
 # took one with the scoped kinds it never runs.
@@ -161,12 +179,11 @@ def test_the_skill_page_of_every_packet_names_the_kinds_its_session_offers_and_n
     pages = load_script("gen_moves_doc")
     by_text = {pages.page_path(name).read_text(encoding="utf-8"): name for name in pages.PAGES}
     (page,) = [text for text in inserted_texts(packet) if text in by_text]
-    gpu = "cpu" not in packet  # the CPU packets of the studies run on a CPU target
-    offered = {kind.kind for kind in kinds_offered(disabled_families(packet), gpu, phases_of(packet))}
-
     named = {kind for kind in MOVE_SHAPES if f"`{kind}`" in page or f"\n{kind}(" in page}
 
-    assert named == offered
+    for gpu in PACKET_TARGETS[packet]:
+        offered = {kind.kind for kind in kinds_offered(disabled_families(packet), gpu, phases_of(packet))}
+        assert named == offered, f"{packet} on {'GPU' if gpu else 'CPU'}"
 
 
 # Reproducer (never remove): the prefer-moves sentence told every packet to "Edit kernel code only for what no move
