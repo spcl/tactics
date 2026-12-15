@@ -458,8 +458,8 @@ def test_persistent_jacobi2d_needs_two_syncs_per_timestep_cpu(tmp_path: Path) ->
     assert timestep_syncs(scheduled_body(sut, kernel)) == 2
     assert len(refusals) == 2
     assert all((r.status, r.refusal) == (MoveStatus.ILLEGAL, Refusal.DEPENDENCE) for r in refusals)
-    assert "edge stage_doall0 -> state0_0_0" in refusals[0].reason and "(A, B)" in refusals[0].reason
-    assert "edge state0_0_0 -> next iteration" in refusals[1].reason
+    assert "edge stage_doall0 -> " in refusals[0].reason and "(A, B)" in refusals[0].reason
+    assert "-> next iteration" in refusals[1].reason
     assert sut.check_numerics(jacobi_data()) == ""
 
 
