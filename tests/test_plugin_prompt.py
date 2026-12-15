@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The tactics packet's prompt overlays reshape both of the bench's prompts: the agent writes no code, delivers
 finalize's library, reads what Tactics does right after the intro, and the agent's prompt carries the guide of its
