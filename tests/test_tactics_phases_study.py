@@ -399,7 +399,8 @@ def test_a_study_arm_prompt_names_the_kinds_its_session_lists_and_no_other(
     env = dict(packets.resolve(packet, "cpp").env)
     phases = [PhaseName(name) for name in env["TACTICS_AGENT_PHASES"].split(",")]
     offered = {
-        kind.kind for kind in kinds_offered(checked_families(env["TACTICS_DISABLED_FAMILIES"].split(",")), gpu, phases)
+        kind.kind
+        for kind in kinds_offered(checked_families(env["TACTICS_DISABLED_FAMILIES"].split(",")), gpu, phases, "hip")
     }
     agent, task = arm_texts(tactics_plugin, packet)
 
