@@ -186,7 +186,10 @@ the scopes phase: a run-on move places the kernels it names (`Session.run_on`), 
 Each kernel becomes a static library `lib<kernel>.a` with one `extern "C"` entry, linked into the program.
 
 The default renders the kernel with DaCe's CPF code generator (`cpf.render`): one standalone unit with no DaCe
-header or runtime, C++ with OpenMP on the CPU, CUDA on the GPU. The entry takes arrays by pointer and read-only
+header or runtime, C++ with OpenMP on the CPU, CUDA on the GPU. The kernel is finalized unspecialized
+(`finalize_for_target(..., specialize=False)`, on the GPU after `offload_to_gpu(..., specialize=False)`): its top-level
+maps parallel, nested maps sequential, a scatter an atomic update, DaCe's default thread block. No CPU or GPU
+specialization pass runs, so the moves are the kernel's only rewrites. The entry takes arrays by pointer and read-only
 scalars by value. A GPU kernel is two units, as CPF renders it: `<kernel>.cu` holds the host launcher and
 `<kernel>_device.cu` the `__global__` kernels and the launchers it calls; both go into `lib<kernel>.a`. The
 compiler vectorizes; stage 6 sweeps its flags.

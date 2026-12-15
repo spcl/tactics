@@ -104,6 +104,12 @@ def scaled_by_cell(alpha: dace.float64[1], x: dace.float64[N], y: dace.float64[N
 
 
 @dace.program
+def scattered(x: dace.float64[N], idx: dace.int64[N], h: dace.float64[M]) -> None:
+    for i in dace.map[0:N]:
+        h[idx[i]] += x[i]
+
+
+@dace.program
 def gathered(x: dace.float64[N], cols: dace.int64[M], y: dace.float64[M]) -> None:
     for i in dace.map[0:M]:
         y[i] = x[cols[i]]
@@ -185,6 +191,19 @@ def test_the_default_kernel_is_a_standalone_cpf_unit(tmp_path: Path, program: Da
     assert "__dace_" not in text
     assert "dace::" not in text
     assert boundary.standalone_sdfg.to_json() == before
+
+
+def test_the_cpu_kernel_renders_the_unspecialized_form_so_a_scatter_sums_with_atomics(tmp_path: Path) -> None:
+    """Tactics renders a kernel without DaCe's CPU specialization: the moves are its only rewrites. A scatter
+    reduction stays the canonical form's WCR, which CPF renders as one atomic update per iteration of one parallel
+    loop; the specialized form range-privatizes ``h`` per thread, with barriers between its phases."""
+    _, ext, boundary = lowered_kernel(scattered)
+
+    text = schedule_kernel(ext, boundary, tmp_path).unit.read_text()
+
+    assert "#pragma omp atomic update" in text
+    assert "#pragma omp parallel for" in text
+    assert "omp barrier" not in text
 
 
 def test_the_gpu_schedule_puts_every_argument_array_on_the_device_and_copies_nothing() -> None:

@@ -3,6 +3,15 @@
 
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Kernels render from the unspecialized canonical parallel form**: stage 5 finalizes each kernel with DaCe's
+  `finalize_for_target(..., specialize=False)` (and `offload_to_gpu(..., specialize=False)` on the GPU): top-level maps
+  parallel, nested maps sequential, a scatter an atomic update, DaCe's default thread block. No CPU or GPU
+  specialization pass runs, so the moves (wavefront skew included) are a kernel's only rewrites.
+
 ## 0.2.0 (2026-12-14)
 
 ### Added

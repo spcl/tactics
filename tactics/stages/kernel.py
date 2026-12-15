@@ -170,24 +170,26 @@ def abi_ready_copy(boundary: Boundary) -> dace.SDFG:
 
 
 def cpu_schedule(boundary: Boundary) -> dace.SDFG:
-    """The kernel copy the C++ unit renders: :func:`abi_ready_copy` finalized for the CPU."""
+    """The kernel copy the C++ unit renders: :func:`abi_ready_copy` finalized for the CPU, unspecialized (top-level
+    maps parallel, nested maps sequential, no CPU specialization pass): the moves are the kernel's only rewrites."""
     sdfg = abi_ready_copy(boundary)
     pin_pure_without_library(sdfg)
-    sdfg = finalize_for_target(sdfg, "cpu")
+    sdfg = finalize_for_target(sdfg, "cpu", specialize=False)
     force_register_arrays(sdfg)
     return sdfg
 
 
 def gpu_schedule(boundary: Boundary) -> dace.SDFG:
     """The kernel copy the CUDA or HIP unit renders: offloaded whole, so its arrays arrive as device pointers, then
-    finalized for the GPU."""
+    finalized for the GPU, unspecialized (no GPU specialization pass, DaCe's default block size): the device moves
+    are the kernel's only rewrites."""
     sdfg = abi_ready_copy(boundary)
     # placement offloaded the body already; DaCe's offloading takes only Default or CPU scopes and derives them again
     for node, _ in sdfg.all_nodes_recursive():
         if isinstance(node, (nodes.MapEntry, nodes.LibraryNode)) and node.schedule == dtypes.ScheduleType.GPU_Device:
             node.schedule = dtypes.ScheduleType.Default
-    offload_to_gpu(sdfg)
-    return finalize_for_target(sdfg, "gpu")
+    offload_to_gpu(sdfg, specialize=False)
+    return finalize_for_target(sdfg, "gpu", specialize=False)
 
 
 def build_cpu_library(
