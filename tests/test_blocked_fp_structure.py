@@ -326,7 +326,7 @@ def test_lowering_places_paired_codecs_around_arithmetic() -> None:
                 decoders += 1
                 assert codec.in_connectors["_data"] == dace.int8
                 assert codec.in_connectors["_scale"] == dace.float64
-                assert codec.out_connectors["_out"] == dace.float64
+                assert codec.out_connectors["_decoded"] == dace.float64
                 data_edge = next(iter(state.in_edges_by_connector(codec, "_data")))
                 scale_edge = next(iter(state.in_edges_by_connector(codec, "_scale")))
                 assert data_edge.data.data in values_names
