@@ -119,8 +119,12 @@ HIP_FP: dict[str, list[str]] = {
 
 
 def hip_base_flags(build_flags: Sequence[str] = HIP_BUILD_FLAGS) -> list[str]:
-    """``build_flags``, then the prefix every HIP cell shares, compiled for the GPUs of this machine."""
-    return [*build_flags, "-O3", "--offload-arch=native", "-fPIC", "-shared"]
+    """``build_flags``, then the prefix every HIP cell shares, compiled for the GFX target the bench builds the
+    finalized library for (``HPCAGENT_BENCH_GFX`` overrides the probe), never ``native``: a build without a visible
+    GPU would fail, and a target other than the graded one faults on an MI300A."""
+    from hpcagent_bench import flags as bench_flags
+
+    return [*build_flags, "-O3", f"--offload-arch={bench_flags.detect_gfx()}", "-fPIC", "-shared"]
 
 
 def hip_flag_matrix(build_flags: Sequence[str] = HIP_BUILD_FLAGS) -> list[tuple[str, list[str]]]:

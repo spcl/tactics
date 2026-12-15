@@ -17,6 +17,7 @@ from dace.libraries.standard.nodes.external_call import ExternalCall, external_c
 from dace.sdfg import nodes
 from dace.sdfg.graph import SubgraphView
 from dace.transformation.helpers import nest_state_subgraph
+from hpcagent_bench import flags as bench_flags
 
 from tactics import session as session_module
 from tactics.build import flags
@@ -292,7 +293,7 @@ def test_a_gpu_sweep_reports_its_device_compiler_configuration_without_a_cost_mo
     assert config is not None, "a sweep with a winner has its config"
     compiler, fp_modes, arch = {
         "cuda": ("nvcc-", flags.CUDA_FP, "-arch=native"),
-        "hip": ("hipcc-", flags.HIP_FP, "--offload-arch=native"),
+        "hip": ("hipcc-", flags.HIP_FP, f"--offload-arch={bench_flags.detect_gfx()}"),
     }[get_gpu_backend()]
     assert config.compiler.startswith(compiler) and config.cost_model == flags.NO_COST_MODEL
     assert config.fp_mode in fp_modes and arch in config.flags

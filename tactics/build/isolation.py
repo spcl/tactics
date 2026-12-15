@@ -130,6 +130,14 @@ def bind_memory(nodes: set[int]) -> None:
     native_call.bind_memory(nodes)
 
 
+def apply_offload_env() -> None:
+    """Set the offload runtime environment (``HSA_XNACK`` and the like) the bench sets in a graded GPU child; it is
+    read when a device runtime loads, so it must precede the first load."""
+    from hpcagent_bench import languages_offload
+
+    os.environ.update(languages_offload.offload_runtime_env())
+
+
 def sealed_argv(argv: list[str]) -> list[str]:
     """``argv`` as a session holding agent code runs it: an agent's compile could ``#include`` the judge's secrets."""
     keep = TacticsSettings().seal_keep
@@ -399,6 +407,7 @@ def spawned_calls_entry(requests: Any, answers: Any, cpus: set[int], nodes: set[
         pin_cpus(cpus)
         bind_memory(nodes)
         enter_seal()
+        apply_offload_env()
     except BaseException as e:
         requests.recv()
         answers.send_bytes(error_result(e).model_dump_json().encode())
@@ -429,6 +438,7 @@ def spawned_entry(
         pin_cpus(cpus)
         bind_memory(nodes)
         enter_seal()
+        apply_offload_env()
         text = typed_answer(target(payload), result).model_dump_json()
     except BaseException as e:
         text = error_result(e).model_dump_json()
