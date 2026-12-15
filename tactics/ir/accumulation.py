@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 import dace
 import numpy as np
 import sympy
+from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowRegion, LoopRegion, SDFGState
 from dace.transformation.passes.analysis import loop_analysis
@@ -93,25 +94,25 @@ class Ledger:
 
     writes: dict[str, list[Write]] = field(default_factory=dict)
     sizes: dict[str, int | None] = field(default_factory=dict)
-    transients: dict[str, None] = field(default_factory=dict)
+    transients: OrderedSet[str] = field(default_factory=OrderedSet)
 
     def write(self, key: str, write: Write) -> None:
         self.writes.setdefault(key, []).append(write)
 
-    def reads(self, key: str) -> dict[str, None]:
+    def reads(self, key: str) -> OrderedSet[str]:
         """Every container the writers of ``key`` read."""
-        return {name: None for write in self.writes.get(key, []) for name in write.reads}
+        return OrderedSet(name for write in self.writes.get(key, []) for name in write.reads)
 
-    def reach(self, names: Sequence[str], through: str) -> dict[str, None]:
+    def reach(self, names: Sequence[str], through: str) -> OrderedSet[str]:
         """Every container ``names`` are computed from: themselves, and what the writers of each transient among them
         (and of ``through``) read, transitively."""
-        seen: dict[str, None] = {}
+        seen: OrderedSet[str] = OrderedSet()
         stack = list(names)
         while stack:
             name = stack.pop()
             if name in seen:
                 continue
-            seen[name] = None
+            seen.add(name)
             if name in self.transients or name == through:
                 stack.extend(self.reads(name))
         return seen
@@ -120,12 +121,12 @@ class Ledger:
         """Whether ``write`` reads ``key`` itself, directly or through the transients it reads: a read-modify-write."""
         return key in self.reach(write.reads, key)
 
-    def cycle(self, key: str) -> dict[str, None]:
+    def cycle(self, key: str) -> OrderedSet[str]:
         """``key`` and the transients its value goes round through: each is computed from ``key`` and feeds it."""
-        members = {key: None}
+        members = OrderedSet([key])
         for name in self.reach(list(self.reads(key)), key):
             if name in self.transients and key in self.reach(list(self.reads(name)), key):
-                members[name] = None
+                members.add(name)
         return members
 
     def starts(self, key: str) -> int:
@@ -136,7 +137,7 @@ class Ledger:
             write.count or 0
             for name in members
             for write in self.writes.get(name, [])
-            if not write.accumulates and not members.keys() & self.reach(write.reads, key).keys()
+            if not write.accumulates and not members & self.reach(write.reads, key)
         )
 
 
@@ -268,7 +269,7 @@ def count_sdfg(sdfg: dace.SDFG, frame: Frame, ledger: Ledger) -> None:
             continue
         ledger.sizes[key] = largest(desc.total_size, frame.env)
         if desc.transient:
-            ledger.transients[key] = None
+            ledger.transients.add(key)
     count_region(sdfg, frame, ledger)
 
 

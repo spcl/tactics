@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from dace.ordered import OrderedSet
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from tactics.settings import TacticsSettings
@@ -170,7 +171,7 @@ def enter_seal() -> None:
 
 def pause_openmp_pools() -> None:
     """Pause every loaded OpenMP runtime before a fork; a live libgomp pool deadlocks the child."""
-    paused: dict[int | None, None] = {}  # one runtime loads under several sonames; a second pause fails
+    paused: OrderedSet[int | None] = OrderedSet()  # one runtime loads under several sonames; a second pause fails
     for soname in OMP_RUNTIME_SONAMES:
         try:
             lib = ctypes.CDLL(soname, mode=os.RTLD_NOLOAD)  # only pause a runtime already mapped
@@ -186,7 +187,7 @@ def pause_openmp_pools() -> None:
         address = ctypes.cast(pause, ctypes.c_void_p).value
         if address in paused:
             continue
-        paused[address] = None
+        paused.add(address)
         pause.argtypes = [ctypes.c_int]
         pause.restype = ctypes.c_int
         # LLVM libomp refuses only when it has no pool (never initialized) or already paused: nothing to pause

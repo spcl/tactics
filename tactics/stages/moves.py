@@ -21,6 +21,7 @@ from dace.data import Scalar
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.libraries.standard.nodes.copy.common import memory_engine_bulk_reason
 from dace.libraries.standard.nodes.external_call import external_calls
+from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.graph import SubgraphView
 from dace.sdfg.performance_evaluation import work_depth
@@ -528,7 +529,7 @@ def node_state(row: Row) -> SDFGState:
 
 def map_body(state: SDFGState, entry: nodes.MapEntry) -> nodes.NestedSDFG | None:
     """The nested SDFG that is the whole body of the map at ``entry``, if it is one."""
-    targets = dict.fromkeys(edge.dst for edge in state.out_edges(entry))
+    targets = OrderedSet(edge.dst for edge in state.out_edges(entry))
     body = next(iter(targets))
     return body if len(targets) == 1 and isinstance(body, nodes.NestedSDFG) else None
 
@@ -541,7 +542,7 @@ def loop_maps(loop: LoopRegion) -> list[nodes.MapEntry]:
 def intermediates(state: SDFGState, producer: nodes.MapEntry, consumer: nodes.MapEntry) -> list[nodes.AccessNode]:
     """The access nodes the ``producer`` map writes and the ``consumer`` map reads; an edge with an empty memlet only
     orders the two maps and reads nothing."""
-    written = dict.fromkeys(e.dst for e in state.out_edges(state.exit_node(producer)) if not e.data.is_empty())
+    written = OrderedSet(e.dst for e in state.out_edges(state.exit_node(producer)) if not e.data.is_empty())
     return [
         a
         for a in written
@@ -828,7 +829,7 @@ def plan_map_fission(row: Row) -> Rewrite | str:
             nested.commit()
 
         return Rewrite(nested.name, split)
-    outputs = dict.fromkeys(e.data.data for e in state.in_edges(state.exit_node(entry)) if not e.data.is_empty())
+    outputs = OrderedSet(e.data.data for e in state.in_edges(state.exit_node(entry)) if not e.data.is_empty())
     move = pattern(MapFission, state.sdfg, {"map_entry": entry}, expr_index=0) if len(outputs) > 1 else None
     if move is None:
         return MAP_FISSION_REFUSED
@@ -2723,12 +2724,12 @@ def split_points(state: SDFGState, entry: nodes.MapEntry) -> list[dict[str, str]
     of its region writes and the doall reads, the first and the one past the last iteration that reads it, where that
     cut lies strictly inside the range."""
     received = comm_writes(state.parent_graph)
-    cuts: dict[tuple[str, str], None] = {}
+    cuts: OrderedSet[tuple[str, str]] = OrderedSet()
     for edge in state.in_edges(entry):
         if edge.data.is_empty() or edge.data.data not in received or edge.data.subset is None:
             continue
         for param, cut in range_cut_params(entry, edge.data.subset, received, edge.data.data):
-            cuts[(param, cut)] = None
+            cuts.add((param, cut))
     return [{param: cut} for param, cut in cuts]
 
 
@@ -2858,7 +2859,7 @@ def loop_map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
 def nested_map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     for owner in sdfg.all_sdfgs_recursive():
         for state in owner.states():
-            pairs = dict.fromkeys(
+            pairs = OrderedSet(
                 (e.src, e.dst)
                 for e in state.edges()
                 if isinstance(e.src, nodes.MapEntry) and isinstance(e.dst, nodes.MapEntry)
@@ -2955,7 +2956,7 @@ def legal_moves(sdfg: dace.SDFG, kind: str | None = None, target: str = "cpu") -
     :raises ValueError: ``kind`` is not a move kind.
     """
     kinds = list(CANDIDATES) if kind is None else [check_kind(kind)]
-    found: dict[tuple[str, tuple[str, ...]], None] = {}
+    found: OrderedSet[tuple[str, tuple[str, ...]]] = OrderedSet()
     for name in kinds:
         if name not in CANDIDATES:
             continue
@@ -2970,7 +2971,7 @@ def legal_moves(sdfg: dace.SDFG, kind: str | None = None, target: str = "cpu") -
                 LIFT_TRANSIENT,
                 SPLIT_DOALL,
             ):  # no values to probe with, or too costly, or probed by its candidates: judged when applied
-                found[(name, labels)] = None
+                found.add((name, labels))
                 continue
             try:
                 probe = plan_move(name, rows, probe_sizes(name, rows), probe_implementation(name, rows), target=target)
@@ -2978,7 +2979,7 @@ def legal_moves(sdfg: dace.SDFG, kind: str | None = None, target: str = "cpu") -
                 print(f"tactics: {name} {list(labels)} is not listed: {type(err).__name__}: {err}", file=sys.stderr)
                 continue
             if isinstance(probe, Rewrite):
-                found[(name, labels)] = None
+                found.add((name, labels))
     return list(found)
 
 

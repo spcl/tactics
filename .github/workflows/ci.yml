@@ -43,7 +43,7 @@ jobs:
           TACTICS_CI_NO_SKIP: '1'
         run: |
           ulimit -s "$(ulimit -H -s)"
-          pytest -m "not integration and not judge and not cloudsc and not gpu and not vendor" -n auto --timeout=900 --durations=15 --cov=tactics --cov-report=term
+          pytest -m "not integration and not judge and not bench_episodes and not cloudsc and not gpu and not vendor" -n auto --timeout=900 --durations=15 --cov=tactics --cov-report=term
 
   # The integration tests, then every phase through the plugin route with finalize's library graded by an
   # in-process bench judge: one runner, as the judge tests alone take minutes.
@@ -110,38 +110,24 @@ jobs:
           pytest -m cloudsc ${{ matrix.shard.select }} --timeout=5400 --durations=15 -s
 
 
-  # Tactics as a bench user plugin, as the bench's former user-plugins job ran it: the bench checked out at a release
-  # tag as the workspace root (its setup action syncs its own uv.lock), tactics installed by the plugin's [install]
-  # command, then every episode of plugin.toml's [ci] block run against a judge that must grade the submission correct.
+  # Tactics as a bench user plugin, tested against the bench its `bench` extra resolves to (PyPI): the plugin installed
+  # into that environment, then every episode of plugin.toml's [ci] block (tests/test_bench_episodes.py) run against a
+  # judge that must grade the submission correct.
   bench-plugin:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      BENCH_TAG: v1.1.7
-      PYTHON_VERSION: '3.14'
       PYTHONHASHSEED: '0'
+      HPCAGENT_BENCH_USER_PLUGIN_DIRS: ${{ github.workspace }}/plugin/tactics
     steps:
       - uses: actions/checkout@v4
-        with:
-          repository: spcl/HPCAgent-Bench
-          ref: ${{ env.BENCH_TAG }}
-          submodules: recursive
-      - uses: actions/checkout@v4
-        with:
-          path: tactics
       - uses: ./.github/actions/setup
-      # The bench's lock can predate the floors tactics needs (dace-extended, dace-relayout): install tactics with its
-      # dependencies first, so the plugin's --no-deps install below finds them.
-      - name: Raise the bench's environment to tactics' floors
-        run: uv pip install --python "$(command -v python)" ./tactics
       - name: Install the plugin and check that it loads
         run: |
-          dirs="$GITHUB_WORKSPACE/tactics/plugin/tactics"
-          echo "HPCAGENT_BENCH_USER_PLUGIN_DIRS=$dirs" >> "$GITHUB_ENV"
-          HPCAGENT_BENCH_USER_PLUGIN_DIRS="$dirs" python -m hpcagent_bench.plugins install
-          HPCAGENT_BENCH_USER_PLUGIN_DIRS="$dirs" python -m hpcagent_bench.plugins check
+          python -m hpcagent_bench.plugins install
+          python -m hpcagent_bench.plugins check
       - name: Stub episodes and every packet's prompts
         timeout-minutes: 40
         run: |
-          python -m pytest -p no:cacheprovider -p tests.no_silent_skips -rfEs -v --timeout=1800 --durations=0 \
-            -m user_plugins tests/test_user_plugin_episodes.py
+          ulimit -s "$(ulimit -H -s)"
+          pytest -m bench_episodes tests/test_bench_episodes.py --timeout=1800 -rfEs -v --durations=0

@@ -23,11 +23,12 @@ classifiers = [
     "Topic :: Software Development :: Compilers",
 ]
 dependencies = [
-    "numpy",
+    "networkx>=3.7",
+    "numpy>=2.5.5",
     "pydantic>=2.14.4",
     # tactics.settings: the TACTICS_* and TOOLCHAIN_* environment variables as typed settings.
     "pydantic-settings>=2.16.4",
-    "sympy",
+    "sympy>=1.14.0",
     # OrderedSet for deterministic sets (never dace.ordered).
     "ordered-set>=4.1.0",
     # DaCe's einsum of three or more operands imports it, but DaCe lists it only under its testing extras.
@@ -56,22 +57,23 @@ bench = ["hpcagent-bench>=1.1.7", "hpcagent-agent>=1.1.7"]
 dev = [
     "fp-arena>=0.4.0",
     "pre-commit",
-    "mypy",
+    "mypy>=2.4.1",
     "pyright[nodejs]",
+    "types-networkx",
     # tests/helpers.py reads YAML; the package itself does not.
-    "pyyaml",
+    "pyyaml>=6.0.5",
     "types-PyYAML",
-    "pytest",
+    "pytest>=9.2.0",
     # tests/test_bench_plugin.py drives the bench's Anthropic runner against a stub client.
-    "anthropic",
+    "anthropic>=2.21.0",
     # tests/comm_programs.py and the MPI rank tests run DaCe's MPI frontend.
-    "mpi4py",
-    "pytest-cov",
-    "pytest-timeout",
-    "pytest-xdist",
+    "mpi4py>=4.1.2",
+    "pytest-cov>=7.1.0",
+    "pytest-timeout>=2.4.0",
+    "pytest-xdist>=3.9.0",
     # scripts/answer_tokens.py counts answer tokens: OpenAI's encodings, and a model's own tokenizer.json.
-    "tiktoken",
-    "tokenizers",
+    "tiktoken>=0.14.0",
+    "tokenizers>=1.0.0",
     # Pinned to the pre-commit hook's rev: a new release widens the default rules.
     "ruff==0.17.6",
 ]
@@ -161,6 +163,7 @@ markers = [
     "gpu: needs a CUDA device, never on CI",
     "vendor: needs a vendor compiler or library not installed on CI",
     "mpi: launches MPI ranks (mpirun, Open MPI)",
+    "bench_episodes: the plugin's [ci] episodes through the bench's judge and run_tuner; its own CI job (bench-plugin)",
     "cloudsc: every phase and random moves on canonicalized cloudsc_monolith against the bench reference; its own CI job",
 ]
 
