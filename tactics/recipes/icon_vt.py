@@ -273,7 +273,7 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
 
     present_cfg = {name: val for name, val in cfg.config_values.items() if name in config_names(session.sdfg)}
     if present_cfg:
-        res = session.apply_move(PROPAGATE_CONFIG, (), config_values=present_cfg)
+        res = session.apply_move(PROPAGATE_CONFIG, (), config_values={name: [val] for name, val in present_cfg.items()})
         steps.append(
             RecipeStep(
                 "config-prop",

@@ -3,6 +3,16 @@
 
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`specialize-symbol`**: an assumed move (family `specialize`, arguments `symbol`, `value`, required `because`) that fixes one scalar argument or free symbol to one value and keeps no body for any other. It reuses DaCe's `specialize_variant`, the path `propagate-config` bakes its variants with, and is refused before any change without `because`, for a name that is no argument or symbol, for a container the program writes, and once the program has kernels.
+
+### Changed
+
+- **`propagate-config` takes a list of values per name**: `config_values` is `{name: [values]}` (was `{name: value}`). The program runs the body specialized for each combination of the listed values and the original body for any other. The single-value form is gone: pass `[value]`.
+
 ## 0.2.3 (2026-12-15)
 
 ### Fixed

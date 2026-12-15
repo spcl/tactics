@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Move families: fixed sets of move kinds a run can switch off as a whole, and the unit the replay attribution sums
 a run's speedup by. The table is the single source; a test keeps it in step with the move kinds."""
@@ -22,7 +22,9 @@ FAMILIES: dict[str, frozenset[str]] = {
             "drop-implied-guard",
         }
     ),
-    "specialize": frozenset({"propagate-config", "compress-indices", "unroll-for", "unroll-doall"}),
+    "specialize": frozenset(
+        {"propagate-config", "specialize-symbol", "compress-indices", "unroll-for", "unroll-doall"}
+    ),
     "library": frozenset(
         {"lib-before", "lib-after", "lib-into", "split-blocking", "inline-library", "set-library-implementation"}
     ),
@@ -73,8 +75,7 @@ class Legality(enum.StrEnum):
 
 #: The legality label of every move kind; a test keeps the keys those of the move kinds. The moves of the ``authored``
 #: family are assumed: a run tests them on examples, nothing checks them on the program.
-#: Kinds still to come, with their intended labels: assumed: specialize-symbol (one value, no body for any other).
-#: specialize-array waits for the bench's constant_inputs.
+#: Kinds still to come: specialize-array, which waits for the bench's constant_inputs.
 LEGALITY: dict[str, Legality] = {
     "for-fusion": Legality.CHECKED,
     "doall-fusion": Legality.CHECKED,
@@ -103,6 +104,8 @@ LEGALITY: dict[str, Legality] = {
     # both dispatch at run time between the rewritten body and the program as it was
     "propagate-config": Legality.CHECKED,
     "compress-indices": Legality.CHECKED,
+    # one value and no body for any other: valid only if the argument has that value on every call
+    "specialize-symbol": Legality.ASSUMED,
     "unroll-for": Legality.CHECKED,
     "unroll-doall": Legality.CHECKED,
     "lib-before": Legality.CHECKED,

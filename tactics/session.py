@@ -200,6 +200,7 @@ from tactics.stages.moves import (
     SET_SCHEDULE_GPU,
     SINK_INVARIANT_CODE,
     SIZED,
+    SPECIALIZE_SYMBOL,
     SPLIT_DOALL,
     VARIADIC,
     GpuChoice,
@@ -472,6 +473,7 @@ PROGRAM_ONLY = {
     COMPRESS_INDICES: "compresses index arrays across the whole program, not a kernel's body",
     RELAYOUT: "lays out the program's arguments, not a kernel's body",
     PROPAGATE_CONFIG: "specializes the whole program, not a kernel's body",
+    SPECIALIZE_SYMBOL: "specializes the whole program, not a kernel's body",
 }
 
 #: What a forced move tells the agent.
@@ -687,7 +689,11 @@ class Move(Record):
     #: For ``set-pipeline-depth``, the stages it was checked at; the agent may pass its own.
     depth: int = PROBE_PIPELINE_DEPTH
     #: For ``propagate-config``, the values it specializes for; listed without any, the agent passes them.
-    config_values: dict[str, int | float] = {}
+    config_values: dict[str, list[int | float]] = {}
+    #: For ``specialize-symbol``, the argument or free symbol it fixes and its one value; listed without them, the agent
+    #: passes them.
+    symbol: str | None = None
+    value: int | float | None = None
     #: For ``relayout``, the operation it applies; listed with :func:`~tactics.stages.layout.listed_operation`.
     operation: dict[str, object] = {}
     #: For ``split-doall``, the parameter it cuts and where (``{"i": "N - 1"}``); listed without one, the agent passes it.
@@ -2632,7 +2638,9 @@ class Session:
         max_iterations: int = PROBE_UNROLL,
         lanes: Sequence[int] = (),
         block: Sequence[int] = (),
-        config_values: Mapping[str, int | float] | None = None,
+        config_values: Mapping[str, Sequence[int | float]] | None = None,
+        symbol: str | None = None,
+        value: int | float | None = None,
         scope: str | None = None,
         operation: Mapping[str, object] | None = None,
         isa: str = DEFAULT_ISA,
@@ -2661,8 +2669,11 @@ class Session:
             ``skew-wavefront``, two extents.
         :param implementation: For ``set-library-implementation``, one :meth:`list_moves` offers for the row.
         :param max_iterations: For ``unroll-for`` and ``unroll-doall``, the largest trip count to unroll.
-        :param config_values: For ``propagate-config``, the run-time values of scalar arguments and free symbols;
-            the program becomes a dispatch between the program specialized for them and the program as it was.
+        :param config_values: For ``propagate-config``, the run-time values of scalar arguments and free symbols, a list
+            per name; the program becomes a dispatch between the program specialized for each combination of them and
+            the program as it was.
+        :param symbol: For ``specialize-symbol``, the scalar argument or free symbol to fix.
+        :param value: For ``specialize-symbol``, the one value ``symbol`` has on every call.
         :param scope: The kernel whose body holds the rows, as :meth:`list_kernels` names it; ``None``: the program.
         :param operation: For ``relayout``, one relayout operation on an argument (:meth:`relayout`).
         :param lanes: For ``vectorize-doall``, the lanes per vectorized dimension, innermost last.
@@ -2721,7 +2732,9 @@ class Session:
                 tile_sizes=tuple(tile_sizes),
                 implementation=implementation,
                 max_iterations=max_iterations,
-                config_values=dict(config_values or {}),
+                config_values={name: list(values) for name, values in (config_values or {}).items()},
+                symbol=symbol,
+                value=value,
                 scope=scope,
                 isa=isa,
                 force=force,
@@ -2797,6 +2810,8 @@ class Session:
             container=move.container,
             depth=move.depth,
             at=move.at or None,
+            symbol=move.symbol,
+            value=move.value,
             in_persistent=kind == SET_SCHEDULE_CPU and self.in_persistent_run(scope, rows[0][1], target),
         )
         if kind == SET_IMPLEMENTATION and isinstance(plan, Rewrite):
@@ -2832,7 +2847,7 @@ class Session:
             if kind == INLINE_LIBRARY:
                 # the expansion's maps join the program in canonical form, as rows the other moves take
                 settle(cast(list[nodes.NestedSDFG], made), self.targets)
-            if kind == PROPAGATE_CONFIG:
+            if kind in (PROPAGATE_CONFIG, SPECIALIZE_SYMBOL):
                 # a new program whose branches call nests; the inlining below makes their blocks rows
                 target = cast(dace.SDFG, made)
                 self.sdfg = target

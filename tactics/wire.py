@@ -304,10 +304,19 @@ class ApplyMove(Labeled, InScope):
             f"list_moves checks {DEFAULT_UNROLL_CAP}."
         ),
     )
-    config_values: dict[str, int | float] = pydantic.Field(
+    config_values: dict[str, list[int | float]] = pydantic.Field(
         default_factory=dict,
-        description="propagate-config (labels []): the values of scalar arguments you expect at run time, e.g. "
-        '{"K": 3}.',
+        description="propagate-config (labels []): the values each scalar argument or free symbol takes at run time, "
+        'a list per name, e.g. {"K": [3], "mode": [0, 1]}. The program runs the specialized body when the arguments '
+        "equal one combination of them, else the original.",
+    )
+    symbol: str | None = pydantic.Field(
+        default=None,
+        description="specialize-symbol (labels []): the scalar argument or free symbol to fix.",
+    )
+    value: int | float | None = pydantic.Field(
+        default=None,
+        description="specialize-symbol: the one value symbol has on every call. No body runs for another value.",
     )
     isa: str = pydantic.Field(
         default="auto",

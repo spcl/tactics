@@ -432,9 +432,13 @@ the same call joins an existing state of its region or of a loop around it inste
 
 back to the program before the last move or default stage: its tree labels and applied_moves too; a label handed out since is never reused. Apply it again for the change before.
 
-### `propagate-config` (ConfigPropagation (config_values: the scalar arguments and free symbols you expect at run time))
+### `propagate-config` (ConfigPropagation (config_values: for each scalar argument or free symbol, the list of values you expect at run time))
 
-the program becomes if (arguments == values): the program specialized for them, else: the program as it was. The specialized branch runs only when the arguments equal the values; any other draw runs the generic program, so results stay correct. The moves reach inside the specialized branch, where bounds are constant (unroll-for, unroll-doall).
+the program becomes if (arguments equal one of the listed value tuples): the program specialized for them, else: the program as it was. Each combination of the listed values has its own specialized branch; any other draw runs the generic program, so results stay correct. The moves reach inside the specialized branch, where bounds are constant (unroll-for, unroll-doall).
+
+### `specialize-symbol` (specialize_variant (symbol: a scalar argument or free symbol; value: the one value it has on every call))
+
+the program is fixed to that value and keeps no body for any other, so a call with another value is wrong. Assumed: it takes a `because` naming the fact (for example "ldeepatmo is 0 on every call"), refused when empty before anything changes. A scalar argument stops being an argument of the specialized body and every read of it folds to the value. Refused for an array, a name the program writes or assigns, and once the program has kernels. The oracle checks the program at the check sizes only, so a wrong value shows only when those sizes differ in it. A `propagate-config` with one value is the same rewrite plus the branch with the original body.
 
 ### `vectorize-doall` (VectorizeMap (lanes: per vectorized dimension, innermost last; isa))
 

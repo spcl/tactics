@@ -71,7 +71,7 @@ from dace.transformation.passes.canonicalize.untile_loops import (
     map_tile_pairs,
     untile_map_pair,
 )
-from dace.transformation.passes.config_propagation import ConfigPropagation
+from dace.transformation.passes.config_propagation import ConfigPropagation, specialize_variant
 from dace.transformation.passes.cpu_specialization.interchange_loops_into_lane_maps import lane_axis_of
 from dace.transformation.passes.dead_dataflow_elimination import DeadDataflowElimination
 from dace.transformation.passes.drop_implied_guards import ImpliedGuard, drop_implied_guard, implied_guards
@@ -160,6 +160,9 @@ INLINE_LIBRARY = "inline-library"
 SET_IMPLEMENTATION = "set-library-implementation"
 #: The move kind, on no row, that specializes the program for argument values; it takes ``config_values``.
 PROPAGATE_CONFIG = "propagate-config"
+#: The move kind, on no row, that fixes one argument or free symbol to one value and keeps no body for any other; it
+#: is assumed and takes ``symbol`` and ``value``.
+SPECIALIZE_SYMBOL = "specialize-symbol"
 #: The move kind, on no row, that narrows a read-only integer index array under a runtime check or symbolic guard;
 #: it takes ``container``, ``dtype`` and optional ``guard``.
 COMPRESS_INDICES = "compress-indices"
@@ -274,6 +277,7 @@ MOVE_SHAPES: dict[str, tuple[type | tuple[type, ...], ...]] = {
     LIB_INTO: (nodes.CodeNode, SDFGState),
     SPLIT_BLOCKING: (nodes.CodeNode,),
     PROPAGATE_CONFIG: (),
+    SPECIALIZE_SYMBOL: (),
     COMPRESS_INDICES: (),
     SET_FP_MODE: (),
     CHANGE_PRECISION: (),
@@ -407,6 +411,7 @@ MOVE_ARGS: dict[str, tuple[str, ...]] = {
     VECTORIZE_DOALL: ("lanes", "isa?"),
     SET_IMPLEMENTATION: ("implementation",),
     PROPAGATE_CONFIG: ("config_values",),
+    SPECIALIZE_SYMBOL: ("symbol", "value"),
     COMPRESS_INDICES: ("container", "dtype", "guard?"),
     CHANGE_PRECISION: ("container", "dtype"),
     SET_FP_MODE: ("scope", "fp_mode"),
@@ -1669,10 +1674,10 @@ def loaded(root: dace.SDFG) -> dace.SDFG:
 
 
 def plan_propagate_config(
-    program: dace.SDFG, config_values: Mapping[str, int | float], output_dir: Path
+    program: dace.SDFG, config_values: Mapping[str, Sequence[int | float]], output_dir: Path
 ) -> Rewrite | str:
-    """A new program: ``if (args == values) <program specialized for them> else <program>``; the variants are written
-    to ``output_dir``. ConfigPropagation leaves ``program`` as it is, so its refusal is read before anything changes."""
+    """A new program: ``if (args == one of the value tuples) <program specialized for it> else <program>``; the
+    variants are written to ``output_dir``. ConfigPropagation leaves ``program`` as it is, so its refusal is read before anything changes."""
     if external_calls(program):
         return Refused(
             "the program has kernels: propagate-config specializes the program before its scopes.",
@@ -1684,12 +1689,38 @@ def plan_propagate_config(
     unknown = sorted(set(config_values) - set(names))
     if unknown:
         return Refused(f"{unknown} name no argument or free symbol of the program; it has {names}.", Refusal.ARGUMENT)
-    domains: dict[str, Sequence[int | float]] = {name: [value] for name, value in config_values.items()}
+    empty = sorted(name for name, values in config_values.items() if not values)
+    if empty:
+        return Refused(f"{empty} list no value: give each name at least one.", Refusal.ARGUMENT)
+    domains = {name: list(values) for name, values in config_values.items()}
     try:
         root = ConfigPropagation(domains=domains, output_dir=str(output_dir)).apply_pass(program, {})
     except ValueError as err:
         return Refused(f"blocked by ConfigPropagation: {err}.", Refusal.DEPENDENCE)
     return Rewrite("ConfigPropagation", lambda: loaded(root))
+
+
+def specialized_program(program: dace.SDFG, symbol: str | None, value: int | float | None) -> dace.SDFG | str:
+    """A copy of ``program`` with ``symbol`` fixed to ``value`` and the branches that decides dropped, or why not:
+    ``program`` stays as it is."""
+    if external_calls(program):
+        return Refused(
+            "the program has kernels: specialize-symbol specializes the program before its scopes.",
+            Refusal.WRONG_ROW_KIND,
+        )
+    names = config_names(program)
+    if symbol is None or value is None:
+        return Refused(
+            f"specialize-symbol takes symbol and value, a name of {names} and its one value.", Refusal.ARGUMENT
+        )
+    if symbol not in names:
+        return Refused(f"{symbol!r} names no argument or free symbol of the program; it has {names}.", Refusal.ARGUMENT)
+    fixed = copy.deepcopy(program)
+    try:
+        specialize_variant(fixed, {symbol: value})
+    except ValueError as err:
+        return Refused(f"blocked by specialize_variant: {err}.", Refusal.DEPENDENCE)
+    return fixed
 
 
 def state_of_map(sdfg: dace.SDFG, label: str) -> SDFGState:
@@ -2466,8 +2497,18 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
         "back to the program before the last move or default stage.",
     ),
     PROPAGATE_CONFIG: (
-        "ConfigPropagation (config_values: the scalar arguments and free symbols you expect at run time)",
-        ("the program becomes if (arguments == values) specialized, else as it was."),
+        (
+            "ConfigPropagation (config_values: for each scalar argument or free symbol, the list of values you expect "
+            "at run time)"
+        ),
+        (
+            "the program becomes if (arguments equal one of the listed value tuples) the program specialized for "
+            "them, else as it was."
+        ),
+    ),
+    SPECIALIZE_SYMBOL: (
+        "specialize_variant (symbol: a scalar argument or free symbol; value: the one value it has on every call)",
+        "the program is fixed to that value and keeps no body for any other, so a call with another value is wrong.",
     ),
     COMPRESS_INDICES: (
         (
@@ -2615,7 +2656,7 @@ def plan_move(
     tile_sizes: Sequence[int] = (),
     implementation: str | None = None,
     max_iterations: int = PROBE_UNROLL,
-    config_values: Mapping[str, int | float] | None = None,
+    config_values: Mapping[str, Sequence[int | float]] | None = None,
     program: dace.SDFG | None = None,
     output_dir: Path | None = None,
     isa: str = DEFAULT_ISA,
@@ -2628,6 +2669,8 @@ def plan_move(
     depth: int = PROBE_PIPELINE_DEPTH,
     at: Mapping[str, str] | None = None,
     in_persistent: bool = False,
+    symbol: str | None = None,
+    value: int | float | None = None,
 ) -> Rewrite | str:
     """The move ``kind`` makes of ``rows``, or why it is illegal or not implemented; nothing is mutated.
     ``tile_sizes`` goes to the :data:`SIZED` kinds and :data:`SKEW_WAVEFRONT`, ``implementation`` to
@@ -2635,10 +2678,14 @@ def plan_move(
     takes ``config_values`` for ``program`` and writes its variants to ``output_dir``. ``target`` (``cpu`` or ``gpu``)
     is the device the wavefront's tiles are for, ``force`` goes to :data:`FOR_TO_DOALL`, and ``schedule``, ``chunk``
     and ``threads`` go to :data:`SET_SCHEDULE_CPU` (with ``in_persistent``), ``depth`` to :data:`SET_PIPELINE_DEPTH`, ``at`` to
-    :data:`SPLIT_DOALL`."""
+    :data:`SPLIT_DOALL`; :data:`SPECIALIZE_SYMBOL`, on no row, takes ``symbol`` and ``value`` for ``program``."""
     if kind == PROPAGATE_CONFIG:
         assert program is not None and output_dir is not None, "propagate-config is planned on a program"
         return plan_propagate_config(program, config_values or {}, output_dir)
+    if kind == SPECIALIZE_SYMBOL:
+        assert program is not None, "specialize-symbol is planned on a program"
+        fixed = specialized_program(program, symbol, value)
+        return fixed if isinstance(fixed, str) else Rewrite("specialize_variant", lambda: fixed)
     refused = shape_refusal(kind, rows)
     if refused is not None:
         return refused
@@ -2936,6 +2983,7 @@ CANDIDATES: dict[str, Callable[[dace.SDFG], Iterator[tuple[Row, ...]]]] = {
     LIB_INTO: lambda sdfg: movable_rows(sdfg, states_only=True),
     SPLIT_BLOCKING: lambda sdfg: blocking_rows(sdfg),
     PROPAGATE_CONFIG: lambda sdfg: iter([()] if configurable(sdfg) else []),
+    SPECIALIZE_SYMBOL: lambda sdfg: iter([()] if configurable(sdfg) else []),
     "stage-loads-shared": lambda sdfg: (((e, st),) for st, e in map_rows(sdfg) if is_kernel(st, e)),
     COPY_TO_TMA: lambda sdfg: (((e, st),) for st, e in map_rows(sdfg) if is_kernel(st, e) and kernel_copies(st, e)),
     SET_PIPELINE_DEPTH: lambda sdfg: (
@@ -2963,6 +3011,7 @@ def legal_moves(sdfg: dace.SDFG, kind: str | None = None, target: str = "cpu") -
             labels = tuple(tree_label(obj) for obj, scope in rows)
             if name in (
                 PROPAGATE_CONFIG,
+                SPECIALIZE_SYMBOL,
                 VECTORIZE_DOALL,
                 SET_SCHEDULE_CPU,
                 SET_SCHEDULE_GPU,
