@@ -23,7 +23,6 @@ from functools import partial
 
 import dace
 from dace.libraries.standard.nodes.external_call import ExternalCall, data_name, external_calls, in_conn, out_conn
-from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.state import (
     AbstractControlFlowRegion,
@@ -35,6 +34,7 @@ from dace.sdfg.state import (
 )
 from dace.transformation.passes.outline_to_external_calls import reference_sdfg
 from dace.utils import find_new_name
+from ordered_set import OrderedSet
 
 from tactics.corpus.translate import prepare, runtime_sized_scratch
 from tactics.ir.comm import comm_class

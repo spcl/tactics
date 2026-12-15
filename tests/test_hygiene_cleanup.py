@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The header check's scope: every directory that carries headers is enforced, so a new headerless file under
 tactics_bench/, plugin/ or reference_solutions/ fails CI instead of passing silently."""
@@ -100,3 +100,15 @@ def test_oversized_resolves_a_repo_relative_path_at_the_root(tmp_path: Path, mon
 
     assert list(sut.oversized(["pyproject.toml"], 1 << 30)) == []
     assert [rel for rel, _ in sut.oversized(["pyproject.toml"], 0)] == ["pyproject.toml"]
+
+
+# Reproducer (never remove): the PR #141 merge imported dace.ordered, which dace-extended 1.2.0 deletes (tactics/session.py and ten more, 0.3.0 review)
+def test_no_source_file_reads_dace_ordered() -> None:
+    sources = [
+        path
+        for folder in ("tactics", "tactics_bench", "plugin", "scripts")
+        for path in (REPO_ROOT / folder).rglob("*.py")
+    ]
+
+    assert len(sources) > 0
+    assert [str(path) for path in sources if "dace.ordered" in path.read_text(encoding="utf-8")] == []

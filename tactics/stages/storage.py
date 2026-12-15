@@ -43,7 +43,7 @@ def body_nests(state: SDFGState, entry: nodes.MapEntry) -> list[nodes.NestedSDFG
 
 #: What a lift is judged against, computed once per program: :func:`shape_symbol_reasons` and
 #: :func:`symbols_defined_inside` of the root program.
-LiftFacts = tuple[dict[str, str], dace.ordered.OrderedSet[str]]
+LiftFacts = tuple[dict[str, str], OrderedSet[str]]
 
 
 def lift_facts(root: dace.SDFG) -> LiftFacts:

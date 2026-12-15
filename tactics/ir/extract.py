@@ -15,7 +15,6 @@ import sympy
 from dace import dtypes
 from dace.frontend.operations import detect_reduction_type
 from dace.libraries.standard.nodes.external_call import one_element
-from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.graph import SubgraphView
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, LoopRegion, SDFGState
@@ -23,6 +22,7 @@ from dace.sdfg.type_inference import infer_expr_type
 from dace.symbolic_facts import Relation, RelationKind
 from dace.transformation import helpers
 from dace.transformation.passes.analysis import loop_analysis
+from ordered_set import OrderedSet
 
 from tactics.ir.loops import enclosing_loops
 

@@ -405,7 +405,7 @@ class CudaToolchain:
 
 def path_executables(exe: str) -> list[str]:
     """Every distinct ``exe`` on PATH, resolved through symlinks, in PATH order."""
-    found: dict[str, None] = {}  # an ordered set without dace.ordered: this module must import without dace
+    found: dict[str, None] = {}  # an ordered set as a dict: this module must import without dace
     for directory in os.environ.get("PATH", "").split(os.pathsep):
         candidate = Path(directory) / exe
         if candidate.is_file() and os.access(candidate, os.X_OK):

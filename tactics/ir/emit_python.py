@@ -32,7 +32,6 @@ import sympy
 from dace import data as dt
 from dace import dtypes, subsets, symbolic
 from dace.frontend.operations import detect_reduction_type
-from dace.ordered import OrderedSet
 from dace.properties import CodeBlock
 from dace.sdfg import nodes
 from dace.sdfg.graph import MultiConnectorEdge
@@ -54,6 +53,7 @@ from dace.transformation.passes.analysis import loop_analysis
 from dace.transformation.passes.inline_tasklet_connectors import InlineTaskletConnectors
 from dace.transformation.passes.remove_views import RemoveViews
 from dace.utils import find_new_name
+from ordered_set import OrderedSet
 
 from tactics.ir.dace_types import strings
 from tactics.ir.extract import Boundary

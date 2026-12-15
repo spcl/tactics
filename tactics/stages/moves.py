@@ -21,7 +21,6 @@ from dace.data import Scalar
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.libraries.standard.nodes.copy.common import memory_engine_bulk_reason
 from dace.libraries.standard.nodes.external_call import external_calls
-from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.graph import SubgraphView
 from dace.sdfg.performance_evaluation import work_depth
@@ -91,6 +90,7 @@ from dace.transformation.passes.parallelization.wavefront.skew import WavefrontS
 from dace.transformation.passes.parallelization.wavefront.statements import occurrence_index
 from dace.transformation.passes.vectorization.vectorize_map import VectorizeMap
 from dace.transformation.transformation import PatternTransformation
+from ordered_set import OrderedSet
 
 from tactics.ir.comm import comm_class
 from tactics.ir.extract import detach, detached_twin, extract_cfg_nest, extract_map_nest, find_state_of_node, state_twin

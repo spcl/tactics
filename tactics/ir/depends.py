@@ -12,7 +12,6 @@ from typing import Literal
 
 import dace
 from dace.libraries.standard.nodes.external_call import IN_PREFIX, OUT_PREFIX, ExternalCall, data_name
-from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg import utils as sdutil
 from dace.sdfg.graph import MultiConnectorEdge
@@ -28,6 +27,7 @@ from dace.sdfg.state import (
 )
 from dace.transformation.passes.analysis import loop_analysis
 from dace.transformation.passes.analysis.analysis import names_read_by_text
+from ordered_set import OrderedSet
 
 from tactics.ir.dace_types import strings
 from tactics.ir.names import in_order

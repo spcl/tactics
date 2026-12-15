@@ -21,7 +21,6 @@ from dace.libraries.comm.nodes import Allreduce, Irecv, Isend, Recv, ReduceScatt
 from dace.libraries.comm.nodes.node import NonblockingCommNode, disjoint, in_place
 from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.libraries.standard.nodes.sync import Sync, SyncScope
-from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.state import (
     BreakBlock,
@@ -34,6 +33,7 @@ from dace.sdfg.state import (
 )
 from dace.transformation.passes.analysis import loop_analysis
 from dace.transformation.passes.gpu_specialization.helpers.gpu_helpers import is_gpu_relevant_node
+from ordered_set import OrderedSet
 
 from tactics.ir.comm import (
     CommClass,

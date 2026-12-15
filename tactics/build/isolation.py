@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from dace.ordered import OrderedSet
+from ordered_set import OrderedSet
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from tactics.settings import TacticsSettings

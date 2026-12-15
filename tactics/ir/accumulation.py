@@ -22,10 +22,10 @@ from dataclasses import dataclass, field
 import dace
 import numpy as np
 import sympy
-from dace.ordered import OrderedSet
 from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowRegion, LoopRegion, SDFGState
 from dace.transformation.passes.analysis import loop_analysis
+from ordered_set import OrderedSet
 
 from tactics.build.toolchain import SymbolValue
 
