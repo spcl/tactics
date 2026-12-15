@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 import dace
 import numpy as np
+from dace.codegen.common import get_gpu_backend
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import external_calls
 from pydantic import BaseModel
@@ -65,7 +66,7 @@ from tactics.session import (
 )
 from tactics.stages.authored import AUTHORED_FAMILY, load_catalogue
 from tactics.stages.canonicalize import Targets
-from tactics.stages.families import GPU_ONLY, Legality, switched_off
+from tactics.stages.families import CUDA_ONLY, GPU_ONLY, Legality, switched_off
 from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.moves import (
     DEVICE_KINDS,
@@ -162,21 +163,23 @@ def authored_kinds(session: Session) -> list[MoveKind]:
     ]
 
 
-def kinds_offered(disabled: frozenset[str], gpu: bool, phases: Collection[PhaseName]) -> list[MoveKind]:
+def kinds_offered(disabled: frozenset[str], gpu: bool, phases: Collection[PhaseName], backend: str) -> list[MoveKind]:
     """The move kinds a session can run: none of a switched-off family, none that needs a GPU kernel without a GPU
-    target, and none of a phase the agent does not run. The skill pages (``scripts/gen_moves_doc.py``) list the same."""
+    target, none of the CUDA-only kinds on a ``backend`` other than ``cuda``, and none of a phase the agent does not
+    run. The skill pages (``scripts/gen_moves_doc.py``) list the same."""
     return [
         kind
         for kind in move_kinds()
         if switched_off(kind.kind, disabled) is None
         and (gpu or kind.kind not in GPU_ONLY)
+        and (backend == "cuda" or kind.kind not in CUDA_ONLY)
         and not kind_phases(kind.kind).isdisjoint(phases)
     ]
 
 
 def offered_kinds(session: Session) -> list[MoveKind]:
     """The move kinds ``session`` can run (:func:`kinds_offered`)."""
-    return kinds_offered(session.disabled_families, session.targets.gpu, session.agent_phases)
+    return kinds_offered(session.disabled_families, session.targets.gpu, session.agent_phases, get_gpu_backend())
 
 
 #: Statuses of serialized records that changed the program. Live results go through :func:`may_have_changed`; dicts

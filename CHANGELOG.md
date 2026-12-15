@@ -3,6 +3,12 @@
 
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **No `copy-to-tma` on HIP**: the TMA unit is NVIDIA's, so `copy-to-tma` is a CUDA-only kind (`CUDA_ONLY`). A session on the HIP backend lists neither the kind nor its moves, and the generated skill pages, which describe HIP, no longer name it.
+
 ## 0.2.3 (2026-12-15)
 
 ### Fixed

@@ -129,7 +129,6 @@ privatize-transient() container [layout] checked inverse=lift-transient
 set-lifetime() container lifetime [layout] checked
 rollback() checked
 stage-loads-shared(doall) block [schedule] checked
-copy-to-tma(doall) [schedule] checked
 set-pipeline-depth(for) depth? [schedule] checked
 skew-wavefront(for) tile_sizes [wavefront] checked
 for-to-doall(for) force? [shape] checked inverse=doall-to-for

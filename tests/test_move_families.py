@@ -11,6 +11,7 @@ import dace
 import numpy as np
 import pytest
 from dace.sdfg import nodes
+from helpers import dace_gpu_backend
 
 from tactics.records import MoveStatus, Refusal
 from tactics.server import CALLS, kind_phases
@@ -18,6 +19,7 @@ from tactics.session import Move, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.families import (
     ALL,
+    CUDA_ONLY,
     FAMILIES,
     FAMILY_FREE,
     GPU_ONLY,
@@ -132,6 +134,22 @@ def test_a_cpu_session_lists_no_gpu_only_kind_and_a_gpu_session_lists_them_all()
     assert GPU_ONLY <= set(MOVE_SHAPES)
     assert listed(cpu).isdisjoint(GPU_ONLY) and listed(cpu) == set(MOVE_SHAPES) - GPU_ONLY
     assert GPU_ONLY <= listed(gpu)
+
+
+# Reproducer (never remove): a HIP session and its skill pages offered copy-to-tma, which needs NVIDIA's TMA unit
+# (tactics/server.py kinds_offered, plugin/tactics/prompt/skill/no-precision.md, roadmap A5).
+def test_a_hip_session_lists_no_cuda_only_kind_and_a_cuda_session_lists_them() -> None:
+    gpu = Session(vertical_pair.to_sdfg(simplify=True), targets=Targets(gpu=True))
+    gpu.canonicalize()
+
+    with dace_gpu_backend("hip"):
+        hip = listed(gpu)
+    with dace_gpu_backend("cuda"):
+        cuda = listed(gpu)
+
+    assert CUDA_ONLY == {"copy-to-tma"}
+    assert hip.isdisjoint(CUDA_ONLY) and hip == cuda - CUDA_ONLY
+    assert CUDA_ONLY <= cuda
 
 
 def phased(*phases: str, gpu: bool = False) -> Session:

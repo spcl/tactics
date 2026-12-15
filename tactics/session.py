@@ -30,6 +30,7 @@ from typing import Any, Concatenate, Literal, cast, get_args
 import dace
 import numpy as np
 import pydantic
+from dace.codegen.common import get_gpu_backend
 from dace.libraries.standard.nodes.external_call import ExternalCall, data_name, external_calls
 from dace.sdfg import nodes
 from dace.sdfg.performance_evaluation.helpers import get_uuid
@@ -129,6 +130,7 @@ from tactics.stages.compress_indices import (
 )
 from tactics.stages.expand import implementations, in_doall, set_default_implementations, settle
 from tactics.stages.families import (
+    CUDA_ONLY,
     DEFAULT_MOVES_FAMILY,
     INVERSE,
     LEGALITY,
@@ -2063,7 +2065,9 @@ class Session:
         return [
             move
             for move in moves
-            if switched_off(move.kind, self.disabled_families) is None and wanted <= OrderedSet(move.labels)
+            if switched_off(move.kind, self.disabled_families) is None
+            and (move.kind not in CUDA_ONLY or get_gpu_backend() == "cuda")
+            and wanted <= OrderedSet(move.labels)
         ]
 
     def unstaged(self, moves: list[Move], scope: str | None) -> list[Move]:
