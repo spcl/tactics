@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The labels the structure tree prints, ``<kind><n>`` and stable while their row lives (:class:`Namer`), and the inlining
 of top-level nested SDFGs that canonicalization runs first."""
