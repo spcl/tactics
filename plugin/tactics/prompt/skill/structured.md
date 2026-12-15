@@ -41,9 +41,12 @@ Every move keeps the program's results: it changes only how loops run.
 - **assumed**: valid only if a fact about the inputs holds that Tactics cannot check. You answer for it with a
   required `because`, the fact in plain words, kept in the journal and the report. The oracle check still runs at
   the check sizes, which may not reveal a wrong assumption.
-- **Specializing**: a single-value `propagate-config` is a specialization on that value plus a branch with the
-  original body for any other value. Take config values from the grading section's listed choices. Sizes are ranges,
-  drawn fresh per input: never specialize a size.
+- **Specializing**: `propagate-config` takes a list of values per name (`{"istep": [1, 2]}`). The program runs the
+  body specialized for the combination the arguments equal, and the original body for any other value, so it is
+  checked. A single-value list is a specialization on that value plus the original branch. `specialize-symbol` (`symbol`,
+  `value`, `because`) fixes one name to one value and keeps no original body: use it only for a name the grading
+  section does not list with several values. Take config values from the grading section's listed choices. Sizes are
+  ranges, drawn fresh per input: never specialize a size.
 - **Narrowing index arrays**: `compress-indices` takes `containers`, read-only integer index arrays, and one `dtype`
   (`uint8`, `uint16`, `int8` or `int16`). A range check on the program's first call (the untimed warmup) picks a body
   reading them narrowed when every value fits, else the original body, and nothing aborts. The check runs again only
@@ -75,7 +78,8 @@ Every move keeps the program's results: it changes only how loops run.
 | an `if` inside a loop whose condition the loop never changes | `hoist-invariant-guard` |
 | a temporary computed before a loop that blocks a fusion | `sink-invariant-code` |
 | a loop or doall of a few constant iterations | `unroll-for`, `unroll-doall` |
-| an argument you expect to take one value (`K`, a mode flag) | `propagate-config` |
+| an argument that takes a few listed values (`K`, a mode flag) | `propagate-config` |
+| an argument the grading section fixes to one value for every call | `specialize-symbol` |
 | a `lib_copy` or other call in a loop that never changes its inputs, or between two loops | `lib-before`, `lib-after`, `lib-into` |
 | short doall ranges that leave threads idle | `flatten-doalls` |
 | a hot leaf doall whose hint says `loop not vectorized` | `vectorize-doall`, last (lanes: `tune_move`) |
@@ -122,6 +126,7 @@ lib-after(lib_<family>,state|doall) [library] checked
 lib-into(lib_<family>,state) [library] checked
 split-blocking(lib_<family>) [library] checked
 propagate-config() config_values [specialize] checked
+specialize-symbol() symbol value [specialize] assumed
 compress-indices() containers dtype [specialize] checked
 compress-indices-assumed() containers dtype [specialize] assumed
 change-precision() container dtype [precision] assumed
