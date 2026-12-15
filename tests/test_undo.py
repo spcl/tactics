@@ -4,7 +4,6 @@
 listed while every other move is."""
 
 from pathlib import Path
-from typing import Any
 
 import dace
 import pytest
@@ -76,7 +75,7 @@ def test_rollback_is_always_a_listed_move_and_takes_the_last_change_back(tmp_pat
     assert program(sut) == before
 
 
-def dangling_read(sdfg: dace.SDFG, *args: Any) -> None:
+def dangling_read(sdfg: dace.SDFG, normalize_bodies: bool = True) -> None:
     """Leave an access node of an array the program does not have: a program DaCe's validation refuses."""
     next(iter(sdfg.states())).add_access("no_such_array")
 
@@ -114,7 +113,7 @@ def test_a_move_whose_check_raises_is_not_listed_and_every_other_move_is(
     assert "tile-for" in capsys.readouterr().err
 
 
-def exiting(sdfg: dace.SDFG, *args: Any) -> None:
+def exiting(sdfg: dace.SDFG, normalize_bodies: bool = True) -> None:
     raise SystemExit("a library gave up")
 
 
