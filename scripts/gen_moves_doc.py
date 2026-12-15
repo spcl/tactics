@@ -22,7 +22,7 @@ from tactics.stages.phases import PHASE_ORDER, PhaseName
 
 DOC = REPO_ROOT / "docs" / "moves.md"
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
-SKILL = PLUGIN / "skills" / "tactics" / "SKILL.md"
+SKILL = PLUGIN / "prompt" / "skill-source.md"
 ANSWERS = PLUGIN / "answers.py"
 #: The skill page as the prompt carries it: the page's file name (in :data:`PAGES_DIR`), its switched-off move
 #: families, whether it lists the kinds of :data:`GPU_ONLY` (a CPU packet's session offers none) and the phases its

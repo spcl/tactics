@@ -40,7 +40,7 @@ kernels, and the agent then writes and tunes them one at a time.
 entry and library, every kernel built through the agent's `opt -passes=` or `polygeist-opt --pass-pipeline=` pipeline.
 `tactics-passes` is the pass-move agent: named MLIR, then LLVM, passes applied one at a time, with the loops after
 each move ([design](docs/design/mlir-llvm-agent.md)).
-The skill page ([skills/tactics](plugin/tactics/skills/tactics/SKILL.md)) explains the tree and the moves. Each
+The skill page in the prompt ([source](plugin/tactics/prompt/skill-source.md)) explains the tree and the moves. Each
 tool is listed with MCP annotations: reads are read-only, `add` changes the program (an inverse or another call
 undoes it), `replace` overwrites earlier work (`write_kernel`, `unset_scope`, `undo_phase`, `return_to_phase`).
 
@@ -127,9 +127,10 @@ SDFG 'blur_steps'
 
 Rows print as in [the IR](docs/ir.md): `for`, `state`, `doall`, `lib_*`, with reads, writes and labels.
 A move retires the labels it took ([labels](docs/ir.md#labels-and-names), `apply_move` help).
-The [skill page](plugin/tactics/skills/tactics/SKILL.md) has the tree's vocabulary and how to pick a move. Every
-packet that names the skill carries it in its prompt, without its frontmatter and with the move kinds of the packet's
-families (`plugin/tactics/prompt/skill/`, generated). [docs/moves.md](docs/moves.md) lists every move kind: its rows,
+The [skill page source](plugin/tactics/prompt/skill-source.md) has the tree's vocabulary and how to pick a move. Every
+packet with moves carries it in its prompt, without its frontmatter and with the move kinds of the packet's families
+and phases (`plugin/tactics/prompt/skill/`, generated). No packet is offered it as a skill file, so an agent never
+reads a copy built for other phases. [docs/moves.md](docs/moves.md) lists every move kind: its rows,
 arguments, family, whether it is checked or assumed, its inverse and its phase.
 
 ## Install and test

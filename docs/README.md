@@ -44,7 +44,7 @@ in `plugin/tactics/plugin.toml` and the phases in [phases.md](phases.md).
 The subagent file lists no `tools` on purpose: the harnesses name tools differently, and the closing rules hold for
 every caller of the route. The agent focuses each kernel before it starts that kernel's subagent; a
 session has one focus, so of two subagents at once only the one on the kernel in focus can change it.
-Every packet narrows the built-in tools to `Read`, so the agent reads skill pages and has no shell or editor on any
+Every packet narrows the built-in tools to `Read`, so the agent reads its prompt files and has no shell or editor on any
 harness that takes the packet: `claude`, `anthropic` and `openai`.
 
 ## How to extend it

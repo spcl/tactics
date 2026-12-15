@@ -64,7 +64,7 @@ from tactics.stages.families import FAMILIES
 from tactics_bench import DefaultOptimizer, NoWaveOptimizer, ReferenceOptimizer
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
-PAGE = PLUGIN / "skills" / "tactics" / "SKILL.md"
+PAGE = PLUGIN / "prompt" / "skill-source.md"
 # the bench files a plugin's record under the plugin's name, which stays tactics
 RECORD = f"{plugin_record.PLUGIN}.json"
 KERNEL = "loop_level_reasoning/fuse_diamond/fuse_diamond"
@@ -302,7 +302,7 @@ def test_the_packet_exposes_the_structured_phase_and_its_page_and_every_tool_is_
     assert OVERRIDDEN <= registry.OVERRIDES.keys() and OVERRIDDEN <= set(packet)
     assert "set_scope" not in packet and "list_move_kinds" in packet
     assert split_frontmatter(PAGE.read_text())[0].name == "tactics"
-    assert PACKETS["tactics"].skills == ("tactics",)
+    assert PACKETS["tactics"].skills == ()
     assert TOOLS.keys() == CALLS.keys()
     for tool in TOOLS:
         params = inspect.signature(CALLS[tool]).parameters

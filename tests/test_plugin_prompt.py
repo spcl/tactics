@@ -22,12 +22,17 @@ from tactics.stages.phases import PhaseName, checked_phases
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
 ABOUT = (PLUGIN / "prompt" / "about.md").read_text(encoding="utf-8")
-#: The plugin's packets that name the tactics skill.
-SKILLED = [
-    name
-    for name, packet in tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))["packets"].items()
-    if packet.get("skills", ["tactics"]) == ["tactics"]
-]
+MANIFEST = tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))["packets"]
+
+
+def manifest_env(name: str) -> dict[str, str]:
+    """The ``env`` table packet ``name`` declares or inherits through ``extends``."""
+    packet = MANIFEST[name]
+    return packet["env"] if "env" in packet else manifest_env(packet["extends"])
+
+
+#: The plugin's packets whose prompt carries a skill page: every packet that leaves a move family on.
+SKILLED = [name for name in MANIFEST if manifest_env(name).get("TACTICS_DISABLED_FAMILIES") != "all"]
 TASK = Task("jacobi_1d", SourceMode.ANY, Language.CPP)
 
 
@@ -119,11 +124,11 @@ def test_packets_with_kernel_tools_and_moves_prefer_moves(registered: None) -> N
 
 
 @pytest.mark.parametrize("packet", SKILLED)
-def test_every_packet_naming_the_tactics_skill_carries_the_page_of_its_families_in_both_prompts(
+def test_every_packet_with_moves_carries_the_page_of_its_families_in_both_prompts_and_no_skill_file(
     registered: None, packet: str
 ) -> None:
-    """The bench only offers a packet's skills, so the overlay inserts the page and the agent cannot skip it: the
-    generated page of the packet's switched-off families, without frontmatter."""
+    """The overlay inserts the generated page of the packet's switched-off families, without frontmatter, so the agent
+    cannot skip it, and no skill file offers an untailored copy."""
     pages = load_script("gen_moves_doc")
     names = [name for name, (disabled, _, _) in pages.PAGES.items() if disabled == disabled_families(packet)]
     texts = [pages.page_path(name).read_text(encoding="utf-8") for name in names]
@@ -132,9 +137,18 @@ def test_every_packet_naming_the_tactics_skill_carries_the_page_of_its_families_
     with config.overridden("record.packet", packet):
         sut = build_prompt(TASK)
 
-    assert "tactics" in packets.resolve(packet, "cpp").skills
+    assert not packets.resolve(packet, "cpp").skills
     assert next(line for line in page.splitlines() if line.startswith("## ")) in sut
     assert not page.startswith("---")
+
+
+# Reproducer (never remove): every tactics packet was also offered the source skill page, the same for every phase set,
+# so a structured-only CPU agent could read GPU text and scopes-phase kinds its session never offers.
+def test_no_setup_is_offered_the_untailored_tactics_skill_page(registered: None) -> None:
+    offered = {name: packets.resolve(name, "cpp").skills for name in MANIFEST}
+
+    assert not {name: skills for name, skills in offered.items() if skills}
+    assert not (PLUGIN / "skills").exists()
 
 
 def test_a_packet_without_moves_carries_no_moves_page(registered: None) -> None:

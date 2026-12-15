@@ -5,6 +5,10 @@
 
 ## 0.2.2 (2026-12-15)
 
+### Fixed
+
+- **Every agent reads only the skill page built for its phases**: the packets no longer offer the source skill page as a skill file (it moved from `plugin/tactics/skills/tactics/SKILL.md` to `plugin/tactics/prompt/skill-source.md`, the generator's source). The source page was the same for every packet, so a structured-only CPU agent (`tactics-cpu-structured`) could read GPU text and scopes-phase kinds its session never offers. Each packet's prompt still carries its generated page, and no setup, `*` included, is offered the source page.
+
 ### Changed
 
 - **Bench 1.1.6**: the `bench` extra needs `hpcagent-bench` and `hpcagent-agent` `>=1.1.6`, and CI checks out bench `v1.1.6`. Bench 1.1.6 renders a setup's prompt facts with the setup's packet, so the tactics-phases study overlays (`task: set: tactics`) apply at submit instead of failing with "the prompt has no blocks ['tactics']".
