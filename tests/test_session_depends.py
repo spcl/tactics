@@ -57,6 +57,8 @@ def test_list_kernels_and_the_tree_name_what_reaches_each_kernel_and_its_device(
             "symbols": ["N"],
             "depends": {"A": ["program"], "B": ["program"], "N": ["program"]},
             "carried": {},
+            "status": "untouched",
+            "time_us": None,
         },
         {
             "name": "extcall_doall1",
@@ -67,6 +69,8 @@ def test_list_kernels_and_the_tree_name_what_reaches_each_kernel_and_its_device(
             "symbols": ["N"],
             "depends": {"T": ["extcall_doall0.T"], "N": ["program"]},
             "carried": {},
+            "status": "untouched",
+            "time_us": None,
         },
     ]
 
