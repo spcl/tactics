@@ -3,6 +3,12 @@
 
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Direct imports declared, floors at the newest releases**: every third-party package imported by `tactics/`, `tactics_bench/` and `plugin/` is a declared dependency (tests and scripts in the dev group), with floors at the newest PyPI releases. Sets are `OrderedSet`, reachability uses networkx, and the `bench-plugin` CI job tests the bench plugin episodes against the bench version the `bench` extra resolves to.
+
 ## 0.2.3 (2026-12-15)
 
 ### Fixed
