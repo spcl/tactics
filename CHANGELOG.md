@@ -3,6 +3,12 @@
 
 # Changelog
 
+## 0.2.2 (2026-12-15)
+
+### Changed
+
+- **Bench 1.1.6**: the `bench` extra needs `hpcagent-bench` and `hpcagent-agent` `>=1.1.6`, and CI checks out bench `v1.1.6`. Bench 1.1.6 renders a setup's prompt facts with the setup's packet, so the tactics-phases study overlays (`task: set: tactics`) apply at submit instead of failing with "the prompt has no blocks ['tactics']".
+
 ## 0.2.1 (2026-12-15)
 
 ### Fixed
