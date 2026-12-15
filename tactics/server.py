@@ -35,7 +35,7 @@ from dace.libraries.standard.nodes.external_call import external_calls
 from pydantic import BaseModel
 
 from tactics.build.grading import ProgramRule
-from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, bind_children_memory, restrict_cpus
+from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, apply_offload_env, bind_children_memory, restrict_cpus
 from tactics.build.toolchain import SymbolValue
 from tactics.corpus.bench import CorpusKernel, corpus_kernel, preset_sizes
 from tactics.records import CRASHES, KernelStatus, MoveStatus, Record
@@ -1047,6 +1047,8 @@ def pin(slot: DeviceSlot | None, gpu: bool, cores: set[int], environment: dict[s
     bind_children_memory(set())
     os.environ.clear()
     os.environ.update(environment)
+    if gpu:
+        apply_offload_env()
     if slot is None:
         return
     cpus = native_call.grading_cpus(slot.index)

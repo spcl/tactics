@@ -371,11 +371,17 @@ def time_device_reps(
         for name in restore:
             memory.upload(name, host[name])
 
-    fn(*args)  # the CPF entry synchronizes before it returns
+    def launch() -> None:
+        """One call, returned only once the device is done: a host unit written by an agent need not synchronize,
+        and an MI300A launch that returns early would time the launch alone."""
+        fn(*args)
+        memory.runtime.check(memory.runtime.call("DeviceSynchronize"), "device synchronization")
+
+    launch()
     outputs = {name: host[name].copy() for name in output_names if name in memory.pointers}
     for name, buffer in outputs.items():
         memory.download(name, buffer)
-    return outputs, time_reps(reps, restore_outputs, lambda: fn(*args))
+    return outputs, time_reps(reps, restore_outputs, launch)
 
 
 @dataclass(frozen=True, slots=True)
