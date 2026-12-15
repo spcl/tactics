@@ -12,12 +12,8 @@ import dace
 from dace import symbolic
 from dace.sdfg import nodes
 from dace.sdfg.state import SDFGState
-from dace.transformation.passes.lift_transients import (
-    extend_shape_with_map_dims,
-    is_fortran_layout,
-    lift_one,
-    should_lift,
-)
+from dace.transformation.passes import lift_transients
+from dace.transformation.passes.lift_transients import LiftRefused, lift_one, should_lift, symbols_defined_inside
 from dace.transformation.passes.privatize_transients import privatize_refusal
 from dace.transformation.passes.set_lifetime import (
     LIFETIMES,
@@ -45,19 +41,28 @@ def body_nests(state: SDFGState, entry: nodes.MapEntry) -> list[nodes.NestedSDFG
     return [node for node in state.scope_children()[entry] if isinstance(node, nodes.NestedSDFG)]
 
 
-def liftable(state: SDFGState, entry: nodes.MapEntry, reasons: dict[str, str]) -> list[str]:
-    """The temporaries a nest directly inside the doall at ``entry`` declares that ``lift-transient`` takes, sorted;
-    ``reasons``: :func:`shape_symbol_reasons` of the root program."""
+#: What a lift is judged against, computed once per program: :func:`shape_symbol_reasons` and
+#: :func:`symbols_defined_inside` of the root program.
+LiftFacts = tuple[dict[str, str], dace.ordered.OrderedSet[str]]
+
+
+def lift_facts(root: dace.SDFG) -> LiftFacts:
+    return shape_symbol_reasons(root), symbols_defined_inside(root)
+
+
+def liftable(state: SDFGState, entry: nodes.MapEntry, facts: LiftFacts) -> list[str]:
+    """The temporaries a nest directly inside the doall at ``entry`` declares that ``lift-transient`` takes, sorted."""
     names = OrderedSet(
         name for nest in body_nests(state, entry) for name, desc in nest.sdfg.arrays.items() if should_lift(desc)
     )
-    return sorted(name for name in names if lift_refusal(state, entry, name, reasons) is None)
+    return sorted(name for name in names if lift_refusal(state, entry, name, facts) is None)
 
 
-def lift_refusal(state: SDFGState, entry: nodes.MapEntry, container: str, reasons: dict[str, str]) -> str | None:
+def lift_refusal(state: SDFGState, entry: nodes.MapEntry, container: str, facts: LiftFacts) -> str | None:
     """Why ``container`` of a nest inside the doall at ``entry`` cannot be lifted out of it, or ``None``: the doall is
-    the outermost of its state, so each iteration's slab is its own, one nest declares it, and the lifted shape uses
-    only symbols constant for the whole program, since the lifted array is allocated when the program starts."""
+    the outermost of its state, so each iteration's slab is its own, one nest declares it, LiftTransients can size
+    it, and the lifted shape uses only symbols constant for the whole program, since the lifted array is allocated
+    when the program starts."""
     if state.entry_node(entry) is not None:
         return (
             f"{entry.map.label} sits inside another doall, whose iterations would share the lifted slabs; lift from "
@@ -66,11 +71,12 @@ def lift_refusal(state: SDFGState, entry: nodes.MapEntry, container: str, reason
     owners = [nest for nest in body_nests(state, entry) if container in nest.sdfg.arrays]
     if len(owners) != 1 or not should_lift(owners[0].sdfg.arrays[container]):
         return f"no nest directly inside {entry.map.label} declares the temporary array {container!r}."
-    nest = owners[0]
-    desc = cast(dace.data.Array, nest.sdfg.arrays[container])
-    replacements = symbolic.symbol_replacements(nest.symbol_mapping)
-    shape = [symbolic.replace_symbols(dim, replacements) for dim in desc.shape]
-    lifted = extend_shape_with_map_dims(shape, entry, {}, is_fortran_layout(desc))[0]
+    reasons, inside = facts
+    try:
+        plan = lift_transients.plan_lift(owners[0], state, container, {}, inside)
+    except LiftRefused as refused:
+        return f"{refused}."
+    lifted = [] if plan is None else plan.shape
     for dim in lifted:
         for sym in map(str, symbolic.symlist(dim)):
             if sym in reasons:
@@ -87,23 +93,28 @@ def plan_lift(row: Row, container: str | None) -> Refused | None:
         )
     entry, state = cast(nodes.MapEntry, row[0]), row[1]
     assert state is not None, "a doall row has its state"
-    reason = lift_refusal(state, entry, container, shape_symbol_reasons(state.sdfg.root_sdfg))
+    reason = lift_refusal(state, entry, container, lift_facts(state.sdfg.root_sdfg))
     return None if reason is None else Refused(reason, Refusal.ARGUMENT)
 
 
 def lift(state: SDFGState, entry: nodes.MapEntry, container: str) -> None:
     """Lift ``container`` out of the one nest inside the doall at ``entry`` that declares it."""
     (nest,) = [nest for nest in body_nests(state, entry) if container in nest.sdfg.arrays]
-    lift_one(nest, state, container, {})
+    lift_one(
+        nest,
+        state,
+        container,
+        lift_transients.plan_lift(nest, state, container, {}, lift_facts(state.sdfg.root_sdfg)[1]),
+    )
 
 
 def lift_rows(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     """The doalls ``lift-transient`` is listed on: those with a temporary to lift."""
-    reasons = shape_symbol_reasons(sdfg)
+    facts = lift_facts(sdfg)
     for owner in sdfg.all_sdfgs_recursive():
         for state in owner.states():
             for node in state.nodes():
-                if isinstance(node, nodes.MapEntry) and liftable(state, node, reasons):
+                if isinstance(node, nodes.MapEntry) and liftable(state, node, facts):
                     yield ((node, state),)
 
 

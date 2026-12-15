@@ -36,7 +36,6 @@ from dace.sdfg.performance_evaluation.helpers import get_uuid
 from dace.sdfg.state import ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
 from dace.transformation.passes.megakernel.discovery import linear_chain
 from dace.transformation.passes.privatize_transients import privatize_transient
-from dace.transformation.passes.set_lifetime import shape_symbol_reasons
 from ordered_set import OrderedSet
 from relayout.ops import Operation
 
@@ -272,6 +271,7 @@ from tactics.stages.storage import (
     change_lifetime,
     lifetime_options,
     lifetime_refusal,
+    lift_facts,
     liftable,
     privatization_refusal,
     privatize_candidates,
@@ -1024,7 +1024,8 @@ class Checkpoint:
 
     sdfg: dace.SDFG
     unplaced: dace.SDFG | None
-    unscoped: tuple[dace.SDFG, Namer, list[MoveResult]] | None
+    finished: bool
+    unscoped: tuple[dace.SDFG, Namer, list[MoveResult], bool] | None
     unlaid: dace.SDFG | None
     layout: tuple[Operation, ...]
     namer: Namer
@@ -1083,6 +1084,7 @@ class Session:
         "work_dir",
         "kernel_deps",
         "unplaced",
+        "finished",
         "unscoped",
         "unlaid",
         "layout",
@@ -1216,8 +1218,12 @@ class Session:
         self.kernel_deps: KernelGraph | None = None
         # the program before stage 4, so a new placement starts from it
         self.unplaced: dace.SDFG | None = None
-        # the program before its first kernel, its row names and what it holds, so a new round starts from it
-        self.unscoped: tuple[dace.SDFG, Namer, list[MoveResult]] | None = None
+        #: Whether the stages after fusion (the default moves, :meth:`finish_moves`) ran on the program: they leave
+        #: single-state map bodies flattened, and the cleanup after a move keeps that form instead of nesting each body.
+        self.finished = False
+        # the program before its first kernel, its row names, what it holds and whether it is finished, so a new round
+        # starts from it
+        self.unscoped: tuple[dace.SDFG, Namer, list[MoveResult], bool] | None = None
         # the program before its first relayout, which every relayout lays out again with all the operations so far
         self.unlaid: dace.SDFG | None = None
         #: The relayout operations the program works on its arguments by, in order; the bench's ``requests``.
@@ -1327,6 +1333,7 @@ class Session:
         return Checkpoint(
             copy.deepcopy(self.sdfg),
             copy.deepcopy(self.unplaced),
+            self.finished,
             self.unscoped,  # replaced, never changed
             self.unlaid,  # replaced, never changed
             self.layout,
@@ -1358,7 +1365,7 @@ class Session:
         live = tree_rows(saved.sdfg).keys()
         self.program_version += 1
         self.namer = saved.namer
-        self.sdfg, self.unplaced = saved.sdfg, saved.unplaced
+        self.sdfg, self.unplaced, self.finished = saved.sdfg, saved.unplaced, saved.finished
         self.unscoped = saved.unscoped
         self.unlaid, self.layout = saved.unlaid, saved.layout
         self.applied = saved.applied
@@ -1576,6 +1583,7 @@ class Session:
     def canonicalize(self) -> str:
         """Canonicalize up to the fusion stage for the session's targets; returns the new tree."""
         canonicalize(self.sdfg, self.targets)
+        self.finished = False
         self.bump()
         return self.describe()
 
@@ -2114,7 +2122,7 @@ class Session:
             assert state is not None, "lift-transient is listed on a doall"
             return [
                 Move.model_validate({"kind": kind, "labels": labels, "container": name, **scoped})
-                for name in liftable(state, cast(nodes.MapEntry, entry), shape_symbol_reasons(state.sdfg.root_sdfg))
+                for name in liftable(state, cast(nodes.MapEntry, entry), lift_facts(state.sdfg.root_sdfg))
             ]
         if kind == SPLIT_DOALL:
             entry, state = rows[labels[0]]
@@ -2830,7 +2838,8 @@ class Session:
                 # a move may leave a nest at the top of a state (MapFission does), which only canonical form keeps
                 # correct
                 inline_top_level_nsdfgs(target)
-                move_cleanup(target)
+                # the cleanup keeps the map-body form the move was listed and planned on
+                move_cleanup(target, normalize_bodies=not self.finished)
                 # a copy the move made, or one the cleanup left, is a lib_copy row
                 explicit_copies(target)
                 # an interchange that builds a nest leaves its outer memlets whole (#24); fusions and the schedule
@@ -3072,7 +3081,7 @@ class Session:
         if DEFAULT_MOVES_FAMILY in self.disabled_families:
             return self.finish_moves()
         fuse_and_finish(self.sdfg, self.targets)
-        self.unplaced = None
+        self.unplaced, self.finished = None, True
         self.bump()
         return self.describe()
 
@@ -3081,7 +3090,7 @@ class Session:
         """The stages after fusion, once :meth:`apply_move` chose the granularity by hand."""
         finish(self.sdfg, self.targets)
         narrow_nested_memlets(self.sdfg)
-        self.unplaced = None
+        self.unplaced, self.finished = None, True
         self.bump()
         return self.describe()
 
@@ -3095,7 +3104,7 @@ class Session:
     def keep_unscoped(self) -> None:
         """Keep the program for :meth:`rewind` while it has no kernel."""
         if not external_calls(self.sdfg):
-            self.unscoped = copy.deepcopy(self.sdfg), copy.deepcopy(self.namer), list(self.applied)
+            self.unscoped = copy.deepcopy(self.sdfg), copy.deepcopy(self.namer), list(self.applied), self.finished
 
     def rewind(self) -> str:
         """Back to the program before its first kernel, row labels and :attr:`applied` included, so the moves work on
@@ -3103,7 +3112,7 @@ class Session:
         nothing."""
         if self.unscoped is not None:
             # a copy: a failure puts the kept program back through :meth:`atomic`
-            sdfg, kept, applied = copy.deepcopy(self.unscoped)
+            sdfg, kept, applied, self.finished = copy.deepcopy(self.unscoped)
             self.namer = self.namer_back(kept, tree_rows(sdfg).keys())
             self.sdfg, self.applied = sdfg, applied
             self.program_version += 1  # stale_check rebuilds the check bundle on the clock, not the change's name
@@ -4202,7 +4211,7 @@ class Session:
         copied.oracles_failed = dict(self.oracles_failed)
         copied.bench_inputs = self.bench_inputs  # read only: make_inputs copies what it takes
         copied.stopper = self.stopper
-        copied.unplaced = copy.deepcopy(self.unplaced)
+        copied.unplaced, copied.finished = copy.deepcopy(self.unplaced), self.finished
         copied.unlaid, copied.layout = self.unlaid, self.layout
         copied.kernel_modes, copied.pipeline, copied.persistent = self.kernel_modes, self.pipeline, self.persistent
         copied.schedule = self.schedule

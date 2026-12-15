@@ -97,6 +97,7 @@ def fixture_programs() -> list[tuple[str, dace.SDFG]]:
         ("product_in_a_loop", hoist_fixtures.product_in_a_loop(rewrites_a=False)),
         ("product_in_a_doall", hoist_fixtures.product_in_a_doall()),
         ("transient_in_a_doall_body", test_storage_moves.transient_in_a_doall_body()),
+        ("transient_lifted_out_of_a_doall_body", test_storage_moves.transient_lifted_out_of_a_doall_body()),
     ]
     return programs
 

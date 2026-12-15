@@ -61,6 +61,7 @@
 
 ### Fixed
 
+- **A move after the default moves keeps their map bodies**: the cleanup after a move re-nested every innermost map body that the stages after fusion had flattened, so on the ICON VT kernel the first `lift-transient` moved the other 11 listed temporaries out of their doalls and the recipe lifted 1 of 12. The session now marks a program the stages after fusion finished (`Session.finished`, set by the default moves and `finish_moves`, kept with checkpoints and rewinds), and the cleanup after a move normalizes map bodies only on a program not yet finished.
 - **Request leak check**: a request example is also checked against the C and C++ references staged in the agent's folder and against every body the tree can print (as Python and as C), so an example copied from them is refused.
 - A study folder without a phase's guide raises instead of showing the shipped guide in its place.
 - A recorded `request_transformation` is journaled and repeated on a rebuild, so a session rebuilt in `scoped` keeps the agent's requests and the requests gate does not ask again.
