@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The accumulation length ``l`` of each output of a kernel: how many terms the kernel folds into one element, the
 ``l`` of HPCAgent-Bench's reassociation floor ``eps_acc * sqrt(l)``. The bench derives it per program output from
@@ -8,14 +8,15 @@ it comes from the kernel's SDFG: the executions of everything that writes an out
 Counted at the check sizes. A bound that reads an enclosing iterator (a triangular loop) takes its larger end, so a
 count is an upper bound, at most a small factor high. An output takes the longest ``l`` of the transients its writers
 read, so a sum kept in scratch and copied out keeps its length. A writer that cannot be counted (a library node, a
-loop with no counted trips, a size with no value) gives its outputs the size of the largest input, the bench's own
-fallback (``largest_input_extent``)."""
+loop with no counted trips, a size with no value) gives its outputs the element count of the largest input array, the
+rule of the bench's ``harness.grading.largest_input_extent`` (the largest materialized input, at least 1; outputs and
+scratch never count)."""
 
 from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import dace
@@ -287,16 +288,22 @@ def own_length(ledger: Ledger, key: str, fallback: int) -> int:
 
 
 def accumulation_lengths(
-    sdfg: dace.SDFG, sizes: Mapping[str, SymbolValue], arrays: Mapping[str, np.ndarray], outputs: Sequence[str]
+    sdfg: dace.SDFG,
+    sizes: Mapping[str, SymbolValue],
+    arrays: Mapping[str, np.ndarray],
+    outputs: Sequence[str],
+    inputs: Collection[str],
 ) -> dict[str, int]:
     """``l`` for each of ``outputs`` of the kernel ``sdfg`` at ``sizes``.
 
     :param arrays: The kernel's arrays at ``sizes`` (inputs and outputs), by top-level name; their sizes stand in for
-        the declared ones, and the largest is the fallback length."""
+        the declared ones.
+    :param inputs: The names of ``arrays`` that are the kernel's inputs. The largest of them is the length of a writer
+        that cannot be counted, as the bench's ``largest_input_extent`` takes it."""
     env = {name: (int(value), int(value)) for name, value in sizes.items() if isinstance(value, (int, np.integer))}
     ledger = Ledger(sizes={name: int(array.size) for name, array in arrays.items()})
     count_sdfg(sdfg, Frame(1, env, {name: name for name in sdfg.arrays}, ""), ledger)
-    fallback = max((int(array.size) for array in arrays.values()), default=1)
+    fallback = max((int(arrays[name].size) for name in inputs if name in arrays), default=1)
     lengths = {key: own_length(ledger, key, fallback) for key in ledger.writes}
     # a container inherits the length of the scratch it is computed from; each round reaches one step further
     for propagation_round in range(len(lengths)):

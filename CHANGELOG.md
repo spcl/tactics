@@ -8,6 +8,7 @@
 ### Fixed
 
 - **No `copy-to-tma` on HIP**: the TMA unit is NVIDIA's, so `copy-to-tma` is a CUDA-only kind (`CUDA_ONLY`). A session on the HIP backend lists neither the kind nor its moves, and the generated skill pages, which describe HIP, no longer name it.
+- **Accumulation fallback matches the bench**: a writer `accumulation_lengths` cannot count takes the element count of the largest input array, as the bench's `largest_input_extent` does. It also counted the outputs and scratch, which gave a looser floor than the bench's grade.
 
 ## 0.2.3 (2026-12-15)
 
