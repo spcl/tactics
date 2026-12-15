@@ -122,7 +122,8 @@ def prompt_page(disabled: frozenset[str], gpu: bool, phases: frozenset[PhaseName
     kind_line = answers_module().kind_line
     offered = kinds_offered(disabled, gpu, phases)
     lines = [kind_line(kind.model_dump(mode="json", exclude={"does"})) for kind in offered]
-    unoffered = KINDS - OrderedSet(kind.kind for kind in offered)
+    offered_kinds = OrderedSet(kind.kind for kind in offered)
+    unoffered = OrderedSet(kind for kind in KINDS if kind not in offered_kinds)
     body = split_frontmatter(SKILL.read_text(encoding="utf-8"))[1].strip()
     body = GPU_ONLY_SPAN.sub(r"\1" if gpu else "", body)
     kept = (drop_unoffered(text, unoffered) if text.startswith("|") else text for text in body.splitlines())

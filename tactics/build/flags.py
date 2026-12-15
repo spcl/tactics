@@ -124,7 +124,8 @@ def hip_arch() -> str:
     """The GFX target the bench grades, probed once per process (``rocminfo`` is a subprocess)."""
     from hpcagent_bench import flags as bench_flags
 
-    return bench_flags.detect_gfx()
+    gfx: str = bench_flags.detect_gfx()
+    return gfx
 
 
 def hip_base_flags(build_flags: Sequence[str] = HIP_BUILD_FLAGS) -> list[str]:
