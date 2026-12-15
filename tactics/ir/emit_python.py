@@ -716,10 +716,12 @@ class Scope:
     sdfg: dace.SDFG
     names: Names
     active: frozenset[str]
+    #: What a return block emits: ``return``, or ``break`` out of the one-trip loop an inlined nested SDFG sits in.
+    leave: str = "return"
 
 
-def scope_of(sdfg: dace.SDFG, active: frozenset[str] = frozenset()) -> Scope:
-    return Scope(sdfg, names_of(sdfg), active)
+def scope_of(sdfg: dace.SDFG, active: frozenset[str] = frozenset(), leave: str = "return") -> Scope:
+    return Scope(sdfg, names_of(sdfg), active, leave)
 
 
 def assign(scope: Scope, target: str, value: str) -> str:
@@ -1003,14 +1005,13 @@ def inlined_lines(scope: Scope, node: nodes.NestedSDFG) -> list[str]:
     outer_names = scope.active | set(scope.sdfg.arrays) | set(scope.sdfg.symbols)
     binds = nest_bindings(scope, node, outer_names)
     lines = binding_lines(binds)
-    inner = scope_of(inner_sdfg, frozenset(outer_names | binds.keys()))
-    body = region_lines(inner, inner_sdfg, None)
     returns = [b for b in inner_sdfg.all_control_flow_blocks() if isinstance(b, ReturnBlock)]
+    inner = scope_of(inner_sdfg, frozenset(outer_names | binds.keys()), "break" if returns else "return")
+    body = region_lines(inner, inner_sdfg, None)
     if not returns:
         return lines + body
     if any(enclosing_loop(r) is not None for r in returns) or ONCE in outer_names:
         raise UnsupportedNest(f"nested SDFG {node.label} returns from inside a loop, or {ONCE!r} is taken")
-    body = [line.replace("return", "break") if line.strip() == "return" else line for line in body]
     return [*lines, f"for {ONCE} in range(1):", *indent(body)]
 
 
@@ -1238,7 +1239,7 @@ def block_lines(scope: Scope, block: ControlFlowBlock, update: str | None) -> li
     if isinstance(block, ContinueBlock):
         return [*([] if update is None else update.splitlines()), "continue"]
     if isinstance(block, ReturnBlock):
-        return ["return"]
+        return [scope.leave]
     if isinstance(block, ControlFlowRegion):
         return region_lines(scope, block, update)
     raise UnsupportedNest(f"control-flow block {type(block).__name__} is not emitted")
