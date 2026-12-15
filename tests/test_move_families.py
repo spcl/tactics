@@ -13,8 +13,8 @@ import pytest
 from dace.sdfg import nodes
 
 from tactics.records import MoveStatus, Refusal
-from tactics.server import CALLS
-from tactics.session import Session
+from tactics.server import CALLS, kind_phases
+from tactics.session import Move, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.families import (
     ALL,
@@ -28,6 +28,7 @@ from tactics.stages.families import (
     family_of,
 )
 from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, MoveKind, move_kinds
+from tactics.stages.phases import PhaseName
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -131,6 +132,38 @@ def test_a_cpu_session_lists_no_gpu_only_kind_and_a_gpu_session_lists_them_all()
     assert GPU_ONLY <= set(MOVE_SHAPES)
     assert listed(cpu).isdisjoint(GPU_ONLY) and listed(cpu) == set(MOVE_SHAPES) - GPU_ONLY
     assert GPU_ONLY <= listed(gpu)
+
+
+def phased(*phases: str, gpu: bool = False) -> Session:
+    sut = Session(vertical_pair.to_sdfg(simplify=True), Targets(gpu=gpu), agent_phases=phases)
+    sut.canonicalize()
+    return sut
+
+
+# Reproducer (never remove): a session of tactics-phases arm 2 (agent phases structured) listed run-on-cpu,
+# set-schedule-cpu, persistent-kernel and the other kinds of the scopes and scoped phases in list_move_kinds, and the
+# skill page of its prompt named them: list_move_kinds filtered by family and GPU target only.
+def test_a_session_lists_only_the_kinds_of_the_phases_its_agent_runs() -> None:
+    structured = phased("structured")
+    everything = phased("structured", "scopes", "scoped", "kernels", gpu=True)
+
+    assert all(PhaseName.STRUCTURED in kind_phases(kind) for kind in listed(structured))
+    assert {"run-on-cpu", "set-schedule-cpu", "persistent-kernel", "vectorize-doall"} - listed(structured) == {
+        "run-on-cpu",
+        "set-schedule-cpu",
+        "persistent-kernel",
+    }
+    assert listed(everything) == set(MOVE_SHAPES)
+    assert {move.kind for move in cast(list[Move], CALLS["list_moves"](structured))} <= listed(structured)
+
+
+# Reproducer (never remove): same cause for arm 3 (structured, scopes, scoped): its kinds are those of its three
+# phases, and no kind belongs to the kernels phase, which has no moves.
+def test_a_session_of_arm_3_lists_no_kind_of_the_kernels_phase() -> None:
+    sut = phased("structured", "scopes", "scoped", gpu=True)
+
+    assert listed(sut) == set(MOVE_SHAPES)
+    assert not [kind for kind in MOVE_SHAPES if PhaseName.KERNELS in kind_phases(kind)]
 
 
 def test_an_unknown_kind_is_refused_without_naming_kinds_the_run_may_not_offer() -> None:

@@ -121,7 +121,7 @@ the focus, the done marks and the times.
 ## Missed moves before the kernels phase
 
 The step from `scoped` into `kernels` leaves the moves behind, so it asks which transformations no move offered. With
-`TACTICS_REQUESTS_AT=kernels` (arm 4, `tactics-full`), `advance_phase` is refused with that question until the agent,
+`TACTICS_REQUESTS_AT=kernels` (only `tactics-full-manual-sync`; no tactics-phases arm sets it), `advance_phase` is refused with that question until the agent,
 since entering `scoped`, called `request_transformation` or passes `no_requests="<one line why>"`. The journal keeps
 the reason and each recorded request, so a session rebuilt from it does not ask again. Any other packet that offers `request_transformation` ends the answer of that step with one line asking
 for the missed moves. No other phase change asks.
