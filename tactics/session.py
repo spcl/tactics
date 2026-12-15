@@ -284,7 +284,7 @@ from tactics.stages.storage import (
 from tactics.stages.stress import SerialRuns
 from tactics.stages.variants import Variant, VariantCell, build_workers, device_variants, select_variant
 from tactics.stages.vectorize import VECTORIZE_DOALL
-from tactics.wire import Timing
+from tactics.wire import MeasureData
 
 #: Characters of a failed build's error text a caller gets back.
 ERROR_TAIL = 1500
@@ -870,16 +870,16 @@ REPEATED = "checked when the agent made it; repeated after the session restarted
 Codegen = Literal["first", "sweep"]
 #: What :meth:`Session.run_defaults` finishes.
 Stage = Literal["moves", "finish", "scopes", "placement", "round"]
-#: The exact spellings ``timing`` takes: a value outside these is refused, never silently treated as ``check``.
-TIMING_MODES: tuple[Timing, ...] = get_args(Timing)
-#: The timing that checks correctness at the check sizes without timing the program.
-TIMING_CHECK: Timing = "check"
-#: The timing that checks correctness and times the program at half the session's sizes.
-TIMING_FAST: Timing = "fast"
-#: The timing that measures at the session's sizes.
-TIMING_FULL: Timing = "full"
-#: The timing ``get_performance`` measures with when not asked.
-TIMING_DEFAULT: Timing = TIMING_CHECK
+#: The exact spellings ``measure`` takes: a value outside these is refused, never silently treated as ``correctness``.
+MEASURE_MODES: tuple[MeasureData, ...] = get_args(MeasureData)
+#: The measure that checks correctness at the check sizes without timing the program.
+MEASURE_CORRECTNESS: MeasureData = "correctness"
+#: The measure that checks correctness and times the program at half the session's sizes.
+MEASURE_HALF: MeasureData = "half"
+#: The measure that measures at the session's sizes.
+MEASURE_FULL: MeasureData = "full"
+#: The measure ``get_performance`` takes when not asked.
+MEASURE_DEFAULT: MeasureData = MEASURE_CORRECTNESS
 #: A measurement and what it was of: the inputs, the reference, the repetitions and the codegen.
 Measured = tuple[dict[str, np.ndarray], Reference | None, int, Codegen, Performance]
 #: A sweep winner's identity: the kernel, the text of its units, the sizes it was timed at, and the FP mode.
@@ -1112,6 +1112,7 @@ class Session:
         "sweep_cells",
         "check_sizes",
         "check_draw",
+        "half_draw",
         "oracles_out_of_time",
         "oracles_failed",
         "bench_inputs",
@@ -1142,7 +1143,7 @@ class Session:
         "phase_exits",
         "phase_starts",
         "fastest",
-        "fastest_fast",
+        "fastest_half",
         "requests",
         "requests_at",
         "requests_mark",
@@ -1260,6 +1261,8 @@ class Session:
         #: The bench's inputs at the check rung and their reference, drawn once: the reference runs the bench's oracle,
         #: and neither changes with the program. ``None`` until the first check.
         self.check_draw: tuple[dict[str, np.ndarray], Reference] | None = None
+        #: The same for the half measure: the bench's inputs at half the rung's sizes and their reference, drawn once.
+        self.half_draw: tuple[dict[str, np.ndarray], Reference] | None = None
         # the oracles (by source) that did not finish at ``sizes``, so a retry does not spend their budget again
         self.oracles_out_of_time: set[str] = set()
         # the oracles (by source) that did not finish at the check sizes, with why, so a retry spends no oracle
@@ -1302,11 +1305,11 @@ class Session:
         self.kernels_done: OrderedSet[str] = OrderedSet([])
         #: The last time ``write_kernel`` or ``time_kernel`` measured of each kernel, in microseconds.
         self.kernel_times: dict[str, float] = {}
-        #: The fastest correct program the full timing measured: its time and the changes that made it.
+        #: The fastest correct program the full measure took: its time and the changes that made it.
         self.fastest: tuple[float, list[MoveResult]] | None = None
-        #: The fastest correct program the fast timing measured, under the same rule at half the session's sizes: fast
-        #: and full times never compare, so each timing keeps its own version.
-        self.fastest_fast: tuple[float, list[MoveResult]] | None = None
+        #: The fastest correct program the half measure took, under the same rule at half the session's sizes: half
+        #: and full times never compare, so each measure keeps its own version.
+        self.fastest_half: tuple[float, list[MoveResult]] | None = None
         #: The transformations the agent asked for (:meth:`request_transformation`), recorded in order.
         self.requests: list[Request] = []
         #: The phase entered only after a request or a reason for none (:meth:`requests_refusal`); ``None``: never.
@@ -1470,20 +1473,21 @@ class Session:
         self.requests.append(Request(name=name, description=description, rows=tuple(rows), examples=pairs))
         return RequestResult(status="recorded", name=name, rows=tuple(rows))
 
-    def keep_fastest(self, report: ProgramReport, timing: Timing = TIMING_FULL) -> Restored | None:
-        """After ``performance`` measured ``report`` with ``timing``: a correct program faster than every one before
+    def keep_fastest(self, report: ProgramReport, measure: MeasureData = MEASURE_FULL) -> Restored | None:
+        """After ``performance`` measured ``report`` with ``measure``: a correct program faster than every one before
         becomes the fastest version; one slower by more than :data:`GUARD_MARGIN` is rolled back to it, when rollbacks
-        reach it. One rule per timing, no argument besides it: fast times never compare with full ones, so no measured
-        program is ever lost to a slower one measured the same way. A check carries no time and keeps nothing."""
-        if timing == TIMING_CHECK or report.correct is not True or report.time_us is None:
+        reach it. One rule per measure, no argument besides it: half times never compare with full ones, so no measured
+        program is ever lost to a slower one measured the same way. A correctness measure carries no time and keeps
+        nothing."""
+        if measure == MEASURE_CORRECTNESS or report.correct is not True or report.time_us is None:
             return None
-        quickest = self.fastest if timing == TIMING_FULL else self.fastest_fast
+        quickest = self.fastest if measure == MEASURE_FULL else self.fastest_half
         if quickest is None or report.time_us < quickest[0]:
             quickest = (report.time_us, list(self.applied))
-            if timing == TIMING_FULL:
+            if measure == MEASURE_FULL:
                 self.fastest = quickest
             else:
-                self.fastest_fast = quickest
+                self.fastest_half = quickest
             return None
         fastest_us, made = quickest
         if report.time_us <= fastest_us * GUARD_MARGIN or self.applied == made:
@@ -1501,13 +1505,13 @@ class Session:
             self.undo()
             depth -= 1
         if rolled == 0:
-            # the bucket's version is gone from history (a rollback of the other timing undid past it): adopt what
+            # the bucket's version is gone from history (a rollback of the other measure undid past it): adopt what
             # stands, which is measured and correct, instead of guarding an unrestorable ghost
             adopted = (report.time_us, list(self.applied))
-            if timing == TIMING_FULL:
+            if measure == MEASURE_FULL:
                 self.fastest = adopted
             else:
-                self.fastest_fast = adopted
+                self.fastest_half = adopted
             return None
         return Restored(fastest_us=fastest_us, now_us=report.time_us, rolled_back=rolled)
 
@@ -2963,7 +2967,7 @@ class Session:
     ) -> TuneResult:
         """Measure the program with the move ``kind`` on ``labels`` (in kernel ``scope``, as :meth:`apply_move`) at
         each of ``values`` (the sizes argument the kind takes: tile sizes, lanes, or a block), and as it
-        stands: each value is applied, measured at the full size (as ``get_performance`` with timing full), and taken
+        stands: each value is applied, measured at the full size (as ``get_performance`` with measure full), and taken
         back. A value the move refuses, or whose program fails validation, is reported and the others still run. The
         fastest correct value that beats the program as it stands by more than :data:`GUARD_MARGIN` is then applied
         again and marked ``kept``; with none, the program ends as it was. Either way the labels are those a session
@@ -4266,12 +4270,12 @@ class Session:
 
         :param codegen: How the kernels without a build of their own are built for this measurement; the session's
             own ``codegen`` when ``None``.
-        :param sizes: The sizes to measure at; the session's own when ``None`` (a fast timing passes half of
+        :param sizes: The sizes to measure at; the session's own when ``None`` (a half measure passes half of
             them)."""
         codegen = codegen if codegen is not None else self.codegen
         cached = self.measured
-        # a cached measurement is reused only for the same inputs, reps and codegen: reps differ between timings, so a
-        # fast timing never reuses a full one's measurement, nor the reverse
+        # a cached measurement is reused only for the same inputs, reps and codegen: reps differ between measures, so a
+        # half measure never reuses a full one's measurement, nor the reverse
         if (
             cached is not None
             and cached[2:4] == (reps, codegen)

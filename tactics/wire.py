@@ -31,7 +31,7 @@ __all__ = [
     "Effect",
     "NoArgs",
     "Phase",
-    "Timing",
+    "MeasureData",
     "ToolDef",
     "ToolText",
     "load_tool_texts",
@@ -440,18 +440,19 @@ class WriteKernel(Args):
     checked: bool = pydantic.Field(default=True, exclude=True)
 
 
-#: How ``get_performance`` measures (the one spelling every layer reads): ``check``, ``fast`` or ``full``.
-Timing = Literal["check", "fast", "full"]
+#: How ``get_performance`` measures (the one spelling every layer reads): ``correctness``, ``half`` or ``full``.
+MeasureData = Literal["correctness", "half", "full"]
 
 
 class GetPerformance(Args):
-    timing: Timing = pydantic.Field(
-        default="check",
+    measure: MeasureData = pydantic.Field(
+        default="correctness",
         description=(
-            "check (default): build and run the program once at the small check sizes, answering only whether it "
-            "is correct. fast: correctness plus the whole-program, offloading and per-kernel times at half this "
-            "run's sizes, refused when halving is unsound for the kernel (the get_cpf answer says whether fast is "
-            "available for this kernel, and why not). full: the same at this run's sizes, as score grades it."
+            "correctness (default): build and run the program once at the small check sizes, answering only whether it "
+            "is correct. half: correctness plus the whole-program, offloading and per-kernel times at half this "
+            "run's sizes, refused with the bench's reason when it cannot scale this kernel down (the get_cpf answer "
+            "says whether half is available for this kernel, and why not). full: the same at this run's sizes, as "
+            "score grades it."
         ),
     )
 
@@ -614,7 +615,7 @@ TOOLS: dict[str, ToolDef] = {
         phases(Phase.STRUCTURED, Phase.SCOPED),
         TuneMove,
         "Try a tiling, vectorize-doall or set-schedule-gpu move at several sizes in one call. Each size is applied, "
-        "timed at this run's full sizes (as get_performance with timing full: a build and a timed run per size, "
+        "timed at this run's full sizes (as get_performance with measure full: a build and a timed run per size, "
         "minutes on a GPU) and taken back. The fastest correct size more than "
         f"{ROLLBACK_SLOWDOWN}% faster than the program now is kept (status kept) and the answer carries the subtree it "
         "rewrote. If none is, the program stays as it was. A size the move refuses, or whose program fails "
@@ -761,18 +762,19 @@ TOOLS: dict[str, ToolDef] = {
     "get_performance": ToolDef(
         phases(Phase.ANY),
         GetPerformance,
-        "Check the program as it stands, or time it. By default (timing check) it is built and run once at the small "
-        "check sizes, answering only whether it is correct. timing fast adds the whole-program time, offloading and "
-        "per-kernel times at half this run's sizes, refused when halving is unsound for the kernel (the get_cpf "
-        "answer states whether it is available for this kernel). timing full times them at this run's sizes, as "
-        "score grades it. Work on the kernel with the largest share first. Kernels are built with one fixed "
-        "configuration, so two measurements with the same timing and sizes compare. finalize's compiler sweep makes "
-        "the graded library faster than any of them. A fast call waits for a device slot but stays fast. A full call "
-        "takes minutes on the first one. Kernels a move left unchanged are not measured again, and an unchanged timed "
-        f"program answers at once. A correct program more than {ROLLBACK_SLOWDOWN}% slower than the fastest one "
-        "measured with the same timing is rolled back to that one (the answer says how many changes). Either timing's "
-        "guard restores the program to its own fastest version, so no measured program is lost to a slower one "
-        "measured the same way. Measure only when you want to keep the result. score grades full.",
+        "Check the program as it stands, or time it. By default (measure correctness) it is built and run once at the "
+        "small check sizes, answering only whether it is correct. measure half adds the whole-program time, "
+        "offloading and per-kernel times at half this run's sizes, refused with the bench's reason when it cannot "
+        "scale this kernel down (the get_cpf answer states whether it is available for this kernel). measure full "
+        "times them at this run's sizes, as score grades it. Work on the kernel with the largest share first. Kernels "
+        "are built with one fixed configuration, so two measurements with the same measure and sizes compare. "
+        "finalize's compiler sweep makes the graded library faster than any of them. A half call waits for a device "
+        "slot but stays short. A full call takes minutes on the first one. Kernels a move left unchanged are not "
+        "measured again, and an unchanged timed program answers at once. A correct program more than "
+        f"{ROLLBACK_SLOWDOWN}% slower than the fastest one measured with the same measure is rolled back to that one "
+        "(the answer says how many changes). Either measure's guard restores the program to its own fastest version, "
+        "so no measured program is lost to a slower one measured the same way. Measure only when you want to keep the "
+        "result. score grades full.",
     ),
     "applied_moves": ToolDef(
         phases(Phase.ANY),

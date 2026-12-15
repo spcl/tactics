@@ -63,7 +63,7 @@ Every move keeps the program's results: it changes only how loops run.
 
 ## How to work
 
-1. `get_performance timing=fast` gives each kernel's time and share. Open the rows of the kernel you work on and, to
+1. `get_performance measure=half` gives each kernel's time and share. Open the rows of the kernel you work on and, to
    rank its loops, `get_work_depth` them.
 2. Pick a move below, `list_moves labels=[...]` for the moves on its rows, `apply_move`, then `get_performance`. To
    pick a tile size or lanes, `tune_move` instead of tiling, measuring and untiling.
