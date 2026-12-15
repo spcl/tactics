@@ -5,6 +5,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- **No `copy-to-tma` on HIP**: the TMA unit is NVIDIA's, so `copy-to-tma` is a CUDA-only kind (`CUDA_ONLY`). A session on the HIP backend lists neither the kind nor its moves, and the generated skill pages, which describe HIP, no longer name it.
+- **Accumulation fallback matches the bench**: a writer `accumulation_lengths` cannot count takes the element count of the largest input array, as the bench's `largest_input_extent` does. It also counted the outputs and scratch, which gave a looser floor than the bench's grade.
+
 ### Changed
 
 - **Direct imports declared, floors at the newest releases**: every third-party package imported by `tactics/`, `tactics_bench/` and `plugin/` is a declared dependency (tests and scripts in the dev group), with floors at the newest PyPI releases. Sets are `OrderedSet`, reachability uses networkx, and the `bench-plugin` CI job tests the bench plugin episodes against the bench version the `bench` extra resolves to.

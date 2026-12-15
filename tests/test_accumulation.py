@@ -88,7 +88,7 @@ def lengths(program: DaceProgram, sizes: dict[str, int], outputs: list[str]) -> 
         for name, desc in sdfg.arrays.items()
         if not desc.transient
     }
-    return accumulation_lengths(sdfg, sizes, arrays, outputs)
+    return accumulation_lengths(sdfg, sizes, arrays, outputs, [name for name in arrays if name not in outputs])
 
 
 MATMUL_SIZES = {"M": ROWS, "N": COLS, "K": DEPTH}
@@ -121,8 +121,16 @@ def test_an_output_computed_from_scratch_inherits_its_length() -> None:
 
 
 def test_a_library_node_falls_back_to_the_largest_input() -> None:
-    """A library node is not counted; its output takes the bench's own fallback, the largest input's size."""
+    """A library node is not counted; its output takes the bench's fallback, the largest input's size."""
     assert lengths(library_matmul, MATMUL_SIZES, ["c"]) == {"c": ROWS * DEPTH}
+
+
+# Reproducer (never remove): the uncounted-writer fallback took the largest of the inputs and the outputs, the bench's
+# largest_input_extent only the inputs (tactics/ir/accumulation.py accumulation_lengths, hpcagent_bench.harness.grading)
+def test_the_fallback_length_is_the_largest_input_never_an_output() -> None:
+    sizes = {"M": 100, "N": 100, "K": 2}
+
+    assert lengths(library_matmul, sizes, ["c"]) == {"c": 200}, "the 100 x 100 output is larger than both inputs"
 
 
 def test_corners_bound_a_linear_expression_over_its_symbols() -> None:

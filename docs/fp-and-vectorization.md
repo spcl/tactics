@@ -34,7 +34,7 @@ transients no spec names, so `tactics/ir/accumulation.py` derives it from the ke
 the writes that read their own target (directly, through scratch, or as a WCR) over the chains they extend, one per
 element and one per initialization. A matmul gets `K`, a sum over `N` gets `N`, an elementwise kernel 1; an output
 computed from scratch takes the scratch's `l`. A writer that cannot be counted (a library node, a while loop) gives
-the size of the largest input, the bench's own fallback. When `eps_acc * sqrt(l)` reaches the band, the bench
+the element count of the largest input array, as the bench's `largest_input_extent` takes it (outputs and scratch never count). When `eps_acc * sqrt(l)` reaches the band, the bench
 refuses to grade and the kernel is left to the whole program's check.
 
 ## Cost models

@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Move families: fixed sets of move kinds a run can switch off as a whole, and the unit the replay attribution sums
 a run's speedup by. The table is the single source; a test keeps it in step with the move kinds."""
@@ -61,6 +61,10 @@ GPU_ONLY: frozenset[str] = frozenset(
         "set-pipeline-depth",
     }
 )
+
+#: The GPU-only move kinds whose hardware exists on the CUDA backend alone: a HIP session offers none of them (the TMA
+#: unit is NVIDIA's).
+CUDA_ONLY: frozenset[str] = frozenset({"copy-to-tma"})
 
 
 class Legality(enum.StrEnum):

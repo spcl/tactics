@@ -35,6 +35,9 @@ PAGES: dict[str, tuple[frozenset[str], bool, frozenset[PhaseName]]] = {
     "no-precision-cpu": (frozenset({"precision"}), False, frozenset({PhaseName.STRUCTURED, PhaseName.SCOPES})),
     "no-precision-cpu-structured": (frozenset({"precision"}), False, frozenset({PhaseName.STRUCTURED})),
 }
+#: The GPU backend the pages describe: the study's GPU packets run on HIP, so no page lists a CUDA-only kind
+#: (``tactics.stages.families.CUDA_ONLY``), as the session of a HIP machine offers none.
+PAGE_BACKEND = "hip"
 KINDS = OrderedSet(kind.kind for kind in move_kinds())
 PAGES_DIR = PLUGIN / "prompt" / "skill"
 #: A move kind the page names in backticks.
@@ -119,7 +122,7 @@ def prompt_page(disabled: frozenset[str], gpu: bool, phases: frozenset[PhaseName
     and agent ``phases``. A table row of the page keeps only the offered kinds it names and is left out when it names
     none; the GPU-only text of the page (:data:`GPU_ONLY_SPAN`) stays only on a ``gpu`` page."""
     kind_line = answers_module().kind_line
-    offered = kinds_offered(disabled, gpu, phases)
+    offered = kinds_offered(disabled, gpu, phases, PAGE_BACKEND)
     lines = [kind_line(kind.model_dump(mode="json", exclude={"does"})) for kind in offered]
     offered_kinds = OrderedSet(kind.kind for kind in offered)
     unoffered = OrderedSet(kind for kind in KINDS if kind not in offered_kinds)

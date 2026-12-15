@@ -607,7 +607,7 @@ def checked_probe(boundary: Boundary, timed: Workload, checked: Workload, oracle
     unspecified = unspecified_outputs(boundary)
     oracle = {name: array for name, array in oracle.items() if name not in unspecified}
     arrays = {**checked.inputs, **oracle}
-    lengths = accumulation_lengths(boundary.standalone_sdfg, checked.sizes, arrays, boundary.outputs)
+    lengths = accumulation_lengths(boundary.standalone_sdfg, checked.sizes, arrays, boundary.outputs, boundary.inputs)
     return Probe(timed, checked, oracle, lengths=lengths)
 
 

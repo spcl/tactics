@@ -196,7 +196,9 @@ def test_the_skill_page_of_every_packet_names_the_kinds_its_session_offers_and_n
     named = {kind for kind in MOVE_SHAPES if f"`{kind}`" in page or f"\n{kind}(" in page}
 
     for gpu in PACKET_TARGETS[packet]:
-        offered = {kind.kind for kind in kinds_offered(disabled_families(packet), gpu, phases_of(packet))}
+        offered = {
+            kind.kind for kind in kinds_offered(disabled_families(packet), gpu, phases_of(packet), pages.PAGE_BACKEND)
+        }
         assert named == offered, f"{packet} on {'GPU' if gpu else 'CPU'}"
 
 

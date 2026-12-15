@@ -11,6 +11,7 @@ from ordered_set import OrderedSet
 
 from tactics.paths import REPO_ROOT
 from tactics.session import Session
+from tactics.stages.families import CUDA_ONLY
 from tactics.stages.moves import MOVE_ARGS, MOVE_SHAPES, move_kinds
 
 #: The skill pages the packets' prompts carry (``scripts/gen_moves_doc.py``).
@@ -49,13 +50,22 @@ def test_every_move_kind_is_listed_with_the_tree_rows_it_takes_in_order() -> Non
 
 def test_the_skill_pages_name_every_move_kind_a_packet_offers() -> None:
     pages = "".join(page.read_text() for page in sorted(PAGES.glob("*.md")))
-    # no packet offers the precision family, so no page names its kinds
-    offered = [kind.kind for kind in move_kinds() if kind.family != "precision"]
+    # no packet offers the precision family, so no page names its kinds, and the pages describe HIP, which offers no
+    # CUDA-only kind
+    offered = [kind.kind for kind in move_kinds() if kind.family != "precision" and kind.kind not in CUDA_ONLY]
 
     # the prose names a kind in backticks, the generated table at the start of a line
     unnamed = [kind for kind in offered if f"`{kind}`" not in pages and f"\n{kind}(" not in pages]
 
     assert offered and not unnamed
+
+
+# Reproducer (never remove): the skill pages listed copy-to-tma, which a HIP session never offers
+# (plugin/tactics/prompt/skill/no-precision.md, roadmap A5).
+def test_no_skill_page_names_a_cuda_only_kind() -> None:
+    pages = "".join(page.read_text() for page in sorted(PAGES.glob("*.md")))
+
+    assert [kind for kind in sorted(CUDA_ONLY) if kind in pages] == []
 
 
 def test_the_plugin_pages_name_only_move_kinds_that_exist() -> None:
