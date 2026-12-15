@@ -202,12 +202,14 @@ def may_have_changed(result: object) -> bool:
     return isinstance(result, (TuneResult, Restored, KernelFocus, KernelDone))
 
 
-def listed_moves(session: Session, **arguments: Any) -> list[Move]:
+def listed_moves(
+    session: Session, kind: str | None = None, scope: str | None = None, labels: Sequence[str] | None = None
+) -> list[Move]:
     """:meth:`Session.list_moves` without the moves of a phase the agent does not run (the session's own checks, and
     the default stages, still list every phase's)."""
     return [
         move
-        for move in Session.list_moves(session, **arguments)
+        for move in Session.list_moves(session, kind, scope, labels)
         if not kind_phases(move.kind).isdisjoint(session.agent_phases)
     ]
 
