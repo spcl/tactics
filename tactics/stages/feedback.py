@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 7: a concise report for the agent. A fixed rule table turns raw evidence (validation, per-kernel times,
 compiler remarks) into short hints, most important first."""
@@ -88,6 +88,8 @@ def remark_flags(compiler: str) -> list[str]:
     """The flags that make ``compiler`` explain its vectorizer or register decisions on stderr."""
     if Path(compiler).name.startswith("nvcc"):
         return ["-Xptxas", "-v"]
+    if Path(compiler).name.startswith("hipcc"):
+        return ["-Rpass-analysis=kernel-resource-usage"]
     if compiler_family(compiler) == "llvm":
         return ["-Rpass-missed=loop-vectorize", "-Rpass-analysis=loop-vectorize"]
     return ["-fopt-info-vec-missed"]
@@ -123,9 +125,12 @@ def vector_advice(reason: str) -> str:
 
 
 def spills(remarks: str) -> tuple[int, int]:
-    """``(registers, spilled bytes)`` from ``ptxas -v``: the most registers any function uses, and every spill."""
-    registers = [int(n) for n in re.findall(r"Used (\d+) registers", remarks)]
-    spilled = sum(int(n) for n in re.findall(r"(\d+) bytes spill stores", remarks))
+    """``(registers, spilled)`` from ``ptxas -v`` (registers, spill store bytes) or clang's AMDGPU
+    ``kernel-resource-usage`` remarks (VGPRs, SGPR plus VGPR spills): the most registers any function uses, and
+    every spill."""
+    registers = [int(n) for n in re.findall(r"Used (\d+) registers", remarks) + re.findall(r"VGPRs: (\d+)", remarks)]
+    stores = re.findall(r"(\d+) bytes spill stores", remarks) + re.findall(r"[SV]GPRs Spill: (\d+)", remarks)
+    spilled = sum(int(n) for n in stores)
     return max(registers, default=0), spilled
 
 
