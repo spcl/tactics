@@ -201,3 +201,12 @@ def test_a_kept_build_copies_only_bytes(tmp_path: Path, monkeypatch: pytest.Monk
     assert copy.archive.read_bytes() == build.archive.read_bytes()
     assert copy.source.unit.read_text() == build.source.unit.read_text()
     assert copy.archive.parent == tmp_path / "kept-copy"
+
+
+# Reproducer (never remove): first_build_key left out the persistent blocks, so a kernel made persistent after its first
+# build reused the build that runs every block as its own kernel.
+def test_a_persistent_run_changes_the_first_build_key(tmp_path: Path) -> None:
+    session, names = scoped(tmp_path, "persistent")
+    before = session.first_build_key(names[0])
+    session.persistent = frozenset({(names[0], "a_block")})
+    assert session.first_build_key(names[0]) != before

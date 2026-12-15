@@ -873,7 +873,8 @@ TIMING_DEFAULT: Timing = TIMING_CHECK
 Measured = tuple[dict[str, np.ndarray], Reference | None, int, Codegen, Performance]
 #: A sweep winner's identity: the kernel, the text of its units, the sizes it was timed at, and the FP mode.
 SweepKey = tuple[str, tuple[str, ...], tuple[tuple[str, SymbolValue], ...], str | None]
-#: A first build's identity: the kernel, its device and body, its sizes, its FP mode, and the CPU pipeline.
+#: A first build's identity: the kernel, its device and body, its sizes, its FP mode, the CPU pipeline, its schedule
+#: edits, and the blocks it runs as one persistent kernel.
 FirstBuildKey = tuple[
     str,
     tuple[str, ...],
@@ -881,6 +882,7 @@ FirstBuildKey = tuple[
     str | None,
     tuple[str, str] | None,
     tuple[ScheduleEdit, ...],
+    tuple[str, ...],
 ]
 
 
@@ -4011,7 +4013,8 @@ class Session:
         ext = self.kernel(name)
         body = (kernel_device(ext), ext.standalone_sdfg.hash_sdfg(), *strings(ext.abi_order))
         sizes = tuple(sorted(self.kernel_sizes(name).items()))
-        return name, body, sizes, self.mode_of(name), self.pipeline, self.schedule_of(name)
+        persistent = tuple(sorted(self.persistent_of(name)))
+        return name, body, sizes, self.mode_of(name), self.pipeline, self.schedule_of(name), persistent
 
     def remember_first_build(self, name: str, key: FirstBuildKey) -> KernelBuild:
         """The kernel's bound build, copied out of its work folder and kept as the first build of ``key``."""
