@@ -3,6 +3,16 @@
 
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A fast timing refuses a bundle that changes a declared trip count**: `fast_data` compares the bound sizes with the run's rung and raises when a trip count the manifest declares differs, so a fast time never measures another algorithm than the full time. A corpus test fails when too few kernels declare trip counts to make the trip-count tests meaningful.
+
+### Changed
+
+- **Guard-hoist trial on a state copy**: `plan_map_if` tries `MoveMapInvariantIfUp` on a copy of the doall's state when that state belongs to the program itself, and on a copy of the whole program only for a nested state, since an enclosing scope can decide it.
+
 ## 0.2.3 (2026-12-15)
 
 ### Fixed
