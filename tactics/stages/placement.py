@@ -18,6 +18,7 @@ from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.libraries.standard.nodes.external_call import ExternalCall, call_site, external_calls
 from dace.sdfg import nodes
+from dace.transformation.passes.canonicalize.finalize import canonicalize_set_fast_implementations
 from dace.transformation.passes.offloading.host_maps import HostMapSpec
 from dace.transformation.passes.offloading.offload_to_accelerator import OffloadToAccelerator
 from ordered_set import OrderedSet
@@ -207,7 +208,8 @@ def runtime_sized_on_gpu(sdfg: dace.SDFG, devices: dict[str, str]) -> str | None
 
 
 def offload_kernel_bodies(sdfg: dace.SDFG) -> None:
-    """DaCe's ``OffloadToAccelerator`` inside every GPU kernel's body, each argument in the call's memory for it."""
+    """DaCe's ``OffloadToAccelerator`` inside every GPU kernel's body, each argument in the call's memory for it, then
+    the device implementation of every library call left to automatic selection."""
     for ext, state in sdfg.all_nodes_recursive():
         if not isinstance(ext, ExternalCall) or kernel_device(ext) != "gpu" or ext.standalone_sdfg is None:
             continue
@@ -224,6 +226,8 @@ def offload_kernel_bodies(sdfg: dace.SDFG) -> None:
             else:
                 desc.storage = storage
         OffloadToAccelerator().apply_pass(body, {})
+        # the calls were selected while the kernel was host code: choose again for the device they now run on
+        canonicalize_set_fast_implementations(body, dtypes.DeviceType.GPU)
 
 
 def current_placement(sdfg: dace.SDFG) -> Placement:

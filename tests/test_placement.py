@@ -13,8 +13,9 @@ import numpy as np
 import pytest
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
-from dace.libraries.standard.nodes.external_call import ExternalCall
+from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg.nodes import MapEntry
+from helpers import dace_gpu_backend
 
 from tactics.ir.depends import KernelGraph, kernel_dependencies
 from tactics.records import MoveStatus
@@ -371,3 +372,26 @@ def test_a_gpu_scope_with_a_device_temporary_computes_what_numpy_computes(tmp_pa
     session.sdfg(a=a, b=b, N=64)
 
     np.testing.assert_allclose(b, a[::-1] * 2.0 + 1.0, rtol=1e-15, atol=0)
+
+
+@dace.program
+def affine_prefix(c: dace.float64[N]) -> None:
+    for i in range(1, N - 1):
+        c[i] = c[i - 1] * 0.5 + c[i]
+
+
+# Reproducer (never remove): a scan selected while its kernel was host code kept the CPU lowering when the kernel moved
+# to the GPU, so its expansion read the seed in device memory on the host (scope fuzz seed 3 on the GPU).
+def test_a_library_call_in_a_gpu_kernel_expands_to_code_that_reads_device_memory_on_the_device(tmp_path: Path) -> None:
+    sut = Session(affine_prefix.to_sdfg(simplify=True), targets=Targets(gpu=True), work_dir=str(tmp_path))
+    sut.canonicalize()
+    sut.default_scopes()
+
+    with dace_gpu_backend("cuda"):
+        sut.place()
+        sut.insert_copies()
+        on_gpu = {ext.schedule for ext in external_calls(sut.sdfg)}
+        sut.sdfg.expand_library_nodes()
+        sut.sdfg.validate()
+
+    assert on_gpu == {dace.ScheduleType.GPU_Device}

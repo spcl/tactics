@@ -92,8 +92,9 @@ NO_COST_MODEL = "none"
 
 
 def cuda_base_flags(build_flags: Sequence[str]) -> list[str]:
-    """``build_flags`` (what a CPF CUDA unit needs), then the prefix every GPU cell shares."""
-    return [*build_flags, "-O3", "-arch=native", "-Xcompiler=-fPIC", "-shared"]
+    """``build_flags`` (what a CPF CUDA unit needs), then the prefix every GPU cell shares. ``NVTX_DISABLE`` keeps CUB's
+    header-only NVTX out of the library: its loader calls (``dlopen``, ``dlsym``) are what the judge's timer audit refuses."""
+    return [*build_flags, "-O3", "-arch=native", "-Xcompiler=-fPIC", "-DNVTX_DISABLE", "-shared"]
 
 
 def gpu_flag_matrix(base_flags: Sequence[str], table: Mapping[str, list[str]]) -> list[tuple[str, list[str]]]:

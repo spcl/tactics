@@ -30,12 +30,13 @@ from dace.libraries.sort.nodes.scatter_conflict_check import (
 )
 from dace.libraries.standard.nodes.external_call import ExternalCall
 from helpers import extern_declaration_and_call
+from hpcagent_bench.harness.timer_audit import refused_imports
 
 import tactics.build.sdfg as build_sdfg
 import tactics.stages.kernel as kernel_stage
 from tactics.build import toolchain
 from tactics.build.arena import make_inputs
-from tactics.build.isolation import Result, run_isolated
+from tactics.build.isolation import Result, run_isolated, run_spawned
 from tactics.build.sdfg import compile_linked_program
 from tactics.build.toolchain import COMPILE_TIMEOUT_S, SymbolValue, needed_libraries, raw_signature, split_params
 from tactics.corpus.translate import prepare
@@ -454,12 +455,29 @@ def test_a_gpu_kernel_library_links_its_device_runtime_and_no_foreign_openmp_run
     assert [stem for stem in openmp_runtime_stems(shared) if stem != "libomp"] == []
 
 
+# Reproducer (never remove): CUB's header-only NVTX put dlopen and dlsym into every GPU kernel library, which the
+# judge's timer audit refuses (timer_tampering), so no finalized GPU program graded correct.
 @pytest.mark.gpu
-def test_the_program_hands_a_length_one_device_array_to_the_gpu_kernel_as_a_device_pointer(tmp_path: Path) -> None:
-    """The program calls the linked GPU kernel with ``alpha`` still in device memory. A host address in that
-    slot reads garbage or faults, so the program's output is compared with NumPy, in a forked child."""
+def test_a_gpu_kernel_library_imports_nothing_the_judges_timer_audit_refuses(tmp_path: Path) -> None:
+    _, ext, boundary = gpu_lowered_kernel(vadd)
+    src = schedule_kernel(ext, boundary, tmp_path / "gen")
+    strict = next(v for v in device_variants("gpu") if v.fp_mode == "strict-ieee")
+
+    archive = build_kernel_library(src, strict.compiler, list(strict.flags), tmp_path / "lib")
+
+    assert refused_imports(archive.with_suffix(".so")) == []
+
+
+class ScaledRun(Result):
+    maxdiff: float
+    program: str
+
+
+def run_scaled_by_cell_on_device(folder: str) -> ScaledRun:
+    """The program of ``scaled_by_cell`` linking its GPU kernel, built and run with ``alpha`` in device memory."""
     import cupy  # the optional GPU array library, needed only where a GPU runs this test
 
+    tmp_path = Path(folder)
     sdfg, ext, boundary = gpu_lowered_kernel(scaled_by_cell, on_device=("alpha",))
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
     strict = next(v for v in device_variants("gpu") if v.fp_mode == "strict-ieee")
@@ -468,16 +486,21 @@ def test_the_program_hands_a_length_one_device_array_to_the_gpu_kernel_as_a_devi
     sdfg.expand_library_nodes()
     compiled = compile_linked_program(sdfg, tmp_path / "parent")
     x = np.random.default_rng(0).random(1037)
+    y = np.zeros_like(x)
+    compiled(alpha=cupy.asarray([0.75]), x=x, y=y, N=x.size)
+    return ScaledRun(maxdiff=float(np.abs(y - 0.75 * x).max()), program=str(compiled._lib._library_filename))
 
-    def run() -> MaxDiff:
-        y = np.zeros_like(x)
-        compiled(alpha=cupy.asarray([0.75]), x=x, y=y, N=x.size)
-        return MaxDiff(maxdiff=float(np.abs(y - 0.75 * x).max()))
 
-    result = run_isolated(run, MaxDiff)
+@pytest.mark.gpu
+def test_the_program_hands_a_length_one_device_array_to_the_gpu_kernel_as_a_device_pointer(tmp_path: Path) -> None:
+    """The program calls the linked GPU kernel with ``alpha`` still in device memory. A host address in that
+    slot reads garbage or faults, so the program's output is compared with NumPy, in a spawned interpreter: a CUDA
+    context made by an earlier test of this process does not survive a fork."""
+    result = run_spawned(run_scaled_by_cell_on_device, str(tmp_path), ScaledRun)
 
-    assert result == MaxDiff(maxdiff=0.0)
-    program = compiled._lib._library_filename
+    assert isinstance(result, ScaledRun), result
+    assert result.maxdiff == 0.0
+    program = Path(result.program)
     soname, _ = DEVICE_RUNTIME[get_gpu_backend()]
     assert any(name.startswith(f"{soname}.so") for name in needed_libraries(program))
     assert [stem for stem in openmp_runtime_stems(program) if stem != "libomp"] == []
@@ -542,6 +565,7 @@ import sys
 from pathlib import Path
 
 import dace
+from hpcagent_bench.harness.timer_audit import refused_imports
 from helpers import extern_declaration_and_call
 
 from dace.codegen.common import get_gpu_backend

@@ -697,12 +697,15 @@ def test_persistent_jacobi2d_needs_two_syncs_per_timestep_gpu(tmp_path: Path) ->
     assert sut.check_numerics(jacobi_data()) == ""
 
 
+# The static check (check_happens_before) gates every build of the manual mode: a schedule that drops a barrier never
+# reaches a stress run. stress_check lets that refusal raise, as a schedule the moves already checked must pass it.
 @pytest.mark.gpu
-def test_stress_verify_catches_racy_schedule(tmp_path: Path) -> None:
+def test_a_schedule_without_a_needed_barrier_is_refused_before_it_is_built(tmp_path: Path) -> None:
     sut, kernel = persistent_jacobi(tmp_path, gpu=True)
     (between,) = [m.labels[0] for m in list_schedule_moves(sut, "remove-sync", scope=kernel)][:1]
     racy = (*sut.schedule, ScheduleEdit(kernel, "remove-sync", between, ""))
 
-    why = stress_check(sut, racy, jacobi_data()).refusal
-
-    assert "differ bit for bit from the serial schedule" in why
+    with pytest.raises(
+        ValueError, match=f"kernel {kernel} is not built: its schedule races.*no grid barrier separates"
+    ):
+        stress_check(sut, racy, jacobi_data())
