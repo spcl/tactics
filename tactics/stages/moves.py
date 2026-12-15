@@ -161,9 +161,12 @@ INLINE_LIBRARY = "inline-library"
 SET_IMPLEMENTATION = "set-library-implementation"
 #: The move kind, on no row, that specializes the program for argument values; it takes ``config_values``.
 PROPAGATE_CONFIG = "propagate-config"
-#: The move kind, on no row, that narrows a read-only integer index array under a runtime check or symbolic guard;
-#: it takes ``container``, ``dtype`` and optional ``guard``.
+#: The move kind, on no row, that narrows read-only integer index arrays and keeps the original body for when a first-call
+#: range check finds a value that does not fit; it takes ``containers`` and ``dtype``.
 COMPRESS_INDICES = "compress-indices"
+#: The move kind, on no row, that narrows the same arrays with no check and no other body, on the agent's word that every
+#: value fits; it takes ``containers``, ``dtype`` and ``because``.
+COMPRESS_INDICES_ASSUMED = "compress-indices-assumed"
 #: The move, on no row, that fixes the program's floating-point mode; it takes ``fp_mode``.
 SET_FP_MODE = "set-fp-mode"
 #: The move that runs consecutive rows of kernel ``scope`` (for loops, states, doalls for their states) as one
@@ -276,6 +279,7 @@ MOVE_SHAPES: dict[str, tuple[type | tuple[type, ...], ...]] = {
     SPLIT_BLOCKING: (nodes.CodeNode,),
     PROPAGATE_CONFIG: (),
     COMPRESS_INDICES: (),
+    COMPRESS_INDICES_ASSUMED: (),
     SET_FP_MODE: (),
     CHANGE_PRECISION: (),
     PERSISTENT_KERNEL: (RUN_ROW,),
@@ -408,7 +412,8 @@ MOVE_ARGS: dict[str, tuple[str, ...]] = {
     VECTORIZE_DOALL: ("lanes", "isa?"),
     SET_IMPLEMENTATION: ("implementation",),
     PROPAGATE_CONFIG: ("config_values",),
-    COMPRESS_INDICES: ("container", "dtype", "guard?"),
+    COMPRESS_INDICES: ("containers", "dtype"),
+    COMPRESS_INDICES_ASSUMED: ("containers", "dtype"),
     CHANGE_PRECISION: ("container", "dtype"),
     SET_FP_MODE: ("scope", "fp_mode"),
     RELAYOUT: ("operation",),
@@ -2482,11 +2487,15 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
         ("the program becomes if (arguments == values) specialized, else as it was."),
     ),
     COMPRESS_INDICES: (
+        ("compress_index_arrays (containers: read-only integer index arrays; dtype: uint8, uint16, int8 or int16)"),
+        "a first-call range check picks a narrowed body clone when every value fits, else the original.",
+    ),
+    COMPRESS_INDICES_ASSUMED: (
         (
-            "compress_index_arrays (container: read-only integer index array; dtype: uint8, uint16, int8 or int16; "
-            "guard: optional runtime condition)"
+            "narrow_index_arrays (containers: read-only integer index arrays; dtype: uint8, uint16, int8 or int16; "
+            "because: why every value fits)"
         ),
-        "dispatches a body clone reading container at a narrower integer dtype when its values fit.",
+        "the body reads containers narrowed, with no check and no other body.",
     ),
     VECTORIZE_DOALL: (
         "VectorizeMap (lanes: per vectorized dimension, innermost last; isa)",

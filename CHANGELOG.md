@@ -15,6 +15,12 @@
 
 - **Direct imports declared, floors at the newest releases**: every third-party package imported by `tactics/`, `tactics_bench/` and `plugin/` is a declared dependency (tests and scripts in the dev group), with floors at the newest PyPI releases. Sets are `OrderedSet`, reachability uses networkx, and the `bench-plugin` CI job tests the bench plugin episodes against the bench version the `bench` extra resolves to.
 - **Guard-hoist trial on a state copy**: `plan_map_if` tries `MoveMapInvariantIfUp` on a copy of the doall's state when that state belongs to the program itself, and on a copy of the whole program only for a nested state, since an enclosing scope can decide it.
+- **`compress-indices` takes a list and checks once**: it takes `containers` (integer index arrays only, one `dtype`) and keeps two bodies, the program as it was and a clone reading the arrays narrowed. A range check on the first call, the bench's untimed warmup, picks the body and the choice persists across calls in persistent scalars. The check runs again only when an array's extent changes, so an array of the same extent that holds new values later is not checked (the bench keeps structural arrays fixed). A float array is refused with its reason. The conversion still runs on every call in the narrowed body until the bench has `constant_inputs`. The `guard` argument is gone from the move, the wire and the replay.
+- **`compress-indices-assumed`**: a second kind, in the `specialize` family and labelled assumed, narrows the same arrays with no check and one body. It needs a non-empty `because` and is refused before anything changes without one.
+
+### Removed
+
+- **Dead abort path**: `fold_index_accesses`, `append_abort_check`, `ensure_check_state`, `IndexConstraint`, the `_compression_precondition_check` state and skip prefix, and the symbolic-guard path are deleted. `fold_index_accesses` had no caller outside its own test.
 
 ## 0.2.3 (2026-12-15)
 

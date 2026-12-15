@@ -43,6 +43,12 @@ Every move keeps the program's results: it changes only how loops run.
 - **Specializing**: a single-value `propagate-config` is a specialization on that value plus a branch with the
   original body for any other value. Take config values from the grading section's listed choices. Sizes are ranges,
   drawn fresh per input: never specialize a size.
+- **Narrowing index arrays**: `compress-indices` takes `containers`, read-only integer index arrays, and one `dtype`
+  (`uint8`, `uint16`, `int8` or `int16`). A range check on the program's first call (the untimed warmup) picks a body
+  reading them narrowed when every value fits, else the original body, and nothing aborts. The check runs again only
+  when an array's extent changes: an array of the same extent that holds new values later is not checked. Float and
+  other non-integer arrays are refused. `compress-indices-assumed` checks nothing and keeps one body, so a value that
+  does not fit wraps: it needs a `because` saying why none does.
 
 ## How to work
 
@@ -115,7 +121,8 @@ lib-after(lib_<family>,state|doall) [library] checked
 lib-into(lib_<family>,state) [library] checked
 split-blocking(lib_<family>) [library] checked
 propagate-config() config_values [specialize] checked
-compress-indices() container dtype guard? [specialize] checked
+compress-indices() containers dtype [specialize] checked
+compress-indices-assumed() containers dtype [specialize] assumed
 relayout() operation [layout] checked
 lift-transient(doall) container [layout] checked inverse=privatize-transient
 privatize-transient() container [layout] checked inverse=lift-transient

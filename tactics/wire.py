@@ -341,9 +341,17 @@ class ApplyMove(Labeled, InScope):
     container: str | None = pydantic.Field(
         default=None,
         description="sink-invariant-code: the temporary whose statements move into the loop or doall. "
-        "change-precision: the internal float array. compress-indices: the read-only integer index array. "
+        "change-precision: the internal float array. "
         "lift-transient: the temporary of the doall's body. privatize-transient, set-lifetime (labels []): the "
         "temporary.",
+    )
+    containers: list[str] = pydantic.Field(
+        default_factory=list,
+        description="compress-indices and compress-indices-assumed (labels [], dtype): the read-only integer index "
+        "arrays to narrow, all to dtype. compress-indices checks on the first call that every value fits and keeps "
+        "the original body when one does not. That check runs again only when an array's extent changes, so an array "
+        "of the same extent that holds new values later is not checked. compress-indices-assumed checks nothing and "
+        "has no other body: a value that does not fit wraps, and because says why none does.",
     )
     lifetime: Literal["scope", "program", "persistent"] | None = pydantic.Field(
         default=None,
@@ -356,12 +364,7 @@ class ApplyMove(Labeled, InScope):
     dtype: str | None = pydantic.Field(
         default=None,
         description="change-precision (labels [], container): float32 or float64. "
-        "compress-indices (labels [], container): uint8, uint16, int8 or int16.",
-    )
-    guard: str | None = pydantic.Field(
-        default=None,
-        description="compress-indices (labels [], container, dtype): optional symbolic boolean condition guarding the "
-        'compressed branch, e.g. "N < 65536". Omitted: a runtime range check guards it.',
+        "compress-indices and compress-indices-assumed (labels [], containers): uint8, uint16, int8 or int16.",
     )
     at: dict[str, str] = pydantic.Field(
         default_factory=dict,

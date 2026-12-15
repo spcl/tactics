@@ -124,10 +124,10 @@ from tactics.stages.canonicalize import (
 )
 from tactics.stages.compress_indices import (
     NARROW_DTYPES,
-    IndexConstraint,
     compress_index_arrays,
     compression_refusal,
     index_candidates,
+    narrow_index_arrays,
 )
 from tactics.stages.expand import implementations, in_doall, set_default_implementations, settle
 from tactics.stages.families import (
@@ -180,6 +180,7 @@ from tactics.stages.lib_motion import in_flight_refusal
 from tactics.stages.moves import (
     CHANGE_PRECISION,
     COMPRESS_INDICES,
+    COMPRESS_INDICES_ASSUMED,
     DEFAULT_ISA,
     DEVICE_KINDS,
     FORCED_LOOP_TO_MAP,
@@ -473,6 +474,7 @@ LOCAL_MARK = "(internal)"
 PROGRAM_ONLY = {
     CHANGE_PRECISION: "changes the whole program, not a kernel's body",
     COMPRESS_INDICES: "compresses index arrays across the whole program, not a kernel's body",
+    COMPRESS_INDICES_ASSUMED: "compresses index arrays across the whole program, not a kernel's body",
     RELAYOUT: "lays out the program's arguments, not a kernel's body",
     PROPAGATE_CONFIG: "specializes the whole program, not a kernel's body",
 }
@@ -709,12 +711,12 @@ class Move(Record):
     container: str | None = None
     #: For ``set-fp-mode``, the floating-point mode every kernel is built in.
     fp_mode: str | None = None
-    #: For ``change-precision`` and ``compress-indices``, the element type the array takes.
+    #: For ``compress-indices`` and ``compress-indices-assumed``, the arrays that are narrowed.
+    containers: list[str] = []
+    #: For ``change-precision``, ``compress-indices`` and ``compress-indices-assumed``, the element type the array takes.
     dtype: str | None = None
     #: For ``set-lifetime``, when ``container`` is allocated: ``scope``, ``program`` or ``persistent``.
     lifetime: str | None = None
-    #: For ``compress-indices``, an optional symbolic boolean condition guarding the compressed branch.
-    guard: str | None = None
     #: The kernel whose body the move rewrites; ``None`` for the program.
     scope: str | None = None
     #: For an assumed kind, the fact about the inputs the move rests on; a listed move leaves it to the agent.
@@ -2167,10 +2169,12 @@ class Session:
                 Move(kind=CHANGE_PRECISION, labels=(), container=name, dtype="float32")
                 for name in precision_candidates(self.sdfg)
             ]
-        if kind in (None, COMPRESS_INDICES) and program_wide:
+        indices = index_candidates(self.sdfg)
+        if indices and program_wide:
             moves += [
-                Move(kind=COMPRESS_INDICES, labels=(), container=name, dtype="uint16")
-                for name in index_candidates(self.sdfg)
+                Move(kind=compress, labels=(), containers=indices, dtype="uint16")
+                for compress in (COMPRESS_INDICES, COMPRESS_INDICES_ASSUMED)
+                if kind in (None, compress)
             ]
         if kind in (None, PRIVATIZE_TRANSIENT) and program_wide:
             moves += [
@@ -2527,22 +2531,23 @@ class Session:
 
         return self.program_change(CHANGE_PRECISION, f"{container} stored as {dtype}", change, PRECISION_WARNING)
 
-    def compress_indices(self, container: str | None, dtype: str | None, guard: str | None = None) -> MoveResult:
-        """Dispatch a body clone reading integer index array ``container`` at narrower ``dtype``."""
-        refused = compression_refusal(self.sdfg, container, dtype, guard)
+    def compress_indices(self, kind: str, containers: Sequence[str], dtype: str | None) -> MoveResult:
+        """Narrow the integer index arrays ``containers`` to ``dtype``: ``compress-indices`` keeps the original body
+        for a first-call range check that finds a value not fitting, ``compress-indices-assumed`` has no check."""
+        refused = compression_refusal(self.sdfg, containers, dtype)
         if refused is not None:
-            return illegal(COMPRESS_INDICES, (), refused)
-        assert container is not None and dtype is not None, "compression_refusal requires both"
+            return illegal(kind, (), refused)
+        assert dtype is not None, "compression_refusal requires dtype"
         target_dtype, _, _ = NARROW_DTYPES[dtype]
-        constraints = (IndexConstraint(guard.strip()),) if guard else ()
+        narrow = compress_index_arrays if kind == COMPRESS_INDICES else narrow_index_arrays
 
         def change() -> None:
-            compress_index_arrays(self.sdfg, (container,), target_dtype, constraints=constraints)
+            narrow(self.sdfg, containers, target_dtype)
             self.bump()
             self.sdfg.validate()
 
-        detail = f"{container} as {dtype}" + (f" when {guard.strip()}" if guard else " (runtime range check)")
-        return self.program_change(COMPRESS_INDICES, detail, change)
+        how = "first-call range check" if kind == COMPRESS_INDICES else "no check"
+        return self.program_change(kind, f"{', '.join(containers)} as {dtype} ({how})", change)
 
     def privatize_transient(self, container: str | None) -> MoveResult:
         """Move the program's temporary ``container`` into the one doall body that uses it."""
@@ -2646,9 +2651,9 @@ class Session:
         chunk: int | None = None,
         threads: int | None = None,
         container: str | None = None,
+        containers: Sequence[str] = (),
         fp_mode: str | None = None,
         dtype: str | None = None,
-        guard: str | None = None,
         depth: int = PROBE_PIPELINE_DEPTH,
         at: Mapping[str, str] | None = None,
         because: str = "",
@@ -2678,6 +2683,8 @@ class Session:
         :param schedule: For ``set-schedule-cpu``, the OpenMP schedule; ``chunk`` and ``threads`` go with it.
         :param container: For ``sink-invariant-code``, the temporary whose statements sink into the row; for
             ``lift-transient``, ``privatize-transient`` and ``set-lifetime``, the temporary.
+        :param containers: For ``compress-indices`` and ``compress-indices-assumed``, the read-only integer arrays to
+            narrow to ``dtype``.
         :param lifetime: For ``set-lifetime``: ``scope``, ``program`` or ``persistent``.
         :param depth: For ``set-pipeline-depth``, the stages of the loop's pipeline (2 or more).
         :param at: For ``split-doall``, the parameter to cut and the expression it is cut at, e.g. ``{"i": "2"}``.
@@ -2710,7 +2717,9 @@ class Session:
         undone = self.inverse_of_last(kind, names, scope, force)
         if undone is not None:
             return undone
-        program = self.apply_program_kind(kind, names, scope, container, dtype, guard, operation, fp_mode, lifetime)
+        program = self.apply_program_kind(
+            kind, names, scope, container, containers, dtype, operation, fp_mode, lifetime
+        )
         if program is not None:
             return program
         refusal = self.where_refusal(kind, scope)
@@ -2751,8 +2760,8 @@ class Session:
         names: tuple[str, ...],
         scope: str | None,
         container: str | None,
+        containers: Sequence[str],
         dtype: str | None,
-        guard: str | None,
         operation: Mapping[str, object] | None,
         fp_mode: str | None,
         lifetime: str | None,
@@ -2766,8 +2775,8 @@ class Session:
             return self.set_fp_mode(scope, fp_mode)
         if kind == CHANGE_PRECISION:
             return self.change_precision(container, dtype)
-        if kind == COMPRESS_INDICES:
-            return self.compress_indices(container, dtype, guard)
+        if kind in (COMPRESS_INDICES, COMPRESS_INDICES_ASSUMED):
+            return self.compress_indices(kind, containers, dtype)
         if kind == RELAYOUT:
             return self.relayout(operation or {})
         if kind == PRIVATIZE_TRANSIENT:

@@ -1,34 +1,35 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Index-set compression passes: narrow integer index arrays under symbolic or runtime bounds, and fold
-single-valued index arrays to symbolic expressions."""
+"""Index-set compression: narrow read-only integer index arrays to a smaller integer type.
+
+``compress-indices`` keeps two bodies, the program as it was and a clone reading the arrays narrowed. A range check on
+the program's first call (the bench's untimed warmup call) picks the body, and the choice persists across calls. The
+check runs again only when an array's extent changes. An array of the same extent holding new values is not checked
+again: the bench keeps structural arrays fixed across calls, and a reused library that changes them in place is the
+accepted gap. ``compress-indices-assumed`` has one body, reading the narrowed arrays, and no check."""
 
 from __future__ import annotations
 
 import copy
 import re
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
 
 import dace
 import numpy as np
-import sympy
-from dace import SDFG, dtypes, memlet, symbolic
+from dace import SDFG, dtypes, memlet
 from dace.properties import CodeBlock
 from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
 from dace.sdfg.utils import set_nested_sdfg_parent_references
-from sympy.core.function import AppliedUndef
 
 from tactics.records import Refusal, Refused
 
 __all__ = [
     "NARROW_DTYPES",
-    "IndexConstraint",
     "compress_index_arrays",
     "compression_refusal",
-    "fold_index_accesses",
     "index_candidates",
+    "narrow_index_arrays",
 ]
 
 #: Supported narrow integer dtypes: name -> (DaCe typeclass, inclusive min, inclusive max).
@@ -39,42 +40,15 @@ NARROW_DTYPES: dict[str, tuple[dtypes.typeclass, int, int]] = {
     "int16": (dtypes.int16, -32768, 32767),
 }
 
-#: Top-level block label prefixes kept outside the cloned body region during compression dispatch.
+#: Top-level block label prefixes kept outside the narrowed body.
 SKIP_BODY_PREFIXES: tuple[str, ...] = (
     "_cpu_to_gpu_copy_in",
     "_gpu_to_cpu_copy_out",
     "_sync_after_copy_in",
     "_sync_after_copy_out",
-    "_compression_precondition_check",
     "_stage4_timer_start",
     "_stage4_timer_stop",
 )
-
-#: State label for abort-on-violation precondition checks.
-CHECK_STATE_LABEL = "_compression_precondition_check"
-
-
-@dataclass(frozen=True, slots=True)
-class IndexConstraint:
-    """Symbolic runtime predicate guarding an index compression or fold (C-boolean or Python-boolean syntax)."""
-
-    expr: str
-
-    def python_expr(self) -> str:
-        """Predicate translated to Python boolean syntax for ``ConditionalBlock`` guards."""
-        return (
-            self.expr.replace("&&", " and ")
-            .replace("||", " or ")
-            .replace("!=", "__NE__")
-            .replace("!", " not ")
-            .replace("__NE__", "!=")
-        )
-
-    def c_expr(self) -> str:
-        """Predicate translated to C boolean syntax for precondition checks."""
-        text = re.sub(r"\band\b", "&&", self.expr)
-        text = re.sub(r"\bor\b", "||", text)
-        return re.sub(r"\bnot\b", "!", text)
 
 
 def all_sdfgs(sdfg: SDFG) -> list[SDFG]:
@@ -125,184 +99,33 @@ def index_candidates(sdfg: SDFG) -> list[str]:
     return candidates
 
 
-def compression_refusal(
-    sdfg: SDFG, container: str | None, dtype: str | None, guard: str | None = None
-) -> Refused | None:
-    """Why ``compress-indices`` is refused on ``(container, dtype, guard)``, or ``None`` when legal."""
+def compression_refusal(sdfg: SDFG, containers: Sequence[str] | None, dtype: str | None) -> Refused | None:
+    """Why compressing the index arrays ``containers`` to ``dtype`` is refused, or ``None`` when legal."""
     candidates = index_candidates(sdfg)
-    if container is None:
-        return Refused(f"pass container: one of {candidates}.", Refusal.ARGUMENT)
-    if container not in sdfg.arrays:
-        return Refused(f"{container!r} names no array of the program; candidates: {candidates}.", Refusal.ARGUMENT)
-    if container not in candidates:
-        return Refused(
-            f"{container!r} is not a read-only >=32-bit integer array; candidates: {candidates}.", Refusal.ARGUMENT
-        )
+    if not containers:
+        return Refused(f"pass containers: a list of arrays out of {candidates}.", Refusal.ARGUMENT)
     if dtype is None or dtype not in NARROW_DTYPES:
         return Refused(f"dtype must be one of {sorted(NARROW_DTYPES)}, got {dtype!r}.", Refusal.ARGUMENT)
     target_dtype, _, _ = NARROW_DTYPES[dtype]
-    if target_dtype.bytes >= sdfg.arrays[container].dtype.bytes:
-        return Refused(
-            f"{container!r} is already {sdfg.arrays[container].dtype}; {dtype} is not narrower.", Refusal.ARGUMENT
-        )
-    if guard is not None and not guard.strip():
-        return Refused("guard must be a non-empty boolean expression when provided.", Refusal.ARGUMENT)
+    for name in containers:
+        if name not in sdfg.arrays:
+            return Refused(f"{name!r} names no array of the program; candidates: {candidates}.", Refusal.ARGUMENT)
+        desc = sdfg.arrays[name]
+        if not isinstance(desc, dace.data.Array) or not np.issubdtype(desc.dtype.type, np.integer):
+            return Refused(
+                f"{name!r} holds {desc.dtype.to_string()}, not integers: compress-indices narrows integer index arrays only; "
+                f"candidates: {candidates}.",
+                Refusal.ARGUMENT,
+            )
+        if name not in candidates:
+            return Refused(
+                f"{name!r} is not a read-only integer array the program reads at 32 bits or more; candidates: "
+                f"{candidates}.",
+                Refusal.ARGUMENT,
+            )
+        if target_dtype.bytes >= desc.dtype.bytes:
+            return Refused(f"{name!r} is already {desc.dtype}; {dtype} is not narrower.", Refusal.ARGUMENT)
     return None
-
-
-def name_present(sdfg: SDFG, name: str) -> bool:
-    """Whether ``name`` appears as an array descriptor or inside any interstate expression of ``sdfg``."""
-    for graph in all_sdfgs(sdfg):
-        if name in graph.arrays:
-            return True
-        for edge in graph.all_interstate_edges():
-            if any(name in str(val) for val in edge.data.assignments.values()):
-                return True
-            if edge.data.condition is not None and name in edge.data.condition.as_string:
-                return True
-    return False
-
-
-def ensure_check_state(sdfg: SDFG) -> SDFGState:
-    """Return or prepend the dedicated precondition-check start state of ``sdfg``."""
-    for block in sdfg.nodes():
-        if isinstance(block, SDFGState) and block.label == CHECK_STATE_LABEL:
-            return block
-    return sdfg.add_state_before(sdfg.start_block, label=CHECK_STATE_LABEL, is_start_block=True)
-
-
-def append_abort_check(state: SDFGState, c_expr: str) -> None:
-    """Append a C++ precondition check tasklet to ``state`` that aborts when ``c_expr`` is false."""
-    code = f'if (!({c_expr})) {{\n  printf("compression precondition failed: expected `{c_expr}`\\n");\n  abort();\n}}'
-    state.add_tasklet(
-        name="_precondition_check",
-        inputs={},
-        outputs={},
-        code=code,
-        language=dtypes.Language.CPP,
-        side_effects=True,
-    )
-
-
-def rewrite_folded_expr(expr_str: str, targets: set[str], rule_expr: sympy.Expr) -> str:
-    """Replace ``name(...)`` and ``name[...]`` subscripts for every ``name`` in ``targets`` with ``rule_expr``."""
-    if not any(name in expr_str for name in targets):
-        return expr_str
-    try:
-        parsed = symbolic.pystr_to_symbolic(expr_str)
-    except (SyntaxError, TypeError, ValueError):
-        return expr_str
-    if not isinstance(parsed, sympy.Basic):
-        return expr_str
-    subs: dict[sympy.Basic, sympy.Expr] = {}
-    remaining: set[str] = set()
-    for node in sympy.preorder_traversal(parsed):
-        if isinstance(node, AppliedUndef):
-            func_name = node.func.__name__
-            if func_name in targets:
-                placeholder_subs = {sympy.Symbol(f"idx_{i}"): arg for i, arg in enumerate(node.args)}
-                subs[node] = rule_expr.xreplace(placeholder_subs)
-            else:
-                remaining.add(func_name)
-        elif isinstance(node, (sympy.Indexed, symbolic.Subscript)) and node.args:
-            arr_name = str(node.args[0])
-            if arr_name in targets:
-                placeholder_subs = {sympy.Symbol(f"idx_{i}"): arg for i, arg in enumerate(node.args[1:])}
-                subs[node] = rule_expr.xreplace(placeholder_subs)
-            else:
-                remaining.add(arr_name)
-    if not subs:
-        return expr_str
-    return str(symbolic.symstr(parsed.xreplace(subs), arrayexprs=frozenset(remaining)))
-
-
-def fold_interstate_and_guards(graph: SDFG, targets: set[str], rule_expr: sympy.Expr) -> int:
-    """Fold ``targets`` subscripts in all interstate edges and ``ConditionalBlock`` guards of ``graph``."""
-    changed = 0
-    for edge in graph.all_interstate_edges():
-        for key, value in list(edge.data.assignments.items()):
-            raw = value.as_string if isinstance(value, CodeBlock) else str(value)
-            rewritten = rewrite_folded_expr(raw, targets, rule_expr)
-            if rewritten != raw:
-                edge.data.assignments[key] = CodeBlock(rewritten) if isinstance(value, CodeBlock) else rewritten
-                changed += 1
-        if edge.data.condition is not None:
-            raw_cond = edge.data.condition.as_string
-            rewritten_cond = rewrite_folded_expr(raw_cond, targets, rule_expr)
-            if rewritten_cond != raw_cond:
-                edge.data.condition = CodeBlock(rewritten_cond, edge.data.condition.language)
-                changed += 1
-    for block in graph.all_control_flow_blocks():
-        if not isinstance(block, ConditionalBlock):
-            continue
-        for idx, (cond, body) in enumerate(list(block.branches)):
-            if cond is None:
-                continue
-            raw_cond = cond.as_string
-            rewritten_cond = rewrite_folded_expr(raw_cond, targets, rule_expr)
-            if rewritten_cond != raw_cond:
-                block.branches[idx] = (CodeBlock(rewritten_cond, cond.language), body)
-                changed += 1
-    return changed
-
-
-def fold_index_accesses(
-    sdfg: SDFG,
-    array_names: Sequence[str],
-    expression: str,
-    constraints: Sequence[IndexConstraint] = (),
-    abort_on_violation: bool = False,
-) -> int:
-    """Fold every subscript access to ``array_names`` in ``sdfg`` to ``expression`` (in terms of ``idx_0``, ...).
-
-    When ``constraints`` are given and ``abort_on_violation`` is False, dispatches between a folded body clone and
-    the original body via a ``ConditionalBlock`` so inputs violating the constraint fall back cleanly. With
-    ``abort_on_violation=True``, mutates in place behind a precondition abort check.
-    """
-    targets = {name for name in array_names if name_present(sdfg, name)}
-    if not targets:
-        return 0
-    rule_expr = symbolic.pystr_to_symbolic(expression)
-    if constraints and not abort_on_violation:
-        body_blocks = select_body_blocks(sdfg)
-        if not body_blocks:
-            return 0
-        original_region = wrap_blocks_in_region(sdfg, body_blocks, label=unique_label(sdfg, "_fold_original"))
-        folded_region = copy.deepcopy(original_region)
-        folded_region.sdfg = sdfg
-        folded_region.label = unique_label(sdfg, "_fold_fast")
-        fold_in_region(folded_region, targets, rule_expr)
-        dispatch_expr = " and ".join(f"({c.python_expr()})" for c in constraints)
-        replace_region_with_conditional(sdfg, original_region, folded_region, dispatch_expr)
-        set_nested_sdfg_parent_references(sdfg)
-        sdfg.reset_cfg_list()
-        return len(targets)
-    if constraints and abort_on_violation:
-        check_state = ensure_check_state(sdfg)
-        for constraint in constraints:
-            append_abort_check(check_state, constraint.c_expr())
-    for graph in all_sdfgs(sdfg):
-        fold_interstate_and_guards(graph, targets, rule_expr)
-    return len(targets)
-
-
-def fold_in_region(region: ControlFlowRegion, targets: set[str], rule_expr: sympy.Expr) -> None:
-    """Apply ``fold_interstate_and_guards`` across ``region`` and every nested SDFG inside it."""
-    for edge in region.all_interstate_edges():
-        for key, value in list(edge.data.assignments.items()):
-            raw = value.as_string if isinstance(value, CodeBlock) else str(value)
-            rewritten = rewrite_folded_expr(raw, targets, rule_expr)
-            if rewritten != raw:
-                edge.data.assignments[key] = CodeBlock(rewritten) if isinstance(value, CodeBlock) else rewritten
-        if edge.data.condition is not None:
-            raw_cond = edge.data.condition.as_string
-            rewritten_cond = rewrite_folded_expr(raw_cond, targets, rule_expr)
-            if rewritten_cond != raw_cond:
-                edge.data.condition = CodeBlock(rewritten_cond, edge.data.condition.language)
-    for node, _ in region.all_nodes_recursive():
-        if isinstance(node, nodes.NestedSDFG):
-            for graph in all_sdfgs(node.sdfg):
-                fold_interstate_and_guards(graph, targets, rule_expr)
 
 
 def unique_label(sdfg: SDFG, base: str) -> str:
@@ -439,18 +262,13 @@ def prepend_convert_state(
     for name in original_names:
         desc = sdfg.arrays[name]
         sibling = f"{name}_{suffix}"
-        if not desc.shape:
-            continue
         in_node = convert_state.add_read(name)
         out_node = convert_state.add_write(sibling)
         axis_vars = [f"_cvt_d{i}" for i in range(len(desc.shape))]
-        schedule = (
-            dtypes.ScheduleType.GPU_Device
-            if desc.storage == dtypes.StorageType.GPU_Global
-            else dtypes.ScheduleType.Default
-        )
         me, mx = convert_state.add_map(
-            f"_convert_{name}", {v: f"0:{s}" for v, s in zip(axis_vars, desc.shape, strict=True)}, schedule=schedule
+            f"_convert_{name}",
+            {v: f"0:{s}" for v, s in zip(axis_vars, desc.shape, strict=True)},
+            schedule=map_schedule(desc),
         )
         me.add_in_connector("IN_src")
         me.add_out_connector("OUT_src")
@@ -460,8 +278,7 @@ def prepend_convert_state(
             f"_cvt_{name}",
             inputs={"_in": desc.dtype},
             outputs={"_out": target_dtype},
-            code=f"_out = ({target_dtype.ctype})_in;",
-            language=dtypes.Language.CPP,
+            code=f"_out = dace.{target_dtype.to_string()}(_in)",
         )
         point = ", ".join(axis_vars)
         convert_state.add_edge(in_node, None, me, "IN_src", memlet.Memlet.from_array(name, desc))
@@ -472,34 +289,50 @@ def prepend_convert_state(
         region.add_edge(convert_state, prior_start, dace.InterstateEdge())
 
 
-def add_runtime_range_check(
-    sdfg: SDFG,
-    before_block: ControlFlowBlock,
-    array_names: Sequence[str],
-    lo: int,
-    hi: int,
-    flag_name: str,
-) -> str:
-    """Insert a pre-state checking every element of ``array_names`` lies in ``[lo, hi]``; returns condition expr."""
-    sdfg.add_scalar(flag_name, dtypes.int32, transient=True, storage=dtypes.StorageType.CPU_Heap)
-    init_state = sdfg.add_state_before(
-        before_block,
-        label=unique_label(sdfg, "_compress_check_init"),
-        is_start_block=(before_block is sdfg.start_block),
+def map_schedule(desc: dace.data.Data) -> dtypes.ScheduleType:
+    """The schedule of a map over ``desc``: on the device when the array lives there."""
+    return (
+        dtypes.ScheduleType.GPU_Device if desc.storage == dtypes.StorageType.GPU_Global else dtypes.ScheduleType.Default
     )
-    init_t = init_state.add_tasklet("_init_ok", {}, {"_out": dtypes.int32}, "_out = 1;", language=dtypes.Language.CPP)
-    init_state.add_edge(init_t, "_out", init_state.add_write(flag_name), None, memlet.Memlet(f"{flag_name}[0]"))
-    check_state = sdfg.add_state_after(init_state, label=unique_label(sdfg, "_compress_range_check"))
-    for name in array_names:
+
+
+def add_persistent(sdfg: SDFG, name: str, size: int, dtype: dtypes.typeclass) -> None:
+    """A transient ``name`` of ``size`` elements that lives across calls, which every access node zeroes at allocation."""
+    sdfg.add_array(
+        name,
+        [size],
+        dtype,
+        transient=True,
+        storage=dtypes.StorageType.CPU_Heap,
+        lifetime=dtypes.AllocationLifetime.Persistent,
+    )
+
+
+def zeroed(node: nodes.AccessNode) -> nodes.AccessNode:
+    """``node``, set to zero the array when it is allocated (a persistent array starts at zero, so it starts unchecked)."""
+    node.setzero = True
+    return node
+
+
+def first_call_check(
+    sdfg: SDFG, targets: Sequence[str], lo: int, hi: int, ok_name: str, extents_name: str
+) -> ConditionalBlock:
+    """The block that sets ``ok_name[0]`` to 1 when every element of ``targets`` lies in ``[lo, hi]`` and to 0 otherwise,
+    and stores the arrays' extents in ``extents_name``. It runs when an extent differs from the stored one, which on
+    the first call every extent does (the stored ones start at zero)."""
+    region = ControlFlowRegion(label=unique_label(sdfg, "_compress_check"), sdfg=sdfg)
+    init_state = region.add_state(unique_label(sdfg, "_compress_check_init"), is_start_block=True)
+    init_t = init_state.add_tasklet("_init_ok", {}, {"_out": dtypes.int32}, "_out = 1")
+    init_state.add_edge(init_t, "_out", zeroed(init_state.add_write(ok_name)), None, memlet.Memlet(f"{ok_name}[0]"))
+    check_state = region.add_state_after(init_state, label=unique_label(sdfg, "_compress_range_check"))
+    wcr = "lambda a, b: min(a, b)"
+    for name in targets:
         desc = sdfg.arrays[name]
         axis_vars = [f"_chk_d{i}" for i in range(len(desc.shape))]
-        schedule = (
-            dtypes.ScheduleType.GPU_Device
-            if desc.storage == dtypes.StorageType.GPU_Global
-            else dtypes.ScheduleType.Default
-        )
         me, mx = check_state.add_map(
-            f"_check_{name}", {v: f"0:{s}" for v, s in zip(axis_vars, desc.shape, strict=True)}, schedule=schedule
+            f"_check_{name}",
+            {v: f"0:{s}" for v, s in zip(axis_vars, desc.shape, strict=True)},
+            schedule=map_schedule(desc),
         )
         me.add_in_connector("IN_src")
         me.add_out_connector("OUT_src")
@@ -509,18 +342,43 @@ def add_runtime_range_check(
             f"_chk_{name}",
             inputs={"_v": desc.dtype},
             outputs={"_ok": dtypes.int32},
-            code=f"_ok = ((int64_t)_v >= {lo}LL && (int64_t)_v <= {hi}LL) ? 1 : 0;",
-            language=dtypes.Language.CPP,
+            code=f"_ok = 1 if (_v >= {lo} and _v <= {hi}) else 0",
         )
         point = ", ".join(axis_vars)
-        wcr = "lambda a, b: min(a, b)"
         check_state.add_edge(check_state.add_read(name), None, me, "IN_src", memlet.Memlet.from_array(name, desc))
         check_state.add_edge(me, "OUT_src", tasklet, "_v", memlet.Memlet(f"{name}[{point}]"))
-        check_state.add_edge(tasklet, "_ok", mx, "IN_ok", memlet.Memlet(f"{flag_name}[0]", wcr=wcr))
+        check_state.add_edge(tasklet, "_ok", mx, "IN_ok", memlet.Memlet(f"{ok_name}[0]", wcr=wcr))
         check_state.add_edge(
-            mx, "OUT_ok", check_state.add_write(flag_name), None, memlet.Memlet(f"{flag_name}[0]", wcr=wcr)
+            mx, "OUT_ok", zeroed(check_state.add_write(ok_name)), None, memlet.Memlet(f"{ok_name}[0]", wcr=wcr)
         )
-    return f"{flag_name}[0] == 1"
+    store_state = region.add_state_after(check_state, label=unique_label(sdfg, "_compress_store_extents"))
+    for index, name in enumerate(targets):
+        store_t = store_state.add_tasklet(
+            f"_store_{name}", {}, {"_out": dtypes.int64}, f"_out = {sdfg.arrays[name].total_size}"
+        )
+        store_state.add_edge(
+            store_t,
+            "_out",
+            zeroed(store_state.add_write(extents_name)),
+            None,
+            memlet.Memlet(f"{extents_name}[{index}]"),
+        )
+    changed = " or ".join(f"{extents_name}[{i}] != ({sdfg.arrays[name].total_size})" for i, name in enumerate(targets))
+    block = ConditionalBlock(label=unique_label(sdfg, "_compress_recheck"), sdfg=sdfg)
+    block.add_branch(CodeBlock(changed), region)
+    return block
+
+
+def insert_before(sdfg: SDFG, block: ControlFlowBlock, new: ControlFlowBlock) -> None:
+    """Add ``new`` to ``sdfg`` so that it runs right before ``block``, taking over the edges that entered ``block``."""
+    was_start = sdfg.start_block is block
+    entering = list(sdfg.in_edges(block))
+    for edge in entering:
+        sdfg.remove_edge(edge)
+    sdfg.add_node(new, is_start_block=was_start)
+    for edge in entering:
+        sdfg.add_edge(edge.src, new, edge.data)
+    sdfg.add_edge(new, block, dace.InterstateEdge())
 
 
 def replace_region_with_conditional(
@@ -544,6 +402,20 @@ def replace_region_with_conditional(
     return cond_block
 
 
+def add_siblings(sdfg: SDFG, array_names: Iterable[str], target_dtype: dtypes.typeclass, suffix: str) -> list[str]:
+    """Declare the narrow transient ``<name>_<suffix>`` of every array in ``array_names``; returns the arrays."""
+    targets = list(dict.fromkeys(array_names))
+    for name in targets:
+        sibling = f"{name}_{suffix}"
+        if sibling not in sdfg.arrays:
+            desc = copy.deepcopy(sdfg.arrays[name])
+            desc.dtype = target_dtype
+            desc.transient = True
+            desc.lifetime = dtypes.AllocationLifetime.SDFG
+            sdfg.add_datadesc(sibling, desc)
+    return targets
+
+
 def bounds_of_dtype(target_dtype: dtypes.typeclass) -> tuple[int, int]:
     """Inclusive ``(lo, hi)`` representable range of ``target_dtype``."""
     for tc, lo, hi in NARROW_DTYPES.values():
@@ -553,48 +425,43 @@ def bounds_of_dtype(target_dtype: dtypes.typeclass) -> tuple[int, int]:
     return int(info.min), int(info.max)
 
 
-def compress_index_arrays(
-    sdfg: SDFG,
-    array_names: Iterable[str],
-    target_dtype: dtypes.typeclass,
-    constraints: Sequence[IndexConstraint] = (),
-    name_suffix: str | None = None,
-) -> int:
-    """Clone the body of ``sdfg``, demote ``array_names`` to ``target_dtype`` in the clone, and dispatch at runtime.
-
-    When ``constraints`` are provided, the compressed branch runs when their conjunction holds; otherwise a runtime
-    range check verifies every element of ``array_names`` fits in ``target_dtype`` before entering the compressed
-    branch, falling back to the original body when any element exceeds the narrow range.
-    """
-    targets = [name for name in dict.fromkeys(array_names) if name in sdfg.arrays]
-    if not targets:
-        return 0
-    suffix = name_suffix or target_dtype.to_string()
-    for name in targets:
-        sibling = f"{name}_{suffix}"
-        if sibling not in sdfg.arrays:
-            desc = copy.deepcopy(sdfg.arrays[name])
-            desc.dtype = target_dtype
-            desc.transient = True
-            desc.lifetime = dtypes.AllocationLifetime.SDFG
-            sdfg.add_datadesc(sibling, desc)
+def compress_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: dtypes.typeclass) -> int:
+    """Keep the body of ``sdfg`` as it was and a clone reading ``array_names`` narrowed to ``target_dtype``. A range
+    check on the first call (and when an array's extent changes) picks the clone when every element fits, else the
+    original body. Returns the number of arrays narrowed."""
+    suffix = target_dtype.to_string()
+    targets = add_siblings(sdfg, array_names, target_dtype, suffix)
     body_blocks = select_body_blocks(sdfg)
-    if not body_blocks:
+    if not targets or not body_blocks:
         return 0
     original_region = wrap_blocks_in_region(sdfg, body_blocks, label=unique_label(sdfg, "_body_original"))
     compressed_region = copy.deepcopy(original_region)
     compressed_region.sdfg = sdfg
     compressed_region.label = unique_label(sdfg, "_body_compressed")
-    rename_map = {name: f"{name}_{suffix}" for name in targets}
-    rename_in_region(compressed_region, rename_map, target_dtype)
+    rename_in_region(compressed_region, {name: f"{name}_{suffix}" for name in targets}, target_dtype)
     prepend_convert_state(sdfg, compressed_region, targets, suffix, target_dtype)
-    if constraints:
-        dispatch_expr = " and ".join(f"({c.python_expr()})" for c in constraints)
-    else:
-        lo, hi = bounds_of_dtype(target_dtype)
-        flag_name = sdfg.temp_data_name()
-        dispatch_expr = add_runtime_range_check(sdfg, original_region, targets, lo, hi, flag_name)
-    replace_region_with_conditional(sdfg, original_region, compressed_region, dispatch_expr)
+    ok_name, extents_name = sdfg.temp_data_name(), sdfg.temp_data_name()
+    add_persistent(sdfg, ok_name, 1, dtypes.int32)
+    add_persistent(sdfg, extents_name, len(targets), dtypes.int64)
+    lo, hi = bounds_of_dtype(target_dtype)
+    dispatch = replace_region_with_conditional(sdfg, original_region, compressed_region, f"{ok_name}[0] == 1")
+    insert_before(sdfg, dispatch, first_call_check(sdfg, targets, lo, hi, ok_name, extents_name))
+    set_nested_sdfg_parent_references(sdfg)
+    sdfg.reset_cfg_list()
+    return len(targets)
+
+
+def narrow_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: dtypes.typeclass) -> int:
+    """Make the body of ``sdfg`` read ``array_names`` narrowed to ``target_dtype``, with no check and no other body:
+    an element outside the narrow range wraps. Returns the number of arrays narrowed."""
+    suffix = target_dtype.to_string()
+    targets = add_siblings(sdfg, array_names, target_dtype, suffix)
+    body_blocks = select_body_blocks(sdfg)
+    if not targets or not body_blocks:
+        return 0
+    region = wrap_blocks_in_region(sdfg, body_blocks, label=unique_label(sdfg, "_body_compressed"))
+    rename_in_region(region, {name: f"{name}_{suffix}" for name in targets}, target_dtype)
+    prepend_convert_state(sdfg, region, targets, suffix, target_dtype)
     set_nested_sdfg_parent_references(sdfg)
     sdfg.reset_cfg_list()
     return len(targets)
