@@ -137,7 +137,8 @@ def test_the_time_loop_runs_in_one_parallel_region_and_computes_the_same(tmp_pat
 
     after = sut.default_kernel(kernel).unit.read_text()
     assert done.status is MoveStatus.APPLIED
-    assert parallel_regions(before) == parallel_regions(after) == 1
+    # unspecialized, each doall of the step (the copy too) opens its own team; the move runs them all in one
+    assert parallel_regions(after) == 1 < parallel_regions(before), "one team runs the whole time loop"
     assert "nowait" not in before and "#pragma omp barrier" not in before
     assert after.count("nowait") == 2 and "#pragma omp barrier" in after, "each doall shares work, then synchronizes"
     assert sut.performance(*data()).structured.correct is True
