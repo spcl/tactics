@@ -15,7 +15,12 @@ import pytest
 
 from tactics import Session
 from tactics.records import MoveStatus, Refusal
-from tactics.stages.compress_indices import compress_index_arrays, index_candidates, narrow_index_arrays
+from tactics.stages.compress_indices import (
+    bounds_of_dtype,
+    compress_index_arrays,
+    index_candidates,
+    narrow_index_arrays,
+)
 from tactics.stages.moves import COMPRESS_INDICES, COMPRESS_INDICES_ASSUMED
 
 N = dace.symbol("N")
@@ -142,3 +147,9 @@ def test_a_float_array_is_refused_with_the_reason(tmp_path: Path, kind: str) -> 
     assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
     assert "'field' holds float64, not integers" in refused.reason and "integer index arrays only" in refused.reason
     assert sut.sdfg.hash_sdfg() == before
+
+
+# Reproducer (never remove): a dtype outside the narrow table fell back to numpy's range instead of raising (tactics/stages/compress_indices.py bounds_of_dtype, 0.3.0 review)
+def test_a_dtype_outside_the_narrow_table_raises() -> None:
+    with pytest.raises(ValueError, match="not a narrow index dtype"):
+        bounds_of_dtype(dace.int32)

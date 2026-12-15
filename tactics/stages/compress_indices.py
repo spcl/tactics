@@ -21,6 +21,7 @@ from dace.properties import CodeBlock
 from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
 from dace.sdfg.utils import set_nested_sdfg_parent_references
+from ordered_set import OrderedSet
 
 from tactics.records import Refusal, Refused
 
@@ -56,9 +57,9 @@ def all_sdfgs(sdfg: SDFG) -> list[SDFG]:
     return list(sdfg.all_sdfgs_recursive())
 
 
-def written_arrays(sdfg: SDFG) -> set[str]:
+def written_arrays(sdfg: SDFG) -> OrderedSet[str]:
     """Every root-level array name written anywhere in ``sdfg`` (including through nested SDFG connectors)."""
-    written: set[str] = set()
+    written: OrderedSet[str] = OrderedSet()
     for state in sdfg.states():
         for node in state.nodes():
             if isinstance(node, nodes.AccessNode) and state.in_degree(node) > 0:
@@ -70,9 +71,9 @@ def written_arrays(sdfg: SDFG) -> set[str]:
     return written
 
 
-def read_arrays(sdfg: SDFG) -> set[str]:
+def read_arrays(sdfg: SDFG) -> OrderedSet[str]:
     """Every array name read anywhere in ``sdfg`` (access nodes, memlets, or interstate expressions)."""
-    read: set[str] = set()
+    read: OrderedSet[str] = OrderedSet()
     for state in sdfg.states():
         for node in state.nodes():
             if isinstance(node, nodes.AccessNode) and state.out_degree(node) > 0:
@@ -130,7 +131,7 @@ def compression_refusal(sdfg: SDFG, containers: Sequence[str] | None, dtype: str
 
 def unique_label(sdfg: SDFG, base: str) -> str:
     """A block label starting with ``base`` that no existing block in ``sdfg`` uses."""
-    used = {block.label for block in sdfg.all_control_flow_blocks()}
+    used = OrderedSet(block.label for block in sdfg.all_control_flow_blocks())
     if base not in used:
         return base
     index = 1
@@ -147,12 +148,12 @@ def select_body_blocks(sdfg: SDFG) -> list[ControlFlowBlock]:
 def wrap_blocks_in_region(sdfg: SDFG, blocks: list[ControlFlowBlock], label: str) -> ControlFlowRegion:
     """Move top-level ``blocks`` into a new ``ControlFlowRegion`` preserving entering/leaving edges."""
     region = ControlFlowRegion(label=label, sdfg=sdfg)
-    block_set = set(blocks)
+    block_set = OrderedSet(blocks)
     internal = [edge for edge in sdfg.edges() if edge.src in block_set and edge.dst in block_set]
     entering = [edge for edge in sdfg.edges() if edge.dst in block_set and edge.src not in block_set]
     leaving = [edge for edge in sdfg.edges() if edge.src in block_set and edge.dst not in block_set]
     was_start = sdfg.start_block in block_set
-    entry_dsts = {edge.dst for edge in entering}
+    entry_dsts = OrderedSet(edge.dst for edge in entering)
     start = sdfg.start_block if was_start else next((b for b in blocks if b in entry_dsts), blocks[0])
     for edge in internal + entering + leaving:
         sdfg.remove_edge(edge)
@@ -421,8 +422,9 @@ def bounds_of_dtype(target_dtype: dtypes.typeclass) -> tuple[int, int]:
     for tc, lo, hi in NARROW_DTYPES.values():
         if tc == target_dtype:
             return lo, hi
-    info = np.iinfo(target_dtype.as_numpy_dtype())
-    return int(info.min), int(info.max)
+    raise ValueError(
+        f"{target_dtype} is not a narrow index dtype: compress-indices takes one of {sorted(NARROW_DTYPES)}"
+    )
 
 
 def compress_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: dtypes.typeclass) -> int:
