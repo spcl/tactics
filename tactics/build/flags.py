@@ -1,10 +1,11 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The compile-flag matrix stage 6 sweeps: FP mode crossed with vectorizer cost model, per compiler family.
 ``intel`` is its own family because icx, icpx and ifx default to ``-fp-model=fast``."""
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Mapping, Sequence
 
 #: FP modes, strictest first.
@@ -118,13 +119,19 @@ HIP_FP: dict[str, list[str]] = {
 }
 
 
+@functools.lru_cache(maxsize=None, typed=True)
+def hip_arch() -> str:
+    """The GFX target the bench grades, probed once per process (``rocminfo`` is a subprocess)."""
+    from hpcagent_bench import flags as bench_flags
+
+    return bench_flags.detect_gfx()
+
+
 def hip_base_flags(build_flags: Sequence[str] = HIP_BUILD_FLAGS) -> list[str]:
     """``build_flags``, then the prefix every HIP cell shares, compiled for the GFX target the bench builds the
     finalized library for (``HPCAGENT_BENCH_GFX`` overrides the probe), never ``native``: a build without a visible
     GPU would fail, and a target other than the graded one faults on an MI300A."""
-    from hpcagent_bench import flags as bench_flags
-
-    return [*build_flags, "-O3", f"--offload-arch={bench_flags.detect_gfx()}", "-fPIC", "-shared"]
+    return [*build_flags, "-O3", f"--offload-arch={hip_arch()}", "-fPIC", "-shared"]
 
 
 def hip_flag_matrix(build_flags: Sequence[str] = HIP_BUILD_FLAGS) -> list[tuple[str, list[str]]]:

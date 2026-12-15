@@ -130,12 +130,17 @@ def bind_memory(nodes: set[int]) -> None:
     native_call.bind_memory(nodes)
 
 
-def apply_offload_env() -> None:
-    """Set the offload runtime environment (``HSA_XNACK`` and the like) the bench sets in a graded GPU child; it is
-    read when a device runtime loads, so it must precede the first load."""
+def offload_env() -> dict[str, str]:
+    """The offload runtime environment (``HSA_XNACK`` and the like) the bench sets in a graded GPU child. A spawned
+    child reads it before :func:`enter_seal`, which would seal the bench module's import away."""
     from hpcagent_bench import languages_offload
 
-    os.environ.update(languages_offload.offload_runtime_env())
+    return dict(languages_offload.offload_runtime_env())
+
+
+def apply_offload_env() -> None:
+    """Set :func:`offload_env`; it is read when a device runtime loads, so it must precede the first load."""
+    os.environ.update(offload_env())
 
 
 def sealed_argv(argv: list[str]) -> list[str]:
@@ -271,20 +276,22 @@ def timeout_reached(error: str, limit: float) -> bool:
 
 
 def run_spawned[T: Result](
-    target: Callable[[Any], T], payload: Any, result: type[T], timeout: float | None = None
+    target: Callable[[Any], T], payload: Any, result: type[T], timeout: float | None = None, gpu: bool = False
 ) -> T | Failure:
     """:func:`run_isolated` in a freshly spawned interpreter: a CUDA context does not survive a fork. ``target``
     and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force. The child answers in JSON,
-    parsed as ``result`` as :func:`run_isolated` parses it: a child running agent code must not send a pickle."""
+    parsed as ``result`` as :func:`run_isolated` parses it: a child running agent code must not send a pickle. A
+    ``gpu`` child gets the offload environment (:func:`offload_env`); a CPU child gets none."""
     timeout = child_timeout(timeout)
     shared = SPAWNED_CHILD.get()
     if shared is not None:
-        return shared.call(target, payload, timeout, result)
+        return shared.call(target, payload, timeout, result, gpu)
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
     # a spawned interpreter starts from this process's mask, which an initialized libomp may have narrowed
     child = context.Process(
-        target=spawned_entry, args=(target, payload, result, sender, set(CHILD_CPUS.cpus), set(CHILD_MEMORY.nodes))
+        target=spawned_entry,
+        args=(target, payload, result, sender, set(CHILD_CPUS.cpus), set(CHILD_MEMORY.nodes), gpu),
     )
     child.start()
     assert child.pid is not None, "a started process has a pid"
@@ -315,10 +322,13 @@ class SpawnedChild:
         self.requests: Any = None
         self.answers: Any = None
 
-    def call[T: Result](self, target: Callable[[Any], T], payload: Any, timeout: float, result: type[T]) -> T | Failure:
-        """``target(payload)`` in the child, or a :class:`Failure` on an exception, crash, timeout or bad result."""
+    def call[T: Result](
+        self, target: Callable[[Any], T], payload: Any, timeout: float, result: type[T], gpu: bool
+    ) -> T | Failure:
+        """``target(payload)`` in the child, or a :class:`Failure` on an exception, crash, timeout or bad result. A
+        child starts for the ``gpu`` of its first call."""
         if self.child is None:
-            self.start()
+            self.start(gpu)
         try:
             self.requests.send((target, payload, result))
             answer = next_answer(self.answers, self.child, timeout, result)
@@ -329,14 +339,14 @@ class SpawnedChild:
             self.stop()
         return answer
 
-    def start(self) -> None:
+    def start(self, gpu: bool) -> None:
         context = multiprocessing.get_context("spawn")
         request_end, self.requests = context.Pipe(duplex=False)
         self.answers, answer_end = context.Pipe(duplex=False)
         # a spawned interpreter starts from this process's mask, which an initialized libomp may have narrowed
         self.child = context.Process(
             target=spawned_calls_entry,
-            args=(request_end, answer_end, set(CHILD_CPUS.cpus), set(CHILD_MEMORY.nodes)),
+            args=(request_end, answer_end, set(CHILD_CPUS.cpus), set(CHILD_MEMORY.nodes), gpu),
         )
         self.child.start()
         assert self.child.pid is not None, "a started process has a pid"
@@ -399,15 +409,16 @@ def typed_answer(answer: object, result: type[Result]) -> Result:
     return Failure(error=f"child produced {type(answer).__name__}, not {result.__name__}")
 
 
-def spawned_calls_entry(requests: Any, answers: Any, cpus: set[int], nodes: set[int]) -> None:
+def spawned_calls_entry(requests: Any, answers: Any, cpus: set[int], nodes: set[int], gpu: bool) -> None:
     """A :class:`SpawnedChild`'s body: :func:`spawned_entry` for each request in turn, until the request pipe closes
     or a call fails."""
     faulthandler.disable()  # a child's segfault must not dump the parent's stack
     try:
         pin_cpus(cpus)
         bind_memory(nodes)
+        env = offload_env() if gpu else {}
         enter_seal()
-        apply_offload_env()
+        os.environ.update(env)
     except BaseException as e:
         requests.recv()
         answers.send_bytes(error_result(e).model_dump_json().encode())
@@ -429,16 +440,23 @@ def spawned_calls_entry(requests: Any, answers: Any, cpus: set[int], nodes: set[
 
 
 def spawned_entry(
-    target: Callable[[Any], Result], payload: Any, result: type[Result], sender: Any, cpus: set[int], nodes: set[int]
+    target: Callable[[Any], Result],
+    payload: Any,
+    result: type[Result],
+    sender: Any,
+    cpus: set[int],
+    nodes: set[int],
+    gpu: bool,
 ) -> None:
-    """The spawned child's body, on the CPUs Tactics chose (``cpus``) and with its memory on ``nodes``; a Python
-    exception comes back as an error."""
+    """The spawned child's body, on the CPUs Tactics chose (``cpus``) and with its memory on ``nodes``, under the
+    offload environment if ``gpu``; a Python exception comes back as an error."""
     faulthandler.disable()  # a child's segfault must not dump the parent's stack
     try:
         pin_cpus(cpus)
         bind_memory(nodes)
+        env = offload_env() if gpu else {}
         enter_seal()
-        apply_offload_env()
+        os.environ.update(env)
         text = typed_answer(target(payload), result).model_dump_json()
     except BaseException as e:
         text = error_result(e).model_dump_json()

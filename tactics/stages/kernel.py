@@ -366,7 +366,7 @@ def measure_on_gpu(
             reps,
             files,
         )
-        res = run_spawned(call_device, call, DeviceResult)
+        res = run_spawned(call_device, call, DeviceResult, gpu=True)
         if isinstance(res, Failure):
             return res
         outputs = {name: read_output(path, inputs[name]) for name, path in files.items()}

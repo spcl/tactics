@@ -224,7 +224,7 @@ def time_program(
         so_path, frame.read_text(), program.name, program_buffers(sdfg, inputs, sizes), symbols, reps, reference
     )
     timed = (
-        run_spawned(run_program, call, result=ProgramTime)
+        run_spawned(run_program, call, result=ProgramTime, gpu=True)
         if gpu
         else run_isolated(lambda: run_program(call), ProgramTime)
     )

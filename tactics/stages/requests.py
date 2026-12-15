@@ -347,7 +347,7 @@ def example_refusal(examples: Sequence[Example], targets: Targets, reference: st
     check = ExampleCheck(
         examples=list(examples), gpu=targets.gpu, max_statements=targets.max_statements, wavefront=targets.wavefront
     )
-    verdict = run_spawned(checked_examples, check, ExampleVerdict)
+    verdict = run_spawned(checked_examples, check, ExampleVerdict, gpu=targets.gpu)
     return f"the examples could not be checked: {verdict.error}" if isinstance(verdict, Failure) else verdict.reason
 
 
