@@ -93,9 +93,13 @@ defaults. Only the packet `tactics-full-manual-sync` sets `manual` and serves th
   writes) only at distance zero: a doall of the same range, both static, each touching the array at one element, the
   same one at the same iteration. Anything else is refused. A refusal names the edge and the arrays.
 - `verify stress` (the default): the program with the schedule runs `STRESS_RUNS` (5, `tactics/wire.py`) times at
-  the small check sizes, and each run's outputs must match the serial schedule's (no schedule move) bit for bit. Both
-  trials build every kernel afresh. The serial digest is kept on the session per program version, persistent kernels
-  and sizes. A journal's repeat checks nothing.
+  the small check sizes, and each run's outputs must match the serial schedule's (no schedule move). The serial
+  schedule runs twice. When its two runs agree bit for bit, each scheduled run must match bit for bit (`bitwise`).
+  When they differ, as a non-associative reduction or an atomic makes them, each scheduled run must match the first
+  serial run within the task's oracle tolerance (`tolerance`), and a task without one refuses the move. The answer of
+  an applied move names the comparison. Both trials build every kernel afresh. The serial runs are kept on the
+  session per program version, persistent kernels, check sizes, check inputs and agent-written kernel sources. A
+  journal's repeat checks nothing.
 - The GPU and persistent barrier rules are DaCe's own (`GridSyncPlacer`'s conflict rule, the per-component stream
   scheduler); MegakernelLoops already drops the implicit barrier of every doall no node of its stage reads, so
   `mark-nowait` meets only doalls read in their own stage.

@@ -492,8 +492,9 @@ class ApplyScheduleMove(Args):
     verify: Literal["stress", "none"] = pydantic.Field(
         "stress",
         description=f"stress (default): besides the static happens-before check, build the program, run it {STRESS_RUNS} "
-        "times at the small check sizes and compare every output bit for bit with the serial schedule. none: the static "
-        "check only.",
+        "times at the small check sizes and compare every output with the serial schedule, which runs twice: bit for bit "
+        "when its two runs agree bit for bit, else within the task's oracle tolerance. The answer names the comparison. "
+        "none: the static check only.",
     )
 
 

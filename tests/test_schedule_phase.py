@@ -6,6 +6,7 @@
 the stress check, on hand-built GPU states (no device needed) and on a persistent CPU jacobi2d time loop."""
 
 import copy
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import dace
@@ -17,12 +18,20 @@ from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
 
 from tactics import schedule_phase
+from tactics.build.toolchain import SymbolValue
 from tactics.records import MoveStatus, Refusal
-from tactics.schedule_phase import apply_schedule_move, list_schedule_moves, scheduled_body, stress_refusal
+from tactics.schedule_phase import (
+    Runs,
+    apply_schedule_move,
+    list_schedule_moves,
+    scheduled_body,
+    serial_key,
+    stress_check,
+)
 from tactics.server import TOOL_PHASES, answer, phase_refusal
 from tactics.session import CheckData, Session
 from tactics.stages.canonicalize import Targets
-from tactics.stages.performance import Reference
+from tactics.stages.performance import Reference, program_buffers
 from tactics.stages.phases import PhaseName, checked_phases
 from tactics.stages.schedule import (
     ASSUMED_KINDS,
@@ -32,6 +41,7 @@ from tactics.stages.schedule import (
     item_text,
     schedule_items,
 )
+from tactics.stages.stress import digest, keep_run
 
 N = dace.symbol("N", dtype=dace.int64)
 T = dace.symbol("T", dtype=dace.int64)
@@ -471,11 +481,12 @@ def test_manual_cpu_persistent_schedule_builds_and_matches_bitwise(tmp_path: Pat
     )
 
     assert inserted.status is removed.status is inserted_again.status is MoveStatus.APPLIED, removed.reason
+    assert "(stress: bit for bit against the serial schedule)" in inserted.reason
     assert added_tasklets_are_python(before, scheduled_body(sut, kernel))
     assert list_schedule_moves(sut, "mark-nowait", scope=kernel) == [], (
         "MegakernelLoops already drops the implicit barrier of every doall no node of its stage reads"
     )
-    assert stress_refusal(sut, sut.schedule, check) == ""
+    assert stress_check(sut, sut.schedule, check).refusal == ""
     assert sut.check_numerics(check) == ""
 
 
@@ -498,9 +509,9 @@ def test_stress_builds_both_schedules_afresh(tmp_path: Path, monkeypatch: pytest
     (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
     edits = (ScheduleEdit(kernel, "insert-sync", edge.labels[0], edge.current, None, "grid"),)
 
-    refusal = stress_refusal(sut, edits, check)
+    stress = stress_check(sut, edits, check)
 
-    assert refusal == ""
+    assert (stress.refusal, stress.oracle) == ("", "bitwise")
     assert len(trials) == 2, "one serial and one manual trial"
     assert trials[1].builds[kernel] is not built, "the manual trial builds its own schedule"
 
@@ -526,18 +537,94 @@ def test_serial_digest_is_built_once_per_program(tmp_path: Path, monkeypatch: py
     check = jacobi_data()
     (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
     edits = (ScheduleEdit(kernel, "insert-sync", edge.labels[0], edge.current, None, "grid"),)
-    stress_refusal(sut, edits, check)
+    stress_check(sut, edits, check)
     runs: list[int] = []
     program_runs = schedule_phase.program_runs
 
-    def counted(session: Session, made: tuple[ScheduleEdit, ...], data: CheckData, count: int) -> list[str] | str:
+    def counted(
+        session: Session, made: tuple[ScheduleEdit, ...], data: CheckData, count: int, keep: bool
+    ) -> Runs | str:
         runs.append(len(made))
-        return program_runs(session, made, data, count)
+        return program_runs(session, made, data, count, keep)
 
     monkeypatch.setattr(schedule_phase, "program_runs", counted)
 
-    assert stress_refusal(sut, edits, check) == ""
+    assert stress_check(sut, edits, check).refusal == ""
     assert runs == [1], "only the manual schedule builds again; the serial digest is kept"
+
+
+def noisy_digests(offsets: list[float]) -> Callable[..., list[str] | str]:
+    """A stand-in for program_digests whose every call adds the next of ``offsets`` (and 1e-15 per run) to the float
+    buffers: two calls of the serial schedule differ bit for bit, as a non-associative reduction makes them."""
+
+    def run(
+        sdfg: dace.SDFG,
+        out_dir: Path,
+        inputs: dict[str, np.ndarray],
+        sizes: Mapping[str, SymbolValue],
+        runs: int,
+        gpu: bool,
+        keep: Path | None = None,
+    ) -> list[str] | str:
+        offset = offsets.pop(0)
+        digests = []
+        for index in range(runs):
+            buffers = {name: buf + offset + 1e-15 * index for name, buf in program_buffers(sdfg, inputs, sizes).items()}
+            digests.append(digest(buffers))
+            if keep is not None:
+                keep_run(keep, index, buffers)
+        return digests
+
+    return run
+
+
+def racy_edits(sut: Session, kernel: str) -> tuple[ScheduleEdit, ...]:
+    (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
+    return (ScheduleEdit(kernel, "insert-sync", edge.labels[0], edge.current, None, "grid"),)
+
+
+# Reproducer (never remove): stress compared the scheduled runs with one serial run bit for bit, so a program whose
+# serial runs differ in the last bits (a non-associative reduction, an atomic) looked racy whatever its schedule.
+def test_stress_compares_within_tolerance_when_the_serial_runs_differ(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sut, kernel = persistent_jacobi(tmp_path)
+    monkeypatch.setattr(schedule_phase, "program_digests", noisy_digests([0.0, 1e-15, 1.0]))
+
+    close = stress_check(sut, racy_edits(sut, kernel), jacobi_data())
+    off = stress_check(sut, racy_edits(sut, kernel), jacobi_data())
+
+    assert (close.refusal, close.oracle) == ("", "tolerance")
+    assert off.oracle == "tolerance" and "beyond the oracle tolerance (rtol 1e-12, atol 1e-12)" in off.refusal
+    assert sut.serial_runs is not None and sut.serial_runs.oracle == "tolerance"
+
+
+def test_stress_without_a_tolerance_refuses_differing_serial_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sut, kernel = persistent_jacobi(tmp_path)
+    monkeypatch.setattr(schedule_phase, "program_digests", noisy_digests([0.0]))
+    data = jacobi_data()
+
+    stress = stress_check(sut, racy_edits(sut, kernel), CheckData(data.inputs, None, data.sizes))
+
+    assert stress.oracle is None and "no oracle tolerance" in stress.refusal
+
+
+# Reproducer (never remove): the serial runs were kept per program version, persistent kernels and sizes only, so new
+# check inputs or a source the agent wrote reused a serial digest of other inputs or another kernel.
+def test_serial_key_follows_the_check_inputs_and_the_written_sources(tmp_path: Path) -> None:
+    sut, kernel = persistent_jacobi(tmp_path)
+    check = jacobi_data()
+    sut.default_builds([kernel])
+    first = serial_key(sut, check)
+    other_inputs = serial_key(sut, CheckData({**check.inputs, "A": check.inputs["A"] + 1.0}, None, check.sizes))
+    build = sut.builds[kernel]
+    build.written = True
+    written = serial_key(sut, check)
+    build.source.unit.write_text(build.source.unit.read_text() + "\n// edited\n")
+
+    assert len({first, other_inputs, written, serial_key(sut, check)}) == 4
 
 
 def test_undo_phase_restores_streams_and_syncs(tmp_path: Path) -> None:
@@ -616,6 +703,6 @@ def test_stress_verify_catches_racy_schedule(tmp_path: Path) -> None:
     (between,) = [m.labels[0] for m in list_schedule_moves(sut, "remove-sync", scope=kernel)][:1]
     racy = (*sut.schedule, ScheduleEdit(kernel, "remove-sync", between, ""))
 
-    why = stress_refusal(sut, racy, jacobi_data())
+    why = stress_check(sut, racy, jacobi_data()).refusal
 
     assert "differ bit for bit from the serial schedule" in why
