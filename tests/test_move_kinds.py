@@ -1,7 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The move catalog the agent reads: every kind with the tree rows it takes and the transformation it runs, and the
-prompt's skill page of a setup with every family naming every kind."""
+source of the prompt's skill pages naming every kind."""
 
 import inspect
 import re
@@ -13,8 +13,8 @@ from tactics.paths import REPO_ROOT
 from tactics.session import Session
 from tactics.stages.moves import MOVE_ARGS, MOVE_SHAPES, move_kinds
 
-#: The skill page as the prompt of a packet with every move family carries it (``scripts/gen_moves_doc.py``).
-PAGE = REPO_ROOT / "plugin" / "tactics" / "prompt" / "skill" / "all-moves.md"
+#: The source of every packet's skill page (``scripts/gen_moves_doc.py``): it names every kind.
+PAGE = REPO_ROOT / "plugin" / "tactics" / "prompt" / "skill-source.md"
 #: A backticked kebab-case token with one of these parts reads as a move name (``kernel-optimizer`` does not).
 MOVE_WORDS = frozenset(
     {

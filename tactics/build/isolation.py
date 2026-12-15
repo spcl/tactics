@@ -131,8 +131,10 @@ def bind_memory(nodes: set[int]) -> None:
 
 
 def offload_env() -> dict[str, str]:
-    """The offload runtime environment (``HSA_XNACK`` and the like) the bench sets in a graded GPU child. A spawned
-    child reads it before :func:`enter_seal`, which would seal the bench module's import away."""
+    """The offload runtime environment (``HSA_XNACK`` and the like) the bench sets in a graded GPU child, read with
+    the bench's own call (no vendor, as its graders call it) so a timed child runs as the graded one; a GPU child
+    therefore needs the ``bench`` extra. A spawned child reads it before :func:`enter_seal`, which would seal the
+    bench module's import away."""
     from hpcagent_bench import languages_offload
 
     return dict(languages_offload.offload_runtime_env())
@@ -321,14 +323,18 @@ class SpawnedChild:
         self.child: Any = None
         self.requests: Any = None
         self.answers: Any = None
+        self.gpu = False
 
     def call[T: Result](
         self, target: Callable[[Any], T], payload: Any, timeout: float, result: type[T], gpu: bool
     ) -> T | Failure:
         """``target(payload)`` in the child, or a :class:`Failure` on an exception, crash, timeout or bad result. A
-        child starts for the ``gpu`` of its first call."""
+        child starts for the ``gpu`` of its first call; a running child refuses a call of the other ``gpu``, as its
+        offload environment is set once, before the device runtime loads."""
         if self.child is None:
             self.start(gpu)
+        elif gpu != self.gpu:
+            raise ValueError(f"this spawned child runs with gpu={self.gpu}; a call with gpu={gpu} needs its own child")
         try:
             self.requests.send((target, payload, result))
             answer = next_answer(self.answers, self.child, timeout, result)
@@ -340,6 +346,7 @@ class SpawnedChild:
         return answer
 
     def start(self, gpu: bool) -> None:
+        self.gpu = gpu
         context = multiprocessing.get_context("spawn")
         request_end, self.requests = context.Pipe(duplex=False)
         self.answers, answer_end = context.Pipe(duplex=False)

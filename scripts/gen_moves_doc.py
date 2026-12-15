@@ -30,7 +30,6 @@ ANSWERS = PLUGIN / "answers.py"
 #: ``TACTICS_DISABLED_FAMILIES``, target and ``TACTICS_AGENT_PHASES``.
 ALL_PHASES = frozenset(PhaseName) - {PhaseName.SCHEDULE}
 PAGES: dict[str, tuple[frozenset[str], bool, frozenset[PhaseName]]] = {
-    "all-moves": (frozenset(), True, ALL_PHASES),
     "structured": (frozenset(), True, frozenset({PhaseName.STRUCTURED})),
     "no-precision": (frozenset({"precision"}), True, ALL_PHASES),
     "no-precision-cpu": (frozenset({"precision"}), False, frozenset({PhaseName.STRUCTURED, PhaseName.SCOPES})),

@@ -160,3 +160,18 @@ def test_a_kind_of_a_phase_the_agent_does_not_run_is_refused_by_every_move_tool(
             refused = answer(structured, tool, arguments, None)
             assert kind in refused.error and "structured" in refused.error and "scopes" in refused.error, (tool, kind)
             assert "this agent runs" not in (answer(everything, tool, arguments, None).error or "")
+
+
+# Reproducer (never remove): an agent without the scoped phase that called apply_scope_move with a kernel kind was
+# sent to the phase scoped, which it never runs (tactics/server.py phase_refusal, 0.2.2 review).
+def test_apply_scope_move_names_the_agents_phases_when_it_never_runs_the_scoped_phase() -> None:
+    arguments = {"kind": "vectorize-doall", "scope": "K"}
+    without_scoped = fresh(("structured", "scopes"))
+    without_scoped.next_phase()
+    everything = fresh()
+    everything.next_phase()
+
+    refused = answer(without_scoped, "apply_scope_move", arguments, None).error
+
+    assert refused is not None and "this agent runs the phases structured, scopes" in refused
+    assert "belongs to the phase scoped" in (answer(everything, "apply_scope_move", arguments, None).error or "")

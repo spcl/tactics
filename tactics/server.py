@@ -1025,6 +1025,9 @@ def phase_refusal(session: Session, tool: str, arguments: Mapping[str, Any]) -> 
     if tool in ("list_moves", "apply_move", "tune_move"):
         return move_phase_refusal(phase, kind, scoped)
     if tool == "apply_scope_move" and kind not in SCOPES_PHASE_KINDS and kind != ROLLBACK:
+        if PhaseName.SCOPED not in session.agent_phases:
+            names = ", ".join(p.value for p in session.agent_phases)
+            return f"the phase scopes applies {sorted(SCOPES_PHASE_KINDS)}; this agent runs the phases {names}"
         return f"the phase scopes applies {sorted(SCOPES_PHASE_KINDS)}; {kind} belongs to the phase scoped"
     return None
 

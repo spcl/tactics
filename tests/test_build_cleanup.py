@@ -86,6 +86,16 @@ def test_a_failed_call_ends_the_shared_child_and_the_next_call_gets_a_new_one() 
     assert before.value != after.value
 
 
+# Reproducer (never remove): a gpu=True call in a shared child started by a gpu=False call ran without the offload
+# environment (tactics/build/isolation.py SpawnedChild.call, 0.2.2 review).
+def test_a_shared_child_refuses_a_call_of_the_other_gpu() -> None:
+    with one_spawned_child():
+        cpu = run_spawned(spawned_pid, None, result=SpawnAnswer, timeout=300.0)
+        with pytest.raises(ValueError, match="gpu=False"):
+            run_spawned(spawned_pid, None, result=SpawnAnswer, timeout=300.0, gpu=True)
+    assert isinstance(cpu, SpawnAnswer)
+
+
 # Reproducer (never remove): run_spawned unpickled the sealed child's answer, so the child ran code in the parent
 def test_a_spawned_answer_never_runs_code_in_the_parent(tmp_path: Path) -> None:
     marker = tmp_path / "planted"

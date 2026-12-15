@@ -130,8 +130,8 @@ def hip_arch() -> str:
 
 def hip_base_flags(build_flags: Sequence[str] = HIP_BUILD_FLAGS) -> list[str]:
     """``build_flags``, then the prefix every HIP cell shares, compiled for the GFX target the bench builds the
-    finalized library for (``HPCAGENT_BENCH_GFX`` overrides the probe), never ``native``: a build without a visible
-    GPU would fail, and a target other than the graded one faults on an MI300A."""
+    finalized library for, never ``native``: a target other than the graded one faults on an MI300A. The probe
+    needs a visible GPU (``rocminfo``); a build on a node without one needs ``HPCAGENT_BENCH_GFX`` set."""
     return [*build_flags, "-O3", f"--offload-arch={hip_arch()}", "-fPIC", "-shared"]
 
 

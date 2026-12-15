@@ -5,6 +5,7 @@
 """The Tactics bench plugin: loaded through HPCAgent-Bench's own plugin loader, every tool registered, the
 structured and kernel phases served with performance feedback, and ``finalize``'s library graded by the judge."""
 
+import ast
 import asyncio
 import contextlib
 import copy
@@ -17,6 +18,7 @@ import os
 import pathlib
 import re
 import sys
+import tempfile
 import threading
 import tomllib
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -52,6 +54,7 @@ from hpcagent_bench.harness.service_server import make_server
 from hpcagent_bench.harness.task import Task
 from hpcagent_bench.skill_frontmatter import split_frontmatter
 from hpcagent_bench.vocabulary import PACKETS
+from ordered_set import OrderedSet
 from stub_session import Stub, install
 
 import tactics_bench
@@ -242,16 +245,44 @@ def test_the_route_get_cpf_answer_states_fast_availability(loaded: None) -> None
     assert result.endswith("timing=fast: available for this kernel, at half this run's sizes")
 
 
-def test_agent_paths_name_every_plugin_module_the_agent_tools_import() -> None:
-    imported = sorted(
-        f"{name}.py"
-        for tool in sorted((PLUGIN / "tools").glob("*.py"))
-        for name in re.findall(r"^from hpcagent_bench_plugins\.tactics\.(\w+) import", tool.read_text(), re.MULTILINE)
-    )
+def plugin_modules_imported(path: pathlib.Path) -> OrderedSet[str]:
+    """The ``hpcagent_bench_plugins.tactics`` modules ``path`` imports anywhere: nested, lazy and ``import`` forms."""
+    package = "hpcagent_bench_plugins.tactics"
+    found: OrderedSet[str] = OrderedSet()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.ImportFrom) and node.module == package:
+            found.update(f"{alias.name}.py" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith(f"{package}."):
+            found.add(f"{(node.module or '').split('.')[2]}.py")
+        elif isinstance(node, ast.Import):
+            found.update(
+                f"{alias.name.split('.')[2]}.py" for alias in node.names if alias.name.startswith(f"{package}.")
+            )
+    return found
+
+
+def test_agent_paths_name_every_plugin_module_the_agent_side_imports() -> None:
     manifest = tomllib.loads((PLUGIN / "plugin.toml").read_text())
+    agent_side = [*sorted((PLUGIN / "tools").glob("*.py")), *(PLUGIN / name for name in manifest["agent_paths"])]
+    imported = OrderedSet(module for path in agent_side for module in plugin_modules_imported(path))
 
     assert imported, "the agent-side tools import a plugin module"
-    assert imported == sorted(manifest["agent_paths"]), "the fail-closed agent bind allowlist"
+    assert sorted(imported) == sorted(manifest["agent_paths"]), "the fail-closed agent bind allowlist"
+
+
+# Reproducer (never remove): the allowlist test read imports with a line regex, so a lazy import inside a function
+# went unseen (tests/test_bench_plugin.py, 0.2.2 review).
+def test_plugin_modules_imported_sees_lazy_and_package_imports() -> None:
+    with tempfile.TemporaryDirectory() as folder:
+        source = pathlib.Path(folder) / "tool.py"
+        source.write_text(
+            "def f():\n"
+            "    from hpcagent_bench_plugins.tactics.routes import x\n"
+            "    from hpcagent_bench_plugins.tactics import answers\n"
+            "    import hpcagent_bench_plugins.tactics.mcp_endpoint\n",
+            encoding="utf-8",
+        )
+        assert list(plugin_modules_imported(source)) == ["routes.py", "answers.py", "mcp_endpoint.py"]
 
 
 def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: None) -> None:

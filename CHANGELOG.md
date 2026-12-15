@@ -3,6 +3,20 @@
 
 # Changelog
 
+## 0.2.3 (2026-12-15)
+
+### Fixed
+
+- **`apply_scope_move` names the agent's phases**: an agent that never runs the scoped phase (arm 3, structured and scopes) and calls `apply_scope_move` with a kernel kind is told the phases it runs, instead of being sent to the phase scoped.
+- **One spawned child per GPU setting**: inside `one_spawned_child`, a call whose `gpu` differs from the call that started the shared child raises instead of running without (or with) the offload environment.
+- **Agent bind allowlist test reads imports with `ast`**: it sees lazy imports, `from hpcagent_bench_plugins.tactics import <module>` and `import` forms, in the tools and in every `agent_paths` module.
+
+### Changed
+
+- **Bench 1.1.7, dace-extended 1.1.13**: the `bench` extra needs `hpcagent-bench` and `hpcagent-agent` `>=1.1.7`, Tactics needs `dace-extended>=1.1.13`, and CI checks out bench `v1.1.7`.
+- **No unused skill page**: the `all-moves` page, which no packet carried, is no longer generated; the move-catalog test reads the source page.
+- **Docstrings**: `offload_env` says it mirrors the bench's graded child (no vendor, as the bench's graders call it) and needs the `bench` extra; `hip_base_flags` says a build without a visible GPU needs `HPCAGENT_BENCH_GFX`.
+
 ## 0.2.2 (2026-12-15)
 
 ### Fixed
