@@ -147,5 +147,9 @@ def program_digests(
         runs,
         str(keep) if keep is not None else "",
     )
-    done = run_spawned(run_digests, call, result=Digests) if gpu else run_isolated(lambda: run_digests(call), Digests)
+    done = (
+        run_spawned(run_digests, call, result=Digests, gpu=True)
+        if gpu
+        else run_isolated(lambda: run_digests(call), Digests)
+    )
     return done.error if isinstance(done, Failure) else done.runs

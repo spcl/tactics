@@ -141,3 +141,22 @@ def test_leaving_a_phase_summarizes_its_moves_and_the_kernels() -> None:
     ]
     assert left_scopes.summary.startswith("scopes: 0 move(s) applied")
     assert "kernels: " in left_scopes.summary and " on cpu" in left_scopes.summary
+
+
+# Reproducer (never remove): the agent-phase filter only hid kinds from list_move_kinds and list_moves, so in a
+# structured-only session apply_move, apply_moves and tune_move still ran run-on-cpu and persistent-kernel.
+def test_a_kind_of_a_phase_the_agent_does_not_run_is_refused_by_every_move_tool() -> None:
+    structured = fresh(("structured",))
+    everything = fresh()
+    label = doalls(structured)[0]
+
+    for kind in ("run-on-cpu", "persistent-kernel"):
+        move = {"kind": kind, "labels": [label]}
+        for tool, arguments in (
+            ("apply_move", move),
+            ("apply_moves", {"moves": [move], "verify": "none"}),
+            ("tune_move", {**move, "values": [[4]]}),
+        ):
+            refused = answer(structured, tool, arguments, None)
+            assert kind in refused.error and "structured" in refused.error and "scopes" in refused.error, (tool, kind)
+            assert "this agent runs" not in (answer(everything, tool, arguments, None).error or "")

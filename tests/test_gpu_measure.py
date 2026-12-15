@@ -76,10 +76,62 @@ def test_a_spawned_gpu_child_runs_under_the_bench_offload_env(monkeypatch: pytes
 
     sender = Sender()
     isolation.spawned_entry(
-        lambda _: Seen(value=os.environ["HSA_XNACK"]), None, Seen, sender, set(os.sched_getaffinity(0)), set()
+        lambda _: Seen(value=os.environ["HSA_XNACK"]), None, Seen, sender, set(os.sched_getaffinity(0)), set(), True
     )
 
     assert Seen.model_validate_json(sender.sent).value == "marker-1"
+
+
+class Sender:
+    sent: bytes = b""
+
+    def send_bytes(self, data: bytes) -> None:
+        self.sent = data
+
+    def close(self) -> None:
+        pass
+
+
+class Offloaded(Result):
+    xnack: str | None
+    sealed_first: bool
+
+
+# Reproducer (never remove): apply_offload_env ran in every spawned child, CPU ones too, and after enter_seal, so the
+# bench module's import happened inside the seal.
+def test_a_spawned_child_reads_the_offload_env_before_the_seal_and_only_when_gpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+
+    def fake_env(vendor: str = "amd") -> dict[str, str]:
+        order.append("env")
+        return MARKER
+
+    monkeypatch.setattr(languages_offload, "offload_runtime_env", fake_env)
+    monkeypatch.setattr(isolation, "enter_seal", lambda: order.append("seal"))
+    monkeypatch.setattr(os, "environ", {})
+    cores = set(os.sched_getaffinity(0))
+    seen: dict[bool, Offloaded] = {}
+
+    for gpu in (False, True):
+        order.clear()
+        sender = Sender()
+        isolation.spawned_entry(
+            lambda _: Offloaded(xnack=os.environ.get("HSA_XNACK"), sealed_first=order == ["seal"]),
+            None,
+            Offloaded,
+            sender,
+            cores,
+            set(),
+            gpu,
+        )
+        seen[gpu] = Offloaded.model_validate_json(sender.sent)
+        assert order == (["env", "seal"] if gpu else ["seal"])
+        os.environ.clear()
+
+    assert seen[False].xnack is None
+    assert seen[True].xnack == "marker-1"
 
 
 # Reproducer (never remove): the session's pin() left HSA_XNACK unset for the children a GPU call starts, so an
@@ -105,3 +157,16 @@ def test_hip_flags_carry_the_bench_gfx_target_never_native(monkeypatch: pytest.M
     assert "--offload-arch=gfx-marker" in built
     assert not any("native" in flag for flag in built)
     assert all("--offload-arch=gfx-marker" in cells for _, cells in flags.hip_flag_matrix())
+
+
+# Reproducer (never remove): hip_base_flags ran the bench's detect_gfx (a rocminfo subprocess) on every HIP build.
+def test_the_gfx_target_is_probed_once_per_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    probes: list[int] = []
+    monkeypatch.setattr(bench_flags, "detect_gfx", lambda: probes.append(1) or "gfx-marker")
+    flags.hip_arch.cache_clear()
+
+    flags.hip_base_flags()
+    flags.hip_base_flags()
+    flags.hip_arch.cache_clear()
+
+    assert probes == [1]

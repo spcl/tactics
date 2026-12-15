@@ -1019,6 +1019,9 @@ def phase_refusal(session: Session, tool: str, arguments: Mapping[str, Any]) -> 
     kind, scoped = str(arguments.get("kind") or ""), arguments.get("scope") is not None
     if tool == "run_defaults":
         return run_defaults_refusal(session, str(arguments.get("stage")))
+    if tool in ("apply_move", "tune_move") and kind_phases(kind).isdisjoint(session.agent_phases):
+        names = ", ".join(p.value for p in session.agent_phases)
+        return f"{kind} is a move of the phase {', '.join(sorted(p.value for p in kind_phases(kind)))}; this agent runs the phases {names}"
     if tool in ("list_moves", "apply_move", "tune_move"):
         return move_phase_refusal(phase, kind, scoped)
     if tool == "apply_scope_move" and kind not in SCOPES_PHASE_KINDS and kind != ROLLBACK:

@@ -5,6 +5,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Phase filter gates the move tools**: `apply_move`, `apply_moves` (each move) and `tune_move` refuse a kind of a phase the agent does not run (`run-on-cpu` and `persistent-kernel` in arm 2), naming the kind and the agent's phases. The `hip_base_flags` GFX probe (`rocminfo`) runs once per process. A spawned child gets the offload environment only on a GPU target and reads it before the seal. The `bench` extra needs `hpcagent-bench` and `hpcagent-agent` `>=1.1.4`.
+
 ### Changed
 
 - **tactics-phases arms 2 to 4 differ only by phases and tools**: every study packet (`tactics-cpu-structured`, `tactics-gpu`, `tactics-cpu-offload`) carries the prefer-moves sentence, and `tactics-full` no longer sets `TACTICS_REQUESTS_AT=kernels` (the step into kernels ends with the missed-move question instead). The CPU packets take a skill page without the `GPU_ONLY` kinds, and `list_move_kinds`, `list_moves` and the skill pages list only the kinds of the phases the agent runs (`tactics.server.kind_phases`, `kinds_offered`): arm 2 is offered no kind of scopes or scoped, and `docs/moves.md` names `set-schedule-*` and `persistent-kernel` as scopes-phase kinds, as the server applies them. The study overlays of arms 2 to 4 name only the arm's phases in the `Tactics` block, explain each of them up front (`structured`, `scopes`, `scoped`, `kernels` as the arm runs them) and, for arms 2 and 3, send code without the `write_kernel` exception.
