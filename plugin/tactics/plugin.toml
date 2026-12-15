@@ -55,7 +55,7 @@ env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOO
 extends = "tactics"
 name = "Tactics (CPU structured)"
 tools = ["get_cpf", "view_tree", "get_work_depth", "list_move_kinds", "list_moves", "apply_move", "apply_moves", "tune_move", "run_defaults", "request_transformation", "get_performance", "applied_moves", "finalize", "profile", "score", "submit"]
-overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/prefer-moves.yaml", "tactics:prompt/skill-no-precision-cpu.yaml"]
+overlays = ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/prefer-moves.yaml", "tactics:prompt/skill-no-precision-cpu-structured.yaml"]
 env = { HPCAGENT_BENCH_SERVICE_INPUT_MODE = "library", HPCAGENT_BENCH_NATIVE_TOOLS = "Read", TACTICS_AGENT_PHASES = "structured", TACTICS_DISABLED_FAMILIES = "precision" }
 
 # Structured moves, GPU/CPU scopes and moves inside kernels. Kernel code and build run on defaults.

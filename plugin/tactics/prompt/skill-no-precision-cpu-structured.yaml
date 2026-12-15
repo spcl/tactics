@@ -1,0 +1,12 @@
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# skill.yaml for a packet whose TACTICS_DISABLED_FAMILIES is precision, with no GPU target (a CPU session offers no
+# GPU kind) and TACTICS_AGENT_PHASES=structured: the page lists only the kinds of the structured phase.
+agent:
+  insert:
+    - after: tactics
+      block: {id: tactics_skill, text: "file:skill/no-precision-cpu-structured.md"}
+task:
+  insert:
+    - after: tactics
+      block: {id: tactics_skill, text: "file:skill/no-precision-cpu-structured.md"}

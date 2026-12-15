@@ -21,7 +21,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.util import Finalize
@@ -41,6 +41,7 @@ from tactics.corpus.bench import CorpusKernel, corpus_kernel, preset_sizes
 from tactics.records import CRASHES, KernelStatus, MoveStatus, Record
 from tactics.schedule_phase import apply_schedule_move, list_schedule_moves
 from tactics.session import (
+    PROGRAM_ONLY,
     TIMING_DEFAULT,
     TIMING_FAST,
     TIMING_FULL,
@@ -51,6 +52,7 @@ from tactics.session import (
     KernelDone,
     KernelFocus,
     KernelOutcome,
+    Move,
     MoveResult,
     PhaseStep,
     PlaceResult,
@@ -66,9 +68,11 @@ from tactics.stages.canonicalize import Targets
 from tactics.stages.families import GPU_ONLY, Legality, switched_off
 from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.moves import (
+    DEVICE_KINDS,
     PERSISTENT_KERNEL,
     ROLLBACK,
     RUN_ON_KINDS,
+    SET_FP_MODE,
     SET_SCHEDULE_CPU,
     SET_SCHEDULE_GPU,
     MoveKind,
@@ -158,15 +162,21 @@ def authored_kinds(session: Session) -> list[MoveKind]:
     ]
 
 
-def offered_kinds(session: Session) -> list[MoveKind]:
-    """The move kinds ``session`` can run: none of a switched-off family, and none that needs a GPU kernel when the
-    session has no GPU target."""
+def kinds_offered(disabled: frozenset[str], gpu: bool, phases: Collection[PhaseName]) -> list[MoveKind]:
+    """The move kinds a session can run: none of a switched-off family, none that needs a GPU kernel without a GPU
+    target, and none of a phase the agent does not run. The skill pages (``scripts/gen_moves_doc.py``) list the same."""
     return [
         kind
         for kind in move_kinds()
-        if switched_off(kind.kind, session.disabled_families) is None
-        and (session.targets.gpu or kind.kind not in GPU_ONLY)
+        if switched_off(kind.kind, disabled) is None
+        and (gpu or kind.kind not in GPU_ONLY)
+        and not kind_phases(kind.kind).isdisjoint(phases)
     ]
+
+
+def offered_kinds(session: Session) -> list[MoveKind]:
+    """The move kinds ``session`` can run (:func:`kinds_offered`)."""
+    return kinds_offered(session.disabled_families, session.targets.gpu, session.agent_phases)
 
 
 #: Statuses of serialized records that changed the program. Live results go through :func:`may_have_changed`; dicts
@@ -190,6 +200,16 @@ def may_have_changed(result: object) -> bool:
         return result.status == "applied"
     # a focus or a done kernel changes where the kernel phase stands, which a rebuild repeats
     return isinstance(result, (TuneResult, Restored, KernelFocus, KernelDone))
+
+
+def listed_moves(session: Session, **arguments: Any) -> list[Move]:
+    """:meth:`Session.list_moves` without the moves of a phase the agent does not run (the session's own checks, and
+    the default stages, still list every phase's)."""
+    return [
+        move
+        for move in Session.list_moves(session, **arguments)
+        if not kind_phases(move.kind).isdisjoint(session.agent_phases)
+    ]
 
 
 def with_tree(
@@ -265,7 +285,7 @@ CALLS: dict[str, Callable[..., object]] = {
     "view_tree": Session.view,
     "get_work_depth": Session.work_depth,
     "list_move_kinds": listed_kinds,
-    "list_moves": Session.list_moves,
+    "list_moves": listed_moves,
     "apply_move": with_tree(Session.apply_move),
     "apply_moves": with_tree(Session.apply_moves),
     "applied_moves": applied_moves,
@@ -939,6 +959,21 @@ STAGE_PHASES: dict[str, PhaseName] = {
 #: The move kinds of the scopes phase: where kernels run (``run-on-*``) and how their doalls are scheduled. Every other move with a
 #: ``scope`` is the scoped phase's.
 SCOPES_PHASE_KINDS = frozenset({SET_SCHEDULE_CPU, SET_SCHEDULE_GPU, PERSISTENT_KERNEL, *RUN_ON_KINDS})
+
+
+def kind_phases(kind: str) -> frozenset[PhaseName]:
+    """The phases whose tools apply ``kind``: the scopes phase's (:data:`SCOPES_PHASE_KINDS`), the scoped phase's
+    (device moves and ``set-fp-mode``), the structured phase's (:data:`PROGRAM_ONLY`), ``rollback`` in all three, and
+    every other kind in structured and scoped. A user (authored) kind is no catalogue kind and works in both of those."""
+    if kind in SCOPES_PHASE_KINDS:
+        return frozenset({PhaseName.SCOPES})
+    if kind in DEVICE_KINDS or kind == SET_FP_MODE:
+        return frozenset({PhaseName.SCOPED})
+    if kind in PROGRAM_ONLY:
+        return frozenset({PhaseName.STRUCTURED})
+    if kind == ROLLBACK:
+        return frozenset({PhaseName.STRUCTURED, PhaseName.SCOPES, PhaseName.SCOPED})
+    return frozenset({PhaseName.STRUCTURED, PhaseName.SCOPED})
 
 
 def apply_moves_refusal(session: Session, moves: object) -> str | None:

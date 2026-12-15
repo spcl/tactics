@@ -123,7 +123,7 @@ def test_every_packet_naming_the_tactics_skill_carries_the_page_of_its_families_
     """The bench only offers a packet's skills, so the overlay inserts the page and the agent cannot skip it: the
     generated page of the packet's switched-off families, without frontmatter."""
     pages = load_script("gen_moves_doc")
-    names = [name for name, (disabled, _) in pages.PAGES.items() if disabled == disabled_families(packet)]
+    names = [name for name, (disabled, _, _) in pages.PAGES.items() if disabled == disabled_families(packet)]
     texts = [pages.page_path(name).read_text(encoding="utf-8") for name in names]
     (page,) = [text for text in inserted_texts(packet) if text in texts]
 

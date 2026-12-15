@@ -8,40 +8,35 @@ kinds of a setup's move families, one compact line each. A test regenerates them
 """
 
 import importlib.util
+import re
 from pathlib import Path
 from types import ModuleType
 
 from hpcagent_bench.skill_frontmatter import split_frontmatter
 
 from tactics.paths import REPO_ROOT
-from tactics.session import PROGRAM_ONLY
-from tactics.stages.families import GPU_ONLY, switched_off
-from tactics.stages.moves import (
-    DEVICE_KINDS,
-    PERSISTENT_KERNEL,
-    ROLLBACK,
-    RUN_ON_KINDS,
-    SCOPE_KINDS,
-    SET_FP_MODE,
-    MoveKind,
-    move_kinds,
-)
+from tactics.server import kind_phases, kinds_offered
+from tactics.stages.moves import MoveKind, move_kinds
+from tactics.stages.phases import PHASE_ORDER, PhaseName
 
 DOC = REPO_ROOT / "docs" / "moves.md"
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
 SKILL = PLUGIN / "skills" / "tactics" / "SKILL.md"
 ANSWERS = PLUGIN / "answers.py"
 #: The skill page as the prompt carries it: the page's file name (in :data:`PAGES_DIR`), its switched-off move
-#: families and whether it lists the kinds of :data:`GPU_ONLY` (a CPU packet's session offers none). A packet's skill
-#: overlay names the page of its ``TACTICS_DISABLED_FAMILIES`` and target.
-PAGES: dict[str, tuple[frozenset[str], bool]] = {
-    "all-moves": (frozenset(), True),
-    "no-precision": (frozenset({"precision"}), True),
-    "no-precision-cpu": (frozenset({"precision"}), False),
+#: families, whether it lists the kinds of :data:`GPU_ONLY` (a CPU packet's session offers none) and the phases its
+#: agent runs (the kinds of the others are not offered). A packet's skill overlay names the page of its
+#: ``TACTICS_DISABLED_FAMILIES``, target and ``TACTICS_AGENT_PHASES``.
+ALL_PHASES = frozenset(PhaseName) - {PhaseName.SCHEDULE}
+PAGES: dict[str, tuple[frozenset[str], bool, frozenset[PhaseName]]] = {
+    "all-moves": (frozenset(), True, ALL_PHASES),
+    "no-precision": (frozenset({"precision"}), True, ALL_PHASES),
+    "no-precision-cpu": (frozenset({"precision"}), False, ALL_PHASES),
+    "no-precision-cpu-structured": (frozenset({"precision"}), False, frozenset({PhaseName.STRUCTURED})),
 }
 PAGES_DIR = PLUGIN / "prompt" / "skill"
-#: The kinds that run only inside a kernel, named by ``scope``.
-SCOPED_ONLY = DEVICE_KINDS | SCOPE_KINDS | {PERSISTENT_KERNEL, SET_FP_MODE}
+#: A move kind the page names in backticks.
+KIND_NAME = re.compile(r"`([a-z]+(?:-[a-z0-9]+)+)`")
 HEAD = """<!-- Copyright 2026 ETH Zurich and the Tactics authors. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Move kinds
@@ -69,15 +64,7 @@ def answers_module() -> ModuleType:
 
 def phase(kind: str) -> str:
     """The phases whose tools apply ``kind``."""
-    if kind in RUN_ON_KINDS:
-        return "scopes"
-    if kind in SCOPED_ONLY:
-        return "scoped"
-    if kind in PROGRAM_ONLY:
-        return "structured"
-    if kind == ROLLBACK:
-        return "structured, scopes, scoped"
-    return "structured, scoped"
+    return ", ".join(p.value for p in PHASE_ORDER if p in kind_phases(kind))
 
 
 def cell(text: str) -> str:
@@ -110,24 +97,26 @@ def page_path(name: str) -> Path:
     return PAGES_DIR / f"{name}.md"
 
 
-def prompt_page(disabled: frozenset[str], gpu: bool) -> str:
+def prompt_page(disabled: frozenset[str], gpu: bool, phases: frozenset[PhaseName]) -> str:
     """The skill page without its frontmatter, then one ``list_move_kinds`` line (without what the kind does) per
-    kind whose family ``disabled`` leaves on, and, without a ``gpu`` target, that is not in :data:`GPU_ONLY`."""
+    kind that ``tactics.server.offered_kinds`` offers a session with these switched-off families, ``gpu`` target and
+    agent ``phases``. A table row of the page that names a kind not offered is left out."""
     kind_line = answers_module().kind_line
-    lines = [
-        kind_line(kind.model_dump(mode="json", exclude={"does"}))
-        for kind in move_kinds()
-        if switched_off(kind.kind, disabled) is None and (gpu or kind.kind not in GPU_ONLY)
-    ]
+    offered = kinds_offered(disabled, gpu, phases)
+    lines = [kind_line(kind.model_dump(mode="json", exclude={"does"})) for kind in offered]
+    unoffered = {kind.kind for kind in move_kinds()} - {kind.kind for kind in offered}
     body = split_frontmatter(SKILL.read_text(encoding="utf-8"))[1].strip()
+    body = "\n".join(
+        text for text in body.splitlines() if not (text.startswith("|") and unoffered & set(KIND_NAME.findall(text)))
+    )
     return "\n".join([body, "", "The kinds of this setup:", "", "```text", *lines, "```", ""])
 
 
 def main() -> None:
     DOC.write_text(moves_page(), encoding="utf-8")
     PAGES_DIR.mkdir(exist_ok=True)
-    for name, (disabled, gpu) in PAGES.items():
-        page_path(name).write_text(prompt_page(disabled, gpu), encoding="utf-8")
+    for name, (disabled, gpu, phases) in PAGES.items():
+        page_path(name).write_text(prompt_page(disabled, gpu, phases), encoding="utf-8")
 
 
 if __name__ == "__main__":

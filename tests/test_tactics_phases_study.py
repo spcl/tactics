@@ -19,8 +19,10 @@ from hpcagent_bench.plugin_api import Judge, JudgeAnswer
 
 from tactics import wire
 from tactics.paths import REPO_ROOT
-from tactics.stages.families import GPU_ONLY
-from tactics.stages.phases import AUTO_PHASE_ORDER
+from tactics.server import kind_phases, kinds_offered
+from tactics.stages.families import GPU_ONLY, checked_families
+from tactics.stages.moves import MOVE_SHAPES
+from tactics.stages.phases import AUTO_PHASE_ORDER, PhaseName
 
 STUDIES_DIR = REPO_ROOT / "plugin" / "tactics" / "studies" / "tactics-phases"
 
@@ -378,3 +380,27 @@ def test_the_gpu_arm_prompt_names_no_kernel_tool_and_no_kernels_phase(tactics_pl
 @pytest.mark.parametrize("packet", ["tactics-cpu-structured", "tactics-gpu", "tactics-cpu-offload", "tactics-full"])
 def test_every_tactics_study_packet_disables_precision_moves(tactics_plugin: tuple[Plugin, ...], packet: str) -> None:
     assert dict(packets.resolve(packet, "cpp").env)["TACTICS_DISABLED_FAMILIES"] == "precision"
+
+
+def kinds_named(text: str) -> set[str]:
+    """The move kinds ``text`` names in backticks or at the start of a line, as the skill page does."""
+    return {kind for kind in MOVE_SHAPES if f"`{kind}`" in text or f"\n{kind}(" in text}
+
+
+# Reproducer (never remove): the arm 2 and arm 3 pages and list_move_kinds offered the kinds of phases the arm does
+# not run (run-on-cpu, set-schedule-cpu and the others of scopes and scoped for arm 2), as the page was one list per
+# family set and the tool filtered by family and GPU target only.
+@pytest.mark.parametrize(("packet", "gpu"), [("tactics-cpu-structured", False), ("tactics-gpu", True)])
+def test_a_study_arm_prompt_names_the_kinds_its_session_lists_and_no_other(
+    tactics_plugin: tuple[Plugin, ...], packet: str, gpu: bool
+) -> None:
+    env = dict(packets.resolve(packet, "cpp").env)
+    phases = [PhaseName(name) for name in env["TACTICS_AGENT_PHASES"].split(",")]
+    offered = {
+        kind.kind for kind in kinds_offered(checked_families(env["TACTICS_DISABLED_FAMILIES"].split(",")), gpu, phases)
+    }
+    agent, task = arm_texts(tactics_plugin, packet)
+
+    assert kinds_named(agent) == offered
+    assert kinds_named(task) <= offered
+    assert all(set(phases) & kind_phases(kind) for kind in offered)
