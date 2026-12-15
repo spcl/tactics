@@ -53,6 +53,7 @@ ROUNDING = "the outputs stay within the check tolerance"
 OWN_CASES = {
     ROLLBACK: "test_rollback_twice_takes_back_two_moves_and_with_nothing_kept_changes_nothing",
     "propagate-config": "test_rollback_after_propagate_config",
+    "specialize-symbol": "test_rollback_after_specialize_symbol",
     "set-schedule-cpu": "test_rollback_after_a_scope_move",
     "set-schedule-gpu": "test_rollback_after_a_scope_move",
     "stage-loads-shared": "test_rollback_after_a_scope_move",
@@ -227,9 +228,20 @@ def test_rollback_twice_takes_back_two_moves_and_with_nothing_kept_changes_nothi
 
 def test_rollback_after_propagate_config(tmp_path: Path) -> None:
     session = make_session(test_unroll_config_moves.repeat, tmp_path)
-    values = {name: 3 for name in config_names(session.sdfg) if name == "K"}
+    values = {name: [3] for name in config_names(session.sdfg) if name == "K"}
 
     differs = differs_after_rollback(session, lambda: session.apply_move("propagate-config", [], config_values=values))
+
+    assert not differs, differs
+
+
+def test_rollback_after_specialize_symbol(tmp_path: Path) -> None:
+    session = make_session(test_unroll_config_moves.repeat, tmp_path)
+
+    differs = differs_after_rollback(
+        session,
+        lambda: session.apply_move("specialize-symbol", [], symbol="K", value=3, because="K is 3 on every call"),
+    )
 
     assert not differs, differs
 

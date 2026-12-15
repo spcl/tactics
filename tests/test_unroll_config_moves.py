@@ -20,6 +20,7 @@ from tactics.ir.names import is_copy
 from tactics.records import MoveStatus
 from tactics.replay import Script
 from tactics.session import Move, Session
+from tactics.stages.moves import config_names
 
 N = dace.symbol("N", dtype=dace.int64)
 K = dace.symbol("K", dtype=dace.int64)
@@ -76,6 +77,12 @@ def repeat(a: dace.float64[N]) -> None:
     for k in range(K):
         for i in dace.map[0:N]:
             a[i] = a[i] * 0.5 + 1.0
+
+
+@dace.program
+def scaled(a: dace.float64[N], s: dace.float64) -> None:
+    for i in dace.map[0:N]:
+        a[i] = a[i] * s + 1.0
 
 
 def session(program: DaceProgram, tmp_path: pathlib.Path) -> Session:
@@ -216,7 +223,7 @@ def test_propagate_config_is_offered_on_no_row_only_when_there_is_a_value_to_giv
 def test_propagate_config_dispatches_to_a_specialized_body_whose_constant_loop_then_unrolls(tmp_path: Path) -> None:
     sut = session(repeat, tmp_path)
 
-    result = sut.apply_move("propagate-config", [], config_values={"K": 3})
+    result = sut.apply_move("propagate-config", [], config_values={"K": [3]})
 
     assert (result.status, result.reason) == (MoveStatus.APPLIED, "ConfigPropagation"), result
     (dispatch,) = conditionals(sut.sdfg)
@@ -233,13 +240,90 @@ def test_propagate_config_dispatches_to_a_specialized_body_whose_constant_loop_t
         np.testing.assert_allclose(b, repeated(a, steps), rtol=1e-14, err_msg=f"K={steps}")
 
 
+def test_propagate_config_with_several_values_dispatches_on_each_and_runs_the_original_for_any_other(
+    tmp_path: Path,
+) -> None:
+    sut = session(repeat, tmp_path)
+
+    result = sut.apply_move("propagate-config", [], config_values={"K": [2, 3]})
+
+    assert (result.status, result.reason) == (MoveStatus.APPLIED, "ConfigPropagation"), result
+    (dispatch,) = conditionals(sut.sdfg)
+    assert len(dispatch.branches) == 3 and dispatch.branches[2][0] is None  # one body per value, then the original
+    a = np.random.default_rng(3).random(SIZE)
+    for steps in (2, 3, 5):
+        b = a.copy()
+        sut.sdfg(a=b, N=SIZE, K=steps)
+        np.testing.assert_allclose(b, repeated(a, steps), rtol=1e-14, err_msg=f"K={steps}")
+
+
+# specialize-symbol
+
+
+def test_specialize_symbol_is_refused_without_because_and_changes_nothing(tmp_path: Path) -> None:
+    sut = session(repeat, tmp_path)
+
+    result = sut.apply_move("specialize-symbol", [], symbol="K", value=3)
+
+    assert result.status is MoveStatus.ILLEGAL and "because" in result.reason, result
+    assert "K" in config_names(sut.sdfg)
+
+
+def test_specialize_symbol_fixes_a_symbol_without_a_dispatch_and_its_loop_unrolls(tmp_path: Path) -> None:
+    sut = session(repeat, tmp_path)
+    assert [(m.kind, m.labels) for m in sut.list_moves("specialize-symbol")] == [("specialize-symbol", ())]
+
+    result = sut.apply_move("specialize-symbol", [], symbol="K", value=3, because="K is 3 on every call")
+
+    assert result.status is MoveStatus.APPLIED and result.warning is not None, result
+    assert result.warning.startswith("assumes: K is 3 on every call"), result
+    assert conditionals(sut.sdfg) == []  # no original body kept
+    (unroll,) = sut.list_moves("unroll-for")
+    assert sut.apply_move(unroll.kind, unroll.labels).status is MoveStatus.APPLIED
+    a = np.random.default_rng(4).random(SIZE)
+    b = a.copy()
+    sut.sdfg(a=b, N=SIZE, K=3)
+    np.testing.assert_allclose(b, repeated(a, 3), rtol=1e-14)
+
+
+def test_specialize_symbol_fixes_a_scalar_argument(tmp_path: Path) -> None:
+    sut = session(scaled, tmp_path)
+
+    result = sut.apply_move("specialize-symbol", [], symbol="s", value=0.5, because="s is 0.5 on every call")
+
+    assert result.status is MoveStatus.APPLIED, result
+    a = np.random.default_rng(5).random(SIZE)
+    b = a.copy()
+    sut.sdfg(a=b, N=SIZE, s=0.5)
+    np.testing.assert_allclose(b, a * 0.5 + 1.0, rtol=1e-14)
+
+
+def test_specialize_symbol_refuses_a_missing_name_or_value_an_array_the_program_writes_and_kernels(
+    tmp_path: Path,
+) -> None:
+    sut = session(repeat, tmp_path)
+    cases: dict[str, dict[str, object]] = {
+        "takes symbol and value": {"symbol": "K"},
+        "'Q' names no argument": {"symbol": "Q", "value": 1},
+        "blocked by specialize_variant": {"symbol": "a", "value": 1.0},  # an array the program writes
+    }
+
+    for reason, arguments in cases.items():
+        result = sut.apply_move("specialize-symbol", [], because="tested", **arguments)  # type: ignore[arg-type]
+        assert result.status is MoveStatus.ILLEGAL and reason in result.reason, (arguments, result)
+    sut.run_defaults("scopes")
+    closed = sut.apply_move("specialize-symbol", [], symbol="K", value=3, because="tested")
+    assert closed.status is MoveStatus.ILLEGAL and "has kernels" in closed.reason, closed
+    assert sut.list_moves("specialize-symbol") == []
+
+
 def test_propagate_config_keeps_the_signature_and_the_codegen_flags(tmp_path: Path) -> None:
     sut = session(repeat, tmp_path)
     sut.canonicalize()
     names, reductions = list(sut.sdfg.arg_names), sut.sdfg.openmp_array_reductions
     assert reductions, "canonicalization no longer sets openmp_array_reductions; this test pins nothing"
 
-    sut.apply_move("propagate-config", [], config_values={"K": 3})
+    sut.apply_move("propagate-config", [], config_values={"K": [3]})
 
     assert (sut.sdfg.arg_names, sut.sdfg.openmp_array_reductions) == (names, reductions)
 
@@ -247,10 +331,11 @@ def test_propagate_config_keeps_the_signature_and_the_codegen_flags(tmp_path: Pa
 def test_propagate_config_without_values_with_unknown_names_or_values_dace_refuses_is_illegal(tmp_path: Path) -> None:
     sut = session(repeat, tmp_path)
 
-    cases: dict[str, dict[str, int | float]] = {
+    cases: dict[str, dict[str, list[int | float]]] = {
         "pass config_values": {},
-        "['Q'] name no argument": {"Q": 1},
-        "blocked by ConfigPropagation": {"a": 1.0},  # an array the program writes
+        "['Q'] name no argument": {"Q": [1]},
+        "list no value": {"K": []},
+        "blocked by ConfigPropagation": {"a": [1.0]},  # an array the program writes
     }
 
     for reason, values in cases.items():
@@ -263,7 +348,7 @@ def test_propagate_config_is_closed_once_the_program_has_kernels(tmp_path: Path)
     sut = session(repeat, tmp_path)
     sut.run_defaults("scopes")
 
-    result = sut.apply_move("propagate-config", [], config_values={"K": 3})
+    result = sut.apply_move("propagate-config", [], config_values={"K": [3]})
 
     assert result.status is MoveStatus.ILLEGAL and "has kernels" in result.reason, result
     assert sut.list_moves("propagate-config") == []
@@ -271,7 +356,7 @@ def test_propagate_config_is_closed_once_the_program_has_kernels(tmp_path: Path)
 
 def test_undo_takes_propagate_config_back_to_the_program_before_it(tmp_path: Path) -> None:
     sut = session(repeat, tmp_path)
-    sut.apply_move("propagate-config", [], config_values={"K": 3})
+    sut.apply_move("propagate-config", [], config_values={"K": [3]})
     assert len(conditionals(sut.sdfg)) == 1
 
     sut.undo()

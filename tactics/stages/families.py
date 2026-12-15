@@ -23,7 +23,7 @@ FAMILIES: dict[str, frozenset[str]] = {
         }
     ),
     "specialize": frozenset(
-        {"propagate-config", "compress-indices", "compress-indices-assumed", "unroll-for", "unroll-doall"}
+        {"propagate-config", "specialize-symbol", "compress-indices", "compress-indices-assumed", "unroll-for", "unroll-doall"}
     ),
     "library": frozenset(
         {"lib-before", "lib-after", "lib-into", "split-blocking", "inline-library", "set-library-implementation"}
@@ -79,8 +79,7 @@ class Legality(enum.StrEnum):
 
 #: The legality label of every move kind; a test keeps the keys those of the move kinds. The moves of the ``authored``
 #: family are assumed: a run tests them on examples, nothing checks them on the program.
-#: Kinds still to come, with their intended labels: assumed: specialize-symbol (one value, no body for any other).
-#: specialize-array waits for the bench's constant_inputs.
+#: Kinds still to come: specialize-array, which waits for the bench's constant_inputs.
 LEGALITY: dict[str, Legality] = {
     "for-fusion": Legality.CHECKED,
     "doall-fusion": Legality.CHECKED,
@@ -111,6 +110,8 @@ LEGALITY: dict[str, Legality] = {
     "compress-indices": Legality.CHECKED,
     # no check and no other body: that every index fits the narrow type is a fact about the inputs the agent states
     "compress-indices-assumed": Legality.ASSUMED,
+    # one value and no body for any other: valid only if the argument has that value on every call
+    "specialize-symbol": Legality.ASSUMED,
     "unroll-for": Legality.CHECKED,
     "unroll-doall": Legality.CHECKED,
     "lib-before": Legality.CHECKED,

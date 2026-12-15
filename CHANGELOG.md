@@ -5,6 +5,10 @@
 
 ## Unreleased
 
+### Added
+
+- **`specialize-symbol`**: an assumed move (family `specialize`, arguments `symbol`, `value`, required `because`) that fixes one scalar argument or free symbol to one value and keeps no body for any other. It reuses DaCe's `specialize_variant`, the path `propagate-config` bakes its variants with, and is refused before any change without `because`, for a name that is no argument or symbol, for a container the program writes, and once the program has kernels.
+
 ### Fixed
 
 - **No `copy-to-tma` on HIP**: the TMA unit is NVIDIA's, so `copy-to-tma` is a CUDA-only kind (`CUDA_ONLY`). A session on the HIP backend lists neither the kind nor its moves, and the generated skill pages, which describe HIP, no longer name it.
@@ -17,6 +21,7 @@
 - **Guard-hoist trial on a state copy**: `plan_map_if` tries `MoveMapInvariantIfUp` on a copy of the doall's state when that state belongs to the program itself, and on a copy of the whole program only for a nested state, since an enclosing scope can decide it.
 - **`compress-indices` takes a list and checks once**: it takes `containers` (integer index arrays only, one `dtype`) and keeps two bodies, the program as it was and a clone reading the arrays narrowed. A range check on the first call, the bench's untimed warmup, picks the body and the choice persists across calls in persistent scalars. The check runs again only when an array's extent changes, so an array of the same extent that holds new values later is not checked (the bench keeps structural arrays fixed). A float array is refused with its reason. The conversion still runs on every call in the narrowed body until the bench has `constant_inputs`. The `guard` argument is gone from the move, the wire and the replay.
 - **`compress-indices-assumed`**: a second kind, in the `specialize` family and labelled assumed, narrows the same arrays with no check and one body. It needs a non-empty `because` and is refused before anything changes without one.
+- **`propagate-config` takes a list of values per name**: `config_values` is `{name: [values]}` (was `{name: value}`). The program runs the body specialized for each combination of the listed values and the original body for any other. The single-value form is gone: pass `[value]`.
 
 ### Removed
 

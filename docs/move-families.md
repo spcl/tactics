@@ -16,7 +16,7 @@ states), and `INVERSE` names the kind that takes a move back; [moves.md](moves.m
 | `shape` | `flatten-doalls`, `unflatten-doall`, `doall-to-for`, `for-to-doall` |
 | `tiling` | `tile-doall`, `tile-for`, `untile-doall`, `untile-for` |
 | `hoisting` | `hoist-invariant-code`, `sink-invariant-code`, `hoist-invariant-guard`, `sink-invariant-guard`, `drop-implied-guard` |
-| `specialize` | `propagate-config`, `compress-indices`, `compress-indices-assumed`, `unroll-for`, `unroll-doall` |
+| `specialize` | `propagate-config`, `specialize-symbol`, `compress-indices`, `compress-indices-assumed`, `unroll-for`, `unroll-doall` |
 | `library` | `lib-before`, `lib-after`, `lib-into`, `split-blocking`, `inline-library`, `set-library-implementation` |
 | `layout` | `relayout`, `lift-transient`, `privatize-transient`, `set-lifetime` |
 | `precision` | `set-fp-mode`, `change-precision` |

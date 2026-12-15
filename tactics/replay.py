@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Replay a benchmark's reference solution: a Python script of stage 2 calls, run next to the default.
 
@@ -125,7 +125,9 @@ class AppliedMove(Record):
     max_iterations: int = PROBE_UNROLL
     #: For ``set-pipeline-depth``, the stages it was checked at; the agent may pass its own.
     depth: int = PROBE_PIPELINE_DEPTH
-    config_values: dict[str, int | float] = {}
+    config_values: dict[str, list[int | float]] = {}
+    symbol: str | None = None
+    value: int | float | None = None
     operation: dict[str, object] = {}
     #: For ``split-doall``, the parameter it cuts and where (``{"i": "N - 1"}``); listed without one.
     at: dict[str, str] = {}

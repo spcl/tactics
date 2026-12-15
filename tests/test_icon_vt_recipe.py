@@ -105,7 +105,7 @@ def test_the_recipe_lifts_all_twelve_body_temporaries_of_the_bench_vt_kernel() -
     assert kernel is not None
     session = Session(kernel.to_sdfg(), sizes=preset_sizes(kernel, "S"))
     names = config_names(session.sdfg)
-    config = {name: value for name, value in {"istep": 1, "lvn_only": 0, "ldeepatmo": 0}.items() if name in names}
+    config = {name: [value] for name, value in {"istep": 1, "lvn_only": 0, "ldeepatmo": 0}.items() if name in names}
     session.apply_move(PROPAGATE_CONFIG, (), config_values=config)
     session.run_defaults("moves")
     listed = session.list_moves(LIFT_TRANSIENT)
