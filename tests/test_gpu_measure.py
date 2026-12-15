@@ -151,18 +151,26 @@ def test_pin_gives_a_gpu_session_the_bench_offload_env_and_a_cpu_session_none(mo
 # HPCAGENT_BENCH_GFX, so Tactics built gfx942 code the bench's gfx942 grading could not match (or no build at all).
 def test_hip_flags_carry_the_bench_gfx_target_never_native(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bench_flags, "detect_gfx", lambda: "gfx-marker")
+    flags.hip_arch.cache_clear()
 
     built = flags.hip_base_flags()
+    matrix = flags.hip_flag_matrix()
+    flags.hip_arch.cache_clear()
 
     assert "--offload-arch=gfx-marker" in built
     assert not any("native" in flag for flag in built)
-    assert all("--offload-arch=gfx-marker" in cells for _, cells in flags.hip_flag_matrix())
+    assert all("--offload-arch=gfx-marker" in cells for _, cells in matrix)
 
 
 # Reproducer (never remove): hip_base_flags ran the bench's detect_gfx (a rocminfo subprocess) on every HIP build.
 def test_the_gfx_target_is_probed_once_per_process(monkeypatch: pytest.MonkeyPatch) -> None:
     probes: list[int] = []
-    monkeypatch.setattr(bench_flags, "detect_gfx", lambda: probes.append(1) or "gfx-marker")
+
+    def probe() -> str:
+        probes.append(1)
+        return "gfx-marker"
+
+    monkeypatch.setattr(bench_flags, "detect_gfx", probe)
     flags.hip_arch.cache_clear()
 
     flags.hip_base_flags()
