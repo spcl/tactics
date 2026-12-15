@@ -22,7 +22,9 @@ FAMILIES: dict[str, frozenset[str]] = {
             "drop-implied-guard",
         }
     ),
-    "specialize": frozenset({"propagate-config", "compress-indices", "unroll-for", "unroll-doall"}),
+    "specialize": frozenset(
+        {"propagate-config", "compress-indices", "compress-indices-assumed", "unroll-for", "unroll-doall"}
+    ),
     "library": frozenset(
         {"lib-before", "lib-after", "lib-into", "split-blocking", "inline-library", "set-library-implementation"}
     ),
@@ -103,6 +105,8 @@ LEGALITY: dict[str, Legality] = {
     # both dispatch at run time between the rewritten body and the program as it was
     "propagate-config": Legality.CHECKED,
     "compress-indices": Legality.CHECKED,
+    # no check and no other body: that every index fits the narrow type is a fact about the inputs the agent states
+    "compress-indices-assumed": Legality.ASSUMED,
     "unroll-for": Legality.CHECKED,
     "unroll-doall": Legality.CHECKED,
     "lib-before": Legality.CHECKED,

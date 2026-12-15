@@ -141,7 +141,8 @@ class AppliedMove(Record):
     dtype: str | None = None
     #: For ``set-lifetime``, when the temporary is allocated.
     lifetime: str | None = None
-    guard: str | None = None
+    #: For ``compress-indices`` and ``compress-indices-assumed``, the arrays narrowed.
+    containers: list[str] = []
     #: The kernel whose body the move rewrites (``set-schedule-*`` take one); ``None`` for the program.
     scope: str | None = None
     #: For an assumed kind, the fact about the inputs the move rests on.
