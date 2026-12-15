@@ -13,6 +13,7 @@ from pathlib import Path
 from types import ModuleType
 
 from hpcagent_bench.skill_frontmatter import split_frontmatter
+from ordered_set import OrderedSet
 
 from tactics.paths import REPO_ROOT
 from tactics.server import kind_phases, kinds_offered
@@ -30,13 +31,18 @@ ANSWERS = PLUGIN / "answers.py"
 ALL_PHASES = frozenset(PhaseName) - {PhaseName.SCHEDULE}
 PAGES: dict[str, tuple[frozenset[str], bool, frozenset[PhaseName]]] = {
     "all-moves": (frozenset(), True, ALL_PHASES),
+    "structured": (frozenset(), True, frozenset({PhaseName.STRUCTURED})),
     "no-precision": (frozenset({"precision"}), True, ALL_PHASES),
-    "no-precision-cpu": (frozenset({"precision"}), False, ALL_PHASES),
+    "no-precision-cpu": (frozenset({"precision"}), False, frozenset({PhaseName.STRUCTURED, PhaseName.SCOPES})),
     "no-precision-cpu-structured": (frozenset({"precision"}), False, frozenset({PhaseName.STRUCTURED})),
 }
+KINDS = OrderedSet(kind.kind for kind in move_kinds())
 PAGES_DIR = PLUGIN / "prompt" / "skill"
 #: A move kind the page names in backticks.
 KIND_NAME = re.compile(r"`([a-z]+(?:-[a-z0-9]+)+)`")
+#: Text of the source page that only a GPU session reads: ``<!-- gpu-only -->...<!-- /gpu-only -->``. A CPU page drops
+#: it, a GPU page keeps it without the markers.
+GPU_ONLY_SPAN = re.compile(r"<!-- gpu-only -->(.*?)<!-- /gpu-only -->", re.DOTALL)
 HEAD = """<!-- Copyright 2026 ETH Zurich and the Tactics authors. -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Move kinds
@@ -97,19 +103,31 @@ def page_path(name: str) -> Path:
     return PAGES_DIR / f"{name}.md"
 
 
+def drop_unoffered(line: str, unoffered: OrderedSet[str]) -> str | None:
+    """The table row ``line`` without the move kinds of ``unoffered`` it names (and the separator beside each), or
+    ``None`` when every kind it names is one of them. A row naming no move kind stays as it is."""
+    named = OrderedSet(name for name in KIND_NAME.findall(line) if name in KINDS)
+    if named and named <= unoffered:
+        return None
+    for kind in named & unoffered:
+        line = re.sub(rf", `{kind}`|`{kind}`, ?|`{kind}`", "", line)
+    return line
+
+
 def prompt_page(disabled: frozenset[str], gpu: bool, phases: frozenset[PhaseName]) -> str:
     """The skill page without its frontmatter, then one ``list_move_kinds`` line (without what the kind does) per
-    kind that ``tactics.server.offered_kinds`` offers a session with these switched-off families, ``gpu`` target and
-    agent ``phases``. A table row of the page that names a kind not offered is left out."""
+    kind that :func:`tactics.server.kinds_offered` offers a session with these switched-off families, ``gpu`` target
+    and agent ``phases``. A table row of the page keeps only the offered kinds it names and is left out when it names
+    none; the GPU-only text of the page (:data:`GPU_ONLY_SPAN`) stays only on a ``gpu`` page."""
     kind_line = answers_module().kind_line
     offered = kinds_offered(disabled, gpu, phases)
     lines = [kind_line(kind.model_dump(mode="json", exclude={"does"})) for kind in offered]
-    unoffered = {kind.kind for kind in move_kinds()} - {kind.kind for kind in offered}
+    unoffered = KINDS - OrderedSet(kind.kind for kind in offered)
     body = split_frontmatter(SKILL.read_text(encoding="utf-8"))[1].strip()
-    body = "\n".join(
-        text for text in body.splitlines() if not (text.startswith("|") and unoffered & set(KIND_NAME.findall(text)))
-    )
-    return "\n".join([body, "", "The kinds of this setup:", "", "```text", *lines, "```", ""])
+    body = GPU_ONLY_SPAN.sub(r"\1" if gpu else "", body)
+    kept = (drop_unoffered(text, unoffered) if text.startswith("|") else text for text in body.splitlines())
+    text = "\n".join(line for line in kept if line is not None)
+    return "\n".join([text, "", "The kinds of this setup:", "", "```text", *lines, "```", ""])
 
 
 def main() -> None:

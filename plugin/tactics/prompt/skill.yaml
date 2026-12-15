@@ -1,13 +1,14 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The tactics skill page in the prompt of every packet that names the skill and switches no move family off: the bench
-# only offers a packet's skills, so an agent could skip the page. It follows what Tactics does. The page is generated
-# (scripts/gen_moves_doc.py): the skill page without its frontmatter, then the move kinds of every family.
+# The tactics skill page in the prompt of every packet that names the skill, switches no move family off and runs the
+# structured phase only: the bench only offers a packet's skills, so an agent could skip the page. It follows what
+# Tactics does. The page is generated (scripts/gen_moves_doc.py): the skill page without its frontmatter, then the move
+# kinds of every family the structured phase applies.
 agent:
   insert:
     - after: tactics
-      block: {id: tactics_skill, text: "file:skill/all-moves.md"}
+      block: {id: tactics_skill, text: "file:skill/structured.md"}
 task:
   insert:
     - after: tactics
-      block: {id: tactics_skill, text: "file:skill/all-moves.md"}
+      block: {id: tactics_skill, text: "file:skill/structured.md"}

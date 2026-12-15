@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Every packet with kernel tools and every tactics-phases study packet: moves first, kernel code only for what no move offers.
+# Every packet with kernel tools: moves first, kernel code only for what no move offers (prefer-moves-no-kernels.yaml for the others).
 agent:
   insert:
     - after: tactics

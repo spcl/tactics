@@ -1,0 +1,7 @@
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# prefer-moves.yaml for a packet without kernel tools: the agent edits no code, so the sentence on kernel code is left out.
+agent:
+  insert:
+    - after: tactics
+      block: {id: tactics_prefer_moves, text: "Prefer a move whenever one does what you want: moves are checked, undoable and replayable."}
