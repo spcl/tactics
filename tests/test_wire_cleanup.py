@@ -44,5 +44,5 @@ def test_agent_phases_env_is_exported() -> None:
 def test_tune_move_says_it_times_each_size_at_full_size() -> None:
     text = TOOLS["tune_move"].description
 
-    assert "timing full" in text and "full sizes" in text
+    assert "measure full" in text and "full sizes" in text
     assert "as get_performance measures" not in text

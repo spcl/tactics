@@ -42,11 +42,11 @@ from tactics.corpus.bench import CorpusKernel, corpus_kernel, preset_sizes
 from tactics.records import CRASHES, KernelStatus, MoveStatus, Record
 from tactics.schedule_phase import apply_schedule_move, list_schedule_moves
 from tactics.session import (
+    MEASURE_DEFAULT,
+    MEASURE_FULL,
+    MEASURE_HALF,
+    MEASURE_MODES,
     PROGRAM_ONLY,
-    TIMING_DEFAULT,
-    TIMING_FAST,
-    TIMING_FULL,
-    TIMING_MODES,
     BatchResult,
     CheckData,
     Codegen,
@@ -82,10 +82,11 @@ from tactics.stages.moves import (
 from tactics.stages.performance import Performance, Reference
 from tactics.stages.phases import PhaseName
 from tactics.stages.requests import Example, RequestResult
-from tactics.wire import TOOLS, Phase, Timing
+from tactics.wire import TOOLS, MeasureData, Phase
 
 if TYPE_CHECKING:
     from hpcagent_bench.harness.judge_scheduler import DeviceSlot
+    from hpcagent_bench.numerical_oracle import ScaledSizes
 
 
 class AppliedLine(BaseModel):
@@ -247,10 +248,10 @@ def applied_moves(session: Session) -> list[MoveResult]:
     return session.applied
 
 
-def unmeasured(session: Session, timing: Timing = TIMING_DEFAULT) -> None:
+def unmeasured(session: Session, measure: MeasureData = MEASURE_DEFAULT) -> None:
     """No direct answer: ``get_performance`` answers the measurement :func:`timed_call` takes after the call, at
-    ``timing`` (``check`` for correctness only, ``fast`` with times at half the session's sizes, ``full`` at the
-    session's sizes)."""
+    ``measure`` (``correctness`` for correctness only, ``half`` with times at half the session's sizes, ``full`` at
+    the session's sizes)."""
     return None
 
 
@@ -337,20 +338,20 @@ def wants_check(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
     return tool == "apply_moves" and timed and arguments.get("verify", VERIFY_DEFAULT) != VERIFY_NONE
 
 
-def parse_timing(arguments: Mapping[str, Any]) -> Timing:
-    """The ``timing`` a call asks for (:data:`TIMING_DEFAULT` when absent); any other spelling is refused."""
-    timing = arguments.get("timing", TIMING_DEFAULT)
-    for mode in TIMING_MODES:
-        if timing == mode:
+def parse_measure(arguments: Mapping[str, Any]) -> MeasureData:
+    """The ``measure`` a call asks for (:data:`MEASURE_DEFAULT` when absent); any other spelling is refused."""
+    measure = arguments.get("measure", MEASURE_DEFAULT)
+    for mode in MEASURE_MODES:
+        if measure == mode:
             return mode
-    raise ValueError(f"timing takes {', '.join(TIMING_MODES)}, not {timing!r}")
+    raise ValueError(f"measure takes {', '.join(MEASURE_MODES)}, not {measure!r}")
 
 
-def wants_fast(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
-    """Whether the call measures at half the session's sizes: a timed ``get_performance`` with ``timing`` fast, for
-    which ``serve`` builds the fast bundle (:func:`fast_data`) itself; a rebuild's repeat (``timed`` false) measures
+def wants_half(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
+    """Whether the call measures at half the session's sizes: a timed ``get_performance`` with ``measure`` half, for
+    which ``serve`` builds the half bundle (:func:`half_data`) itself; a rebuild's repeat (``timed`` false) measures
     nothing."""
-    return tool == "get_performance" and timed and parse_timing(arguments) == TIMING_FAST
+    return tool == "get_performance" and timed and parse_measure(arguments) == MEASURE_HALF
 
 
 #: What each measuring-adjacent tool does: ``timed`` answers carry :meth:`Session.performance`, ``measuring`` calls
@@ -392,11 +393,11 @@ def needs_data(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
 
 def loads_session_data(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
     """Whether the call runs on the bench's data at the session's sizes, which ``serve`` loads for it: every tool but
-    ``get_performance``, which loads that only at ``timing`` full (``check`` and ``fast`` load their own smaller
+    ``get_performance``, which loads that only at ``measure`` full (``correctness`` and ``half`` load their own smaller
     bundles); a rebuild's repeat (``timed`` false) runs on nothing."""
     if tool != "get_performance":
         return True
-    return timed and parse_timing(arguments) == TIMING_FULL
+    return timed and parse_measure(arguments) == MEASURE_FULL
 
 
 #: Tools whose calls change the session's program; one that fails, its timed answer included, leaves it as it was.
@@ -434,17 +435,15 @@ CHECK_RUNG = "S"
 #: after every move as a comparison needs. The compiler sweep of stage 6 stays with finalize, what is graded.
 FEEDBACK_CODEGEN: Codegen = "first"
 
-#: Timed calls of a fast ``get_performance``: one, after the correctness run :func:`time_program` always does.
-FAST_REPS = 1
+#: Timed calls of a half ``get_performance``: one, after the correctness run :func:`time_program` always does.
+HALF_REPS = 1
 
-#: What a fast ``get_performance`` measures on: the bench's inputs at half the session's sizes, the reference over
+#: What a half ``get_performance`` measures on: the bench's inputs at half the session's sizes, the reference over
 #: them, and the sizes it binds.
-FastBundle = tuple[dict[str, np.ndarray], Reference | None, dict[str, SymbolValue]]
+HalfBundle = tuple[dict[str, np.ndarray], Reference | None, dict[str, SymbolValue]]
 
-#: The smallest value halving leaves: a size of 1 stays 1, never 0.
-HALVED_MIN = 1
-#: Halving divides a size by two.
-HALF_DIVISOR = 2
+#: The factor the half measure scales the integer sizes by (the bench's ``scaled_sizes``).
+HALF_FACTOR = 0.5
 
 #: Seconds a closing session process gets before it is terminated.
 CLOSE_TIMEOUT_S = 5.0
@@ -506,20 +505,18 @@ class Reply(Record):
 AGENT_CODE_TOOLS = frozenset({"write_kernel", "request_transformation"})
 
 
-def bench_data(
-    setup: Setup, params_override: Mapping[str, SymbolValue] | None = None
-) -> tuple[dict[str, np.ndarray], Reference]:
+def bench_data(setup: Setup, sizes: Mapping[str, int] | None = None) -> tuple[dict[str, np.ndarray], Reference]:
     """The bench's inputs at ``setup``'s preset, and its reference outputs with the grading tolerance. Raises
     ``ReferenceUnavailable`` when the bench has none for this kernel.
 
-    :param params_override: Scalar parameters the data is drawn at instead of the preset's (a fast timing's half
-        sizes); the preset's rung still decides the draw around them."""
+    :param sizes: Integer sizes of the rung the data is drawn at instead of the rung's own (a half measure's scaled
+        sizes); the rung still decides the draw around them."""
     from hpcagent_bench.frameworks.test import kernel_tolerances
     from hpcagent_bench.numerical_oracle import compiled_reference
     from hpcagent_bench.plugin_api import ReferenceUnavailable, contracted_extents, grade_eps
     from hpcagent_bench.support.bindings.contract import graded_datatype
 
-    kernel, data, inputs = bench_draw(setup, params_override)
+    kernel, data, inputs = bench_draw(setup, sizes)
     renames = kernel.renames()
     try:
         # the bench ships no type information (its names are Unknown); the declared return type is this one
@@ -618,12 +615,12 @@ def distributed_arguments(short_name: str) -> frozenset[str]:
 
 
 def bench_draw(
-    setup: Setup, params_override: Mapping[str, SymbolValue] | None = None
+    setup: Setup, sizes: Mapping[str, int] | None = None
 ) -> tuple[CorpusKernel, dict[str, Any], dict[str, np.ndarray]]:
     """The bench's data at ``setup``'s preset as the generator returns it, and the program's inputs from it, each
     under the name the program gives it: no reference is run.
 
-    :param params_override: As :func:`bench_data`'s."""
+    :param sizes: As :func:`bench_data`'s."""
     from hpcagent_bench.categories import Preset
     from hpcagent_bench.frameworks.benchmark import Benchmark
 
@@ -631,7 +628,7 @@ def bench_draw(
     if kernel is None:
         raise LookupError(f"{setup.kernel!r} has no corpus kernel to load bench data from")
     data: dict[str, Any] = Benchmark(kernel.short_name).get_data(
-        preset=Preset.parse(size_rung(setup.preset)), params_override=params_override
+        preset=Preset.parse(size_rung(setup.preset)), sizes=sizes
     )
     # the program names an argument the generator renamed by its new name; unmapped, it would run on zeros
     renames = kernel.renames()
@@ -642,19 +639,6 @@ def bench_draw(
         if isinstance(value, (np.ndarray, np.generic, int, float, complex))
     }
     return kernel, data, inputs
-
-
-def session_inputs(
-    setup: Setup, session: Session, preset: str, params_override: Mapping[str, SymbolValue] | None = None
-) -> tuple[dict[str, np.ndarray], Reference | None]:
-    """The bench's inputs at ``preset`` and its reference outputs, with the program's closure arrays filled in. The
-    thin callers bind sizes from them: :func:`session_data` at the session's preset, :func:`check_data` at
-    :data:`CHECK_RUNG`, :func:`fast_data` at half of it.
-
-    :param params_override: Scalar parameters the data is drawn at instead of the preset's (a fast timing's half
-        sizes)."""
-    scoped = setup if setup.preset == preset else dataclasses.replace(setup, preset=preset)
-    return with_closure(setup, session, bench_data(scoped, params_override))
 
 
 def with_closure(
@@ -674,7 +658,7 @@ def with_closure(
 def session_data(setup: Setup, session: Session) -> tuple[dict[str, np.ndarray], Reference | None]:
     """The data ``session``'s whole program runs on; binds the sizes that come from it. Only code that runs needs it,
     so a read never waits for the reference. Call it after canonicalization: that promotes a scalar input to a symbol."""
-    inputs, reference = session_inputs(setup, session, setup.preset)
+    inputs, reference = with_closure(setup, session, bench_data(setup))
     session.sizes = session.sizes | symbol_inputs(session.sdfg, inputs)
     session.check_sizes = check_rung_sizes(setup, session)
     keep_check_rung_inputs(setup, session)
@@ -720,107 +704,62 @@ def check_rung_sizes(setup: Setup, session: Session) -> dict[str, SymbolValue]:
     return session.sizes | symbol_inputs(session.sdfg, scalars) | preset_sizes(kernel, CHECK_RUNG)
 
 
-def half_preset_sizes(kernel: CorpusKernel, preset: str) -> dict[str, int]:
-    """Half the run preset's integer sizes per dim, down to :data:`HALVED_MIN`; empty when the kernel names no integer
-    size to halve, and then halving is ill-defined. Config knobs stay out: they select execution paths, never sizes
-    (``preset_sizes`` already drops them; this keeps halving sound if that changes). Trip counts
-    (the manifest's ``trip_counts``) stay out too: they count loop trips, not problem sizes, and halving one times a
-    different algorithm; the rung's value stands because ``fast_data`` merges the rung under these halves."""
-    knobs = kernel.spec.config_names
-    trips = kernel.spec.trip_counts
-    return {
-        sym: max(HALVED_MIN, size // HALF_DIVISOR)
-        for sym, size in preset_sizes(kernel, preset).items()
-        if sym not in knobs and sym not in trips
-    }
-
-
-def halving_refusal(kernel: CorpusKernel, rung: str) -> str | None:
-    """Why the fast timing must not measure at half the ``rung`` sizes, or ``None`` when halving is sound: no integer
-    size besides trip counts to halve, a bench-declared unscalable kernel, a manifest constraint halving breaks, or a
-    fixed symbol halving would corrupt. A trip count alone refuses nothing: it is not halved
-    (:func:`half_preset_sizes`), so the algorithm stands and only the problem sizes shrink."""
-    half = half_preset_sizes(kernel, rung)
-    if not half:
-        trips = sorted(sym for sym in preset_sizes(kernel, rung) if sym in kernel.spec.trip_counts)
-        if trips:
-            return f"counts loop trips ({', '.join(trips)}), not problem sizes, and names no integer size to halve"
-        return "names no integer size to halve"
+def half_scaled(setup: Setup) -> ScaledSizes:
+    """The bench's :func:`~hpcagent_bench.numerical_oracle.scaled_sizes` of ``setup``'s rung at :data:`HALF_FACTOR`:
+    the scaled integer sizes (declared trip counts and config knobs keep their rung value), or the bench's reason
+    the kernel is not scaled down."""
     # hpcagent_bench is the optional 'bench' extra: importing tactics must never load it, hence deferred
-    from hpcagent_bench.numerical_oracle import NO_SCALE
+    from hpcagent_bench.numerical_oracle import scaled_sizes
 
-    short = kernel.short_name.rsplit("/", 1)[-1]
-    if short in NO_SCALE or kernel.short_name in NO_SCALE:
-        return f"{short} is in the bench NO_SCALE list"
-    if kernel.spec.constraints:
-        from hpcagent_bench.spec import constraint_holds
-
-        # the whole scalar row at the rung (fixed symbols and trip counts at their rung values, config reps from
-        # the rung row), with the halves applied: a constraint over a fixed trip count must see its true value
-        row = {**kernel.spec.parameters.get(rung, {}), **preset_sizes(kernel, rung), **half}
-        for expr in kernel.spec.constraints:
-            try:
-                holds = constraint_holds(expr, row)
-            except (TypeError, ValueError) as err:  # an unevaluable constraint is a refusal, never a pass
-                return f"cannot check halving against the manifest constraint {expr!r} ({type(err).__name__}: {err})"
-            if not holds:
-                return f"halving breaks the manifest constraint {expr!r}"
-    fixed = sorted(sym for sym in half if sym not in kernel.spec.parameters.get(rung, {}))
-    if fixed:
-        return f"fixes {', '.join(fixed)} outside the size table, which halving would corrupt"
-    return None
-
-
-def trip_count_disagreement(kernel: CorpusKernel, rung: str, sizes: Mapping[str, SymbolValue]) -> str | None:
-    """The first declared trip count that ``sizes``, the bundle a fast timing binds, holds at another value than the
-    rung's, or None when every one stands. Halving leaves a trip count out, so a disagreement means the bundle times
-    a different algorithm than the full timing."""
-    at_rung = preset_sizes(kernel, rung)
-    for trip in sorted(kernel.spec.trip_counts):
-        if trip in at_rung and trip in sizes and sizes[trip] != at_rung[trip]:
-            return f"{trip} is {sizes[trip]} in the bundle and {at_rung[trip]} at the run's sizes"
-    return None
-
-
-def fast_availability(setup: Setup) -> str:
-    """Whether ``timing=fast`` is available for ``setup``'s kernel, and why not when it is refused: the
-    :func:`halving_refusal` reason, from the manifest alone (no build, no probe), so the first answer of a
-    session can say it before the agent asks. Empty when the kernel has no corpus kernel to judge."""
     kernel = corpus_kernel(setup.kernel)
     if kernel is None:
+        raise LookupError(f"{setup.kernel!r} has no corpus kernel to scale sizes of")
+    return scaled_sizes(kernel.spec, size_rung(setup.preset), HALF_FACTOR)
+
+
+def half_sizes(setup: Setup) -> dict[str, int]:
+    """The integer sizes of ``setup``'s rung at half (:func:`half_scaled`).
+
+    :raises ValueError: The bench refuses to scale this kernel down; its reason is in the message. Measure
+        correctness only (the default) or time this run's sizes (``measure="full"``) instead."""
+    scaled = half_scaled(setup)
+    if scaled.refusal:
+        raise ValueError(
+            f"the half measure needs scaled-down sizes: {scaled.refusal}; measure correctness only (the default) "
+            'or time this run\'s sizes (measure="full")'
+        )
+    sizes: dict[str, int] = scaled.sizes
+    return sizes
+
+
+def half_availability(setup: Setup) -> str:
+    """Whether ``measure=half`` is available for ``setup``'s kernel, and the bench's reason when it is not, from the
+    manifest alone (no build, no probe), so the first answer of a session can say it before the agent asks. Empty
+    when the kernel has no corpus kernel to judge."""
+    if corpus_kernel(setup.kernel) is None:
         return ""
-    reason = halving_refusal(kernel, size_rung(setup.preset))
-    if reason is None:
-        return "timing=fast: available for this kernel, at half this run's sizes"
-    return f"timing=fast: refused for this kernel ({reason}); use the default check or timing=full"
-
-
-def fast_data(setup: Setup, session: Session) -> FastBundle:
-    """What a fast ``get_performance`` measures: the bench's data at half the session's preset sizes, the reference
-    over it, and the sizes it binds. A session that has not loaded its own data yet gets its check sizes here, so the
-    kernels are probed under the oracle's time cap (:func:`~tactics.stages.kernel.bounded_probe`) on the first call too.
-
-    :raises ValueError: Halving is unsound for this kernel (:func:`halving_refusal`); a fast timing at other sizes
-        would silently compare with half-size timings, so the call is refused instead. Measure correctness only
-        (the default check) or time this run's sizes (``timing="full"``)."""
-    kernel = corpus_kernel(setup.kernel)
-    if kernel is None:
-        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load fast data from")
-    rung = size_rung(setup.preset)
-    reason = halving_refusal(kernel, rung)
-    if reason is not None:
-        raise ValueError(
-            f"fast timing needs halved sizes: {reason}; measure correctness only (the default check) "
-            'or time this run\'s sizes (timing="full")'
+    scaled = half_scaled(setup)
+    if scaled.refusal:
+        return (
+            f"measure=half: refused for this kernel ({scaled.refusal}); "
+            "use the default measure correctness or measure=full"
         )
-    half = half_preset_sizes(kernel, rung)
-    inputs, reference = session_inputs(setup, session, setup.preset, {**kernel.spec.parameters.get(rung, {}), **half})
+    return "measure=half: available for this kernel, at half this run's sizes"
+
+
+def half_data(setup: Setup, session: Session) -> HalfBundle:
+    """What a half ``get_performance`` measures: the bench's data at half the session's preset sizes, the reference
+    over it, and the sizes it binds. The draw and its reference are made once per session
+    (:attr:`Session.half_draw`); the closure arrays and the sizes follow the program. A session that has not loaded its
+    own data yet gets its check sizes here, so the kernels are probed under the oracle's time cap
+    (:func:`~tactics.stages.kernel.bounded_probe`) on the first call too.
+
+    :raises ValueError: The bench refuses to scale this kernel (:func:`half_sizes`)."""
+    half = half_sizes(setup)
+    if session.half_draw is None:
+        session.half_draw = bench_data(setup, half)
+    inputs, reference = with_closure(setup, session, session.half_draw)
     sizes = session.sizes | half | symbol_inputs(session.sdfg, inputs)
-    if (reason := trip_count_disagreement(kernel, rung, sizes)) is not None:
-        raise ValueError(
-            f"fast timing would change a trip count: {reason}. Measure correctness only (the default check) "
-            'or time this run\'s sizes (timing="full")'
-        )
     if session.check_sizes is None:
         session.check_sizes = check_rung_sizes(setup, session)
         keep_check_rung_inputs(setup, session)
@@ -898,28 +837,28 @@ def timed_call(
     data: tuple[dict[str, np.ndarray], Reference | None] | None,
     timed: bool = True,
     setup: Setup | None = None,
-    fast: FastBundle | None = None,
+    half: HalfBundle | None = None,
 ) -> Reply:
     """``tool``'s result on ``session``, and its performance when it is timed. A stop during that measurement does not
     undo the tool: its result stands, without the feedback.
 
     :param timed: False for a rebuild's repeat: nobody reads its performance.
-    :param setup: The kernel the session serves; a ``check`` or ``fast`` ``get_performance`` loads its data
+    :param setup: The kernel the session serves; a ``correctness`` or ``half`` ``get_performance`` loads its data
         through it.
-    :param fast: What a fast ``get_performance`` measures on; loaded through ``setup`` when ``None``."""
+    :param half: What a half ``get_performance`` measures on; loaded through ``setup`` when ``None``."""
     if tool in TAKES_DATA:
         if data is None:
             raise LookupError(f"{tool} measures, so its data must be loaded first")
         arguments = {**arguments, "inputs": data[0], "reference": data[1], "codegen": FEEDBACK_CODEGEN}
     result = CALLS[tool](session, **arguments)
     if tool == "get_cpf" and setup is not None and isinstance(result, str):
-        # the session's first answer says whether timing=fast is available for this kernel, before the agent asks
-        if line := fast_availability(setup):
+        # the session's first answer says whether measure=half is available for this kernel, before the agent asks
+        if line := half_availability(setup):
             result = f"{result}\n{line}"
     if tool not in TIMED or not timed:
         return Reply(result=result)
     if tool == "get_performance":
-        return timed_performance(session, arguments, data, setup, fast)
+        return timed_performance(session, arguments, data, setup, half)
     if data is None:
         raise LookupError(f"{tool} is timed, so its data must be loaded first")
     try:
@@ -934,28 +873,29 @@ def timed_performance(
     arguments: dict[str, Any],
     data: tuple[dict[str, np.ndarray], Reference | None] | None,
     setup: Setup | None,
-    fast: FastBundle | None = None,
+    half: HalfBundle | None = None,
 ) -> Reply:
-    """``get_performance``'s answer on ``session``: a stop during it stops the call, leaving no result. A ``check``
-    timing (the default) builds the program and runs it once at the small check sizes, answering only whether it is
-    correct; a ``fast`` one adds the whole-program, offloading and per-kernel times at half the session's sizes, and
-    is refused when halving is unsound; a ``full`` one times them at the session's sizes, as ``score`` grades it.
+    """``get_performance``'s answer on ``session``: a stop during it stops the call, leaving no result. A
+    ``correctness`` measure (the default) builds the program and runs it once at the small check sizes, answering only
+    whether it is correct; a ``half`` one adds the whole-program, offloading and per-kernel times at half the session's
+    sizes, and is refused when the bench cannot scale the kernel down; a ``full`` one times them at the session's
+    sizes, as ``score`` grades it.
 
-    :param fast: What the fast timing measures on; loaded through ``setup`` when ``None``."""
-    timing = parse_timing(arguments)
-    if timing == TIMING_FULL:
+    :param half: What the half measure runs on; loaded through ``setup`` when ``None``."""
+    measure = parse_measure(arguments)
+    if measure == MEASURE_FULL:
         if data is None:
             raise LookupError("get_performance is timed, so its data must be loaded first")
         performance = session.performance(*data, codegen=FEEDBACK_CODEGEN)
-        return Reply(result=session.keep_fastest(performance.structured, TIMING_FULL), performance=performance)
-    if timing == TIMING_FAST:
-        if fast is None:
+        return Reply(result=session.keep_fastest(performance.structured, MEASURE_FULL), performance=performance)
+    if measure == MEASURE_HALF:
+        if half is None:
             if setup is None:
                 raise LookupError("get_performance is timed, so its data must be loaded first")
-            fast = fast_data(setup, session)
-        inputs, reference, sizes = fast
-        performance = session.performance(inputs, reference, FAST_REPS, FEEDBACK_CODEGEN, sizes=sizes)
-        return Reply(result=session.keep_fastest(performance.structured, TIMING_FAST), performance=performance)
+            half = half_data(setup, session)
+        inputs, reference, sizes = half
+        performance = session.performance(inputs, reference, HALF_REPS, FEEDBACK_CODEGEN, sizes=sizes)
+        return Reply(result=session.keep_fastest(performance.structured, MEASURE_HALF), performance=performance)
     if setup is None:
         raise LookupError("get_performance is timed, so its data must be loaded first")
     check = check_data(setup, session)
@@ -1069,23 +1009,23 @@ def answer(
     data: tuple[dict[str, np.ndarray], Reference | None] | None,
     timed: bool = True,
     setup: Setup | None = None,
-    fast: FastBundle | None = None,
+    half: HalfBundle | None = None,
 ) -> Reply:
     """The reply to one call. A change stays only if its whole answer succeeds, and its error says so. A tool of
     another phase is refused (:func:`phase_refusal`), unless the call is a rebuild's repeat (``timed`` false): it
     passed the gate when the agent made it, and a journal from before the phases has no phase calls.
 
-    :param setup: The kernel the session serves; a ``check`` or ``fast`` ``get_performance`` loads its data
+    :param setup: The kernel the session serves; a ``correctness`` or ``half`` ``get_performance`` loads its data
         through it.
-    :param fast: What a fast ``get_performance`` measures on; loaded through ``setup`` when ``None``."""
+    :param half: What a half ``get_performance`` measures on; loaded through ``setup`` when ``None``."""
     refused = phase_refusal(session, tool, arguments) if timed else None
     if refused is not None:
         return Reply(error=refused)
     try:
         if tool not in CHANGING:
-            return timed_call(session, tool, arguments, data, timed, setup, fast)
+            return timed_call(session, tool, arguments, data, timed, setup, half)
         with session.atomic():
-            return timed_call(session, tool, arguments, data, timed, setup, fast)
+            return timed_call(session, tool, arguments, data, timed, setup, half)
     except CRASHES as err:  # the caller reads it as the tool's error
         if tool not in CHANGING:
             return failure(err)
@@ -1143,8 +1083,8 @@ def serve(connection: Connection, setup: Setup) -> None:
     data: tuple[dict[str, np.ndarray], Reference | None] | None = None
     check: CheckData | None = None
     checked_at: int | None = None
-    fast: FastBundle | None = None
-    fast_at: int | None = None
+    half: HalfBundle | None = None
+    half_at: int | None = None
     # the session's own mask, not the current one: libomp may have bound this thread to one CPU already
     cores, environment = set(CHILD_CPUS.cpus), dict(os.environ)
     while True:
@@ -1178,11 +1118,11 @@ def serve(connection: Connection, setup: Setup) -> None:
                 if check is None:  # unreachable: only a built bundle is not stale
                     raise LookupError("a checked call builds its check bundle first")
                 arguments = {**arguments, "check": check}
-            if wants_fast(tool, arguments, timed) and (fast is None or session.program_version != fast_at):
+            if wants_half(tool, arguments, timed) and (half is None or session.program_version != half_at):
                 with session.stopper.armed():
-                    fast = fast_data(setup, session)
-                fast_at = session.program_version
-            connection.send(answer(session, tool, arguments, data, timed, setup, fast))
+                    half = half_data(setup, session)
+                half_at = session.program_version
+            connection.send(answer(session, tool, arguments, data, timed, setup, half))
         except Stopped:
             connection.send(Reply(stopped=True))
         except CRASHES as err:  # the caller reads it as the tool's error

@@ -45,7 +45,7 @@ The names differ from the bench's own `next_phase` tool, which the agent's tool 
   error, and a check that cannot build or run the program, takes the batch back and answers as the call's error.
   The reference the check compares with is computed once per session.
 - `tune_move kind=... labels=[...] values=[[...], ...]`: a tiling, `vectorize-doall` or `set-schedule-gpu` at up to
-  4 sizes, each applied, timed at the full sizes (as `get_performance timing=full`) and taken back. The fastest
+  4 sizes, each applied, timed at the full sizes (as `get_performance measure=full`) and taken back. The fastest
   correct size more than 3% faster than the program is kept, and the answer carries the rewritten subtree. A size
   that fails validation is reported `illegal` and the others still run. The agent's rollbacks and the labels are as
   if only the kept size had been applied, so a resumed session replays to the same labels.

@@ -71,6 +71,8 @@ PAGE = PLUGIN / "prompt" / "skill-source.md"
 # the bench files a plugin's record under the plugin's name, which stays tactics
 RECORD = f"{plugin_record.PLUGIN}.json"
 KERNEL = "loop_level_reasoning/fuse_diamond/fuse_diamond"
+#: A kernel the bench scales down (a loop-level one like :data:`KERNEL` is graded at its declared sizes only).
+SCALABLE_KERNEL = "scientific_computing/structured_grids/jacobi_2d/jacobi_2d"
 #: The bench tools the packet replaces: each takes no code and sends the library finalize built.
 OVERRIDDEN = {"profile", "score", "submit"}
 #: Tools one packet of its own serves, never tactics-full but for arm 4's transformation requests: requests (E6) and the
@@ -236,13 +238,17 @@ def test_a_scope_set_through_the_route_can_be_unset_again(loaded: None) -> None:
     assert (scoped["status"], unset["status"]) == ("applied", "applied"), (scoped, unset)
 
 
-# Reproducer: through the plugin route, the first get_cpf answer never said whether timing=fast would be refused
-# for its kernel (tactics/server.py timed_call get_cpf fast_availability, spcl/tactics#135 review).
-def test_the_route_get_cpf_answer_states_fast_availability(loaded: None) -> None:
-    result = post("get_cpf", episode="episode-fast-availability").answer["result"]
+# Reproducer: through the plugin route, the first get_cpf answer never said whether measure=half would be refused
+# for its kernel (tactics/server.py timed_call get_cpf half_availability, spcl/tactics#135 review).
+def test_the_route_get_cpf_answer_states_half_availability(loaded: None) -> None:
+    result = post("get_cpf", episode="episode-half-availability", kernel=SCALABLE_KERNEL).answer["result"]
 
     assert isinstance(result, str)
-    assert result.endswith("timing=fast: available for this kernel, at half this run's sizes")
+    assert result.endswith("measure=half: available for this kernel, at half this run's sizes")
+    refused = post("get_cpf", episode="episode-half-refused").answer["result"]
+
+    assert isinstance(refused, str)
+    assert "measure=half: refused for this kernel (fuse_diamond is a loop-level kernel" in refused
 
 
 def plugin_modules_imported(path: pathlib.Path) -> OrderedSet[str]:
@@ -1136,14 +1142,17 @@ def test_an_unknown_argument_is_refused(loaded: None) -> None:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("timing", ["fast", "full"])
-def test_the_structured_phase_returns_the_tree_and_get_performance_measures_a_move(loaded: None, timing: str) -> None:
-    tree = post("get_cpf")
-    moves = post("list_moves")
+@pytest.mark.parametrize(("kernel", "measure"), [(SCALABLE_KERNEL, "half"), (KERNEL, "full")])
+def test_the_structured_phase_returns_the_tree_and_get_performance_measures_a_move(
+    loaded: None, kernel: str, measure: str
+) -> None:
+    episode = f"episode-{measure}"
+    tree = post("get_cpf", episode=episode, kernel=kernel)
+    moves = post("list_moves", episode=episode, kernel=kernel)
     first = moves.answer["result"][0]
 
-    moved = post("apply_move", **first)
-    performance = post("get_performance", timing=timing).answer["performance"]
+    moved = post("apply_move", episode=episode, kernel=kernel, **first)
+    performance = post("get_performance", episode=episode, kernel=kernel, measure=measure).answer["performance"]
 
     assert tree.code == HTTPStatus.OK and "doall" in str(tree.answer["result"])
     assert moved.code == HTTPStatus.OK and moved.answer["result"]["status"] == "applied"
@@ -1153,9 +1162,9 @@ def test_the_structured_phase_returns_the_tree_and_get_performance_measures_a_mo
     assert structured["correct"] is True, structured
     assert set(performance["offloading"]["devices"].values()) == {"cpu"}
     assert performance["kernels"] and all(kernel["correct"] for kernel in performance["kernels"])
-    assert post("get_performance", timing=timing).answer["performance"] == performance, (
-        "the unchanged program is measured once"
-    )
+    assert (
+        post("get_performance", episode=episode, kernel=kernel, measure=measure).answer["performance"] == performance
+    ), "the unchanged program is measured once"
 
 
 def to_phase(episode: str, phase: str, kernel: str = KERNEL) -> None:

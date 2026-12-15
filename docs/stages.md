@@ -250,10 +250,10 @@ Failures rank first, and within a rule the larger share comes first; the report 
 scopes and placement; kernels keep the libraries already linked, the rest get the default build. A served session
 measures with `codegen="first"`, one configuration, so two measurements with the same sizes compare and a kernel a move left unchanged
 keeps its build and verdict; `sizes` sets the sizes the copy measures at (`get_performance` passes the check sizes
-for `check`, half the session's sizes for `fast` (the kernel's declared trip counts — manifest `trip_counts`, such
-as `TSTEPS` or `maxiter` — stay at the rung's value, since halving them would change the algorithm; refused only
-when halving is otherwise unsound: no size to halve, unscalable kernels, coupled sizes), the session's sizes for
-`full`, and the `get_cpf` answer states whether `fast` is available for the kernel, from the manifest alone).
+for `correctness`, half the session's sizes for `half` (the kernel's declared trip counts — manifest `trip_counts`, such
+as `TSTEPS` or `maxiter` — stay at the rung's value, since halving them would change the algorithm; refused with the
+bench's reason when its `scaled_sizes` refuses: no size to halve, unscalable kernels, a broken constraint), the session's
+sizes for `full`, and the `get_cpf` answer states whether `half` is available for the kernel, from the manifest alone).
 `Session.correctness` instead
 builds the program and runs it once, answering only whether it is right: the structured report carries no time, and
 there are no kernel times or hints. `finalize` keeps the sweep:
@@ -266,8 +266,8 @@ there are no kernel times or hints. `finalize` keeps the sweep:
 - `kernels`: each kernel's correctness, time and share, and the hints above.
 
 It is cached until the program or a kernel library changes. `get_performance` keeps one fastest version per
-timing that times (the 3% guard, see its help): a check keeps nothing, and a full score grades the run's sizes
-either way. Either timing's guard restores the program to its own fastest version, so a fast rollback changes
+measure that times (the 3% guard, see its help): a correctness measure keeps nothing, and a full score grades the run's sizes
+either way. Either measure's guard restores the program to its own fastest version, so a half rollback changes
 what the next full measurement times.
 
 | | |
@@ -279,7 +279,7 @@ what the next full measurement times.
 
 The `tactics-passes` packet offers compiler passes as moves instead of Tactics moves (MLIR then LLVM, CPU kernels
 only); see `docs/design/mlir-llvm-agent.md` for the full narrative. Moves answer `applied`, `illegal` (no change),
-or `failed`; `get_performance` checks the result, and times it with timing `fast` or `full` (3% guard, see its help).
+or `failed`; `get_performance` checks the result, and times it with measure `half` or `full` (3% guard, see its help).
 
 | | |
 |---|---|
