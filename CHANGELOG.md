@@ -7,6 +7,8 @@
 
 ### Changed
 
+- **tactics-phases arms 2 to 4 differ only by phases and tools**: every study packet (`tactics-cpu-structured`, `tactics-gpu`, `tactics-cpu-offload`) carries the prefer-moves sentence, and `tactics-full` no longer sets `TACTICS_REQUESTS_AT=kernels` (the step into kernels ends with the missed-move question instead). The CPU packets take the skill page `no-precision-cpu`, without the `GPU_ONLY` kinds. The study overlays of arms 2 to 4 name only the arm's phases in the `Tactics` block, explain each of them up front (`structured`, `scopes`, `scoped`, `kernels` as the arm runs them) and, for arms 2 and 3, send code without the `write_kernel` exception.
+
 - **Kernels render from the unspecialized canonical parallel form**: stage 5 finalizes each kernel with DaCe's
   `finalize_for_target(..., specialize=False)` (and `offload_to_gpu(..., specialize=False)` on the GPU): top-level maps
   parallel, nested maps sequential, a scatter an atomic update, DaCe's default thread block. No CPU or GPU

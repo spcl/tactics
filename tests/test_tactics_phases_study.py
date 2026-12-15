@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Contracts for the tactics-phases study packets, prompt overlays, tool text overrides and phase guide overrides."""
 
+import re
 from collections.abc import Mapping
 from http import HTTPMethod, HTTPStatus
 from pathlib import Path
@@ -9,7 +10,7 @@ from types import ModuleType
 from typing import Any, cast
 
 import pytest
-from hpcagent_agent import judge_mcp
+from hpcagent_agent import judge_mcp, prompt_blocks
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import packets, prompt_build
 from hpcagent_bench.harness.routes import RouteRequest
@@ -18,6 +19,8 @@ from hpcagent_bench.plugin_api import Judge, JudgeAnswer
 
 from tactics import wire
 from tactics.paths import REPO_ROOT
+from tactics.stages.families import GPU_ONLY
+from tactics.stages.phases import AUTO_PHASE_ORDER
 
 STUDIES_DIR = REPO_ROOT / "plugin" / "tactics" / "studies" / "tactics-phases"
 
@@ -274,7 +277,7 @@ def test_the_requests_gate_asks_instead_of_the_missed_move_question(
 ) -> None:
     monkeypatch.delenv(wire.TOOL_TEXTS_ENV, raising=False)
 
-    shown = advance_answer(tactics_plugin, packet_env("tactics-full"), "kernels")
+    shown = advance_answer(tactics_plugin, packet_env("tactics-full-manual-sync"), "kernels")
 
     assert plugin_answers.MISSED_MOVE not in shown
 
@@ -286,3 +289,92 @@ def test_every_setup_reads_one_structured_guide_up_to_its_target_facts() -> None
 
     assert all("\nTarget: " in guide for guide in guides)
     assert len(shared) == 1
+
+
+#: The agent arms of the study: packet -> (its setup folder, the phases its agent runs).
+STUDY_ARMS = {
+    "tactics-cpu-structured": ("structured", ("structured",)),
+    "tactics-gpu": ("gpu", ("structured", "scopes", "scoped")),
+    "tactics-full": ("full-gpu", ("structured", "scopes", "scoped", "kernels")),
+}
+KERNEL_TOOLS = ("list_kernels", "focus_kernel", "write_kernel", "time_kernel", "done_kernel")
+
+
+def arm_texts(tactics_plugin: tuple[Plugin, ...], packet: str) -> tuple[str, str]:
+    """What the agent of study arm ``packet`` reads: its rendered agent prompt, and the texts its overlays give the
+    task prompt."""
+    study = f"tactics:studies/tactics-phases/{STUDY_ARMS[packet][0]}/prompt.yaml"
+    prompt = prompt_build.resolve_layers((), packet, user=[study])
+    overlays = prompt_build.overlays_for((), packet, user=[study])
+    task: dict[str, str] = {}  # a later overlay's text of a block replaces an earlier one's
+    for overlay in overlays:
+        task.update({block: edit.text for block, edit in overlay.task.set if edit.text})
+        task.update({insert.block.id: insert.block.text for insert in overlay.task.insert})
+    return prompt_blocks.render(prompt), "\n".join(task.values())
+
+
+def named(kind: str, text: str) -> bool:
+    """Whether ``text`` names the move kind or tool ``kind`` as a whole word."""
+    return re.search(rf"(?<![\w-]){re.escape(kind)}(?![\w-])", text) is not None
+
+
+# Reproducer (never remove): arm 4 (tactics-full) alone had the prefer-moves sentence and a requests gate before
+# kernels (TACTICS_REQUESTS_AT), so arms 2 to 4 differed in more than their phases and tools.
+@pytest.mark.parametrize("packet", sorted(STUDY_ARMS))
+def test_every_study_arm_reads_the_prefer_moves_text_and_none_forces_requests(
+    tactics_plugin: tuple[Plugin, ...], packet: str
+) -> None:
+    (insert,) = prompt_build.load_overlay("tactics:prompt/prefer-moves.yaml").agent.insert
+    agent, _ = arm_texts(tactics_plugin, packet)
+
+    assert insert.block.text in agent
+    assert dict(packets.resolve(packet, "cpp").env).get("TACTICS_REQUESTS_AT", "") == ""
+
+
+# Reproducer (never remove): the agent prompt carried the guide of the first phase only (and about.md named all
+# four), so an arm learned of scopes, scoped and kernels only after advance_phase, and an arm without a phase read
+# about it.
+@pytest.mark.parametrize("packet", sorted(STUDY_ARMS))
+def test_a_study_arm_prompt_explains_every_phase_of_the_arm_and_no_other(
+    tactics_plugin: tuple[Plugin, ...], packet: str
+) -> None:
+    phases = STUDY_ARMS[packet][1]
+    agent, task = arm_texts(tactics_plugin, packet)
+    assert dict(packets.resolve(packet, "cpp").env)["TACTICS_AGENT_PHASES"] in ("", ",".join(phases))
+    sections = {part.partition("\n")[0]: part for part in agent.split("## Phase: ")[1:]}
+
+    assert tuple(sections) == phases
+    for phase, following in zip(phases, (*phases[1:], ""), strict=True):
+        flat = " ".join(sections[phase].split())
+        assert not following or f"`advance_phase` goes on to `{following}`" in flat
+    for text in (agent, task):
+        assert [p for p in AUTO_PHASE_ORDER if p not in phases and f"`{p}`" in text] == []
+
+
+# Reproducer (never remove): the CPU arm's prompt listed run-on-gpu, set-schedule-gpu, stage-loads-shared,
+# copy-to-tma and set-pipeline-depth (static skill page) and sending_code.md named the kernels phase and
+# write_kernel, though a CPU session hides GPU_ONLY and the arm has no kernels phase.
+def test_the_cpu_structured_arm_prompt_names_no_gpu_only_kind_and_no_kernels_phase(
+    tactics_plugin: tuple[Plugin, ...],
+) -> None:
+    texts = arm_texts(tactics_plugin, "tactics-cpu-structured")
+
+    assert [kind for kind in sorted(GPU_ONLY) for text in texts if named(kind, text)] == []
+    assert [tool for tool in KERNEL_TOOLS for text in texts if named(tool, text)] == []
+    assert not any("`kernels`" in text for text in texts)
+
+
+# Reproducer (never remove): sending_code.md told arm 3 that write_kernel replaces a kernel's source in a kernels
+# phase its packet never serves.
+def test_the_gpu_arm_prompt_names_no_kernel_tool_and_no_kernels_phase(tactics_plugin: tuple[Plugin, ...]) -> None:
+    texts = arm_texts(tactics_plugin, "tactics-gpu")
+
+    assert [tool for tool in KERNEL_TOOLS for text in texts if named(tool, text)] == []
+    assert not any("`kernels`" in text for text in texts)
+
+
+# Reproducer (never remove): the bench's experiments.toml set TACTICS_DISABLED_FAMILIES for arm 4 because the
+# tactics-full packet did not, and dropped the line once the packet did, so a packet that loses it runs precision moves.
+@pytest.mark.parametrize("packet", ["tactics-cpu-structured", "tactics-gpu", "tactics-cpu-offload", "tactics-full"])
+def test_every_tactics_study_packet_disables_precision_moves(tactics_plugin: tuple[Plugin, ...], packet: str) -> None:
+    assert dict(packets.resolve(packet, "cpp").env)["TACTICS_DISABLED_FAMILIES"] == "precision"

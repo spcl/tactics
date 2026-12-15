@@ -15,7 +15,7 @@ from hpcagent_bench.skill_frontmatter import split_frontmatter
 
 from tactics.paths import REPO_ROOT
 from tactics.session import PROGRAM_ONLY
-from tactics.stages.families import switched_off
+from tactics.stages.families import GPU_ONLY, switched_off
 from tactics.stages.moves import (
     DEVICE_KINDS,
     PERSISTENT_KERNEL,
@@ -31,9 +31,14 @@ DOC = REPO_ROOT / "docs" / "moves.md"
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
 SKILL = PLUGIN / "skills" / "tactics" / "SKILL.md"
 ANSWERS = PLUGIN / "answers.py"
-#: The skill page as the prompt carries it, per set of switched-off move families: the page's file name (in
-#: :data:`PAGES_DIR`) and the families. A packet's skill overlay names the page of its ``TACTICS_DISABLED_FAMILIES``.
-PAGES: dict[str, frozenset[str]] = {"all-moves": frozenset(), "no-precision": frozenset({"precision"})}
+#: The skill page as the prompt carries it: the page's file name (in :data:`PAGES_DIR`), its switched-off move
+#: families and whether it lists the kinds of :data:`GPU_ONLY` (a CPU packet's session offers none). A packet's skill
+#: overlay names the page of its ``TACTICS_DISABLED_FAMILIES`` and target.
+PAGES: dict[str, tuple[frozenset[str], bool]] = {
+    "all-moves": (frozenset(), True),
+    "no-precision": (frozenset({"precision"}), True),
+    "no-precision-cpu": (frozenset({"precision"}), False),
+}
 PAGES_DIR = PLUGIN / "prompt" / "skill"
 #: The kinds that run only inside a kernel, named by ``scope``.
 SCOPED_ONLY = DEVICE_KINDS | SCOPE_KINDS | {PERSISTENT_KERNEL, SET_FP_MODE}
@@ -105,14 +110,14 @@ def page_path(name: str) -> Path:
     return PAGES_DIR / f"{name}.md"
 
 
-def prompt_page(disabled: frozenset[str]) -> str:
+def prompt_page(disabled: frozenset[str], gpu: bool) -> str:
     """The skill page without its frontmatter, then one ``list_move_kinds`` line (without what the kind does) per
-    kind whose family ``disabled`` leaves on."""
+    kind whose family ``disabled`` leaves on, and, without a ``gpu`` target, that is not in :data:`GPU_ONLY`."""
     kind_line = answers_module().kind_line
     lines = [
         kind_line(kind.model_dump(mode="json", exclude={"does"}))
         for kind in move_kinds()
-        if switched_off(kind.kind, disabled) is None
+        if switched_off(kind.kind, disabled) is None and (gpu or kind.kind not in GPU_ONLY)
     ]
     body = split_frontmatter(SKILL.read_text(encoding="utf-8"))[1].strip()
     return "\n".join([body, "", "The kinds of this setup:", "", "```text", *lines, "```", ""])
@@ -121,8 +126,8 @@ def prompt_page(disabled: frozenset[str]) -> str:
 def main() -> None:
     DOC.write_text(moves_page(), encoding="utf-8")
     PAGES_DIR.mkdir(exist_ok=True)
-    for name, disabled in PAGES.items():
-        page_path(name).write_text(prompt_page(disabled), encoding="utf-8")
+    for name, (disabled, gpu) in PAGES.items():
+        page_path(name).write_text(prompt_page(disabled, gpu), encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,12 @@
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# skill.yaml for a packet whose TACTICS_DISABLED_FAMILIES is precision: the page lists no precision move, as skill-no-precision.yaml, and no move kind that needs a GPU
+# (a CPU packet's session offers none).
+agent:
+  insert:
+    - after: tactics
+      block: {id: tactics_skill, text: "file:skill/no-precision-cpu.md"}
+task:
+  insert:
+    - after: tactics
+      block: {id: tactics_skill, text: "file:skill/no-precision-cpu.md"}

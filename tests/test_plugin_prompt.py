@@ -123,14 +123,14 @@ def test_every_packet_naming_the_tactics_skill_carries_the_page_of_its_families_
     """The bench only offers a packet's skills, so the overlay inserts the page and the agent cannot skip it: the
     generated page of the packet's switched-off families, without frontmatter."""
     pages = load_script("gen_moves_doc")
-    (name,) = [name for name, disabled in pages.PAGES.items() if disabled == disabled_families(packet)]
-    page = pages.page_path(name).read_text(encoding="utf-8")
+    names = [name for name, (disabled, _) in pages.PAGES.items() if disabled == disabled_families(packet)]
+    texts = [pages.page_path(name).read_text(encoding="utf-8") for name in names]
+    (page,) = [text for text in inserted_texts(packet) if text in texts]
 
     with config.overridden("record.packet", packet):
         sut = build_prompt(TASK)
 
     assert "tactics" in packets.resolve(packet, "cpp").skills
-    assert page in inserted_texts(packet)
     assert next(line for line in page.splitlines() if line.startswith("## ")) in sut
     assert not page.startswith("---")
 

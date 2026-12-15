@@ -85,5 +85,5 @@ def test_moves_doc_matches_the_registry() -> None:
 
     assert sut.DOC.read_text(encoding="utf-8") == sut.moves_page()
     assert {name: sut.page_path(name).read_text(encoding="utf-8") for name in sut.PAGES} == {
-        name: sut.prompt_page(disabled) for name, disabled in sut.PAGES.items()
+        name: sut.prompt_page(disabled, gpu) for name, (disabled, gpu) in sut.PAGES.items()
     }
