@@ -4,12 +4,14 @@
 moves it back, and ``set-lifetime`` sets when a temporary is allocated. Each is listed only where its check accepts
 it, applies, rolls back, and replays from the journal to the same program."""
 
+import copy
 from pathlib import Path
 
 import dace
 import numpy as np
 import pytest
 from dace.sdfg import nodes
+from dace.transformation.passes.lift_transients import lift_transients
 from helpers import content_of
 
 from tactics.records import MoveStatus
@@ -19,6 +21,7 @@ from tactics.stages.moves import ROLLBACK
 from tactics.stages.storage import LIFT_TRANSIENT, PRIVATIZE_TRANSIENT, SET_LIFETIME
 
 ROWS, COLS = 5, 4
+SIZES = {"N": ROWS, "K": COLS}
 NO_DATA: tuple[dict[str, np.ndarray], None] = ({}, None)
 
 
@@ -59,6 +62,74 @@ def transient_in_a_doall_body(read_first: bool = False) -> dace.SDFG:
     nest = state.add_nested_sdfg(body, {"a"}, {"b"}, {"N": "N", "K": "K", "i": "i"})
     state.add_memlet_path(state.add_read("A"), entry, nest, dst_conn="a", memlet=dace.Memlet("A[0:N, 0:K]"))
     state.add_memlet_path(nest, exit_, state.add_write("B"), src_conn="b", memlet=dace.Memlet("B[0:N, 0:K]"))
+    sdfg.validate()
+    return sdfg
+
+
+def transient_lifted_out_of_a_doall_body() -> dace.SDFG:
+    """:func:`transient_in_a_doall_body` with ``tmp[K, N]`` already lifted to the program, as the input of
+    ``privatize-transient``."""
+    sdfg = transient_in_a_doall_body()
+    lift_transients(sdfg)
+    sdfg.validate()
+    return sdfg
+
+
+def branching_row_body(name: str) -> dace.SDFG:
+    """``tmp = 2 * a[i] + s; b[i] = (reversed(tmp) + 1) if i is even else (tmp - 1)``: a body with a branch, so the
+    stages after fusion keep it nested."""
+    body = dace.SDFG(name)
+    for symbol in ("N", "K", "i"):
+        body.add_symbol(symbol, dace.int64)
+    body.add_array("a", ["N", "K"], dace.float64)
+    body.add_array("s", [1], dace.float64)
+    body.add_array("b", ["N", "K"], dace.float64)
+    body.add_array("tmp", ["K"], dace.float64, transient=True)
+    fill = body.add_state("fill", is_start_block=True)
+    even, odd, done = body.add_state("even"), body.add_state("odd"), body.add_state("done")
+    body.add_edge(fill, even, dace.InterstateEdge(condition="i % 2 == 0"))
+    body.add_edge(fill, odd, dace.InterstateEdge(condition="i % 2 != 0"))
+    body.add_edge(even, done, dace.InterstateEdge())
+    body.add_edge(odd, done, dace.InterstateEdge())
+    fill.add_mapped_tasklet(
+        "tmp_from_a",
+        {"k": "0:K"},
+        {"x": dace.Memlet("a[i, k]"), "w": dace.Memlet("s[0]")},
+        "y = x * 2.0 + w",
+        {"y": dace.Memlet("tmp[k]")},
+        external_edges=True,
+    )
+    elementwise(even, "tmp", "K - 1 - k", "b", "x + 1.0", "i, k")
+    elementwise(odd, "tmp", "k", "b", "x - 1.0", "i, k")
+    return body
+
+
+def two_doalls_with_a_scalar_prelude_and_a_body_temporary() -> dace.SDFG:
+    """``doall i: {s = A[i, 0] + 1; branching body A -> B}`` then the same from ``B`` to ``D``: after the default
+    moves each doall holds its prelude beside a nested body, which declares ``tmp``."""
+    sdfg = dace.SDFG("two_doalls_with_a_scalar_prelude")
+    sdfg.add_symbol("N", dace.int64)
+    sdfg.add_symbol("K", dace.int64)
+    for name in ("A", "B", "D"):
+        sdfg.add_array(name, ["N", "K"], dace.float64)
+    state = sdfg.add_state("rows", is_start_block=True)
+    middle = state.add_access("B")
+    for tag, source, target in (("first", state.add_read("A"), middle), ("second", middle, state.add_write("D"))):
+        entry, exit_ = state.add_map(f"rows_{tag}", {"i": "0:N"})
+        nest = state.add_nested_sdfg(
+            branching_row_body(f"row_body_{tag}"),
+            {"a": None, "s": None},
+            {"b": None},
+            {"N": "N", "K": "K", "i": "i"},
+        )
+        scalar = sdfg.add_scalar(f"s_{tag}", dace.float64, transient=True)[0]
+        prelude = state.add_tasklet(f"prelude_{tag}", {"x": None}, {"y": None}, "y = x + 1.0")
+        held = state.add_access(scalar)
+        state.add_memlet_path(source, entry, prelude, dst_conn="x", memlet=dace.Memlet(f"{source.data}[i, 0]"))
+        state.add_memlet_path(source, entry, nest, dst_conn="a", memlet=dace.Memlet(f"{source.data}[0:N, 0:K]"))
+        state.add_edge(prelude, "y", held, None, dace.Memlet(f"{scalar}[0]"))
+        state.add_edge(held, None, nest, "s", dace.Memlet(f"{scalar}[0]"))
+        state.add_memlet_path(nest, exit_, target, src_conn="b", memlet=dace.Memlet(f"{target.data}[0:N, 0:K]"))
     sdfg.validate()
     return sdfg
 
@@ -139,6 +210,28 @@ def test_a_lifted_temporary_holds_one_slab_per_iteration_and_the_results_stay(tm
     assert desc.lifetime is dace.AllocationLifetime.SDFG
     assert nests_owning_tmp(sut.sdfg) == [], "the body reads the slab it is passed"
     np.testing.assert_allclose(out, expected)
+
+
+def test_after_the_default_moves_each_lift_leaves_the_other_doalls_body_temporaries_listed(tmp_path: Path) -> None:
+    # Reproducer (never remove): the cleanup after a lift re-nested every map body the stages after fusion had
+    # flattened, so the other doall's nest left its doall and its lift was no longer listed (bench VT: 1 of 12
+    # lifts applied, ault 937666).
+    sut = Session(two_doalls_with_a_scalar_prelude_and_a_body_temporary(), work_dir=str(tmp_path), sizes=SIZES)
+    sut.run_defaults("moves")
+    reference = copy.deepcopy(sut.sdfg)
+    listed = sut.list_moves(LIFT_TRANSIENT)
+
+    results = []
+    while remaining := sut.list_moves(LIFT_TRANSIENT):
+        results.append(sut.apply_move(LIFT_TRANSIENT, remaining[0].labels, container=remaining[0].container))
+
+    assert len(listed) == 2
+    assert [result.status for result in results] == [MoveStatus.APPLIED] * 2, results
+    a = np.random.default_rng(2).standard_normal((ROWS, COLS))
+    expected, out = np.zeros_like(a), np.zeros_like(a)
+    reference(A=a, B=np.zeros_like(a), D=expected, N=ROWS, K=COLS)
+    sut.sdfg(A=a, B=np.zeros_like(a), D=out, N=ROWS, K=COLS)
+    np.testing.assert_array_equal(out, expected)
 
 
 def test_privatize_transient_moves_a_lifted_temporary_back_into_the_body(tmp_path: Path) -> None:

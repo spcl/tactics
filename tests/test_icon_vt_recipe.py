@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import dace
 import numpy as np
+import pytest
 from test_storage_moves import transient_in_a_doall_body
 
 from tactics import IconVtConfig, Session, apply_icon_vt_recipe, optimize_icon_vt_sdfg
+from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.recipes.icon_vt import run_storage_moves
 from tactics.records import MoveStatus
 from tactics.stages.compress_indices import (
@@ -20,7 +22,7 @@ from tactics.stages.compress_indices import (
     fold_index_accesses,
     index_candidates,
 )
-from tactics.stages.moves import COMPRESS_INDICES
+from tactics.stages.moves import COMPRESS_INDICES, PROPAGATE_CONFIG, config_names
 from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
 
 N = dace.symbol("N")
@@ -183,6 +185,28 @@ def test_the_recipe_lifts_a_body_temporary_and_keeps_it_across_calls_with_the_st
     assert [(step.name, step.status) for step in steps] == [("lift-transients", "applied"), ("set-lifetime", "applied")]
     assert [move.kind for move in session.applied] == [LIFT_TRANSIENT, SET_LIFETIME]
     assert session.sdfg.arrays["tmp"].lifetime is dace.AllocationLifetime.Persistent
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(1800)
+def test_the_recipe_lifts_all_twelve_body_temporaries_of_the_bench_vt_kernel() -> None:
+    # Reproducer (never remove): the cleanup after the first lift re-nested every map body the stages after fusion
+    # had flattened, so the other 11 temporaries left their doalls and only 1 of 12 lifts applied (ault 937666).
+    kernel = corpus_kernel("icon_velocity_tendencies")
+    assert kernel is not None
+    session = Session(kernel.to_sdfg(), sizes=preset_sizes(kernel, "S"))
+    names = config_names(session.sdfg)
+    config = {name: value for name, value in {"istep": 1, "lvn_only": 0, "ldeepatmo": 0}.items() if name in names}
+    session.apply_move(PROPAGATE_CONFIG, (), config_values=config)
+    session.run_defaults("moves")
+    listed = session.list_moves(LIFT_TRANSIENT)
+
+    run_storage_moves(session, persistent=False)
+
+    assert len(listed) == 12
+    assert len([move for move in session.applied if move.kind == LIFT_TRANSIENT]) == 12
+    assert session.list_moves(LIFT_TRANSIENT) == []
+    session.sdfg.validate()
 
 
 # Reproducer (never remove): prepend_convert_state passed region.sdfg=None after deepcopy on GPU-offloaded SDFGs (ault job 937207).

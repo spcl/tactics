@@ -283,12 +283,14 @@ def test_move_cleanup_is_structural_cleanup_without_copy_forwarding(monkeypatch:
     monkeypatch.setattr(
         canonicalize_module,
         "structural_cleanup",
-        lambda sdfg, forward_copies=True: seen.update(forward_copies=forward_copies),
+        lambda sdfg, forward_copies=True, normalize_bodies=True: seen.update(
+            forward_copies=forward_copies, normalize_bodies=normalize_bodies
+        ),
     )
 
-    canonicalize_module.move_cleanup(dace.SDFG("x"))
+    canonicalize_module.move_cleanup(dace.SDFG("x"), normalize_bodies=False)
 
-    assert seen == {"forward_copies": False}
+    assert seen == {"forward_copies": False, "normalize_bodies": False}
 
 
 # Reproducer: checked-name validation was duplicated (stages review, families.py and phases.py).

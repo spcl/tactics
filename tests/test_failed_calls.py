@@ -42,7 +42,7 @@ def fail(*args: Any, **kwargs: Any) -> None:
     raise KeyError("injected")
 
 
-def half_then_fail(sdfg: dace.SDFG, *args: Any) -> None:
+def half_then_fail(sdfg: dace.SDFG, normalize_bodies: bool = True) -> None:
     sdfg.add_state("half_a_change")
     fail()
 
