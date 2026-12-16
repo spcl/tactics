@@ -251,12 +251,12 @@ def plugin_modules_imported(path: pathlib.Path) -> OrderedSet[str]:
     found: OrderedSet[str] = OrderedSet()
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if isinstance(node, ast.ImportFrom) and node.module == package:
-            found.update(f"{alias.name}.py" for alias in node.names)
+            found.update([f"{alias.name}.py" for alias in node.names])
         elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith(f"{package}."):
             found.add(f"{(node.module or '').split('.')[2]}.py")
         elif isinstance(node, ast.Import):
             found.update(
-                f"{alias.name.split('.')[2]}.py" for alias in node.names if alias.name.startswith(f"{package}.")
+                [f"{alias.name.split('.')[2]}.py" for alias in node.names if alias.name.startswith(f"{package}.")]
             )
     return found
 
