@@ -1,3 +1,6 @@
+<!-- Copyright 2021-2026 ETH Zurich and the Tactics authors. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # Designs
 
 [Overview](../../README.md) · [Code map](../README.md) · [Rules for changing Tactics](../../AGENTS.md)
@@ -6,8 +9,9 @@ One page per feature that is designed and not yet built. A page states the goal,
 and what "done" means, so that someone who did not write it can build it. A page moves into the stage documentation
 when its feature merges, and leaves this folder.
 
-The steps marked "Built" below are implemented; nothing else in this folder is. The pages were written and reviewed on 2026-11-16 against Tactics `bf068ae`,
-DaCe extended `561defb2a6`, and HPCAgent-Bench `cc1124254`.
+The steps marked "Built" below are implemented. Nothing else in this folder is. The pages were written and reviewed
+on 2026-11-16 against Tactics `bf068ae`, DaCe extended `561defb2a6`, and HPCAgent-Bench `cc1124254`. This index was
+refreshed on 2026-12-16 against Tactics `d67a07e`. Each page's status line gives its own date.
 
 ## Pages
 
@@ -16,7 +20,7 @@ DaCe extended `561defb2a6`, and HPCAgent-Bench `cc1124254`.
 | [comm-nodes.md](comm-nodes.md) | programs that communicate between MPI ranks, and the overlap of communication with compute | B1 to B5, B11, B12 | packages 1 to 7, 11, 12, 14, 17, 18 built; 8 to 10, 15, 16 wait for the bench |
 | [bench-requests.md](bench-requests.md) | the sixteen requests to HPCAgent-Bench, B1 to B16 | | |
 | [transformation-requests.md](transformation-requests.md) | `request_transformation`: the agent asks for a move no family offers | none | request, clustering, the authored catalogue and the gate built; the authoring agent is the owner's step |
-| [mlir-llvm-agent.md](mlir-llvm-agent.md) | an agent that applies MLIR then LLVM passes one move at a time, with the loops shown after each | B16 for GPU kernels | CPU part yes; GPU part needs B16 |
+| [mlir-llvm-agent.md](mlir-llvm-agent.md) | an agent that applies MLIR then LLVM passes one move at a time, with the loops shown after each | B16 for GPU kernels | CPU part built (`tactics/build/pass_moves.py`, packet `tactics-passes`). GPU part needs B16 |
 
 ## Where to start
 
@@ -34,6 +38,10 @@ Build in this order. Each step is one pull request with its tests, and each page
    DaCe pin follows with HPCAgent-Bench #196.
 9. **Hoist and sink moves.** Built: `hoist-invariant-code`, `sink-invariant-code`, `hoist-invariant-guard` and
    `sink-invariant-guard` replace five kinds (`tactics/stages/sinking.py`, [stages.md](../stages.md)).
+10. **`request_transformation`.** Built: the tool, its record, the clustering and the gate
+    ([transformation-requests.md](transformation-requests.md)). The authoring agent is the owner's step.
+11. **MLIR and LLVM pass moves, CPU part.** Built: `tactics/build/pass_moves.py` and the `tactics-passes` packet
+    ([mlir-llvm-agent.md](mlir-llvm-agent.md)). The GPU part waits on B16.
 
 ## What is verified and what is not
 
@@ -52,9 +60,9 @@ not run and are the first to check:
 
 ## The study these designs serve
 
-The experiment design lives outside this repository. In short: 120 kernels (`llr80` and `scicomp40`), one episode per kernel, the bench's protocol
-with its three verdicts, six agent configurations on the CPU, one second model on `scicomp40`, three configurations
-on the GPU, and an A/A study first. The MPI experiment, with GPUs over NCCL, RCCL, or MPI, is not designed yet; the
+The experiment design lives outside this repository. The study that runs is `tactics-phases`: its setups live in
+`plugin/tactics/studies/tactics-phases/` (`structured`, `cpu-offload`, `gpu`, `full-gpu`), against a free-form
+baseline. It runs with HIP on MI300A and with CUDA on GH200. The MPI experiment, with GPUs over NCCL, RCCL, or MPI, is not designed yet; the
 owner wants it, and [comm-nodes.md](comm-nodes.md) so far excludes GPU targets for programs that communicate.
 
 ## Decisions
