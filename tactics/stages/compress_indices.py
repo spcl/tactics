@@ -11,15 +11,16 @@ accepted gap. ``compress-indices-assumed`` has one body, reading the narrowed ar
 from __future__ import annotations
 
 import copy
-import re
 from collections.abc import Iterable, Sequence
 
 import dace
 import numpy as np
 from dace import SDFG, dtypes, memlet
+from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
+from dace.libraries.standard.nodes.external_call import external_calls
 from dace.properties import CodeBlock
 from dace.sdfg import nodes
-from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
+from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, SDFGState
 from dace.sdfg.utils import set_nested_sdfg_parent_references
 from ordered_set import OrderedSet
 
@@ -40,16 +41,6 @@ NARROW_DTYPES: dict[str, tuple[dtypes.typeclass, int, int]] = {
     "int8": (dtypes.int8, -128, 127),
     "int16": (dtypes.int16, -32768, 32767),
 }
-
-#: Top-level block label prefixes kept outside the narrowed body.
-SKIP_BODY_PREFIXES: tuple[str, ...] = (
-    "_cpu_to_gpu_copy_in",
-    "_gpu_to_cpu_copy_out",
-    "_sync_after_copy_in",
-    "_sync_after_copy_out",
-    "_stage4_timer_start",
-    "_stage4_timer_stop",
-)
 
 
 def all_sdfgs(sdfg: SDFG) -> list[SDFG]:
@@ -87,13 +78,19 @@ def read_arrays(sdfg: SDFG) -> OrderedSet[str]:
 
 
 def index_candidates(sdfg: SDFG) -> list[str]:
-    """Read-only integer arrays of width >= 32 bits in ``sdfg`` that index compression can narrow."""
+    """Read-only integer host arrays of width >= 32 bits in ``sdfg`` that index compression can narrow."""
     written = written_arrays(sdfg)
     read = read_arrays(sdfg)
     candidates: list[str] = []
     for name in sorted(sdfg.arrays):
         desc = sdfg.arrays[name]
-        if desc.transient or not desc.shape or name in written or name not in read:
+        if (
+            desc.transient
+            or not desc.shape
+            or name in written
+            or name not in read
+            or desc.storage in GPU_RESIDENT_STORAGES
+        ):
             continue
         if isinstance(desc, dace.data.Array) and np.issubdtype(desc.dtype.type, np.integer) and desc.dtype.bytes >= 4:
             candidates.append(name)
@@ -102,6 +99,12 @@ def index_candidates(sdfg: SDFG) -> list[str]:
 
 def compression_refusal(sdfg: SDFG, containers: Sequence[str] | None, dtype: str | None) -> Refused | None:
     """Why compressing the index arrays ``containers`` to ``dtype`` is refused, or ``None`` when legal."""
+    if external_calls(sdfg):
+        return Refused(
+            "the program already has kernels: compress-indices rewrites the program before its scopes are set, so "
+            "rewind to the program before its first kernel and compress there.",
+            Refusal.WRONG_ROW_KIND,
+        )
     candidates = index_candidates(sdfg)
     if not containers:
         return Refused(f"pass containers: a list of arrays out of {candidates}.", Refusal.ARGUMENT)
@@ -140,113 +143,42 @@ def unique_label(sdfg: SDFG, base: str) -> str:
     return f"{base}_{index}"
 
 
-def select_body_blocks(sdfg: SDFG) -> list[ControlFlowBlock]:
-    """Top-level control-flow blocks of ``sdfg`` belonging to the compute body (excluding copy/timer/check states)."""
-    return [block for block in sdfg.nodes() if not any(block.label.startswith(prefix) for prefix in SKIP_BODY_PREFIXES)]
-
-
-def wrap_blocks_in_region(sdfg: SDFG, blocks: list[ControlFlowBlock], label: str) -> ControlFlowRegion:
-    """Move top-level ``blocks`` into a new ``ControlFlowRegion`` preserving entering/leaving edges."""
+def wrap_body_in_region(sdfg: SDFG, label: str) -> ControlFlowRegion:
+    """Move every top-level block of ``sdfg`` into one new ``ControlFlowRegion``, the program's body."""
     region = ControlFlowRegion(label=label, sdfg=sdfg)
-    block_set = OrderedSet(blocks)
-    internal = [edge for edge in sdfg.edges() if edge.src in block_set and edge.dst in block_set]
-    entering = [edge for edge in sdfg.edges() if edge.dst in block_set and edge.src not in block_set]
-    leaving = [edge for edge in sdfg.edges() if edge.src in block_set and edge.dst not in block_set]
-    was_start = sdfg.start_block in block_set
-    entry_dsts = OrderedSet(edge.dst for edge in entering)
-    start = sdfg.start_block if was_start else next((b for b in blocks if b in entry_dsts), blocks[0])
-    for edge in internal + entering + leaving:
+    blocks, edges, start = sdfg.nodes(), sdfg.edges(), sdfg.start_block
+    for edge in edges:
         sdfg.remove_edge(edge)
     for block in blocks:
         sdfg.remove_node(block)
     for block in blocks:
         region.add_node(block, is_start_block=(block is start))
-    for edge in internal:
+    for edge in edges:
         region.add_edge(edge.src, edge.dst, edge.data)
-    sdfg.add_node(region, is_start_block=was_start)
-    for edge in entering:
-        sdfg.add_edge(edge.src, region, edge.data)
-    for edge in leaving:
-        sdfg.add_edge(region, edge.dst, edge.data)
+    sdfg.add_node(region, is_start_block=True)
     return region
 
 
-def rename_expression(text: str, patterns: dict[str, re.Pattern[str]], rename_map: dict[str, str]) -> str:
-    """Word-boundary rename of array names in ``text``."""
-    out = text
-    for old, pat in patterns.items():
-        if old in out:
-            out = pat.sub(rename_map[old], out)
-    return out
-
-
-def rename_edges_and_guards(
-    region: ControlFlowRegion, patterns: dict[str, re.Pattern[str]], rename_map: dict[str, str]
+def narrow_nested_descriptors(
+    region: ControlFlowRegion, names: OrderedSet[str], target_dtype: dtypes.typeclass
 ) -> None:
-    """Rename references in interstate edges, loop headers, and conditional guards inside ``region``."""
-    for edge in region.all_interstate_edges():
-        for key, value in list(edge.data.assignments.items()):
-            raw = value.as_string if isinstance(value, CodeBlock) else str(value)
-            updated = rename_expression(raw, patterns, rename_map)
-            if updated != raw:
-                edge.data.assignments[key] = CodeBlock(updated) if isinstance(value, CodeBlock) else updated
-        if edge.data.condition is not None:
-            raw_cond = edge.data.condition.as_string
-            updated_cond = rename_expression(raw_cond, patterns, rename_map)
-            if updated_cond != raw_cond:
-                edge.data.condition = CodeBlock(updated_cond, edge.data.condition.language)
-    for block in region.all_control_flow_blocks():
-        if isinstance(block, ConditionalBlock):
-            for idx, (cond, body) in enumerate(list(block.branches)):
-                if cond is not None:
-                    updated_cond = rename_expression(cond.as_string, patterns, rename_map)
-                    if updated_cond != cond.as_string:
-                        block.branches[idx] = (CodeBlock(updated_cond, cond.language), body)
-        elif isinstance(block, LoopRegion):
-            if block.loop_condition is not None:
-                updated_cond = rename_expression(block.loop_condition.as_string, patterns, rename_map)
-                if updated_cond != block.loop_condition.as_string:
-                    block.loop_condition = CodeBlock(updated_cond, block.loop_condition.language)
-
-
-def rename_nested_connectors(
-    state: SDFGState, node: nodes.NestedSDFG, rename_map: dict[str, str], target_dtype: dtypes.typeclass
-) -> None:
-    """Rename matching connectors and inner descriptors on a ``NestedSDFG`` node."""
-    for old, new in rename_map.items():
-        if old in node.in_connectors:
-            node.in_connectors[new] = node.in_connectors.pop(old)
-            for edge in state.in_edges(node):
-                if edge.dst_conn == old:
-                    edge.dst_conn = new
-        if old in node.out_connectors:
-            node.out_connectors[new] = node.out_connectors.pop(old)
-            for edge in state.out_edges(node):
-                if edge.src_conn == old:
-                    edge.src_conn = new
-        if old in node.sdfg.arrays:
-            inner = node.sdfg.arrays.pop(old)
-            inner.dtype = target_dtype
-            node.sdfg.add_datadesc(new, inner, find_new_name=False)
+    """Give ``target_dtype`` to the descriptor inside every nested SDFG of ``region`` that a memlet of ``names`` feeds.
+    DaCe's renaming leaves nested SDFGs alone, which keep their own names for what the connectors bring in."""
+    for state in region.states():
+        for node in state.nodes():
+            if not isinstance(node, nodes.NestedSDFG):
+                continue
+            inner = OrderedSet(edge.dst_conn for edge in state.in_edges(node) if edge.data.data in names)
+            for conn in inner:
+                node.sdfg.arrays[conn].dtype = target_dtype
+            if inner:
+                narrow_nested_descriptors(node.sdfg, inner, target_dtype)
 
 
 def rename_in_region(region: ControlFlowRegion, rename_map: dict[str, str], target_dtype: dtypes.typeclass) -> None:
-    """Rename every array reference in ``rename_map`` inside ``region`` and its nested SDFGs to ``target_dtype``."""
-    patterns = {name: re.compile(r"\b" + re.escape(name) + r"\b") for name in rename_map}
-    rename_edges_and_guards(region, patterns, rename_map)
-    nested_sdfgs: list[SDFG] = []
-    for state in region.states():
-        for node in state.nodes():
-            if isinstance(node, nodes.AccessNode) and node.data in rename_map:
-                node.data = rename_map[node.data]
-            elif isinstance(node, nodes.NestedSDFG):
-                rename_nested_connectors(state, node, rename_map, target_dtype)
-                nested_sdfgs.append(node.sdfg)
-        for edge in state.edges():
-            if edge.data is not None and edge.data.data in rename_map:
-                edge.data.data = rename_map[edge.data.data]
-    for nsdfg in nested_sdfgs:
-        rename_in_region(nsdfg, rename_map, target_dtype)
+    """Make ``region`` read the arrays of ``rename_map`` under their new names, at ``target_dtype``."""
+    region.replace_dict(rename_map, replace_keys=False)
+    narrow_nested_descriptors(region, OrderedSet(rename_map.values()), target_dtype)
 
 
 def prepend_convert_state(
@@ -269,7 +201,6 @@ def prepend_convert_state(
         me, mx = convert_state.add_map(
             f"_convert_{name}",
             {v: f"0:{s}" for v, s in zip(axis_vars, desc.shape, strict=True)},
-            schedule=map_schedule(desc),
         )
         me.add_in_connector("IN_src")
         me.add_out_connector("OUT_src")
@@ -288,13 +219,6 @@ def prepend_convert_state(
         convert_state.add_edge(mx, "OUT_dst", out_node, None, memlet.Memlet.from_array(sibling, sdfg.arrays[sibling]))
     if prior_start is not None and prior_start is not convert_state:
         region.add_edge(convert_state, prior_start, dace.InterstateEdge())
-
-
-def map_schedule(desc: dace.data.Data) -> dtypes.ScheduleType:
-    """The schedule of a map over ``desc``: on the device when the array lives there."""
-    return (
-        dtypes.ScheduleType.GPU_Device if desc.storage == dtypes.StorageType.GPU_Global else dtypes.ScheduleType.Default
-    )
 
 
 def add_persistent(sdfg: SDFG, name: str, size: int, dtype: dtypes.typeclass) -> None:
@@ -333,7 +257,6 @@ def first_call_check(
         me, mx = check_state.add_map(
             f"_check_{name}",
             {v: f"0:{s}" for v, s in zip(axis_vars, desc.shape, strict=True)},
-            schedule=map_schedule(desc),
         )
         me.add_in_connector("IN_src")
         me.add_out_connector("OUT_src")
@@ -385,7 +308,9 @@ def insert_before(sdfg: SDFG, block: ControlFlowBlock, new: ControlFlowBlock) ->
 def replace_region_with_conditional(
     sdfg: SDFG, original_region: ControlFlowRegion, fast_region: ControlFlowRegion, dispatch_expr: str
 ) -> ConditionalBlock:
-    """Replace ``original_region`` in ``sdfg`` with a ``ConditionalBlock`` dispatching on ``dispatch_expr``."""
+    """Replace ``original_region`` in ``sdfg`` with a ``ConditionalBlock`` dispatching on ``dispatch_expr``. Each arm is
+    its body region itself: ``version_block`` wraps it in one more region, which the default scopes then take whole as
+    one CPU kernel instead of splitting the arm into the kernels it holds."""
     was_start = sdfg.start_block is original_region
     pre_edges = list(sdfg.in_edges(original_region))
     post_edges = list(sdfg.out_edges(original_region))
@@ -433,20 +358,19 @@ def compress_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: 
     original body. Returns the number of arrays narrowed."""
     suffix = target_dtype.to_string()
     targets = add_siblings(sdfg, array_names, target_dtype, suffix)
-    body_blocks = select_body_blocks(sdfg)
-    if not targets or not body_blocks:
+    if not targets or not sdfg.nodes():
         return 0
-    original_region = wrap_blocks_in_region(sdfg, body_blocks, label=unique_label(sdfg, "_body_original"))
-    compressed_region = copy.deepcopy(original_region)
-    compressed_region.sdfg = sdfg
-    compressed_region.label = unique_label(sdfg, "_body_compressed")
-    rename_in_region(compressed_region, {name: f"{name}_{suffix}" for name in targets}, target_dtype)
-    prepend_convert_state(sdfg, compressed_region, targets, suffix, target_dtype)
+    original = wrap_body_in_region(sdfg, unique_label(sdfg, "_body_original"))
+    clone = copy.deepcopy(original)
+    clone.sdfg = sdfg
+    clone.label = unique_label(sdfg, "_body_compressed")
     ok_name, extents_name = sdfg.temp_data_name(), sdfg.temp_data_name()
     add_persistent(sdfg, ok_name, 1, dtypes.int32)
     add_persistent(sdfg, extents_name, len(targets), dtypes.int64)
     lo, hi = bounds_of_dtype(target_dtype)
-    dispatch = replace_region_with_conditional(sdfg, original_region, compressed_region, f"{ok_name}[0] == 1")
+    dispatch = replace_region_with_conditional(sdfg, original, clone, f"{ok_name}[0] == 1")
+    rename_in_region(clone, {name: f"{name}_{suffix}" for name in targets}, target_dtype)
+    prepend_convert_state(sdfg, clone, targets, suffix, target_dtype)
     insert_before(sdfg, dispatch, first_call_check(sdfg, targets, lo, hi, ok_name, extents_name))
     set_nested_sdfg_parent_references(sdfg)
     sdfg.reset_cfg_list()
@@ -458,10 +382,9 @@ def narrow_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: dt
     an element outside the narrow range wraps. Returns the number of arrays narrowed."""
     suffix = target_dtype.to_string()
     targets = add_siblings(sdfg, array_names, target_dtype, suffix)
-    body_blocks = select_body_blocks(sdfg)
-    if not targets or not body_blocks:
+    if not targets or not sdfg.nodes():
         return 0
-    region = wrap_blocks_in_region(sdfg, body_blocks, label=unique_label(sdfg, "_body_compressed"))
+    region = wrap_body_in_region(sdfg, unique_label(sdfg, "_body_compressed"))
     rename_in_region(region, {name: f"{name}_{suffix}" for name in targets}, target_dtype)
     prepend_convert_state(sdfg, region, targets, suffix, target_dtype)
     set_nested_sdfg_parent_references(sdfg)

@@ -15,6 +15,8 @@
 
 ### Fixed
 
+- **`compress-indices` no longer narrows a nested SDFG's own array that shares the name**: the body was renamed with a word-boundary text patch over code strings, connectors and every nested SDFG, so a local array of a nested SDFG named like a narrowed one was renamed and narrowed as well and its values wrapped. The clone is renamed with DaCe's `replace_dict` (memlets, access nodes, interstate edges, loop headers, conditional guards) and only the nested descriptors a narrowed array feeds change their type.
+- **`compress-indices` and `compress-indices-assumed` are refused once the program has kernels**: on a GPU target the move applied after the scopes and the offload rewrote host arrays the device kernels do not read, and the program faulted on the device. The refusal names the way back (`rewind`). A device array is no candidate, since the narrowed body and its range check run on the host.
 - **No `copy-to-tma` on HIP**: the TMA unit is NVIDIA's, so `copy-to-tma` is a CUDA-only kind (`CUDA_ONLY`). A session on the HIP backend lists neither the kind nor its moves, and the generated skill pages, which describe HIP, no longer name it.
 - **Accumulation fallback matches the bench**: a writer `accumulation_lengths` cannot count takes the element count of the largest input array, as the bench's `largest_input_extent` does. It also counted the outputs and scratch, which gave a looser floor than the bench's grade.
 
