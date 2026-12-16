@@ -5,10 +5,6 @@
 
 ## Unreleased
 
-### Changed
-
-- **Loops are lifted by DaCe's `ParallelizeLoops`**: the ICON VT recipe and the blocked-FP preparation no longer call `LoopToMap` directly. The recipe states its `permissive` mode through the pass and names every loop it keeps with DaCe's refusal in its step detail, and both log the refusals. The inlined nested-SDFG emitter emits `break` for a return itself instead of rewriting the emitted `return` lines.
-
 ### Added
 
 - **`specialize-symbol`**: an assumed move (family `specialize`, arguments `symbol`, `value`, required `because`) that fixes one scalar argument or free symbol to one value and keeps no body for any other. It reuses DaCe's `specialize_variant`, the path `propagate-config` bakes its variants with, and is refused before any change without `because`, for a name that is no argument or symbol, for a container the program writes, and once the program has kernels.
@@ -22,6 +18,7 @@
 
 ### Changed
 
+- **Loops are lifted by DaCe's `ParallelizeLoops`**: the ICON VT recipe and the blocked-FP preparation no longer call `LoopToMap` directly. The recipe states its `permissive` mode through the pass and names every loop it keeps with DaCe's refusal in its step detail, and both log the refusals. The inlined nested-SDFG emitter emits `break` for a return itself instead of rewriting the emitted `return` lines.
 - **dace-relayout 0.5.0**: Tactics needs `dace-relayout>=0.5.0`. Tactics uses no `keep_layout`, so the new kept-node cast refusal does not reach its cast callback.
 - **`get_performance` takes `measure=correctness|half|full`** (breaking, was `timing=check|fast|full`): one `MeasureData` type is the field's spelling in the wire, server, session, plugin prompts, skill pages, tool texts and docs, and the old spelling is refused. The `fast` names became `half` (`MEASURE_*`, `HalfBundle`, `half_data`, `half_availability`, `Session.fastest_half`). The half bundle's draw and reference are made once per session (`Session.half_draw`), as the check bundle's already were, so a program change redraws only the closure arrays.
 - **The half measure scales sizes with the bench's `scaled_sizes`**: Tactics' own halving (`half_preset_sizes`, `halving_refusal`) and the `params_override` plumbing of `bench_data` are gone. `half_sizes` calls `numerical_oracle.scaled_sizes(spec, rung, 0.5)` and the bench draws the data through `Benchmark.get_data(sizes=)`. When the bench refuses a kernel, the half measure is refused with the bench's reason and never falls back to full. The bench keeps config knobs and declared trip counts at the rung's value, so Tactics' trip-count guard on the bundle was dropped with the halving.
@@ -34,6 +31,14 @@
 ### Removed
 
 - **Dead abort path**: `fold_index_accesses`, `append_abort_check`, `ensure_check_state`, `IndexConstraint`, the `_compression_precondition_check` state and skip prefix, and the symbolic-guard path are deleted. `fold_index_accesses` had no caller outside its own test.
+
+## 0.2.4 (2026-12-16)
+
+### Fixed
+
+- **The GPU study arms read right on CUDA**: the `gpu` and `full-gpu` tactics-phases guides and tool texts named HIP and `.hip` alone, so a CUDA agent (GH200) read unit names its kernels never have. They now say "CUDA or HIP" and `.cu` or `.hip`, and a test checks that no study text names one GPU backend alone. A second test checks that `tactics-gpu` and `tactics-full` resolve the same tools and environment for `hip` and `cuda`.
+- **Unit CI runs its tests again**: mypy rejected two `OrderedSet.update` calls given a generator in `tests/test_bench_plugin.py`, so the v0.2.3 unit job stopped before pytest.
+- **The ICON layout example runs with relayout 0.5.0**: relayout's wheel ships no corpus since 0.5.0, so `examples/icon_vt_layout_precision.py` failed to import `relayout.corpus.icon_one_loop`. The kernel now sits beside the example (`examples/icon_one_loop.py`). `OrderedSet([])` replaces a bare `OrderedSet()` pyright refused in `tests/test_bench_plugin.py`.
 
 ## 0.2.3 (2026-12-15)
 

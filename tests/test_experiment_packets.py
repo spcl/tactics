@@ -67,6 +67,15 @@ def test_packet_tools_and_phases(tactics_plugin: tuple[Plugin, ...], packet: str
     assert env.get("TACTICS_REQUESTS_AT", "") == requests_at
 
 
+# Reproducer (never remove): the GPU arms run as hip on Beverin MI300A and as cuda on Daint GH200 (0.2.4)
+@pytest.mark.parametrize("packet", ["tactics-gpu", "tactics-full"])
+def test_a_gpu_packet_resolves_alike_for_hip_and_cuda(tactics_plugin: tuple[Plugin, ...], packet: str) -> None:
+    hip, cuda = (packets.resolve(packet, language) for language in ("hip", "cuda"))
+
+    assert set(cuda.tools) == set(hip.tools)
+    assert dict(cuda.env) == dict(hip.env)
+
+
 @pytest.mark.parametrize("packet", ["tactics-cpu-structured", "tactics-gpu", "tactics-cpu-offload", "tactics-full"])
 def test_study_packets_offer_request_transformation(tactics_plugin: tuple[Plugin, ...], packet: str) -> None:
     resolved = packets.resolve(packet, "cpp")

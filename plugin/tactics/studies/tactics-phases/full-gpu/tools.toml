@@ -1,8 +1,8 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# MCP tool description overrides of the tactics-phases setup with all four phases on a GPU (HIP).
+# MCP tool description overrides of the tactics-phases setup with all four phases on a GPU (CUDA or HIP).
 
-write_kernel = "Replace units of the kernel in focus by the file names focus_kernel answered (.hip for a GPU kernel, .cpp for a CPU kernel), keeping its extern \"C\" entry. The units are built, checked against the kernel oracle and linked only when correct (status unchecked: check with get_performance). The answer gives the time before and after."
+write_kernel = "Replace units of the kernel in focus by the file names focus_kernel answered (.cu or .hip for a GPU kernel, .cpp for a CPU kernel), keeping its extern \"C\" entry. The units are built, checked against the kernel oracle and linked only when correct (status unchecked: check with get_performance). The answer gives the time before and after."
 
 get_performance = "Check or time the GPU/CPU program. By default (measure correctness) it checks correctness at small sizes. measure half times kernels and host/device transfers at half sizes, and measure full times the graded sizes. Work on the kernel with the largest share first. Cold GPU builds take minutes on the first call, while unchanged kernels are reused. A correct program more than 3% slower than the fastest measured with the same measure rolls back automatically."
 
