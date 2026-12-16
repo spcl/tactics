@@ -1,18 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tactics' phases, owned by Tactics (``docs/phases.md``). Phase 1, the canonical parallel form, runs once
-when the session starts and has no way back. The agent then works through four phases in order:
-
-1. ``structured``: moves on the whole program (fusion, tiling, layouts, precision of arrays, ...);
-2. ``scopes``: which parts of the program become kernels, and where they run;
-3. ``schedule``: only with ``TACTICS_SYNC_MODE=manual``, the GPU streams and the synchronization of the kernels
-   (:mod:`tactics.stages.schedule`);
-4. ``scoped``: moves inside the kernels (schedules, vectorization, staging, library implementations, ...);
-5. ``kernels``: each kernel's code and its compiler configuration.
-
-A packet names the phases the agent runs; every other phase runs its default when the agent passes it.
-``next_phase`` leaves a phase; ``prev_phase`` takes the current phase back completely, to the program as the agent
-left the phase before; ``goto_phase`` does that until the phase named."""
+"""Ordered optimization phases owned by Tactics (``docs/phases.md``): ``structured``, ``scopes``, optional
+``schedule`` (``TACTICS_SYNC_MODE=manual``), ``scoped``, and ``kernels``."""
 
 import enum
 from collections.abc import Iterable

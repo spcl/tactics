@@ -211,8 +211,8 @@ def faked_by_tile_size(
 def test_a_size_far_slower_than_the_program_is_stopped_at_its_own_limit_and_the_others_still_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """aa3 smoke 5558633: 2x2x1 tiles of poisson_cg_3d's tile loop ran the program to the 900 s run limit, and the
-    call ran out of its 1500 s. A size now gets five times the program's time plus the timed calls' budget."""
+    """A runaway tile size is stopped once its runtime exceeds TUNE_SLOWER_STOP times the baseline, allowing other
+    candidates to still run."""
     sut = session(tmp_path)
     (move,) = sut.list_moves("tile-doall")
     now_us = 2.0e6

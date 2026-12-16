@@ -1,18 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The blocked-FP composition: relayout's blocked tiling joined with FP-Arena's blocked storage lowering as one
-request. Tactics owns the join -- the pointwise map preparation, the per-argument digit cuts, the record pass that
-forms the canonical values/scales pair, and the binding of the actual pair the split produces -- so neither
-extension depends on the other.
-
-The literal handoff sequence forms the pair through relayout's zip/unzip record path: each tiled working argument
-becomes one transient values source and one scalar scale source over the grid the tiling actually produced; the
-two fuse into one ephemeral ``ContainerArray[data.Structure]`` record, and the structure-member split returns the
-independent SoA pair of actual names. The pair's block grid and packed shapes are derived from the descriptors the
-split actually produced, then verified structurally against the tiling's own grid and the request's tile; the
-actual shapes -- whatever spelling relayout returned, composed symbolic lanes kept whole -- are what the binding
-hands FP-Arena's lowering, whose structural symbolic normalization accepts the canonical equivalent.
-"""
+"""Blocked-FP composition: joins ``dace-relayout`` blocked tiling and record zip/unzip with ``fp-arena`` blocked
+storage lowering while keeping the two libraries decoupled."""
 
 from __future__ import annotations
 

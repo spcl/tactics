@@ -1,8 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Effects by subset (design 12.1): a crossing with a communication row conflicts only where both sides touch a
-common element, so a wait crosses the interior update of the array whose ghost cells it receives, and not the
-boundary update that reads them."""
+"""Subset-level conflict checks: crossings with communication rows conflict only on overlapping elements, allowing a
+wait to cross an interior update of an array whose ghost cells it receives."""
 
 import dace
 from comm_rank_programs import halo_in_place, halo_stencil

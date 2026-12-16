@@ -1,14 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The MLIR and LLVM agent's moves (``docs/design/mlir-llvm-agent.md``): compiler passes applied one at a time to a
-kernel's unit, each a named move with arguments, MLIR passes first, then LLVM passes on the IR the fixed lowering
-writes. The moves are kept as one JSON pipeline (:func:`spec_text`), so the session's rollback and rebuilds treat them
-as they treat the baselines' pipeline strings.
-
-MLIR: ``cgeist`` lowers the unit to affine MLIR, ``polygeist-opt`` runs every MLIR move followed by
-``canonicalize,cse``, and the fixed lowering of :mod:`tactics.build.pipelines` takes it to LLVM IR. LLVM: one ``opt``
-call per move, since the knobs a move takes (``-force-vector-width``, ``-unroll-count``) are process-wide. The back
-end then compiles what the moves left."""
+"""Step-by-step MLIR and LLVM pass moves (``docs/design/mlir-llvm-agent.md``): stores moves as a JSON pipeline
+(:func:`spec_text`), runs MLIR moves with ``canonicalize,cse``, lowers to LLVM IR, and runs one ``opt`` per LLVM move."""
 
 from __future__ import annotations
 
@@ -197,8 +190,7 @@ def tools(compiler: str) -> dict[str, str]:
 
 
 def front_end_flags(compiler: str) -> tuple[str, ...]:
-    """cgeist's flags for the moves: -O2, so the unit's index helpers are inlined and its accesses are affine; at -O0
-    they stay calls, which no tiling can see through and no LLVM vectorizer takes (beverin job 762802)."""
+    """``cgeist`` flags for pass moves: use ``-O2`` so index helpers inline and accesses raise to affine."""
     return tuple("-O2" if flag == "-O0" else flag for flag in cgeist_flags(compiler))
 
 

@@ -57,9 +57,8 @@ def make_inputs(
     """Seeded random inputs, and zeroed outputs and scratch buffers, all allocated by the caller. A bool input takes
     both truth values; an integer input is filled as the bench fills it (:func:`index_fill`).
 
-    :param bench: The bench's data for the whole program, at the sizes it was drawn at. An input the program takes
-        as an argument is a copy of the bench's array of the same name and shape when one is there: only the bench
-        knows its domain (a CSR ``row_offsets`` rises, a ``cols`` subscripts a shorter ``x``, spcl/tactics#136)."""
+    :param bench: Whole-program benchmark data; matching inputs are copied directly to preserve domain invariants
+        (such as CSR offsets and bounded index arrays)."""
     sdfg = oracle_sdfg(boundary)  # the raw nest's scratch is too small
     rng = np.random.default_rng(seed)
     arrays: dict[str, np.ndarray] = {}
@@ -87,11 +86,8 @@ def make_inputs(
 
 
 def index_fill(shape: tuple[int, ...], dt: np.dtype, seed: int, stream: int, extent: int | None = None) -> np.ndarray:
-    """The bench's fill of an integer array, subscripts its manifests keep in bounds; a 0-d integer has no
-    extent to bound it, so it stays zero. The bench fills a 1-D array with a permutation of its own length, which
-    subscripts past the end of a shorter array (a gather's ``x[cols[k]]``, ``cols`` longer than ``x``,
-    spcl/tactics#136): where it reaches ``extent``, the smallest leading extent of the kernel's other arrays, the
-    subscripts are drawn from ``[0, extent)`` instead, in bounds of every array the kernel can index."""
+    """Fill an integer index array using the bench generator, clamping values below ``extent`` when provided so
+    1-D index permutations stay in bounds of shorter indexed arrays; 0-D scalars stay zero."""
     if not shape:
         return np.zeros(shape, dt)
     from hpcagent_bench.initialize import fill_index_array  # the bench imports Tactics: no top-level import

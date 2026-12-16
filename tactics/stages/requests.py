@@ -1,18 +1,9 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Transformation requests: an agent that finds no fitting move names one, with pairs of small programs before and
-after it (``docs/design/transformation-requests.md``). A request changes nothing in the episode; it is checked here
-and kept for the authoring step between rounds.
+"""Transformation request validation and clustering (``docs/design/transformation-requests.md``).
 
-The checks are cheap and need no LLM: enough examples; every ``before`` and ``after`` is one ``@dace.program``; each
-pair computes the same on random inputs; no pair is the same program after canonicalization (it would ask for
-nothing); and no example copies the task's reference source. A pair may be C instead: then each side must compile as
-C and the two must differ, and the author checks that they compute the same.
-
-Between rounds, :func:`cluster_requests` groups the recorded requests that ask for one transformation: requests share a
-cluster when one of their example pairs is the same after canonicalization, up to the names of arrays and symbols. Two
-requests for one transformation whose examples differ only in floating-point constants are one cluster too; examples
-that differ in shape stay apart, and the author merges those by reading them."""
+Validates agent-submitted before/after Python or C example pairs without mutating the program, and clusters recorded
+requests by canonicalized structural equivalence via :func:`cluster_requests`."""
 
 import copy
 import hashlib

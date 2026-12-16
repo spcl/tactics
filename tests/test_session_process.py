@@ -313,8 +313,7 @@ def report_memory(connection: Connection, setup: Setup) -> None:
 def test_a_slot_binds_the_memory_of_the_children_a_call_starts_and_never_the_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """aa3 smoke job 5563823: fv3_dycore's session, bound to its slot's NUMA node of 122 GB, held about 84 GB across
-    calls and was killed by the kernel during finalize with most of the machine free."""
+    """Only isolated children bind to the slot's NUMA node; the long-lived session process stays unbound."""
     monkeypatch.setenv("OMP_NUM_THREADS", "96")
     monkeypatch.setenv("HPCAGENT_BENCH_JUDGE_GPUS_PER_NODE", "0")
     monkeypatch.setenv("HPCAGENT_BENCH_JUDGE_CPU_SLOTS_PER_NODE", "2")

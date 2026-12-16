@@ -1,14 +1,9 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A kernel's outputs graded against its NumPy oracle as HPCAgent-Bench grades a program's (``grade_outputs``): the
-bench's comparator (``frameworks.utilities.compare_arrays``) at the band of each output's precision, with the
-reassociation floor ``eps_acc * sqrt(l)`` at the output's accumulation length (:mod:`tactics.ir.accumulation`) and
-the bench's grading knobs (``grading.fp_checks``: ``strict_small_l2``, ``strict_small_sign``, ``relative_atol``). The bench grades only program outputs,
-against its own reference; a kernel has neither, so Tactics supplies the oracle and ``l`` and the bench the rule.
-The whole program is graded by the bench's own ``grade_outputs`` (:func:`grade_program`), so Tactics' verdict on it is
-the judge's.
+"""Grade kernel outputs against Python oracles and whole programs against benchmark references using HPCAgent-Bench's
+``compare_arrays`` / ``grade_outputs`` and SDFG-derived accumulation lengths (:mod:`tactics.ir.accumulation`).
 
-The bench is imported inside the functions: importing tactics never loads it."""
+HPCAgent-Bench is imported lazily inside functions so importing ``tactics`` does not load it."""
 
 from __future__ import annotations
 

@@ -151,7 +151,7 @@ def test_every_solution_replays_correctly_and_rolls_back_to_the_canonical_progra
     assert sut.history == []
 
 
-#: Solutions whose ``KERNEL`` is no bench kernel. cloudsc_nproma came with HPCAgent-Bench#124, which was reverted.
+#: Solutions whose ``KERNEL`` is not present in the current HPCAgent-Bench corpus.
 NOT_IN_BENCH = frozenset({"cloudsc_nproma"})
 
 

@@ -94,7 +94,7 @@ def test_a_packets_prompt_carries_the_guide_of_the_first_phase_its_agent_runs(re
     assert guides == [(PLUGIN / "prompt" / "phases" / f"{first}.md").read_text(encoding="utf-8")]
 
 
-#: The sentence every packet with kernel tools and moves tells its agent (design 12.2).
+#: The sentence every packet with kernel tools and moves includes in its agent prompt.
 PREFER_MOVES = (
     "Prefer a move whenever one does what you want: moves are checked, undoable and replayable. Edit kernel code "
     "only for what no move offers."

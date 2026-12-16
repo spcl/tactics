@@ -1,29 +1,11 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Count the non-reasoning tokens of a fixed sequence of Tactics calls: deterministic, no model.
+"""Count non-reasoning tool-call and tool-answer tokens for a Tactics call log or agent transcript.
 
-Two parts are counted per call: the call the agent writes (the tool's name and its arguments as JSON) and the answer
-it reads back. Reasoning is not counted: it is the model's, and no layout of Tactics' changes it directly.
-
-The calls run on a real session of a bench kernel through :func:`tactics.server.answer`, as the plugin's route runs
-them, and each answer is rendered exactly as the agent reads it: the route's ``ToolAnswer`` as JSON, which the
-bench's MCP server re-serializes with ``json.dumps(indent=2, sort_keys=True)``. A tokenizer file (the run model's
-``tokenizer.json``) counts it. Every answer stays in the context, so the script also reports the re-send cost: each
-answer's tokens times the calls after it.
-
-The calls come from a JSONL file of ``[tool, arguments]`` (a run's move journal, or a sequence written by hand), or
-from an agent transcript (``--transcript``), whose Tactics calls are taken in order. Bench calls (``score``,
-``submit``, ``profile``) are not Tactics' and are skipped; so are the timed tools unless ``--measure``.
+Replays calls through :func:`tactics.server.answer` (or tallies a recorded transcript directly with ``--recorded``)
+using a specified tokenizer, reporting per-call tokens and cumulative context re-send cost::
 
     python scripts/answer_tokens.py --kernel pagerank --calls calls.jsonl --tokenizer tokenizer.json
-    python scripts/answer_tokens.py --kernel pagerank --transcript transcript.jsonl --tokenizer tokenizer.json \\
-        --format v1 --out answers.csv
-
-``--recorded`` counts a transcript as it happened instead: every tool call, Tactics' or a free-form agent's
-(``Bash``, ``Read``, ``Edit``), with the result the agent read. Shell commands count as read (``cat``, ``grep``,
-``sed -n``), edit (``sed -i``, a heredoc, ``>``), build or run, so a free-form run's read-edit-build loop and a
-Tactics run's calls compare on one tokenizer:
-
     python scripts/answer_tokens.py --transcript freeform.jsonl --recorded --tokenizer o200k_base
 """
 

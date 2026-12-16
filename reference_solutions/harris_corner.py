@@ -1,10 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Harris corner response on the GPU: the default keeps the gradient stencil and the 3x3 box sums in two kernels,
-with ``Ixx``, ``Iyy`` and ``Ixy`` written to memory and read back at 9 offsets. Fusing every producer into the
-box-sum doall that reads it (the products, then ``Ix`` and ``Iy`` and their chains), which recomputes them per
-tap, leaves one kernel reading ``img`` and writing ``R``. The default never takes these fusions. On the CPU the
-same route is slower (0.75x at 2048 x 4096), so the default stays the reference there."""
+"""Harris corner response (GPU): fuse gradient and product producers into the box-sum doall (recomputing per tap) to
+form a single kernel from ``img`` to ``R``, then run defaults. CPU keeps the default."""
 
 from collections.abc import Callable
 

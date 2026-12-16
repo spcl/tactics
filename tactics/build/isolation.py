@@ -104,10 +104,8 @@ def restrict_cpus(cpus: set[int]) -> None:
 
 @dataclass
 class ChildMemory:
-    """The NUMA nodes an isolated child binds its memory to; empty for no binding. Only the child is bound: the
-    session that starts it holds its data across calls, and a process bound to one node is killed by the kernel once
-    that node is full, however much the rest of the machine holds (aa3 smoke job 5563823: fv3_dycore's session, about
-    84 GB, on a node of 122 GB)."""
+    """NUMA nodes that isolated children bind memory to (empty for unbound). Only children are bound so the long-lived
+    session process is not OOM-killed when one NUMA node fills up."""
 
     nodes: set[int]
 

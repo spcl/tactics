@@ -1,20 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``POST /tactics/mcp``: the tactics tools over MCP, inside the judge.
-
-The body is one JSON-RPC message of MCP's streamable HTTP transport (JSON answers, no stream), beside the judge's own
-``episode_id`` and ``rank``. ``tools/list`` gives every served tool with the schema of its pydantic model
-(:func:`~tactics.wire.mcp_tools`); ``tools/call`` runs exactly what
-``POST /tactics/<tool>`` runs, with the identity
-fields (``kernel``, ``tokens`` and the packet settings of :data:`~tactics.wire.IDENTITY`) in ``params._meta``, and answers the text the
-agent-side tool shows (:func:`~hpcagent_bench_plugins.tactics.answers.agent_answer`). Plain dicts, so the judge needs
-no MCP library.
-
-A packet's ``env`` reaches the judge only through ``params._meta`` (plugin.toml ``[judge_mcp] meta``), which the bench
-sends with ``tools/call`` and not with ``tools/list``. So a phase tool's guide comes from the call's ``phase_guides``,
-while the tool texts are listed from the judge's own ``TACTICS_TOOL_TEXTS``: a call whose ``tool_texts`` names another
-file is refused, since its agent read descriptions its packet did not choose.
-"""
+"""``POST /tactics/mcp``: JSON-RPC MCP endpoint inside the judge serving ``tools/list`` and ``tools/call`` over
+``tactics.wire`` without requiring an MCP library dependency."""
 
 import json
 from collections.abc import Callable, Mapping

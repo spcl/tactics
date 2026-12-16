@@ -1,15 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The gate an authored move passes before it enters the catalogue (``docs/design/transformation-requests.md``):
-
-1. on every example of its cluster, the session offers it on ``before``, applies it, and the program then computes
-   what ``after`` computes on random inputs;
-2. after each application the program is a fixed point of the session's cleanup, so later moves still find it in
-   canonical form;
-3. at every site a corpus kernel offers, the whole program still matches the bench's reference.
-
-The suites and the owner's review are the script's (``scripts/gate_authored_move.py``). An authored move is tested,
-not proven: the gate only finds the inputs it runs."""
+"""Soundness gate for authored user moves (``docs/design/transformation-requests.md``): checks cluster examples,
+cleanup fixed points, and corpus reference matches."""
 
 import copy
 import inspect

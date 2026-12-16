@@ -14,10 +14,10 @@ from tactics.build.grading import ProgramRule
 from tactics.server import Setup, bench_data
 from tactics.stages.performance import Reference
 
-#: lulesh XL's accumulation length of ``dxx`` (``contracted_extents``, Daint job 5504603).
+#: Representative large accumulation length (lulesh XL ``dxx``).
 LULESH_XL_LENGTH = 1_030_301
 
-#: The largest strain rate of lulesh XL, and the error its default left on a few cancelled elements (job 5504603).
+#: Peak strain rate and cancellation rounding scale for the synthetic lulesh test.
 LARGEST = 1.3e5
 ROUNDING = 5e-10
 

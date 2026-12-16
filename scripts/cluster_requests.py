@@ -1,13 +1,8 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Cluster the transformation requests a round of episodes recorded, for the authoring step between rounds
-(``docs/design/transformation-requests.md``): requests that share an example pair after canonicalization, up to the
-names of arrays and symbols, are one candidate. Candidates come out most asked first (kernels, then episodes).
+"""Cluster recorded ``requests-*.jsonl`` transformation requests by canonicalized structural equivalence::
 
-    python scripts/cluster_requests.py <run folder>... --out clusters.json
-
-A request file is ``requests-<episode>@<kernel>.jsonl`` (quoted), one recorded request per line, anywhere under the
-folders given.
+python scripts/cluster_requests.py <run folder>... --out clusters.json
 """
 
 import argparse

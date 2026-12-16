@@ -1,23 +1,13 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Conv3D + GroupNorm + mean: the default stage 2, then the one ``interchange-doall-for`` it leaves, which takes the
-kernel-position loop out of the output-point maps (1.32-1.33x at preset M, 72 threads, job 5303945, graded against the
-bench's NumPy reference).
-
-The convolution is a reduction over the input channel and the kernel positions. After the default, the innermost
-kernel-position loop sits inside the output-point maps, and each output point calls it as a function that adds one
-product to ``acc`` in memory. The interchange puts that loop outside the five output maps, so the innermost loop is the
-output width, a contiguous ``omp simd`` loop that adds one product per element. Its decoy (no move, 0.74-0.75x)
-is on the ``decoys`` branch."""
+"""Conv3D + GroupNorm + mean: run default moves, then ``interchange-doall-for`` to hoist the kernel-position loop
+outside the output-point maps so the contiguous width dimension stays innermost."""
 
 from tactics.replay import Context, Script
 
 KERNEL = "conv3d_gn_mean"
 CONFIGS = (Context("cpu", 72, "M"),)
-CI_SKIP = (
-    "the bench grades this kernel against KernelBench's torch model, which the pip install of HPCAgent-Bench lacks "
-    "(T46-74): every variant would run unchecked. Timed against the bench's NumPy reference at rtol 1e-8 instead."
-)
+CI_SKIP = "requires KernelBench's PyTorch reference, which is not bundled in the pip install of HPCAgent-Bench"
 
 
 def solve(s: Script, ctx: Context) -> None:

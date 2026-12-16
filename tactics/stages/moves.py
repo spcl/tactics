@@ -2126,7 +2126,7 @@ def kernel_doall_choice(
             "to sequential first.",
             Refusal.ARGUMENT,
         )
-    # a block shorter than the doall's rank reads as CUDA reads dim3(256): the missing sizes are 1 (spcl/tactics#112)
+    # Pad shorter block specs with 1s to match CUDA dim3 semantics.
     rank = min(len(entry.map.params), MAX_BLOCK_DIMS)
     if len(block) > rank:
         return Refused(
@@ -2741,7 +2741,7 @@ def map_rows(sdfg: dace.SDFG) -> Iterator[tuple[SDFGState, nodes.MapEntry]]:
 
 
 def comm_writes(region: ControlFlowRegion) -> dict[str, list[subsets.Subset]]:
-    """Per array, the extents every communication row of ``region`` writes (design 12.2)."""
+    """Per array, extents written by top-level communication rows in ``region``."""
     received: dict[str, list[subsets.Subset]] = {}
     for block in region.nodes():
         if not isinstance(block, SDFGState):
@@ -2757,9 +2757,8 @@ def comm_writes(region: ControlFlowRegion) -> dict[str, list[subsets.Subset]]:
 def range_cut_params(
     entry: nodes.MapEntry, read: subsets.Subset, received: dict[str, list[subsets.Subset]], name: str
 ) -> list[tuple[str, str]]:
-    """``(param, cut)`` for one range ``entry`` reads ``name`` on ``read``: the first and the one past the last
-    iteration reading each written element (from the offsets of the read range to the entry's own range, design 12.2),
-    where that cut lies strictly inside the range."""
+    """Candidate ``(param, cut)`` split points strictly inside ``entry``'s range separating iterations that read
+    ``received[name]`` from those that do not."""
     cuts: list[tuple[str, str]] = []
     for param, (lo, hi, step) in zip(entry.map.params, entry.map.range, strict=True):
         if step != 1:

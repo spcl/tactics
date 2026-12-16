@@ -80,8 +80,7 @@ DEVICE_UNIT_SUFFIX = "_device"
 # Line that separates the host and device units in the one text an agent reads and writes for a GPU kernel.
 DEVICE_UNIT_MARKER = "// ---- device unit ----"
 
-#: Seconds a kernel's NumPy oracle may run per size: its loops are interpreted, about 1000x slower than the kernel's,
-#: and a program has dozens of kernels (harris_corner has 48, each about 55 s at XL).
+#: Per-size wall-clock limit (seconds) for running a kernel's interpreted Python oracle.
 ORACLE_TIMEOUT_S = 10.0
 
 
@@ -412,9 +411,8 @@ def persistent_loops(sdfg: dace.SDFG, device: str, loops: AbstractSet[str]) -> i
 
 
 def with_megakernel_blocks(boundary: Boundary, loops: AbstractSet[str]) -> Boundary:
-    """``boundary`` with a copy of its body in which every doall of the loops labeled ``loops`` that has no thread
-    block of its own takes the megakernel's, one-dimensional: DaCe's GPU tiling would give a 2-D doall a 2-D block,
-    which the megakernel's 1-D launch conflicts with (spcl/tactics#113)."""
+    """Copy ``boundary`` and set 1-D megakernel thread-block sizes on unconfigured doalls inside ``loops`` so GPU
+    tiling does not conflict with the megakernel's 1-D launch."""
     body = copy.deepcopy(boundary.standalone_sdfg)
     threads = MegakernelLoops().block_size
     for loop in body.all_control_flow_regions(recursive=True):
@@ -645,14 +643,12 @@ def bounded_probe(
     bench: Sequence[Mapping[str, np.ndarray]] = (),
     known_failure: str = "",
 ) -> Probe:
-    """A probe whose oracle takes at most :data:`ORACLE_TIMEOUT_S` per size. The oracle runs at ``check_sizes``, and at
-    ``sizes`` too (the probe then compares there) when ``full`` and it should finish in time: a loop scales from the
-    first run; a library call's time at small sizes says nothing, and one call costs little, so it is always tried.
+    """Build a probe bounded by :data:`ORACLE_TIMEOUT_S` per size, running the oracle at ``check_sizes`` and
+    optionally at ``sizes`` when estimated to finish in time.
 
-    :param full: Whether ``sizes`` may be tried; an oracle known to be out of time there is not tried again.
-    :param bench: The bench's data :func:`make_inputs` takes the program's arguments from.
-    :param known_failure: Why this oracle already did not finish at ``check_sizes`` (empty when it did or never
-        ran). The probe is then unchecked without spending its budget again (spcl/tactics#136)."""
+    :param full: Whether to attempt oracle evaluation at ``sizes``.
+    :param bench: Whole-program benchmark arrays used to populate matching inputs.
+    :param known_failure: Prior check-size failure reason; skips re-running the oracle when non-empty."""
     timed = Workload(make_inputs(boundary, sizes, bench=bench), sizes)
     checked = Workload(make_inputs(boundary, check_sizes, bench=bench), check_sizes)
     if known_failure:

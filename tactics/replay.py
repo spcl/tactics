@@ -1,18 +1,10 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Replay a benchmark's reference solution: a Python script of stage 2 calls, run next to the default.
-
-A solution script (``reference_solutions/<kernel>.py``) names its corpus kernel and the configurations it is
-measured on, and defines ``solve(script, ctx)``: the moves of the reference schedule, picked by kind and by what the
-rows read and write, never by label. Replay starts the kernel's canonicalized session, runs the baseline
-(``default_moves()``) and the reference on their own copies, takes each through the default stages 3 to
-5, times the whole program and checks it against the bench oracle, writes one JSON record per configuration under
-``experiments/replay/<kernel>/`` and prints a Markdown table of them::
+"""Replay a reference-solution script (``reference_solutions/<kernel>.py``) next to ``default_moves()``, verifying
+against the benchmark oracle and reporting timings::
 
     python -m tactics.replay reference_solutions/tsvc_2_s231.py
     python -m tactics.replay <solution.py> --config cpu:72:M --md <note>.md
-
-Each configuration runs in its own process with ``OMP_NUM_THREADS`` set before any OpenMP runtime starts.
 """
 
 from __future__ import annotations

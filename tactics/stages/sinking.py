@@ -1,23 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The inverses of the hoisting moves: an if, or the statements that compute a temporary, move into the loop or
-doalls that use them. Built on DaCe's ``MoveIfIntoMap`` helpers; DaCe has no pass for either direction.
-
-``push_if_into_maps``: ``if c: doall i: B`` becomes ``doall i: if c: B`` wherever the if sits (``MoveIfIntoMap``
-needs an outer map and moves a guard chain; this moves only the condition).
-
-``sink_into_loop`` and ``sink_into_map``: the statements that compute one named temporary move into the one loop or doall
-that reads it, the inverse of loop-invariant code motion.
-
-``t = a * b; for i: C[i] = t * X[i]`` becomes ``for i: {t = a * b; C[i] = t * X[i]}``. The statements then run once
-per iteration instead of once, which trades recomputation for storage: ``t`` no longer lives across the loop, and a
-map that read it from outside no longer has an input that ties it to the statements before it (so it can fuse with
-a neighbor). The value is the same in every iteration, since the statements read nothing the loop writes.
-
-Only plain statements sink: tasklets and the transients between them, in the state just before the loop or map, or
-upstream of the map in its own state. A container computed by a map, a library call or a nested SDFG does not. Every
-check that fails returns its reason as text, which a caller can show.
-"""
+"""Inverse hoisting moves: ``push_if_into_maps`` pushes an invariant guard into doalls, and ``sink_into_loop`` /
+``sink_into_map`` sink plain tasklet chains computing a single-use temporary into the loop or map that consumes it."""
 
 import copy
 import re

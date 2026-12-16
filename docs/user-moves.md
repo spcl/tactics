@@ -3,57 +3,44 @@
 
 # User moves
 
-A user move is a DaCe pattern transformation in a folder of its own. Tactics offers it like any move, in the family
-`authored`: `list_moves` lists it where DaCe's matcher finds it, `apply_move` runs its `can_be_applied` and then
-applies it, and the oracle checks the result. User moves are tested, not proven.
+[Docs](README.md) · [Move families](move-families.md) · [Transformation requests](design/transformation-requests.md)
 
-## An entry
+A user move packages a DaCe `PatternTransformation` in a catalogue directory. Tactics exposes it under the `authored`
+family: `list_moves` matches it via DaCe's pattern matcher, `apply_move` runs `can_be_applied` and applies it, and the
+oracle verifies the result.
 
-A catalogue folder holds one folder per kind, each with a `move.py`:
+## Catalogue entry
+
+Create `<catalogue>/<kind>/move.py`:
 
 ```python
-# moves/expand-doall/move.py
 from dace.transformation.dataflow import MapExpansion
 
-#: The DaCe PatternTransformation the move runs.
 TRANSFORMATION = MapExpansion
-#: The pattern nodes the move's rows bind to, in the order apply_move takes the labels.
-ROWS = ("map_entry",)
-#: What list_move_kinds shows.
+ROWS = ("map_entry",)  # pattern nodes in apply_move label order
 TEXT = "a doall over several dimensions becomes one doall per dimension, nested"
 ```
 
-`list_move_kinds` shows the kind `expand-doall` with its row keyword (`doall`, from the pattern node's type) and the
-transformation it runs. `list_moves(kind="expand-doall")` lists one move for each match. Its labels are the rows in
-`ROWS` order.
+## Loading and testing locally
 
-## Loading
-
-`TACTICS_CATALOGUE=<folder>` names the catalogue. In a packet's `env`, every call carries it to the judge
-(plugin.toml `[judge_mcp] meta`), and the episode keeps the folder of its first call. If an entry does not load, the
-first call fails with a `CatalogueError` that names the entry and the fault.
-
-## Trying a move locally
+Set `TACTICS_CATALOGUE=<folder>` in a packet's `env` (forwarded via MCP `_meta` and locked on the first call; broken
+entries raise `CatalogueError`), or load directly in Python:
 
 ```python
 from pathlib import Path
-
 from tactics.session import Session
 from tactics.stages.authored import load_catalogue
 
-sut = Session(program.to_sdfg(simplify=True), sizes={"N": 16}, catalogue=load_catalogue(Path("moves")))
-sut.canonicalize()
-print(sut.list_moves("expand-doall"))
+session = Session(program.to_sdfg(simplify=True), sizes={"N": 16}, catalogue=load_catalogue(Path("moves")))
+session.canonicalize()
+print(session.list_moves("expand-doall"))
 ```
 
-Before a move enters a shared catalogue, `scripts/gate_authored_move.py` checks it. The check covers the examples of
-its cluster, every match in the corpus kernels against the bench's reference, and the unit suite with the move loaded.
+## Workflow from transformation requests
 
-## From requests to a move
-
-1. A round records each `request_transformation` call in `requests-<episode>@<kernel>.jsonl`.
-2. `scripts/cluster_requests.py <run folder> --out clusters.json` groups the requests whose example pairs match after
-   canonicalization. The most-asked clusters come first.
-3. One `move.py` is written per cluster, in the folder of the next round.
-4. `scripts/gate_authored_move.py <folder>/<kind> --examples <the cluster's pairs>` gates it, and the owner reviews it.
-5. The next round runs with `TACTICS_CATALOGUE` set to that folder.
+1. Episodes record `request_transformation` calls in `requests-<episode>@<kernel>.jsonl`.
+2. `scripts/cluster_requests.py <run-folder> --out clusters.json` groups structurally equivalent requests.
+3. Author `<folder>/<kind>/move.py` for a cluster.
+4. Validate with `scripts/gate_authored_move.py <folder>/<kind> --examples <pairs>` (tests cluster examples, corpus
+   matches against references, and the unit suite).
+5. Point `TACTICS_CATALOGUE` at `<folder>` for subsequent runs.

@@ -107,8 +107,7 @@ Call = JournalCall
 EPISODES: EpisodeStore[Episode] = EpisodeStore(lambda episode: Episode(), idle_seconds=SESSION_IDLE_S)
 
 
-#: Why an episode without a folder of its own is refused: its journals and call logs would sit in the shared root, where
-#: every other episode's agent reads them (owner ruling, 2026-12-14).
+#: Refusal message when an episode lacks an isolated per-agent directory.
 SHARED_ROOT_REFUSAL = (
     "Tactics serves only runs with per-agent folders (RUN_DIR holding the agent folder log): in the shared root one "
     "episode's journal reaches every other agent"

@@ -158,7 +158,7 @@ def gpu_kernels_on_host_memory(sdfg: dace.SDFG) -> list[str]:
 
 def check_program(session: Session, call: Call) -> None:
     program(session).validate()
-    # a scope over a block that holds a kernel takes that kernel into its body: it builds and runs (job 5371457)
+    # A scope over a block holding a kernel absorbs that kernel into its body cleanly.
     for ext in external_calls(program(session)):
         assert ext.standalone_sdfg is not None, (call, ext.name)
     devices = session.devices()

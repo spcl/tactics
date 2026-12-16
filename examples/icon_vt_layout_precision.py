@@ -1,21 +1,9 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""ICON's velocity tendencies: layout x precision, lowered through FP-Arena.
-
-The kernel is ``examples/icon_one_loop.py`` (ICON's ``one_loop`` half-level edge nest): a vertical
-backward difference of ``vn`` and a level difference of ``vt - wgtfac_e``. ``klon`` is ICON's own
-``(nblock, nlev, nproma)`` order; ``klev`` makes each level column contiguous, which the ``jk`` and
-``jk - 1`` reads stream. Each layout is combined with fp64, fp32 and fp16; FP-Arena's
-``change_and_propagate_fp_types`` lowers the arrays and the arithmetic, and every point is checked
-against the numpy oracle before it is timed.
-
-Run:
+"""Sweep layout (``klon`` vs. ``klev``) x precision (fp64/fp32/fp16) on ``examples/icon_one_loop.py`` using
+``dace-relayout`` and ``fp-arena``, validating each configuration against the NumPy oracle.
 
     python examples/icon_vt_layout_precision.py --target gpu --out icon_vt.json
-
-``--target cpu`` validates the six points without a GPU (the layout effects are GPU effects; the CPU
-timings are only a smoke test). On a GPU the kernel's maps are instrumented with GPU events and the
-median of :func:`relayout.search.measure.compute_timer` is reported.
 """
 
 import argparse

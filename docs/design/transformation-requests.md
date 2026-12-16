@@ -3,41 +3,39 @@
 
 # Transformation requests
 
-[Designs](README.md) · [Stages](../stages.md) · [Move families](../move-families.md)
+[Designs](README.md) · [User moves](../user-moves.md) · [Move families](../move-families.md)
 
-Status: steps 1 and 2 built (the tool, its checks, the record; clustering), and the gate (2026-11-23,
-`scripts/gate_authored_move.py`, `tactics/stages/gate.py`, `tests/test_gate.py`): a candidate passes on its cluster's
-examples, is a fixed point of the cleanup after every application, matches the bench's reference at every site of the
-corpus kernels, and passes the unit suite with the move loaded; the report then waits for the owner's review. Writing
-the candidate (the authoring agent) is not built.
+## Overview
 
-Clustering (`scripts/cluster_requests.py <run folders> --out clusters.json`, `tactics.stages.requests.cluster_requests`):
-two requests are one candidate when one of their example pairs is the same after canonicalization, up to the names of
-arrays and symbols (and the identifiers code generation derives from them, such as `a_idx`); candidates come out most
-asked first, by kernels, then episodes. Floating-point constants are ignored (x / 2 and x / 8 are one pattern); integer
-literals count, since they are offsets and bounds. Requests whose examples differ in shape stay apart, and the author
-merges those by reading. An example that does not build is listed with
-its cluster and kept out of every key.
+When no existing move expresses a desired rewrite, an agent (on packets offering `request_transformation`) can log a
+structured transformation request without mutating the program. Requests are then clustered offline, authored into
+`authored`-family user moves, gated for soundness, and loaded into future runs via `TACTICS_CATALOGUE`.
 
-An agent that finds no fitting move may name one with `request_transformation` (packet `tactics-requests`; E1 runs
-without it, so requests never count in E1's cost). A request names the rows, describes the transformation, and gives at
-least three pairs of small programs, before and after: Python modules with one `@dace.program` each, or C
-(`language: c`). It never changes the program.
+**Status:** Request validation and logging (`tactics/stages/requests.py`), structural clustering
+(`scripts/cluster_requests.py`), catalogue loading (`tactics/stages/authored.py`), and move gating
+(`scripts/gate_authored_move.py`, `tactics/stages/gate.py`) are built. Automated authoring of candidate moves from
+clusters remains manual.
 
-Checks, all without an LLM (`tactics/stages/requests.py`), each refusing with its reason:
+## Request validation
+
+A request names target tree rows, describes the transformation, and supplies at least `MIN_EXAMPLES` before/after pairs
+(small `@dace.program` Python modules or C snippets). Automated checks refuse invalid requests with a refusal class:
 
 | Check | Refusal class |
 |---|---|
-| every row is in the current tree | `unknown-label` |
-| at least `MIN_EXAMPLES` (3) pairs | `argument` |
-| no example holds `LEAK_LINES` (3) consecutive lines of the task's NumPy reference, the C and C++ references staged in the agent's folder, or any body the tree can print (as Python and as C) | `argument` |
-| each Python `before` and `after` runs and defines one `@dace.program` | `argument` |
-| no pair is the same program after canonicalization (it would ask for nothing) | `argument` |
-| each pair leaves the same values in every argument on random inputs (symbols at 7) | `argument` |
-| a C pair: each side compiles (`cc -std=c11 -fsyntax-only`) and the two differ beyond whitespace; the author checks that they compute the same | `argument` |
+| Named rows exist in the current tree | `unknown-label` |
+| At least `MIN_EXAMPLES` before/after pairs | `argument` |
+| No example leaks consecutive lines from references or printed tree bodies | `argument` |
+| Python pairs parse/define a `@dace.program`, differ after canonicalization, and match numerically on random inputs | `argument` |
+| C pairs compile (`-fsyntax-only`) and differ beyond whitespace | `argument` |
 
-A recorded request is kept whole, examples included, in `requests-<episode>@<kernel>.jsonl` beside the journal; the
-plugin record counts the call as `recorded` or `refused`. The journal also keeps each recorded request whole, so a session rebuilt from it holds the agent's requests.
+Accepted requests are stored in `requests-<episode>@<kernel>.jsonl` and replicated in the session journal so rebuilt
+sessions preserve them.
 
-Next steps: cluster requests by canonical pattern, author one move per cluster in the family `authored`, gate it on
-its examples, the full suite and a differential test over the corpus, and review it before it enters the catalogue.
+## Clustering and gating
+
+- **Clustering** (`scripts/cluster_requests.py`): groups requests sharing a canonicalized before/after structure (up to
+  identifier renaming and floating-point constants, preserving integer literals), ranked by frequency across kernels and
+  episodes.
+- **Gating** (`scripts/gate_authored_move.py`): verifies each candidate `move.py` transforms its cluster's examples,
+  reaches a cleanup fixed point, matches benchmark references across all corpus matches, and passes the unit test suite.

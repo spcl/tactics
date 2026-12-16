@@ -410,12 +410,8 @@ def data_sums(cost: sympy.Basic) -> list[sympy.Basic]:
 
 
 def cost_text(expr: object, facts: dace.symbolic.Facts, sizes: Mapping[str, object]) -> str:
-    """``expr`` (a work or depth) simplified under ``facts``, then evaluated at ``sizes`` for the symbols it has
-    values for, to :data:`COST_DIGITS` digits; symbols without a value (an argument such as an iteration count) stay.
-
-    A sum over the program's data (:func:`data_sums`) keeps its formula with the sizes put in: evaluating it would
-    write one term per element, which on lavamd at L took 118 s and 15 GiB and at XL killed the session
-    (spcl/tactics#127). An evaluation that outlasts :data:`COST_BUDGET_S` prints the formula."""
+    """Simplify ``expr`` under ``facts`` and evaluate at ``sizes`` to :data:`COST_DIGITS` digits, keeping unknown
+    symbols and data-dependent sums (:func:`data_sums`) symbolic to avoid combinatorial expansion."""
     cost = sympy.sympify(expr)
     with contextlib.suppress(*SYMPY_FAILURES, WorkDepthTimeout), time_budget(COST_BUDGET_S):
         cost = dace.symbolic.simplify(cost, facts)

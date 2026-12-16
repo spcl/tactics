@@ -1,23 +1,7 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The ``schedule`` phase of the manual synchronization mode (``TACTICS_SYNC_MODE=manual``, ``docs/phases.md``): the
-agent assigns GPU streams, inserts and removes syncs, and drops the implicit barrier of a doall in a persistent CPU
-kernel. Each move is an edit of a kernel's scheduled body (the SDFG its unit is rendered from), kept by the session
-and applied again in order at every build, so rollback, the phase undo and a journal's replay need nothing of their own.
-
-:func:`check_happens_before` is the static gate after every move and before every build of the manual mode:
-
-- In a state the host issues GPU work from, two accesses of one array, one of them a write, by GPU work on two
-  streams (or by stream-``s`` GPU work and the host, ``s`` > 0) are ordered only by a :class:`Sync` on a path between
-  them that waits for the first's stream (``stream``) or for the device. GPU work no such sync drains in its state
-  must not touch what another stream or the host touches in a state that can run after it (DaCe's
-  ``StateReachability``, loops included). Stream 0 and the host are DaCe's: its
-  scheduler waits for stream 0 before every host read.
-- In a persistent kernel's body, two stages touching one array, one of them writing, need a grid barrier between them
-  (an ``omp for`` without ``nowait`` is one), the wrap from one loop iteration into the next included.
-- A ``nowait`` doall may share data with a doall after it in its state only at distance zero: the same iterations
-  (same range, static schedules) and the same element at the same iteration.
-"""
+"""Manual synchronization phase (``TACTICS_SYNC_MODE=manual``, ``docs/phases.md``): GPU stream assignment, sync
+insertion/removal, persistent-CPU ``nowait``, and static happens-before validation (:func:`check_happens_before`)."""
 
 from __future__ import annotations
 

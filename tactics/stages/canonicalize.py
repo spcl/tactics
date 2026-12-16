@@ -214,7 +214,7 @@ def normalize_map_bodies(sdfg: dace.SDFG) -> None:
     reduction leaves it through an access node: ``map { nested SDFG } -> access node -wcr->``. Siblings a fusion left
     under one map merge into one body; a map whose body holds maps keeps them, so map-map interchange still sees
     the nest."""
-    NormalizeWCR().apply_pass(sdfg, {})  # since DaCe dc0e4003c it also sources each reduction from an access node
+    NormalizeWCR().apply_pass(sdfg, {})  # also sources each reduction from an access node
     NormalizeMapBody().apply_pass(sdfg, {})
     for nsdfg in [sdfg, *(n.sdfg for n, _ in sdfg.all_nodes_recursive() if isinstance(n, nodes.NestedSDFG))]:
         for state in nsdfg.states():

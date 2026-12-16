@@ -343,8 +343,8 @@ def holds_doall(block: ControlFlowBlock) -> bool:
 
 
 def block_chain(region: ControlFlowRegion) -> list[ControlFlowBlock] | None:
-    """``region``'s blocks in order when they form one unconditional chain, else ``None``. A conditional, which the
-    walk over all regions yields beside its branches, has no start block and never forms one (spcl/tactics#110)."""
+    """Ordered blocks of ``region`` if they form a single unconditional chain, else ``None`` (conditionals have no
+    start block)."""
     if region.start_block is None:
         return None
     chain: list[ControlFlowBlock] | None = linear_chain(region)
@@ -495,9 +495,7 @@ TUNABLE = frozenset({"tile-doall", "tile-for", VECTORIZE_DOALL, SET_SCHEDULE_GPU
 #: The most values one :meth:`Session.tune_move` call tries.
 MAX_TUNED_VALUES = 4
 
-#: A size of :meth:`Session.tune_move` whose run is this many times slower than the program as it stands is stopped:
-#: it cannot be kept, and a runaway one (2x2x1 tiles of poisson_cg_3d's tile loop at XL, aa3 smoke 5558633) otherwise
-#: runs to :data:`~tactics.build.isolation.RUN_TIMEOUT_S`.
+#: Early-stop slowdown factor for :meth:`Session.tune_move` trials to abort runaway configurations.
 TUNE_SLOWER_STOP = 5.0
 
 #: Seconds over its run a measured child gets for its init, its checked call and process start.
@@ -994,8 +992,7 @@ class PhaseStep(Record):
     reason: str = ""
     ran: tuple[str, ...] = ()
     undone: tuple[str, ...] = ()
-    #: What the phase just left holds (P3, context management): its moves and the kernels, for the agent to keep
-    #: instead of the answers it read there.
+    #: Compact summary of moves and kernels from the exited phase for context handoff.
     summary: str = ""
 
 
@@ -1267,8 +1264,7 @@ class Session:
         # the oracles (by source) that did not finish at the check sizes, with why, so a retry spends no oracle
         # budget on them again: one out of time only at ``sizes`` is not here, it still checks at the check sizes
         self.oracles_failed: dict[str, str] = {}
-        # the bench's data for the whole program, one draw per set of sizes (by its arrays' shapes): a kernel's probe
-        # takes the program's arguments from it (spcl/tactics#136)
+        # Cached benchmark inputs per array-shape signature so kernel probes reuse program argument data.
         self.bench_inputs: dict[tuple[tuple[str, tuple[int, ...]], ...], dict[str, np.ndarray]] = {}
         # :meth:`performance` of the current program, dropped by every change to it
         self.measured: Measured | None = None
@@ -1760,14 +1756,11 @@ class Session:
         check: CheckData | None = None,
         verify: VerifyMode = "batch",
     ) -> BatchResult:
-        """Apply ``moves`` (each the arguments of :meth:`apply_move`) in order and check the program numerically at the
-        check sizes (``check``; none: no check). All or nothing: the first move refused or found wrong takes
-        the whole batch back, and the answer names it; any other error takes the batch back and propagates. At most
-        :data:`UNDO_DEPTH` moves, each its own change, so ``rollback`` reaches every one.
+        """Apply ``moves`` atomically (all or nothing, at most :data:`UNDO_DEPTH` moves) and optionally check
+        correctness at check sizes.
 
-        ``verify`` says how often the program is checked (spcl/tactics#128): ``batch`` checks the program the batch
-        leaves once, and only when that is wrong checks prefixes from the first to name the first wrong move;
-        ``each`` checks after every move; ``none`` checks nothing (the answer says so)."""
+        :param verify: ``batch`` checks once at the end (scanning prefixes only on failure); ``each`` checks after
+            every move; ``none`` skips checking."""
         if verify not in VERIFY_MODES:
             return BatchResult(
                 status="refused",
@@ -4320,9 +4313,7 @@ class Session:
         return devices, moves, inputs, reference
 
     def check_program(self, inputs: dict[str, np.ndarray], reference: Reference | None) -> ProgramReport:
-        """The whole program built and run once against ``reference``, on this session, a self: :meth:`measure` without
-        what only feedback needs (each kernel's own verdict and compiler remarks, the offloading report), which on a GPU
-        starts one device process per kernel (spcl/tactics#128)."""
+        """Build and run the whole program once against ``reference`` without per-kernel evidence or compiler remarks."""
         devices, _, inputs, reference = self.whole_program_run(inputs, reference)
         self.default_builds(ext.name for ext in external_calls(self.sdfg))
         return time_program(

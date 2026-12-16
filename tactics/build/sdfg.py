@@ -449,13 +449,8 @@ def short_program_name(name: str) -> str:
 
 
 def build_linked_program(sdfg: dace.SDFG, build_folder: Path) -> Path:
-    """Build a program that links kernel libraries, with libomp as its one OpenMP runtime, and return the library's
-    path without loading it; the CMake setting holds for this build only. A name too long for CMake's file names is
-    shortened on ``sdfg`` itself.
-
-    Loading maps libomp into this process, and with ``OMP_PROC_BIND`` or ``OMP_PLACES`` set an initialized libomp
-    binds this process to one core and keeps that binding in every child it forks, which then runs the whole team
-    on that core (spcl/tactics#99). A timing therefore loads the library only in its child."""
+    """Build a program linking kernel libraries with ``libomp`` and return the library path without loading it.
+    Loading is deferred to child processes so ``libomp`` initialization does not pin the parent's affinity mask."""
     extra = [dace.config.Config.get("compiler", "extra_cmake_args"), *libomp_cmake_args(program_compiler())]
     # DaCe folds compiler.linker.args into the one CMAKE_SHARED_LINKER_FLAGS it passes, after extra_cmake_args
     linker_args = [dace.config.Config.get("compiler", "linker", "args"), AS_NEEDED]

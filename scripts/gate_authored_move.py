@@ -1,15 +1,9 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Gate one authored move before it enters the catalogue (``docs/design/transformation-requests.md``): its cluster's
-examples, a fixed point of the cleanup after every application, every site of the corpus kernels against the bench's
-reference, and Tactics' unit suite with the move loaded. The owner's review comes last: the report says
-``review: pending`` and the move enters the catalogue only when the owner approves it.
+"""Gate a candidate authored move against its cluster examples, cleanup fixed point, corpus matches, and unit suite::
 
     python scripts/gate_authored_move.py candidates/<kind> --examples examples.json \\
         [--kernels jacobi_2d heat_3d ...] [--preset S] [--suite] --out gate.json
-
-``examples.json`` is a list of ``{"before": <source>, "after": <source>}``, the pairs of the requests in the move's
-cluster. Without ``--kernels`` every corpus kernel is tried, which takes hours: canonicalization is minutes each.
 """
 
 import argparse

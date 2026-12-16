@@ -5,7 +5,7 @@ Guide for LLM agents that drive Tactics and for coding agents that change it. St
 
 ## Driving Tactics
 
-The bench plugin's tools are listed in the [README](README.md#agents-the-hpcagent-bench-plugin); the
+The bench plugin's tools are listed in the [README](README.md#agent-plugin--mcp-server); the
 [prompt texts](plugin/tactics/prompt/), with the skill page built for each packet's phases, are what the agent reads.
 
 - Never edit SDFG nodes or memlets; request moves. Each move is checked for legality before it applies.

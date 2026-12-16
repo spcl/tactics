@@ -31,10 +31,8 @@ from tactics.corpus.bench import CorpusKernel
 
 ATOL = 1e-8
 
-# The kernels whose emission together reaches every branch of tactics.ir and tactics.corpus that the 45-kernel sweep
-# reached (greedy cover of per-kernel branch coverage, 2026-11-24: 8 kernels, 682 arcs), plus one stencil, one early
-# exit and one conditional reduction, whose values differ from the dense algebra's even where the branches do not.
-# Each case builds the SDFG oracle (15-25 s); the other 34 kernels of the sweep reached no further branch.
+# Minimal kernel subset covering all emitter branches in tactics.ir and tactics.corpus, plus a stencil, an early exit,
+# and a conditional reduction.
 SC_L1 = [
     "scientific_computing/dense_linear_algebra/gramschmidt/gramschmidt",
     "scientific_computing/graphical_models/hmm_forward/hmm_forward",

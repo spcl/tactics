@@ -23,8 +23,7 @@ def host_and_device(name: str, storage: dace.StorageType = dace.StorageType.GPU_
 
 # Reproducer: finalize_scope counted an ordering edge as a host-device copy (job 5372503)
 def test_an_empty_memlet_between_memory_spaces_is_no_copy() -> None:
-    """An empty memlet only orders its two accesses: the GPU default of a map feeding a recurrence has one, which
-    ``finalize_scope`` answered as a copy (and counting its bytes failed every measurement, job 5372503)."""
+    """An empty memlet only orders accesses and must not be counted as a host-device copy."""
     sdfg = host_and_device("ordered_only")
     state = sdfg.add_state()
     state.add_nedge(state.add_access("a"), state.add_access("a_dev"), dace.Memlet())

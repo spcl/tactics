@@ -1,10 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""PageRank power iteration on the CPU: each sweep is ``trans @ rank`` and ``sum(rank)``, two library calls the default
-keeps. ``inline-library`` of both (the product into a row-parallel doall with an inner reduction, the sum into a doall
-reduction) leaves no vendor call in the loop, then the default: 486-502 ms to 150 ms at preset M on 72 threads.
-Expanding only the product does not build (``KeyError: '_out_gemv'``). On the GPU the default does not build at all,
-so the GPU is not a configuration yet."""
+"""PageRank power iteration (CPU): inline ``trans @ rank`` and ``sum(rank)`` inside the iteration loop to eliminate
+per-step vendor library overhead, then run defaults."""
 
 from tactics.replay import Context, Script
 

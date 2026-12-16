@@ -1,40 +1,35 @@
+<!-- Copyright 2021-2026 ETH Zurich and the Tactics authors. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # Python oracle
 
-[Overview](../README.md) · related: [3 Scopes](stages.md#stage-3-scopes), [5 Kernels](stages.md#stage-5-kernels)
+[Overview](../README.md) · [3 Scopes](stages.md#stage-3-scopes) · [5 Kernels](stages.md#stage-5-kernels)
 
-Every kernel carries a plain Python function that computes what its SDFG computes: the correctness oracle of stages
-5 and 6 (`tactics/corpus/translate.py`, `prepare`). Its parameter order is the kernel's ABI order.
+Each outlined kernel carries a generated Python function matching its SDFG semantics and `extern "C"` ABI parameter
+order (`tactics/corpus/translate.py`, `tactics/ir/emit_python.py`). Stages 5 and 6 verify compiled kernel variants
+against this oracle.
 
-DaCe tasklets and interstate edges are already Python, so `tactics/ir/emit_python.py` stays small. It lowers a
-copy of the kernel first:
+## Emission
 
-1. A library call stays one: `Cholesky`, `MatMul`, `Gemm`, `Transpose`, `Reduce`, `FillLibraryNode`, `CopyLibraryNode`,
-   `FFT` and `IFFT` are spelled as the NumPy call that runs the BLAS, LAPACK or FFT the reference runs (`LIBRARY_CALLS`),
-   so the oracle of a call costs what the call costs, and so is `ScatterConflictCheck` (its flag as NumPy). A node with no such spelling (`Scan`, `FindFirst`, `ArgReduce`: linear, without a vendor library) expands in the oracle's copy only, to `pure` loops. An
-   `inline-library` move on a Fourier transform leaves DaCe's C++ `dft` tasklet, which has no oracle: such a kernel is
-   refused with that reason, and `set-library-implementation` is the way to choose its implementation.
-2. Nested SDFGs are inlined.
-3. DaCe's `InlineTaskletConnectors` rewrites connectors into direct array accesses, as the CPF code generator does.
-4. `unique_connectors` names the connectors left, since a Python function has one flat scope.
+Before emitting Python from a copy of the kernel SDFG:
 
-Then maps become nested `for` loops marked `# parallel`, loops become `while` loops, conditionals `if`/`elif`,
-write-conflict resolutions combine statements and copies slice assignments. A guard `if cond: abort()` calls an
-`abort()` the module defines to raise.
+1. **Library calls**: nodes with fast NumPy equivalents (`Cholesky`, `MatMul`, `Gemm`, `Transpose`, `Reduce`, `Fill`,
+   `Copy`, `FFT`, `IFFT`, `ScatterConflictCheck`) emit direct NumPy calls; simple nodes without one (`Scan`,
+   `FindFirst`, `ArgReduce`) expand to `pure` loops in the oracle copy only.
+2. **Inlining**: nested SDFGs are inlined, tasklet connectors are rewritten to direct array accesses
+   (`InlineTaskletConnectors`), and remaining connectors are uniquified (`unique_connectors`).
+3. **Code generation**: maps emit `for` loops, loops emit `while`, conditionals emit `if`/`elif`, WCRs combine updates,
+   and copies emit slice assignments.
 
-## Cost
+## Cost and timeout
 
-A session's oracle runs in a forked child under `ORACLE_TIMEOUT_S`: first at the `S` rung, then at the graded sizes if
-that first run says it would finish in time. A kernel it cannot reach at the graded sizes is compared at `S` and timed at
-the graded sizes, and the whole program is still checked there against the bench's reference. A factorization's input
-is made positive definite (`make_inputs`), so both sides of the comparison factor the same matrix.
+The oracle executes in a forked child under `ORACLE_TIMEOUT_S`, first at preset `S` and then at graded sizes if fast
+enough. Slow or unrunnable oracles fall back to checking at `S` (or `unchecked`) while whole-program grading still
+checks graded sizes against the benchmark reference.
 
 ## Contract
 
-- **Caller allocates.** Inputs, outputs and scratch arrays are buffer parameters written in place; only scalars
-  are locals. A scratch buffer is sized at its loop's extreme value, as a function of size symbols only. One sized
-  by a value the kernel reads or computes while it runs (`lavamd`'s `neighbor_counts[l]`) has no caller that can
-  size it: the kernel has no oracle and allocates it itself, stage 3 flags it (`KernelScope.runtime_sized`), the whole
-  program checks it, and it stays on the CPU.
-- **Python tasklets only.** A tasklet in another language is refused, never translated.
-- **Loud refusals.** A construct the emitter does not model raises `UnsupportedNest`; it never emits wrong code.
-- **One signature.** The function's parameters are the kernel's `extern "C"` arguments, in order.
+- **Caller allocates**: all input, output, and scratch arrays are passed in-place; only scalars are local. Kernels with
+  runtime-sized scratch (`KernelScope.runtime_sized`) have no oracle, stay on CPU, and rely on whole-program checks.
+- **Python tasklets only**: non-Python tasklets (e.g., C++ SIMD or expanded `dft`) are refused rather than translated.
+- **Fail loudly**: unsupported constructs raise `UnsupportedNest`.

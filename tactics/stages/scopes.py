@@ -1,18 +1,9 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Stage 3: lower each offloading scope into an ``ExternalCall`` kernel. An agent may name several maps of one state, or
-a straight run of blocks of one region, as one scope. The default (:func:`default_units`), over the program's
-top-level blocks:
+"""Stage 3: outline offloading scopes into standalone ``ExternalCall`` kernels (``docs/stages.md``).
 
-- a state: each parallel map is a scope; sequential work stays in the program;
-- a loop holding no parallel map: one scope (a sequential kernel, which placement keeps on the CPU);
-- a loop whose body holds only parallel maps and loops: each map is a scope, and each loop in it is opened the same
-  way one level deeper (its maps become scopes) or, when it cannot open, is one scope;
-- a loop whose body mixes in other work: one scope;
-- a conditional: each branch like a loop body; one scope when a branch cannot open.
-
-A parallel map holding more than ``Targets.max_statements`` statements is first split (at most twice) at the cut
-between its body blocks that leaves each piece a quarter of the statements and passes the fewest containers."""
+:func:`default_units` descends loops and conditionals so each top-level parallel map becomes a kernel while sequential
+loops stay whole; oversized maps are split with ``subgraph-fission`` before outlining."""
 
 from __future__ import annotations
 

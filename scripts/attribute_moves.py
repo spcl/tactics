@@ -1,15 +1,9 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Attribute a finished run's speedup to its moves and their families by replay: the journal is replayed one call at
-a time on the run's kernel, the program is measured after every prefix with the remaining phases on their defaults,
-and each call's ratio to the prefix before it is its share, in the order the agent applied it. Builds only, no tokens.
+"""Attribute episode speedup across moves and families by replaying a journal step by step (stopping at ``write_kernel``)::
 
-    python scripts/attribute_moves.py --journal journal.jsonl --kernel jacobi_2d --preset S --out attribution.json
-    python scripts/attribute_moves.py --db results.db --setup tactics-llr --episode <label> --kernel jacobi_2d \\
-        --preset S --out attribution.json
-
-The replay stops at the first ``write_kernel``: the record keeps a kernel's source as its hash, so every call from
-there on is attributed together as ``kernel code``.
+python scripts/attribute_moves.py --journal journal.jsonl --kernel jacobi_2d --preset S --out attribution.json
+python scripts/attribute_moves.py --db results.db --setup <setup> --episode <id> --kernel jacobi_2d --out out.json
 """
 
 import argparse
@@ -159,7 +153,7 @@ def main() -> None:
         "--schema",
         type=int,
         default=SCHEMA,
-        help="with --journal: the plugin-record version the journal was written under (1 before 2026-11-23)",
+        help="with --journal: the plugin-record schema version (1 for legacy v1 journals)",
     )
     args = parser.parse_args()
     if args.journal is not None:

@@ -1,17 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A kernel built through the agent's own LLVM or MLIR pass pipeline: the baselines that choose compiler passes
-instead of Tactics' moves (the paper's LLVM and MLIR agents). They start from the same kernel unit, keep the
-same C entry, and end in the same static library with its shared twin, so the oracle check, ``get_performance``
-and ``finalize`` treat the build like any other.
-
-LLVM: the unit is lowered to IR at ``-O0`` without ``optnone`` (so passes may change it), ``opt -passes=<the
-agent's pipeline>`` transforms it, and clang emits the object with the IR passes off (``-disable-llvm-optzns``), so
-what runs is what the pipeline left; the back end still schedules and allocates registers at ``-O3``.
-
-MLIR: ``cgeist`` lowers the unit to affine MLIR, ``polygeist-opt --pass-pipeline=<the agent's pipeline>``
-transforms it, the fixed lowering (:data:`MLIR_LOWERING`) takes it to the LLVM dialect with C-style memrefs (bare
-pointers, the entry's own ABI), and ``mlir-translate`` writes the IR the LLVM steps above compile."""
+"""LLVM and MLIR compiler-pass pipeline builds for kernels: runs ``opt -passes=...`` or ``cgeist`` + ``polygeist-opt``
++ :data:`MLIR_LOWERING` and compiles with ``-disable-llvm-optzns`` into the standard kernel static/shared libraries."""
 
 from __future__ import annotations
 

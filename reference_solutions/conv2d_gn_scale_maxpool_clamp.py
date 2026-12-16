@@ -1,11 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Conv2D + GroupNorm + scale + max-pool + clamp: the default stage 2, then ``inline-library`` of the ``TensorDot`` that
-computes each convolution tap (Tactics' own loops instead of the TTGT call), then the stages after fusion.
-
-The default keeps the nine per-tap contractions as ``TensorDot`` library calls, which DaCe lowers to a transpose, a GEMM
-and a transpose. Expanded, the tap is one parallel loop nest that reads the padded window in place. Its decoys (no move, and
-the ``pure`` implementation of the same node, 0.15x at preset M) are on the ``decoys`` branch."""
+"""Conv2D + GroupNorm + scale + max-pool + clamp: run default moves, then ``inline-library`` on the per-tap
+``TensorDot`` nodes to replace TTGT calls with in-place parallel loop nests."""
 
 from dace.libraries.linalg.nodes.tensordot import TensorDot
 

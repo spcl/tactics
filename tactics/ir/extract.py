@@ -267,8 +267,7 @@ def read_outside(sdfg: dace.SDFG) -> set[str]:
 def export_outside_reads(
     parent_sdfg: dace.SDFG, before: Mapping[str, dace.data.Data], nsdfg_node: nodes.NestedSDFG, state: SDFGState
 ) -> None:
-    """A container nesting moved into ``nsdfg_node`` that the program still reads outside it (a scalar a convergence
-    test reads on the edge after the state, spcl/tactics#111) becomes an output of the nest again."""
+    """Re-export any container moved into ``nsdfg_node`` that is still read outside the nest."""
     inner = nsdfg_node.sdfg
     for name in sorted((set(before) - set(parent_sdfg.arrays)) & read_outside(parent_sdfg)):
         assert name in inner.arrays, f"{name} left the program without entering the nest"
