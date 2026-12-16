@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Inverse hoisting moves: ``push_if_into_maps`` pushes an invariant guard into doalls, and ``sink_into_loop`` /
 ``sink_into_map`` sink plain tasklet chains computing a single-use temporary into the loop or map that consumes it."""
@@ -14,10 +14,11 @@ from dace import sdfg as sd
 from dace.memlet import Memlet
 from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, LoopRegion, SDFGState
-from dace.transformation.interstate.move_if_into_map import (
+from dace.transformation.passes.canonicalize.guards import (
     GuardMatch,
-    MoveIfIntoMap,
     descriptor_symbols,
+    guard_fits_map,
+    guard_inner_body,
     names_read,
     sibling_maps,
     single_body_nsdfg,
@@ -31,7 +32,8 @@ def match_if_over_maps(cond_block: ConditionalBlock) -> GuardMatch | None:
     """The condition of ``cond_block`` as a guard :func:`push_if_into_maps` can move, or ``None``.
 
     Matches ``if c: <state of sibling maps>`` with no ``else``, anywhere: at the top of an SDFG, in a loop body or in
-    a branch. Unlike :class:`MoveIfIntoMap`, no outer map and no guard chain are involved; only the condition moves.
+    a branch. Unlike DaCe's guard move (``canonicalize.guards``), no outer map and no guard chain are involved; only
+    the condition moves.
     Refused when the branch writes what the condition reads (the condition would change between iterations), when
     the condition uses a symbol not defined at the maps, and when a map's body already uses one of its names.
     """
@@ -48,7 +50,7 @@ def match_if_over_maps(cond_block: ConditionalBlock) -> GuardMatch | None:
     if reads & body_writes or not symbols <= defined.keys():
         return None
     match = GuardMatch(sdfg, branch_state, [], reads, set(), set(), symbols)
-    return match if all(MoveIfIntoMap.fits(match, me) for me in sibling_maps(branch_state)) else None
+    return match if all(guard_fits_map(match, me) for me in sibling_maps(branch_state)) else None
 
 
 def push_if_into_maps(cond_block: ConditionalBlock) -> bool:
@@ -57,7 +59,7 @@ def push_if_into_maps(cond_block: ConditionalBlock) -> bool:
     Each map body becomes a nested SDFG whose blocks run under a copy of the condition; the data the condition reads
     enters through the map, its symbols through ``symbol_mapping``. The condition is evaluated once per iteration and
     has the value it had once, since nothing in the branch writes what it reads. The inverse of
-    :class:`~dace.transformation.interstate.move_map_invariant_if_up.MoveMapInvariantIfUp` for a single map.
+    ``hoist_map_invariant_guards`` (``dace...canonicalize.guards``) for a single map.
 
     :param cond_block: The conditional block to push in.
     :returns: Whether the conditional block matched :func:`match_if_over_maps` and was pushed in.
@@ -74,7 +76,7 @@ def push_if_into_maps(cond_block: ConditionalBlock) -> bool:
         NormalizeWCR().normalize_nested_node(state, nsdfg)
         for name in sorted(match.symbols - nsdfg.sdfg.symbols.keys()):
             nsdfg.sdfg.add_symbol(name, defined[name])
-        MoveIfIntoMap.guard_inner_body(match, cond_block, nsdfg)
+        guard_inner_body(match, cond_block, nsdfg)
         for name in sorted(match.reads):
             nsdfg.add_in_connector(name)
             memlet = mm.Memlet.from_array(name, match.enclosing.arrays[name])

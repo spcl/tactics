@@ -47,10 +47,9 @@ from dace.transformation.dataflow.map_fusion_vertical import MapFusionVertical
 from dace.transformation.dataflow.map_interchange import MapInterchange
 from dace.transformation.dataflow.map_unroll import MapUnroll
 from dace.transformation.dataflow.otf_map_fusion import OTFMapFusion
-from dace.transformation.dataflow.stage_loads_shared_memory import StageLoadsThroughSharedMemory
 from dace.transformation.dataflow.tiling import MapTiling
 from dace.transformation.dataflow.trivial_map_elimination import TrivialMapElimination
-from dace.transformation.helpers import inside_map, nest_state_subgraph
+from dace.transformation.helpers import nest_state_subgraph
 from dace.transformation.interstate import InlineSDFG, MapLoopInterchange, SubgraphFission
 from dace.transformation.interstate.loop_fusion import LoopFusion
 from dace.transformation.interstate.loop_tiling import LoopTiling
@@ -58,10 +57,10 @@ from dace.transformation.interstate.loop_to_map import LoopToMap
 from dace.transformation.interstate.loop_unroll import LoopUnroll
 from dace.transformation.interstate.move_loop_into_map import MoveLoopIntoMap, analyze_lanes, single_map_body
 from dace.transformation.interstate.move_loop_invariant_if_up import MoveLoopInvariantIfUp, match_loop
-from dace.transformation.interstate.move_map_invariant_if_up import MoveMapInvariantIfUp
 from dace.transformation.interstate.state_fusion import StateFusion
 from dace.transformation.pass_pipeline import Pipeline
 from dace.transformation.passes.analysis import loop_analysis
+from dace.transformation.passes.canonicalize.guards import hoist_candidates, hoist_map_invariant_guards
 from dace.transformation.passes.canonicalize.untile_loops import (
     MapTilePair,
     UntileLoops,
@@ -76,6 +75,7 @@ from dace.transformation.passes.cpu_specialization.interchange_loops_into_lane_m
 from dace.transformation.passes.dead_dataflow_elimination import DeadDataflowElimination
 from dace.transformation.passes.drop_implied_guards import ImpliedGuard, drop_implied_guard, implied_guards
 from dace.transformation.passes.gpu_specialization.block_tile_kernels import is_kernel
+from dace.transformation.passes.gpu_specialization.stage_thread_block_data import StageLoadsThroughSharedMemory
 from dace.transformation.passes.loop_fission import LoopFission
 from dace.transformation.passes.loop_invariant_code_motion import (
     LoopInvariantCodeMotion,
@@ -88,14 +88,14 @@ from dace.transformation.passes.move_if_into_loop import MoveIfIntoLoop, match_g
 from dace.transformation.passes.multiple_buffering.staging_analysis import find_staged_buffers
 from dace.transformation.passes.parallelization.wavefront.skew import WavefrontSkew
 from dace.transformation.passes.parallelization.wavefront.statements import occurrence_index
-from dace.transformation.passes.vectorization.vectorize_map import VectorizeMap
+from dace.transformation.passes.vectorization.vectorize_multi_dim import VectorizeMap
 from dace.transformation.transformation import PatternTransformation
 from ordered_set import OrderedSet
 
 from tactics.ir.comm import comm_class
 from tactics.ir.extract import detach, detached_twin, extract_cfg_nest, extract_map_nest, find_state_of_node, state_twin
 from tactics.ir.introspect import Row
-from tactics.ir.names import in_order, is_call, top_level_map_entries
+from tactics.ir.names import in_order, inside_map, is_call, top_level_map_entries
 from tactics.records import CRASHES, Record, Refusal, Refused
 from tactics.stages.expand import expand_library, expansion, set_implementation
 from tactics.stages.families import INVERSE, LEGALITY, Legality, family_of
@@ -492,9 +492,7 @@ SUBGRAPH_FISSION_REFUSED = Refused(
     Refusal.DEPENDENCE,
 )
 
-MAP_IF_REFUSED = (
-    "blocked by MoveMapInvariantIfUp: {map} holds no if that reads neither its parameters nor what its body writes."
-)
+MAP_IF_REFUSED = "blocked by hoist_map_invariant_guards: {map} holds no if that reads neither its parameters nor what its body writes."
 
 
 def tree_label(obj: Any) -> str:
@@ -1773,13 +1771,15 @@ def map_if_trial(entry: nodes.MapEntry, state: SDFGState) -> tuple[SDFGState, no
 
 def plan_map_if(row: Row) -> Rewrite | str:
     entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
-    if not MoveMapInvariantIfUp.may_apply_to_map(state, entry):
+    if next(hoist_candidates(state.sdfg, target=entry), None) is None:
         return Refused(MAP_IF_REFUSED.format(map=entry.map.label), Refusal.DEPENDENCE)
     # tried on a copy: a refused lift may still have split the doall's state off or nested it
     trial_state, trial_entry = map_if_trial(entry, state)
-    if not MoveMapInvariantIfUp().apply_to_map(trial_state, trial_entry):
+    if not hoist_map_invariant_guards(trial_state.sdfg, target=trial_entry):
         return Refused(MAP_IF_REFUSED.format(map=entry.map.label), Refusal.DEPENDENCE)
-    return region_rewrite("MoveMapInvariantIfUp", state.sdfg, lambda: MoveMapInvariantIfUp().apply_to_map(state, entry))
+    return region_rewrite(
+        "hoist_map_invariant_guards", state.sdfg, lambda: hoist_map_invariant_guards(state.sdfg, target=entry)
+    )
 
 
 def plan_lib_move(row: Row, target: Row, place: str) -> Rewrite | str:
@@ -1932,10 +1932,11 @@ def early_exits(loop: LoopRegion) -> list[str]:
 
 
 def ordered_side_effect_in(region: ControlFlowRegion) -> str | None:
-    """The label of a node in ``region`` whose side effect must keep its order (a communication call), or ``None``."""
+    """The label of a node in ``region`` with a side effect, which must keep its order (a communication call), or
+    ``None``."""
     for node, parent in region.all_nodes_recursive():
         if isinstance(node, nodes.CodeNode) and isinstance(parent, SDFGState):
-            if node.has_ordered_side_effects(parent.sdfg):
+            if node.has_side_effects(parent.sdfg):
                 return str(node.label)
     return None
 
@@ -2481,7 +2482,7 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     HOIST_INVARIANT_GUARD: (
         (
-            "MoveLoopInvariantIfUp on a for loop; MoveMapInvariantIfUp.apply_to_map on a doall (tried on a copy; lifts "
+            "MoveLoopInvariantIfUp on a for loop; hoist_map_invariant_guards on a doall (tried on a copy; lifts "
             "this doall's if only)"
         ),
         "for i: if c: B becomes if c: for i: B, and doall i: if c: B becomes if c: doall i: B.",

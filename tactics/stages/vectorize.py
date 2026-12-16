@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``vectorize-doall``: DaCe's vectorizer on one top-level doall (``VectorizeMap``), every other doall left
 scalar. Its innermost maps become tiles of ``tile_sizes`` lanes for ``isa``; the body becomes tile loads, tile
@@ -15,7 +15,7 @@ from dace.sdfg import nodes
 from dace.sdfg.state import SDFGState
 from dace.transformation.passes.vectorization.config import VectorizeConfig
 from dace.transformation.passes.vectorization.enums import ISA
-from dace.transformation.passes.vectorization.vectorize_map import VectorizeMap
+from dace.transformation.passes.vectorization.vectorize_multi_dim import VectorizeMap
 
 from tactics.records import Refusal, Refused
 

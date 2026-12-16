@@ -473,7 +473,7 @@ class GotoPhase(Args):
 
 
 class ListScheduleMoves(Args):
-    kind: Literal["assign-stream", "insert-sync", "remove-sync", "mark-nowait"] | None = pydantic.Field(
+    kind: Literal["assign-stream", "insert-sync", "remove-sync"] | None = pydantic.Field(
         default=None, description="Only moves of this kind."
     )
     scope: str | None = pydantic.Field(
@@ -482,11 +482,11 @@ class ListScheduleMoves(Args):
 
 
 class ApplyScheduleMove(Args):
-    kind: Literal["assign-stream", "insert-sync", "remove-sync", "mark-nowait", "rollback"] = pydantic.Field(
+    kind: Literal["assign-stream", "insert-sync", "remove-sync", "rollback"] = pydantic.Field(
         description="A move list_schedule_moves listed, or rollback (labels []) to take the last change back."
     )
     labels: list[str] = pydantic.Field(
-        description="One label list_schedule_moves printed: a doall (assign-stream, mark-nowait), an edge "
+        description="One label list_schedule_moves printed: a doall (assign-stream), an edge "
         "(insert-sync) or a sync (remove-sync). None for rollback."
     )
     scope: str | None = pydantic.Field(default=None, description="The kernel the label belongs to. None for rollback.")
@@ -711,8 +711,9 @@ TOOLS: dict[str, ToolDef] = {
         phases(Phase.SCHEDULE),
         ListScheduleMoves,
         "The schedule move candidates, per kernel: assign-stream on a GPU doall, insert-sync on an edge whose ends may "
-        "race, remove-sync on a sync, mark-nowait on a doall of a persistent CPU kernel. Each names the doall, edge or "
-        "sync by a label of this listing, and says what it orders.",
+        "race, remove-sync on a sync. A persistent CPU kernel with a grid sync places every barrier itself, so each of its "
+        "doalls ends without its implicit one (nowait). Each names the doall, edge or sync by a label of this listing, "
+        "and says what it orders.",
         Effect.READ,
     ),
     "apply_schedule_move": ToolDef(

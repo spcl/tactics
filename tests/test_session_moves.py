@@ -23,7 +23,7 @@ from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, LoopRegion, SDFGState
 from dace.sdfg.utils import set_nested_sdfg_parent_references
 from dace.transformation.helpers import nest_state_subgraph
-from dace.transformation.interstate.move_map_invariant_if_up import MoveMapInvariantIfUp
+from dace.transformation.passes.canonicalize.guards import hoist_map_invariant_guards
 from helpers import apply_listed, assert_same_values, listed_move, session_and_reference
 
 from tactics.ir.names import normalize_labels, top_level_map_entries
@@ -913,7 +913,7 @@ def test_a_guard_that_does_not_read_the_doall_parameter_moves_above_the_doall(k:
 
     result = sut.apply_move(move.kind, move.labels)
 
-    assert (result.status, result.reason) == (MoveStatus.APPLIED, "MoveMapInvariantIfUp")
+    assert (result.status, result.reason) == (MoveStatus.APPLIED, "hoist_map_invariant_guards")
     assert duplicate_labels(sut.sdfg) == {}
     (state,) = [st for n, st in sut.sdfg.all_nodes_recursive() if isinstance(n, nodes.MapEntry)]
     assert isinstance(state.parent_graph.parent_graph, ConditionalBlock)
@@ -929,7 +929,7 @@ def test_each_of_two_guarded_doalls_moves_above_its_own_guard_alone() -> None:
         assert len(moves) == 3 - applied
         result = sut.apply_move(moves[0].kind, moves[0].labels)
 
-        assert (result.status, result.reason) == (MoveStatus.APPLIED, "MoveMapInvariantIfUp"), result
+        assert (result.status, result.reason) == (MoveStatus.APPLIED, "hoist_map_invariant_guards"), result
         assert sum(isinstance(block, ConditionalBlock) for block in sut.sdfg.nodes()) == applied
         states = [st for n, st in sut.sdfg.all_nodes_recursive() if isinstance(n, nodes.MapEntry)]
         assert sum(isinstance(st.parent_graph.parent_graph, ConditionalBlock) for st in states) == applied
@@ -949,7 +949,7 @@ def test_a_guard_that_reads_the_doall_parameter_is_not_moved_above_it() -> None:
     result = sut.apply_move("hoist-invariant-guard", [entry.map.label])
 
     assert labels == []
-    assert result.status is MoveStatus.ILLEGAL and "MoveMapInvariantIfUp" in result.reason, result
+    assert result.status is MoveStatus.ILLEGAL and "hoist_map_invariant_guards" in result.reason, result
     assert digest(sut.sdfg) == before
 
 
@@ -1003,7 +1003,7 @@ def test_a_guarded_doall_is_listed_exactly_when_a_full_trial_hoists_it(program: 
         (trial_entry,) = [
             n for n in trial_state.nodes() if isinstance(n, nodes.MapEntry) and n.map.label == entry.map.label
         ]
-        hoists = MoveMapInvariantIfUp().apply_to_map(trial_state, trial_entry)
+        hoists = bool(hoist_map_invariant_guards(trial_state.sdfg, target=trial_entry))
 
         assert ((entry.map.label,) in listed) == hoists, entry.map.label
 

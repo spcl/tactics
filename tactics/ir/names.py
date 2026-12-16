@@ -63,6 +63,15 @@ def top_level_map_entries(state: SDFGState) -> list[nodes.MapEntry]:
     return [n for n in state.scope_children()[None] if isinstance(n, nodes.MapEntry)]
 
 
+def inside_map(sdfg: dace.SDFG) -> bool:
+    """Whether ``sdfg`` is the body of a map at some level of nesting."""
+    while sdfg.parent_nsdfg_node is not None:
+        if sdfg.parent.entry_node(sdfg.parent_nsdfg_node) is not None:
+            return True
+        sdfg = sdfg.parent_sdfg
+    return False
+
+
 def is_copy_tasklet(node: nodes.Node) -> bool:
     """Whether ``node`` is the tasklet DaCe's ``copy_node`` makes of a one-element copy (``_cpy_out = _cpy_in``, a cast
     when the types differ): the same copy as a ``CopyLibraryNode``, which its automatic expansion would become."""

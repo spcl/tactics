@@ -28,7 +28,6 @@ from tactics.stages.schedule import (
     ASSIGN_STREAM,
     ASSUMED_KINDS,
     INSERT_SYNC,
-    MARK_NOWAIT,
     REMOVE_SYNC,
     SCHEDULE_KINDS,
     Doall,
@@ -94,8 +93,7 @@ def item_moves(name: str, label: str, item: Item) -> list[ScheduleMove]:
         others = [s for s in range(SCHEDULE_STREAMS) if s != stream_of(item.entry)]
         return [ScheduleMove(kind=ASSIGN_STREAM, labels=(label,), scope=name, current=text, stream=s) for s in others]
     if isinstance(item, Doall):
-        nowait = item.entry.map.omp_nowait
-        return [] if nowait else [ScheduleMove(kind=MARK_NOWAIT, labels=(label,), scope=name, current=text)]
+        return []
     if isinstance(item, SyncNode):
         return [ScheduleMove(kind=REMOVE_SYNC, labels=(label,), scope=name, current=text)]
     syncs = ("grid",) if isinstance(item, StageEdge) else ("stream", "device")
