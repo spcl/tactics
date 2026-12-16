@@ -50,7 +50,7 @@ def all_sdfgs(sdfg: SDFG) -> list[SDFG]:
 
 def written_arrays(sdfg: SDFG) -> OrderedSet[str]:
     """Every root-level array name written anywhere in ``sdfg`` (including through nested SDFG connectors)."""
-    written: OrderedSet[str] = OrderedSet()
+    written: OrderedSet[str] = OrderedSet([])
     for state in sdfg.states():
         for node in state.nodes():
             if isinstance(node, nodes.AccessNode) and state.in_degree(node) > 0:
@@ -64,7 +64,7 @@ def written_arrays(sdfg: SDFG) -> OrderedSet[str]:
 
 def read_arrays(sdfg: SDFG) -> OrderedSet[str]:
     """Every array name read anywhere in ``sdfg`` (access nodes, memlets, or interstate expressions)."""
-    read: OrderedSet[str] = OrderedSet()
+    read: OrderedSet[str] = OrderedSet([])
     for state in sdfg.states():
         for node in state.nodes():
             if isinstance(node, nodes.AccessNode) and state.out_degree(node) > 0:

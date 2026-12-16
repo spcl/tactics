@@ -446,7 +446,7 @@ def bind_nested_data(sdfg: dace.SDFG) -> None:
 
 def program_names(sdfg: dace.SDFG) -> OrderedSet[str]:
     """Every data, symbol, map parameter and loop variable name of ``sdfg`` and its nested SDFGs."""
-    taken: OrderedSet[str] = OrderedSet()
+    taken: OrderedSet[str] = OrderedSet([])
     for sd in sdfg.all_sdfgs_recursive():
         taken.update([*sd.arrays, *sd.symbols])
     for entry, state in placed(sdfg, nodes.MapEntry):
@@ -482,7 +482,7 @@ def own_names(sdfg: dace.SDFG) -> OrderedSet[str]:
 
 def enclosing_names(sdfg: dace.SDFG) -> OrderedSet[str]:
     """The :func:`own_names` of every SDFG enclosing ``sdfg``."""
-    enclosing: OrderedSet[str] = OrderedSet()
+    enclosing: OrderedSet[str] = OrderedSet([])
     parent = sdfg.parent_sdfg
     while parent is not None:
         enclosing.update(own_names(parent))

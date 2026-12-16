@@ -328,7 +328,7 @@ def rename_connectors(state: SDFGState, node: nodes.NestedSDFG, renames: dict[st
 
 def unique_library_labels(sdfg: dace.SDFG) -> None:
     """Rename each library node whose label an earlier one holds, nested SDFGs included."""
-    taken: OrderedSet[str] = OrderedSet()
+    taken: OrderedSet[str] = OrderedSet([])
     for node, parent in sdfg.all_nodes_recursive():
         if not isinstance(node, nodes.LibraryNode):
             continue

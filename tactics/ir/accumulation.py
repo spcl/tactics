@@ -107,7 +107,7 @@ class Ledger:
     def reach(self, names: Sequence[str], through: str) -> OrderedSet[str]:
         """Every container ``names`` are computed from: themselves, and what the writers of each transient among them
         (and of ``through``) read, transitively."""
-        seen: OrderedSet[str] = OrderedSet()
+        seen: OrderedSet[str] = OrderedSet([])
         stack = list(names)
         while stack:
             name = stack.pop()

@@ -165,7 +165,7 @@ def record(tracker: Tracker, consumer: str, arg: str, role: Role, fact: Fact) ->
 def view_roots(state: SDFGState) -> tuple[OrderedSet[int], dict[int, str]]:
     """View-binding edges (they move no data) and each view node's viewed container. A view with no binding is
     skipped when it carries no memlet; one that does is refused."""
-    bindings: OrderedSet[int] = OrderedSet()
+    bindings: OrderedSet[int] = OrderedSet([])
     roots: dict[int, str] = {}
     for node in state.data_nodes():
         if isinstance(node.desc(state.sdfg), dace.data.View):
@@ -328,7 +328,7 @@ def kernel_dependencies(sdfg: dace.SDFG) -> KernelGraph:
         kernels = [n for state in sd.states() for n in state.nodes() if isinstance(n, ExternalCall)]
         if sd is not sdfg and kernels:
             raise UnsupportedProgram(f"ExternalCall {kernels[0].label!r} sits inside nested SDFG {sd.name!r}")
-    tracker = Tracker(OrderedSet(), {}, OrderedSet())
+    tracker = Tracker(OrderedSet([]), {}, OrderedSet([]))
     names = [name for name, desc in sdfg.arrays.items() if not desc.transient] + sorted(sdfg.free_symbols)
     outcome = region_flow(sdfg, dict.fromkeys(names, PROGRAM), tracker)
     final = join(outcome.normal, outcome.returns) or {}

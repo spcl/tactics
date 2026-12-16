@@ -1541,7 +1541,7 @@ class Session:
         if not opened and language is None:
             return
         rows = self.row_index()
-        fresh: OrderedSet[str] = OrderedSet()
+        fresh: OrderedSet[str] = OrderedSet([])
         for label in rows:
             match = ROW_NAME.match(label)
             if match is not None and int(match["index"]) >= issued.get(match["kind"], 0):

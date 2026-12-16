@@ -209,7 +209,7 @@ def runs_between(state: SDFGState, members: OrderedSet[nodes.Node]) -> nodes.Nod
 def group_members(state: SDFGState, entries: Sequence[nodes.Node]) -> OrderedSet[nodes.Node]:
     """The nodes of ``state`` a kernel of the maps (or calls) ``entries`` takes, in order: each one's own nodes, and
     the access nodes one writes and another reads."""
-    members: OrderedSet[nodes.Node] = OrderedSet()
+    members: OrderedSet[nodes.Node] = OrderedSet([])
     for entry in entries:
         members.update(doall_nodes(state, entry))
     exits = [state.exit_node(entry) if isinstance(entry, nodes.MapEntry) else entry for entry in entries]

@@ -2788,7 +2788,7 @@ def split_points(state: SDFGState, entry: nodes.MapEntry) -> list[dict[str, str]
     of its region writes and the doall reads, the first and the one past the last iteration that reads it, where that
     cut lies strictly inside the range."""
     received = comm_writes(state.parent_graph)
-    cuts: OrderedSet[tuple[str, str]] = OrderedSet()
+    cuts: OrderedSet[tuple[str, str]] = OrderedSet([])
     for edge in state.in_edges(entry):
         if edge.data.is_empty() or edge.data.data not in received or edge.data.subset is None:
             continue
@@ -3021,7 +3021,7 @@ def legal_moves(sdfg: dace.SDFG, kind: str | None = None, target: str = "cpu") -
     :raises ValueError: ``kind`` is not a move kind.
     """
     kinds = list(CANDIDATES) if kind is None else [check_kind(kind)]
-    found: OrderedSet[tuple[str, tuple[str, ...]]] = OrderedSet()
+    found: OrderedSet[tuple[str, tuple[str, ...]]] = OrderedSet([])
     for name in kinds:
         if name not in CANDIDATES:
             continue

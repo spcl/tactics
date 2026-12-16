@@ -254,7 +254,7 @@ def test_the_route_get_cpf_answer_states_half_availability(loaded: None) -> None
 def plugin_modules_imported(path: pathlib.Path) -> OrderedSet[str]:
     """The ``hpcagent_bench_plugins.tactics`` modules ``path`` imports anywhere: nested, lazy and ``import`` forms."""
     package = "hpcagent_bench_plugins.tactics"
-    found: OrderedSet[str] = OrderedSet()
+    found: OrderedSet[str] = OrderedSet([])
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if isinstance(node, ast.ImportFrom) and node.module == package:
             found.update([f"{alias.name}.py" for alias in node.names])

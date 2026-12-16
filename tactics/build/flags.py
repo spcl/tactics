@@ -70,7 +70,7 @@ def cost_flags(family: str, model: str) -> list[str]:
 def flag_matrix(family: str) -> list[tuple[str, str, list[str]]]:
     """``(fp_level, cost_model, flags)`` per cell for ``family``, one per distinct flag set."""
     matrix: list[tuple[str, str, list[str]]] = []
-    seen: OrderedSet[tuple[str, ...]] = OrderedSet()
+    seen: OrderedSet[tuple[str, ...]] = OrderedSet([])
     base = list(BASE_FLAGS)
     for level in FP_LEVELS:
         for model in COST_MODELS:

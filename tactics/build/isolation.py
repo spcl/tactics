@@ -171,7 +171,7 @@ def enter_seal() -> None:
 
 def pause_openmp_pools() -> None:
     """Pause every loaded OpenMP runtime before a fork; a live libgomp pool deadlocks the child."""
-    paused: OrderedSet[int | None] = OrderedSet()  # one runtime loads under several sonames; a second pause fails
+    paused: OrderedSet[int | None] = OrderedSet([])  # one runtime loads under several sonames; a second pause fails
     for soname in OMP_RUNTIME_SONAMES:
         try:
             lib = ctypes.CDLL(soname, mode=os.RTLD_NOLOAD)  # only pause a runtime already mapped
