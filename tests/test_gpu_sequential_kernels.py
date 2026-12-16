@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A sequential kernel the agent runs on the GPU stays a valid program and renders its CUDA source (#93), without a
 GPU: a scalar the kernel reads on the host and the device writes, and a column scan whose level loop stays sequential.
@@ -9,6 +9,7 @@ inside a parallel map over the columns (verified against the numpy kernel): it h
 from pathlib import Path
 
 import pytest
+from dace.sdfg.state import LoopRegion
 from helpers import dace_gpu_backend
 
 from tactics.corpus.bench import corpus_kernel, preset_sizes
@@ -26,9 +27,13 @@ def test_a_sequential_kernel_on_the_gpu_validates_and_renders(tmp_path: Path, na
     session = Session(kernel.to_sdfg(), Targets(gpu=True), sizes=preset_sizes(kernel, "S"), work_dir=str(tmp_path))
     session.canonicalize()
     session.run_defaults("moves")
+    # the default scopes make each parallel map a kernel, so the agent scopes the first loop whole
+    loop = next((label for label, row in session.row_index().items() if isinstance(row[0], LoopRegion)), None)
+    assert loop is not None, "the fixture must have a loop, else it tests nothing"
+    assert session.set_scope([loop]).status is MoveStatus.APPLIED
     session.run_defaults("scopes")
     sequential = [k.name for k in session.list_kernels() if not k.parallel]
-    assert sequential, "the fixture must have a sequential kernel, else it tests nothing"
+    assert sequential, "the scoped loop is a sequential kernel"
 
     assert session.apply_move("run-on-gpu", sequential).status is MoveStatus.APPLIED
     session.finalize_scope()

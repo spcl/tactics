@@ -70,6 +70,18 @@ def branches(A: dace.float64[N], flag: dace.int64) -> None:
 
 
 @dace.program
+def nested_branches(A: dace.float64[N], flag: dace.int64, inner: dace.int64) -> None:
+    if flag > 0:
+        for i in dace.map[0:N]:
+            A[i] = A[i] + 1.0
+        if inner > 0:
+            for i in dace.map[0:N]:
+                A[i] = A[i] * 2.0
+        for i in dace.map[0:N]:
+            A[i] = A[i] - 3.0
+
+
+@dace.program
 def long_body(A: dace.float64[N, 4], C: dace.float64[N, 4]) -> None:
     for i in dace.map[0:N]:
         for k in range(4):
@@ -99,17 +111,17 @@ def test_a_loop_holding_no_parallel_map_is_one_sequential_kernel() -> None:
     same_result(session, reference, {"N": SIZE}, x=np.arange(SIZE, dtype=np.float64), out=np.zeros(SIZE))
 
 
-def test_a_loop_mixing_a_map_with_sequential_work_is_one_kernel() -> None:
+def test_a_loop_mixing_a_map_with_sequential_work_makes_the_map_a_kernel_and_keeps_the_rest_in_the_program() -> None:
     session, reference = session_and_reference(halve_and_count)
 
     (kernel,) = session.default_scopes()
 
-    assert not kernel.parallel
-    assert blocks_of(session.sdfg, LoopRegion) == 0
+    assert kernel.parallel, "the map itself is the kernel"
+    assert blocks_of(session.sdfg, LoopRegion) == 1, "the loop and its sequential statement stay in the program"
     same_result(session, reference, {"N": SIZE}, A=np.linspace(1.0, 2.0, SIZE), s=np.zeros(1))
 
 
-def test_a_loop_of_maps_inside_a_loop_is_opened_one_level_deeper() -> None:
+def test_a_map_inside_two_loops_is_the_kernel_and_both_loops_stay() -> None:
     session, reference = session_and_reference(two_loops_of_maps)
 
     (kernel,) = session.default_scopes()
@@ -119,13 +131,13 @@ def test_a_loop_of_maps_inside_a_loop_is_opened_one_level_deeper() -> None:
     same_result(session, reference, {"N": SIZE}, A=np.random.default_rng(1).random((SIZE, SIZE)))
 
 
-def test_a_loop_two_levels_down_is_one_kernel_with_its_loops() -> None:
+def test_a_map_inside_three_loops_is_the_kernel_and_every_loop_stays() -> None:
     session, reference = session_and_reference(three_loops_of_maps)
 
     (kernel,) = session.default_scopes()
 
-    assert not kernel.parallel
-    assert blocks_of(session.sdfg, LoopRegion) == 1, "only the outermost loop stays in the program"
+    assert kernel.parallel, "the map itself is the kernel, however deep"
+    assert blocks_of(session.sdfg, LoopRegion) == 3, "every loop stays in the program"
     same_result(session, reference, {"N": SIZE}, A=np.random.default_rng(2).random((SIZE, SIZE)))
 
 
@@ -138,6 +150,19 @@ def test_each_branch_of_a_conditional_is_opened_like_a_loop_body() -> None:
     assert blocks_of(session.sdfg, ConditionalBlock) == 1, "the conditional stays in the program"
     for flag in (1, 0):
         same_result(session, reference, {"N": SIZE}, A=np.arange(SIZE, dtype=np.float64), flag=flag)
+
+
+# Reproducer (never remove): config propagation wraps ICON VT in one conditional whose branch nests another, so the
+# whole program became one sequential kernel on the CPU and nothing ran on the GPU (M6, GH200, 0.3.0)
+def test_a_branch_holding_a_nested_conditional_is_scoped_inside_and_its_maps_stay_parallel_kernels() -> None:
+    session, reference = session_and_reference(nested_branches)
+
+    kernels = session.default_scopes()
+
+    assert len(kernels) == 3 and all(k.parallel for k in kernels)
+    assert blocks_of(session.sdfg, ConditionalBlock) == 2, "both conditionals stay in the program"
+    for flag, inner in ((1, 1), (1, 0), (0, 1)):
+        same_result(session, reference, {"N": SIZE}, A=np.arange(SIZE, dtype=np.float64), flag=flag, inner=inner)
 
 
 def test_a_map_above_the_statement_limit_is_split_into_kernels_at_a_body_block() -> None:

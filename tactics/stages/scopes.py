@@ -25,7 +25,6 @@ import dace
 from dace.libraries.standard.nodes.external_call import ExternalCall, data_name, external_calls, in_conn, out_conn
 from dace.sdfg import nodes
 from dace.sdfg.state import (
-    AbstractControlFlowRegion,
     ConditionalBlock,
     ControlFlowBlock,
     ControlFlowRegion,
@@ -296,21 +295,10 @@ def lower_group_to_external_call(sdfg: dace.SDFG, rows: Sequence[Row]) -> tuple[
     return replace_nsdfg_with_external(boundary, name), boundary
 
 
-#: How deep a loop inside an opened loop body is opened too (its maps become scopes).
-OPEN_DEPTH = 1
 #: The smallest share of a split map's statements each piece keeps.
 MIN_PIECE = 0.25
 #: The most cuts the size gate makes in one map.
 MAX_CUTS = 2
-
-
-def parallel_maps(state: SDFGState) -> list[Row] | None:
-    """The state's top-level maps when, besides access nodes and built kernels, it holds only parallel maps; ``None``
-    otherwise."""
-    work = [node for node in state.scope_children()[None] if not isinstance(node, (nodes.AccessNode, ExternalCall))]
-    if all(is_parallel_nest(node) for node in work):
-        return [(node, state) for node in work]
-    return None
 
 
 def holds(block: ControlFlowBlock, pred: Callable[[nodes.Node], bool]) -> bool:
@@ -326,55 +314,20 @@ def holds_kernel(block: ControlFlowBlock) -> bool:
     return holds(block, lambda node: isinstance(node, ExternalCall))
 
 
-def opened(region: AbstractControlFlowRegion, depth: int) -> list[Row] | None:
-    """The scopes of a loop or branch body: each parallel map of its states, each loop in it opened ``depth`` more
-    levels or else taken whole; ``None`` when the body holds other work, so the caller is taken whole."""
-    rows: list[Row] = []
-    for block in in_order(region):
-        if isinstance(block, SDFGState):
-            maps = parallel_maps(block)
-            if maps is None:
-                return None
-            rows += maps
-        elif isinstance(block, LoopRegion) and depth > 0:
-            inner = opened(block, depth - 1)
-            rows += inner if inner is not None else [(block, None)]
-        else:
-            return None
-    return rows
-
-
-def block_units(block: ControlFlowBlock) -> list[Row]:
-    """The default scopes of one top-level block that is not a state; a block holding a kernel is never taken whole:
-    no kernel nests another, and one bound to its library expands to a C++ call no enclosing kernel can render."""
-    units = open_block(block)
-    return [unit for unit in units if unit[1] is not None or not holds_kernel(unit[0])]
-
-
-def open_block(block: ControlFlowBlock) -> list[Row]:
-    if not holds_parallel_map(block):
-        return [(block, None)] if isinstance(block, LoopRegion) else []
-    if isinstance(block, LoopRegion):
-        inner = opened(block, OPEN_DEPTH)
-        return inner if inner is not None else [(block, None)]
-    if isinstance(block, ConditionalBlock):
-        branches = [opened(branch, OPEN_DEPTH) for condition, branch in block.branches]
-        if any(rows is None for rows in branches):
-            return [(block, None)]
-        return [row for rows in branches for row in rows or ()]
-    return [(block, None)]
-
-
 def default_units(sdfg: dace.SDFG | ControlFlowRegion) -> list[Row]:
-    """The default scopes, in program order: top-level maps with their state, and blocks taken whole (state
-    ``None``). A block that holds a communication row is never taken whole: the scopes cut at the row, so the compute
-    between two exchanges forms its own kernels."""
+    """The default scopes, in program order: every top-level parallel map with its state, wherever it sits in the
+    control flow, and each loop holding no parallel map taken whole (state ``None``). Conditions and the loops around
+    a map stay in the program, on the host. A block holding a communication row or a built kernel is never taken
+    whole."""
     units: list[Row] = []
     for block in in_order(sdfg):
         if isinstance(block, SDFGState):
             units += [(entry, block) for entry in top_level_doalls(block) if is_parallel_nest(entry)]
-        elif not comm_rows_in(block):
-            units += block_units(block)
+        elif isinstance(block, LoopRegion) and not holds_parallel_map(block):
+            if not comm_rows_in(block) and not holds_kernel(block):
+                units.append((block, None))
+            else:
+                units += default_units(block)
         elif isinstance(block, ConditionalBlock):
             for condition, branch in block.branches:
                 units += default_units(branch)

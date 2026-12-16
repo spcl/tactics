@@ -468,7 +468,14 @@ def discover_toolchains_of[T](exe: str, make: Callable[[str], T]) -> list[T]:
 
 def discover_cuda_toolchains() -> list[CudaToolchain]:
     """Every working nvcc on PATH, one toolchain per distinct compiler."""
-    return discover_toolchains_of("nvcc", lambda nvcc: CudaToolchain(nvcc, nvcc_release(nvcc), cudart_dir(nvcc)))
+    return list(cuda_toolchains_on(os.environ.get("PATH", "")))
+
+
+# keyed on PATH, so an nvcc that fails its probe is probed once per process, not once per kernel build
+@functools.lru_cache(maxsize=None, typed=True)
+def cuda_toolchains_on(search_path: str) -> tuple[CudaToolchain, ...]:
+    make = lambda nvcc: CudaToolchain(nvcc, nvcc_release(nvcc), cudart_dir(nvcc))  # noqa: E731
+    return tuple(discover_toolchains_of("nvcc", make))
 
 
 def cudart_link_flags(directory: str) -> list[str]:
@@ -508,9 +515,14 @@ def hip_runtime_dir(hipcc: str) -> str:
 
 def discover_hip_toolchains() -> list[HipToolchain]:
     """Every working hipcc on PATH, one toolchain per distinct compiler."""
-    return discover_toolchains_of(
-        "hipcc", lambda hipcc: HipToolchain(hipcc, hipcc_release(hipcc), hip_runtime_dir(hipcc))
-    )
+    return list(hip_toolchains_on(os.environ.get("PATH", "")))
+
+
+# keyed on PATH, as cuda_toolchains_on
+@functools.lru_cache(maxsize=None, typed=True)
+def hip_toolchains_on(search_path: str) -> tuple[HipToolchain, ...]:
+    make = lambda hipcc: HipToolchain(hipcc, hipcc_release(hipcc), hip_runtime_dir(hipcc))  # noqa: E731
+    return tuple(discover_toolchains_of("hipcc", make))
 
 
 def hip_link_flags(directory: str) -> list[str]:

@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Regressions of the build layer: persistent promotion inside parallel maps, device runtime discovery, init/exit
 status, entry binding, complex tolerance floors, compile timeouts, the forked child's setup and a missing frame."""
@@ -82,6 +82,24 @@ def test_discovery_skips_an_nvcc_that_cannot_link_cudart(tmp_path: Path, monkeyp
     monkeypatch.setenv("PATH", str(tmp_path))
     with pytest.warns(UserWarning, match="cannot find -lcudart"):
         assert toolchain.discover_cuda_toolchains() == []
+
+
+# Reproducer (never remove): a failed probe raised past the lru_cache, so a GH200 judge image whose pip nvcc cannot link
+# cudart re-ran the probe link for each of 56 kernel builds (M6, 0.2.5)
+def test_an_nvcc_that_fails_its_probe_is_probed_once_per_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = tmp_path / "calls"
+    fake_tool(
+        tmp_path,
+        "nvcc",
+        f'case "$1" in --version) echo "Cuda compilation tools, release 13.0";; '
+        f'*) echo link >> {log}; echo "ld: cannot find -lcudart" >&2; exit 1;; esac',
+    )
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.warns(UserWarning, match="cannot find -lcudart"):
+        toolchain.discover_cuda_toolchains()
+
+    assert toolchain.discover_cuda_toolchains() == []
+    assert log.read_text().splitlines() == ["link"]
 
 
 STATUS_LIBRARY = """

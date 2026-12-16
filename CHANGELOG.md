@@ -11,6 +11,9 @@
 
 ### Fixed
 
+- **A compiler that fails its probe is probed once**: toolchain discovery (`discover_cuda_toolchains`,
+  `discover_hip_toolchains`) is cached per `PATH`. A failed probe raised past the probe's cache, so a judge image whose
+  pip `nvcc` cannot link `cudart` ran the probe link again for every kernel build (56 times for ICON VT on GH200).
 - **`compress-indices` no longer narrows a nested SDFG's own array that shares the name**: the body was renamed with a word-boundary text patch over code strings, connectors and every nested SDFG, so a local array of a nested SDFG named like a narrowed one was renamed and narrowed as well and its values wrapped. The clone is renamed with DaCe's `replace_dict` (memlets, access nodes, interstate edges, loop headers, conditional guards) and only the nested descriptors a narrowed array feeds change their type.
 - **`compress-indices` and `compress-indices-assumed` are refused once the program has kernels**: on a GPU target the move applied after the scopes and the offload rewrote host arrays the device kernels do not read, and the program faulted on the device. The refusal names the way back (`rewind`). A device array is no candidate, since the narrowed body and its range check run on the host.
 - **No `copy-to-tma` on HIP**: the TMA unit is NVIDIA's, so `copy-to-tma` is a CUDA-only kind (`CUDA_ONLY`). A session on the HIP backend lists neither the kind nor its moves, and the generated skill pages, which describe HIP, no longer name it.
@@ -18,6 +21,13 @@
 
 ### Changed
 
+- **Default scopes: every top-level parallel map is a kernel, wherever it sits**: the default scopes descend every
+  conditional and loop, and each top-level parallel map becomes its own kernel; the conditions and the loops around it
+  stay in the program on the host. Only a loop holding no parallel map is taken whole, as one sequential kernel. A
+  conditional whose branch nested another conditional was taken whole before, so `propagate-config`, which wraps the
+  program in one conditional, made all of ICON velocity_tendencies one sequential kernel on the CPU and nothing ran on
+  the GPU. It now places 56 kernels, all on the GPU, with no device-to-host copy between them. The open-depth rule
+  (`OPEN_DEPTH`, `opened`, `open_block`, `block_units`, `parallel_maps`) is gone.
 - **Loops are lifted by DaCe's `ParallelizeLoops`**: the ICON VT recipe and the blocked-FP preparation no longer call `LoopToMap` directly. The recipe states its `permissive` mode through the pass and names every loop it keeps with DaCe's refusal in its step detail, and both log the refusals. The inlined nested-SDFG emitter emits `break` for a return itself instead of rewriting the emitted `return` lines.
 - **dace-relayout 0.5.0**: Tactics needs `dace-relayout>=0.5.0`. Tactics uses no `keep_layout`, so the new kept-node cast refusal does not reach its cast callback.
 - **`get_performance` takes `measure=correctness|half|full`** (breaking, was `timing=check|fast|full`): one `MeasureData` type is the field's spelling in the wire, server, session, plugin prompts, skill pages, tool texts and docs, and the old spelling is refused. The `fast` names became `half` (`MEASURE_*`, `HalfBundle`, `half_data`, `half_availability`, `Session.fastest_half`). The half bundle's draw and reference are made once per session (`Session.half_draw`), as the check bundle's already were, so a program change redraws only the closure arrays.
