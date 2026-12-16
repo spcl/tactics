@@ -3,49 +3,26 @@
 
 # How Tactics is built and how to extend it
 
-[Overview](../README.md). What each stage decides is in [stages.md](stages.md); the tree the agent reads is in
-[ir.md](ir.md), and what an episode's record holds in [plugin-record.md](plugin-record.md). Tactics' own phases
-are in [phases.md](phases.md), every move kind in [moves.md](moves.md), and how a move answers with the subtree it rewrote in
-[subtree-answers.md](subtree-answers.md). This page is the map of the code: the layers, the phases an agent walks through, and where to add a
-move, a tool, a phase or a packet. Features that are designed and not yet built have one page each in
-[design/](design/README.md).
+[Overview](../README.md) · [stages](stages.md) · [IR](ir.md) · [phases](phases.md) · [moves](moves.md) ·
+[episode record](plugin-record.md) · [designs not yet built](design/README.md)
 
 ## The layers
 
-Calls go down this list. `tactics` never imports the bench at module level; only `tactics_bench` and the plugin's
-judge route do.
+Calls go down this list. `tactics` never imports the bench at module level.
 
 | Layer | Where | Holds |
 |---|---|---|
-| Agent tools | `plugin/tactics/plugin.toml` `[judge_mcp]`, `plugin/tactics/mcp_endpoint.py`, `plugin/tactics/tools/tactics.py` | The bench's MCP server lists `POST /tactics/mcp` and serves its tools; only `submit`, `score` and `profile` have agent-side wrappers. The agent image has no DaCe. |
-| Tool table | `tactics/wire.py` | Each tool's phase, arguments, description and effect. Pure pydantic, read by the judge's plugin route and the standalone MCP server. |
-| Judge route | `plugin/tactics/routes/tactics.py` | One session process per episode and kernel, one call at a time. |
-| Session process | `tactics/server.py` | A `Session` in its own process; `CALLS` maps each tool to a session call and closes tools by state. |
-| Session | `tactics/session.py` | The one API over the stages, used by agents, humans and the reference driver. Owns the SDFG. |
-| Stages | `tactics/stages/` | The seven stages, one module each (`canonicalize`, `moves`, `scopes`, `placement`, `kernel`, `variants`, `feedback`); `finalize` assembles the submission library and `performance` measures a copy. The move helpers live beside them: `expand`, `layout`, `lib_motion`, `precision`, `sinking`, `snapshot`, `vectorize` (one move kind each), `authored` (with `gate` and `requests`) for the requested-move catalogue, `families` for the on/off switch, and `phases` for the agent phases. |
-| IR helpers | `tactics/ir/` | The structure tree ([ir.md](ir.md)): rows and labels (`names`, `introspect`), bodies as Python (`emit_python`) or C (`emit_c`); outlining (`extract`), kernel dependencies (`depends`). |
-| Build | `tactics/build/` | Toolchains, flags, the timing arena, SDFG build settings. |
-| Corpus | `tactics/corpus/` | Bench kernels as DaCe programs, and the Python oracle a kernel is checked against. |
-| Bench columns | `tactics_bench/` | `tactics_reference`, `tactics_default` and `tactics_cpf_nowave` (no LLM: reference moves, the default moves on every kernel, or no moves on the canonical form without wavefronts), and `tactics_stub` and `tactics_two_stage` (CI stand-ins for an agent; the second walks every phase). `[ci]` in `plugin.toml` runs all five in the bench's CI, the second on `tactics-two-stage`. |
+| Agent tools | `plugin/tactics/` | the bench plugin: tools, judge route, prompts, packets |
+| Tool table | `tactics/wire.py` | each tool's phase, arguments, description and effect |
+| Session process | `tactics/server.py` | one `Session` per episode and kernel, one call at a time |
+| Session | `tactics/session.py` | the one API over the stages, used by agents, humans and reference solutions |
+| Stages | `tactics/stages/` | one module per stage, plus one per move family |
+| IR helpers | `tactics/ir/` | the structure tree, emitters, outlining, kernel dependencies |
+| Build | `tactics/build/` | toolchains, flags, timing, SDFG build settings |
+| Corpus | `tactics/corpus/` | bench kernels as DaCe programs and their Python oracles |
+| Bench columns | `tactics_bench/` | no-LLM baselines and CI stand-ins for an agent |
 
-A session starts from `server.start()`, which canonicalizes the program. Every stage has a default, so a run needs no
-agent. `Session.trial()` copies a session for work that must not stick: `performance` and `finalize` both run on one,
-so reading a time or taking a score never changes the program.
-
-## The phases
-
-Tactics owns its phases ([phases.md](phases.md)): the canonical parallel form runs once when the session starts,
-then the agent works through four phases in order (table there).
-
-The packets (`tactics`, `tactics-full` also `tactics-two-stage`, `tactics-subagents`, `tactics-requests`,
-`tactics-llvm`, `tactics-mlir`, `tactics-passes`) narrow the tools to the phases their agent runs; see `[packets.*]`
-in `plugin/tactics/plugin.toml` and the phases in [phases.md](phases.md).
-
-The subagent file lists no `tools` on purpose: the harnesses name tools differently, and the closing rules hold for
-every caller of the route. The agent focuses each kernel before it starts that kernel's subagent; a
-session has one focus, so of two subagents at once only the one on the kernel in focus can change it.
-Every packet narrows the built-in tools to `Read`, so the agent reads its prompt files and has no shell or editor on any
-harness that takes the packet: `claude`, `anthropic` and `openai`.
+`Session.trial()` copies a session for work that must not stick, so measuring never changes the program.
 
 ## How to extend it
 

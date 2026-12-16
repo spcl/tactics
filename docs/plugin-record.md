@@ -2,23 +2,10 @@
 
 [Overview](../README.md) · [Code map](README.md) · [Stages](stages.md)
 
-Every finished Tactics episode leaves one record that says what the agent called, what each call did, and why a
-refused call changed nothing. Two numbers of the study come from it through one script: how often calls were refused
-and why, and how many tokens an agent spent before and after it first wrote kernel code.
-
-## Where it comes from
-
-The judge route (`plugin/tactics/routes/tactics.py`) logs every call that reaches it, the refused and the failed
-included, in `calls-<episode>@<kernel>.jsonl` beside the journal. At every `finalize` it writes the record with the
-bench's `plugin_api.keep_record` into the episode's folder, as `plugin_records/tactics.json`. A graded submission
-always follows a `finalize`, and the bench archives the file with each `/submit` grade, so the record of a grade holds
-the episode up to that grade.
-
-Schema version 2 (2026-11-23), the shape of version 1 below. Only the labels a journal names differ: from
-version 2 a label the kernel phase handed out is never handed out again after `rewind`, while a version-1
-journal names the labels `rewind` reset the namer to hand out again. `scripts/attribute_moves.py` replays a version-1 journal with
-`Session.reissue_dropped_labels` (from a results DB the version comes with the record; a journal file takes
-`--schema 1`). `scripts/run_statistics.py` reads both.
+Every finished episode leaves one record: what the agent called, what each call did, and why a refused call changed
+nothing. The judge route logs every call and writes the record at every `finalize` into the episode's folder as
+`plugin_records/tactics.json`, so each graded submission has the record up to that grade. Schema version 2:
+`scripts/attribute_moves.py` and `scripts/run_statistics.py` also read version-1 records.
 
 The shape:
 
@@ -51,19 +38,12 @@ The shape:
 | `first_write_kernel` | the `index` of the first `write_kernel` call, or `null` |
 | `final` | the number of kernels the finalized program has |
 
-The bench caps a record at 256 KB. A larger record drops the calls with status `ok` and says `"truncated": true`.
-The journal is never shortened. A record that cannot be written costs the record, never the agent's call; the judge
-log says why.
-
-The packet the episode ran is not in the record: the bench's results database stores it with the episode. The two
-columns without an LLM (`tactics_bench`) write the same record through `FlavorOptimizer.keep_record`, with no
-calls and the default stages as `run_defaults` entries of the journal.
+A record over the bench's size cap drops the calls with status `ok` and says `"truncated": true`. The journal is never
+shortened. The no-LLM columns write the same record with no calls.
 
 ## Refusal classes
 
-`MoveResult.refusal` (`tactics/session.py`) holds the class of every refused labeled call. The code that refuses
-sets it: a planner returns a `Refused` (`tactics/records.py`), a `str` that carries its `Refusal`, so every caller
-that reads the text reads it as before.
+Every refused labeled call carries one class (`MoveResult.refusal`), set by the code that refuses.
 
 | Class | The call was refused because |
 |---|---|
@@ -76,9 +56,7 @@ that reads the text reads it as before.
 | `argument` | a tile size, cap, implementation, value, layout, or scope is wrong |
 | `other` | nothing classed it |
 
-A refused result of class `other` warns with `UnclassedRefusal`, and the test suite turns that warning into an
-error, so every refusal a test meets is classed. `tests/test_refusal_classes.py` also plans every candidate of every
-move kind on four corpus programs and requires a class for each refusal.
+An unclassed refusal warns, and the tests turn that warning into an error.
 
 ## The statistics
 
@@ -93,5 +71,3 @@ move kind on four corpus programs and requires a class for each refusal.
 | `forced`, `wrong_after_forced` | the forced moves, and the wrong kernels after the first of them |
 | `tokens_before_write`, `tokens_after_write` | the tokens at the first `write_kernel`, and those spent after it up to the last call |
 | `fresh_input_tokens`, `cached_input_tokens`, `output_tokens` | the bench's token columns of the episode |
-
-The script draws no figure. Figures go through `hpcagent_bench.stats` from its file.

@@ -3,88 +3,34 @@
 
 # Tactics
 
-Tactics lets an agent optimize a DaCe program only through legal, checked moves. A tactic is a
-transformation rule (`tile-for`, `interchange-for`, `doall-fusion`, ...); a move applies one tactic to labeled rows
-with its arguments; the ordered moves of an episode are its recipe, which replays the result. Install it with
-`pip install dace-tactics` (PyPI refuses the name `tactics`) and import it as `tactics`.
+Tactics lets an agent optimize a DaCe program only through legal, checked moves. A move applies one transformation
+(`tile-for`, `doall-fusion`, ...) to labeled rows of the program. The ordered moves of an episode are its recipe,
+which replays the result. Install with `pip install dace-tactics`, import as `tactics`.
 
-Tactics optimizes whole DaCe programs on CPU and GPU. It canonicalizes a program, reshapes its loop nests with
-legal moves, cuts it into kernels, places each kernel on a device, builds and sweeps each kernel, and reports what
-to change next. Every kernel is checked against its Python oracle, the whole program against the benchmark's
-reference.
-
-Every stage has a deterministic default, so a run works with no agent, one agent or a human driving the same
-`Session` API. Each call returns a typed record (`tactics/records.py`, frozen pydantic models).
+Tactics canonicalizes a program, reshapes its loop nests with moves, cuts it into kernels, places each kernel on the
+CPU or GPU, builds and sweeps each kernel, and reports what to change next. Every kernel is checked against its
+Python oracle, the whole program against the benchmark's reference. Every stage has a default, so the same `Session`
+API runs with no agent, an agent or a human.
 
 | Stage | Decides | Default | Call |
 |---|---|---|---|
 | [1 Canonicalize](docs/stages.md#stage-1-canonicalize) | canonical parallel form (CPF) | DaCe canonicalization up to fusion | |
-| [2 Moves](docs/stages.md#stage-2-moves) | fusion, fission, interchange, tiling, hoisting, layout, vectorization | canonicalization's fusion stage | `apply_move` |
-| [3 Scopes](docs/stages.md#stage-3-scopes) | which regions become kernels | parallel maps; sequential and mixed loops whole; large maps split | `set_scope`, `unset_scope` |
+| [2 Moves](docs/stages.md#stage-2-moves) | fusion, fission, interchange, tiling, layout, ... | DaCe's fusion stage | `apply_move` |
+| [3 Scopes](docs/stages.md#stage-3-scopes) | which regions become kernels | every top-level parallel map | `set_scope`, `unset_scope` |
 | [4 Placement](docs/stages.md#stage-4-placement) | device per kernel | parallel on GPU, sequential on CPU | `apply_scope_move`, `finalize_scope` |
-| [5 Kernels](docs/stages.md#stage-5-kernels) | each kernel's code | CPF C++ (CPU) or CUDA (GPU) | `write_kernel` |
-| [6 Variants](docs/stages.md#stage-6-variants) | compiler, FP mode, cost model | fastest variant that matches the oracle | `finalize` |
-| [7 Feedback](docs/stages.md#stage-7-feedback) | what to try next | hints, whole-program and kernel times, offloading | `get_performance` |
+| [5 Kernels](docs/stages.md#stage-5-kernels) | each kernel's code | CPF C++ (CPU) or CUDA/HIP (GPU) | `write_kernel` |
+| [6 Variants](docs/stages.md#stage-6-variants) | compiler and FP mode | fastest variant matching the oracle | `finalize` |
+| [7 Feedback](docs/stages.md#stage-7-feedback) | what to try next | times, hints, transfers | `get_performance` |
 
-## Agents: the HPCAgent-Bench plugin
+## Agents
 
-[plugin/tactics](plugin/tactics) is an HPCAgent-Bench plugin. Point `HPCAGENT_BENCH_USER_PLUGIN_DIRS` at it and
-run the `tactics` packet; it sets the library input mode itself (`finalize` hands the judge a library). The
-`tactics` packet exposes the moves phase; scopes, placement and kernel builds run their defaults in
-`get_performance` and `finalize`, on a copy, so a score leaves the moves open. The `tactics-full` packet (alias
-`tactics-two-stage`) is structured, then unstructured: the agent settles moves and scopes, placement fixes the
-kernels, and the agent then writes and tunes them one at a time.
-`tactics-subagents` hands each kernel to a `kernel-optimizer` subagent. `tactics-requests` is `tactics` with
-`request_transformation`, which records a transformation no move offers ([design](docs/design/transformation-requests.md)).
-`tactics-llvm` and `tactics-mlir` are the baselines that choose compiler passes instead of moves: the same program,
-entry and library, every kernel built through the agent's `opt -passes=` or `polygeist-opt --pass-pipeline=` pipeline.
-`tactics-passes` is the pass-move agent: named MLIR, then LLVM, passes applied one at a time, with the loops after
-each move ([design](docs/design/mlir-llvm-agent.md)).
-The skill page in the prompt ([source](plugin/tactics/prompt/skill-source.md)) explains the tree and the moves. Each
-tool is listed with MCP annotations: reads are read-only, `add` changes the program (an inverse or another call
-undoes it), `replace` overwrites earlier work (`write_kernel`, `unset_scope`, `undo_phase`, `return_to_phase`).
+[plugin/tactics](plugin/tactics) is an HPCAgent-Bench plugin: point `HPCAGENT_BENCH_USER_PLUGIN_DIRS` at it and pick a
+packet. `tactics` offers the moves. `tactics-full` adds scopes, placement and hand-written kernels. `tactics-subagents`
+hands each kernel to a subagent. `tactics-llvm`, `tactics-mlir` and `tactics-passes` are baselines that choose compiler
+passes instead of moves. Tools and their phases are declared once in `tactics/wire.py`, the packets in
+`plugin/tactics/plugin.toml`.
 
-Each tool's phase is declared once in `tactics/wire.py` (`TOOLS`, read by both sides); the packets narrow them in
-`plugin/tactics/plugin.toml`. Each tool's description there says what it does and holds its rules, once.
-
-Seven tools measure, so they hold a device slot: `get_performance`, `write_kernel`, `time_kernel`, `finalize`,
-`tune_move`, `apply_moves` and `apply_schedule_move` (`tactics/server.py`: `MEASURING`). Every
-other program call answers at once without measuring and takes no device slot. Stages not reached yet run with
-their defaults on a copy, each kernel built in the first configuration of the sweep so that two measurements compare.
-The answer is reused until the program changes, and a kernel's until it does. What `get_performance` reports is in
-[stages.md](docs/stages.md#stage-7-feedback). `finalize` builds the program in the bench C ABI, each kernel linked from its own
-build (the sweep's winner by default), into the shared folder. The packet's `score`, `submit` and `profile` replace the
-bench's: they take no code, and each sends the judge the library `finalize` built with its `workspace_bytes`, which that
-library's scratch needs.
-
-Every library call has its implementation from the start, the fastest this host has for the target, shown in the tree;
-`pure` loops come only from `inline-library` or `set-library-implementation`, or where a call has nothing else.
-
-A call stops when its client leaves or after `TOOL_TIMEOUT_S`, and the session keeps what it built and measured, so
-repeating the call goes on from there. The route journals every change, and a session that dies is rebuilt from it.
-
-[docs/README.md](docs/README.md) maps the code and the phases, and says how to add a move, a tool, a phase or a packet.
-
-## MCP server
-
-`tactics-mcp KERNEL [--preset S] [--datatype float64] [--gpu]` serves the same tools over MCP (stdio) on one bench
-kernel, for any MCP client. Each tool's input schema is its pydantic model's (`tactics/wire.py`), and its hints
-(read-only, destructive) follow its effect. Inside the bench judge, the plugin serves the same tools as JSON-RPC at
-`POST /tactics/mcp`; the bench's own MCP server lists them there (`[judge_mcp]` in `plugin/tactics/plugin.toml`) and
-sends the episode's identity and the packet's move families and agent phases in each call's `_meta`. Only `submit`,
-`score` and `profile` are agent-side tools: they finalize the session's program first.
-
-## Quick start
-
-```bash
-python examples/quickstart.py --device cpu --out quickstart_out
-python examples/quickstart.py --device gpu --kernel jacobi_1d --out quickstart_jacobi
-```
-
-It runs every default on an HPCAgent-Bench kernel at preset S and saves each stage's SDFG and tree, the kernel DAG, each
-kernel's unit and library, the program's code, the winning variant and the feedback. On `fuse_diamond`, canonicalization
-turns four sequential loops into one parallel map. A benchmark's reference solution is replayed with `python -m
-tactics.replay reference_solutions/<kernel>.py` ([reference solutions](reference_solutions/README.md)).
+`tactics-mcp KERNEL [--preset S] [--gpu]` serves the same tools over MCP for any client.
 
 ## The program as a tree
 
@@ -99,7 +45,7 @@ def blur_steps(A: dace.float64[N], B: dace.float64[N], W: dace.float64[N, N], y:
     y[:] = W @ A
 ```
 
-`get_cpf` prints, every state closed:
+`get_cpf` prints:
 
 ```text
 SDFG 'blur_steps'
@@ -108,7 +54,7 @@ SDFG 'blur_steps'
 `- state2  doalls=1  reads=['A', 'W'] writes=['y']
 ```
 
-and `view_tree expand=[state3, doall3, doall4]` opens the time step's state and two of its doalls; `doall5` stays closed:
+and `view_tree expand=[state3, doall3, doall4]` opens rows:
 
 ```text
 SDFG 'blur_steps'
@@ -125,65 +71,36 @@ SDFG 'blur_steps'
 `- state2  doalls=1  reads=['A', 'W'] writes=['y']
 ```
 
-Rows print as in [the IR](docs/ir.md): `for`, `state`, `doall`, `lib_*`, with reads, writes and labels.
-A move retires the labels it took ([labels](docs/ir.md#labels-and-names), `apply_move` help).
-The [skill page source](plugin/tactics/prompt/skill-source.md) has the tree's vocabulary and how to pick a move. Every
-packet with moves carries it in its prompt, without its frontmatter and with the move kinds of the packet's families
-and phases (`plugin/tactics/prompt/skill/`, generated). No packet is offered it as a skill file, so an agent never
-reads a copy built for other phases. [docs/moves.md](docs/moves.md) lists every move kind: its rows,
-arguments, family, whether it is checked or assumed, its inverse and its phase.
+Rows are `for`, `state`, `doall` and `lib_*`, with reads, writes and labels ([the IR](docs/ir.md)). A move retires
+the labels it rewrote. [docs/moves.md](docs/moves.md) lists every move kind.
 
 ## Install and test
-
-From PyPI (DaCe extended comes as `dace-extended`, imported as `dace`):
 
 ```bash
 pip install dace-tactics
 ```
 
-From a checkout of https://github.com/spcl/tactics:
+From a checkout:
 
 ```bash
-sudo bash scripts/setup_apt.sh                                          # compilers, libomp, BLAS, binutils (Ubuntu)
-export "$(bash scripts/setup_hptt.sh "$HOME/hptt" | tail -1)"          # HPTT for tensor transposes; sets HPTT_ROOT
-uv sync --extra bench --group dev                                       # the bench, dev tools and FP-Arena
-pre-commit install                                                      # ruff check, ruff format, headers
-pytest -m "not integration and not cloudsc and not gpu and not vendor"  # unit set, as CI runs it
-pytest -m integration                                                   # compiles and runs; bench OpenMP env (CI)
-pytest -m cloudsc                                                       # every phase on cloudsc_monolith vs the bench (CI)
+sudo bash scripts/setup_apt.sh                                          # compilers, libomp, BLAS (Ubuntu)
+export "$(bash scripts/setup_hptt.sh "$HOME/hptt" | tail -1)"          # HPTT, needed for CPU tensor transposes
+uv sync --extra bench --group dev
+pre-commit install
+pytest -m "not integration and not cloudsc and not gpu and not vendor"  # unit set
 ```
 
-HPCAgent-Bench (`hpcagent-bench`), DaCe extended (`dace-extended`), dace-relayout and FP-Arena come from PyPI, in a
-checkout as in a pip install. [Packages](docs/packages.md) shows which of them imports which. Tactics is a user plugin of the bench (`plugin/tactics`, through
-`HPCAGENT_BENCH_USER_PLUGIN_DIRS`); the bench never imports it. The plugin, its packets, optimizers, judge route
-(`/tactics/<tool>`), `TACTICS_*` settings and record file (`tactics.json`) are all named `tactics`. Tactics assumes Linux.
-A pip install of the bench does not ship the KernelBench submodule, so an ML kernel (`conv2d_*`) has no PyTorch
-reference, and a session on one stops with `ReferenceUnavailable`. Point `HPCAGENT_BENCH_ML_KERNELBENCH_DIR` at an
-initialized KernelBench checkout to run them.
-Keep `HPTT_ROOT` set when building: on the CPU, DaCe lowers a top-level tensor transpose (8 of the 23 `conv2d_*`
-kernels have one) only to HPTT, and without it the build stops with `SilentPureLowering`.
+`python examples/quickstart.py --device cpu --out quickstart_out` runs every default on one bench kernel and saves each
+stage's output. `python -m tactics.replay reference_solutions/<kernel>.py` replays a reference solution.
 
-## Layout
+ML kernels (`conv2d_*`) need `HPCAGENT_BENCH_ML_KERNELBENCH_DIR` pointing at a KernelBench checkout for their
+reference. Linux only.
 
-```text
-tactics/
-  session.py   the one API over all stages
-  replay.py    replay a benchmark's reference-solution script next to the default, timed and oracle-checked
-  records.py   the typed answers and their status enums
-  stages/      canonicalize, moves, scopes, placement, kernel, variants, feedback, performance
-  ir/          extraction, the Python oracle, the kernel DAG, structure trees
-  build/       compile and link, compilers on PATH, FP flags, validate-and-time, fork isolation
-  corpus/      HPCAgent-Bench kernels and the oracle bridge
-plugin/tactics/  the HPCAgent-Bench plugin: tools, judge route, method prompt
-reference_solutions/  one reference-solution script per benchmark, replayed by tactics/replay.py
-```
+## More
 
-More: [the structure tree, Tactics' IR](docs/ir.md), [Python oracle](docs/oracle.md), [kernel DAG](docs/depends.md),
-[build and runtime linking](docs/build.md), [FP modes and cost models](docs/fp-and-vectorization.md). Contributors
-follow [AGENTS.md](AGENTS.md).
+[How the code is organized and how to extend it](docs/README.md) · [the IR](docs/ir.md) · [oracle](docs/oracle.md) ·
+[kernel DAG](docs/depends.md) · [build](docs/build.md) · [FP modes](docs/fp-and-vectorization.md) ·
+[packages](docs/packages.md) · contributors read [AGENTS.md](AGENTS.md).
 
-## References
-
-- Stage 1 builds on *The Canonical Parallel Form as a Substrate for Parallelizing Compilers and Agentic
-  Optimizers*, which defines CPF.
-- The benchmark kernels and references come from *HPCAgent-Bench*.
+Stage 1 builds on *The Canonical Parallel Form as a Substrate for Parallelizing Compilers and Agentic Optimizers*.
+The benchmark kernels come from *HPCAgent-Bench*.
