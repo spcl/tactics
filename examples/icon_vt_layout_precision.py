@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """ICON's velocity tendencies: layout x precision, lowered through FP-Arena.
 
-The kernel is ``corpus/icon_one_loop.py`` (ICON's ``one_loop`` half-level edge nest): a vertical
+The kernel is ``examples/icon_one_loop.py`` (ICON's ``one_loop`` half-level edge nest): a vertical
 backward difference of ``vn`` and a level difference of ``vt - wgtfac_e``. ``klon`` is ICON's own
 ``(nblock, nlev, nproma)`` order; ``klev`` makes each level column contiguous, which the ``jk`` and
 ``jk - 1`` reads stream. Each layout is combined with fp64, fp32 and fp16; FP-Arena's
@@ -29,11 +29,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 import dace
+import icon_one_loop
 import numpy as np
 from dace import symbolic
 from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
 from dace.transformation.passes.canonicalize.pipeline import canonicalize
-from relayout.corpus import icon_one_loop
 from relayout.ops import Permute, Requests
 from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.passes.sdfg.canonicalize_schedule import canonicalize_schedule
