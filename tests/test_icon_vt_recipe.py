@@ -14,9 +14,11 @@ from test_storage_moves import transient_in_a_doall_body
 
 from tactics import IconVtConfig, Session, apply_icon_vt_recipe, optimize_icon_vt_sdfg
 from tactics.corpus.bench import corpus_kernel, preset_sizes
-from tactics.recipes.icon_vt import run_storage_moves
+from tactics.recipes.icon_vt import ICON_VT_FIXED_CONFIG, run_storage_moves
+from tactics.server import Setup, started_session
 from tactics.stages.compress_indices import compress_index_arrays
 from tactics.stages.moves import COMPRESS_INDICES, PROPAGATE_CONFIG, config_names
+from tactics.stages.placement import device_copies
 from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
 
 N = dace.symbol("N")
@@ -132,3 +134,41 @@ def test_optimize_icon_vt_sdfg_gpu_target_attaches_sdfg_before_convert_state() -
     assert count == 1
     assert any(name.endswith("edge_idx_uint16") for name in optimized.arrays)
     optimized.validate()
+
+
+def round_trips(copies: list[tuple[str, str]], storage: dict[str, dace.data.Data]) -> list[str]:
+    """The host arrays ``copies`` (in program order) send to the device after a copy brought them back from it."""
+    back: set[str] = set()
+    found: list[str] = []
+    for src, dst in copies:
+        if storage[src].storage == dace.StorageType.GPU_Global:
+            back.add(dst)
+        elif src in back:
+            found.append(src)
+    return found
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(3600)
+def test_the_bench_vt_kernel_runs_on_the_gpu_and_sends_only_a_one_element_array_back_mid_program() -> None:
+    # Owner ruling (2026-12-16): ICON VT runs fully on the GPU, as its OpenACC version does; only a length-1 array is
+    # copied back to the host. Static: every kernel is rendered for the GPU, nothing is compiled or run.
+    session = started_session(Setup("icon_velocity_tendencies", "S", "float64", gpu=True), codegen="first")
+    names = config_names(session.sdfg)
+    fixed = {**ICON_VT_FIXED_CONFIG, "istep": 1, "lvn_only": 0}
+    session.apply_move(PROPAGATE_CONFIG, (), config_values={n: [v] for n, v in fixed.items() if n in names})
+    session.run_defaults("moves")
+    session.default_scopes()
+    session.finalize_scope()
+    storage = {name: desc for sd in session.sdfg.all_sdfgs_recursive() for name, desc in sd.arrays.items()}
+
+    with dace.config.set_temporary("compiler", "cuda", "backend", value="cuda"):
+        rendered = [session.default_kernel(name) for name in session.devices()]
+    copies = device_copies(session.sdfg)
+    back = [dst for src, dst in copies if storage[src].storage == dace.StorageType.GPU_Global]
+    sent = [src for src, _ in copies if storage[src].storage != dace.StorageType.GPU_Global]
+
+    assert set(session.devices().values()) == {"gpu"} and len(rendered) == len(session.devices())
+    assert [name for name in back if storage[name].transient and storage[name].total_size != 1] == []
+    assert len(sent) == len(set(sent)), "each host array goes to the device once"
+    assert round_trips(copies, storage) == []

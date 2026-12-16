@@ -87,6 +87,13 @@ Changelog = "https://github.com/spcl/tactics/blob/main/CHANGELOG.md"
 # spcl's PyPI `dace` installs the same `dace` package as dace-extended: never install it.
 override-dependencies = ["dace ; sys_platform == 'never'"]
 
+# The v1.2.0 port tests against the unreleased dace-extended v1.2.0 candidate and HPCAgent-Bench v1.2.0 branch; the
+# release replaces these with the PyPI floors.
+[tool.uv.sources]
+dace-extended = { git = "https://github.com/ThrudPrimrose/dace", rev = "83b0f9c36410b60801d3786c3d19bc6b4d9a7da8" }
+hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "1cfb4c7e54566baf5a1d1db511f61d48a39092f2" }
+hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "1cfb4c7e54566baf5a1d1db511f61d48a39092f2", subdirectory = "agent" }
+
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]
 
