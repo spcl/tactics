@@ -137,7 +137,7 @@ def token_counter(name: str) -> Callable[[str], int]:
         return lambda text: len(encoding.encode(text, disallowed_special=()))
     if not Path(name).is_file():
         raise ValueError(f"unknown tokenizer {name!r}: neither {sorted(TIKTOKEN_NAMES)} nor a tokenizer.json file")
-    tokenizer = Tokenizer.from_file(name)
+    tokenizer = Tokenizer.from_file(name).compile()
     return lambda text: len(tokenizer.encode(text).ids)
 
 

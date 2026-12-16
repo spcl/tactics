@@ -23,7 +23,14 @@ FAMILIES: dict[str, frozenset[str]] = {
         }
     ),
     "specialize": frozenset(
-        {"propagate-config", "specialize-symbol", "compress-indices", "compress-indices-assumed", "unroll-for", "unroll-doall"}
+        {
+            "propagate-config",
+            "specialize-symbol",
+            "compress-indices",
+            "compress-indices-assumed",
+            "unroll-for",
+            "unroll-doall",
+        }
     ),
     "library": frozenset(
         {"lib-before", "lib-after", "lib-into", "split-blocking", "inline-library", "set-library-implementation"}

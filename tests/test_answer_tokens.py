@@ -1,15 +1,18 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``scripts/answer_tokens.py``: the answers of a fixed call sequence, rendered as the agent reads them and counted."""
 
 import json
+import tempfile
 from collections.abc import Iterator
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
 from helpers import load_script
 from hpcagent_agent.plugins import Plugin
+from tokenizers import Tokenizer, models, pre_tokenizers
 
 from tactics.server import Reply
 
@@ -164,6 +167,20 @@ def test_an_unknown_tokenizer_name_is_refused_by_name() -> None:
 
     with pytest.raises(ValueError, match="unknown tokenizer 'o200k'"):
         sut.token_counter("o200k")
+
+
+# Reproducer (never remove): tokenizers 1.0 moved encode from Tokenizer to the CompiledTokenizer that compile() returns,
+# so a tokenizer.json counter failed mypy and would have raised at its first count (0.2.4 CI)
+def test_a_tokenizer_json_file_counts_one_token_per_word() -> None:
+    sut = script()
+    tokenizer = Tokenizer(models.WordLevel({"hello": 0, "world": 1, "[UNK]": 2}, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    with tempfile.TemporaryDirectory() as folder:
+        path = str(Path(folder) / "tokenizer.json")
+        tokenizer.save(path)
+        tokens_of = sut.token_counter(path)
+
+        assert tokens_of("hello world again") == 3
 
 
 def test_o200k_base_counts_special_token_text_as_plain_text() -> None:
