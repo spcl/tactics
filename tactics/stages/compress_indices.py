@@ -113,22 +113,22 @@ def compression_refusal(sdfg: SDFG, containers: Sequence[str] | None, dtype: str
     target_dtype, _, _ = NARROW_DTYPES[dtype]
     for name in containers:
         if name not in sdfg.arrays:
-            return Refused(f"{name!r} names no array of the program; candidates: {candidates}.", Refusal.ARGUMENT)
+            return Refused(f"{name!r} names no array of the program. Candidates: {candidates}.", Refusal.ARGUMENT)
         desc = sdfg.arrays[name]
         if not isinstance(desc, dace.data.Array) or not np.issubdtype(desc.dtype.type, np.integer):
             return Refused(
-                f"{name!r} holds {desc.dtype.to_string()}, not integers: compress-indices narrows integer index arrays only; "
-                f"candidates: {candidates}.",
+                f"{name!r} holds {desc.dtype.to_string()}, not integers: compress-indices narrows integer index arrays only. "
+                f"Candidates: {candidates}.",
                 Refusal.ARGUMENT,
             )
         if name not in candidates:
             return Refused(
-                f"{name!r} is not a read-only integer array the program reads at 32 bits or more; candidates: "
+                f"{name!r} is not a read-only integer array the program reads at 32 bits or more. Candidates: "
                 f"{candidates}.",
                 Refusal.ARGUMENT,
             )
         if target_dtype.bytes >= desc.dtype.bytes:
-            return Refused(f"{name!r} is already {desc.dtype}; {dtype} is not narrower.", Refusal.ARGUMENT)
+            return Refused(f"{name!r} is already {desc.dtype}, and {dtype} is not narrower.", Refusal.ARGUMENT)
     return None
 
 

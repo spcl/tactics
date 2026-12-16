@@ -25,6 +25,7 @@ from tactics.stages.canonicalize import Targets
 from tactics.stages.compress_indices import (
     bounds_of_dtype,
     compress_index_arrays,
+    compression_refusal,
     index_candidates,
     narrow_index_arrays,
 )
@@ -154,6 +155,19 @@ def test_a_float_array_is_refused_with_the_reason(tmp_path: Path, kind: str) -> 
     assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
     assert "'field' holds float64, not integers" in refused.reason and "integer index arrays only" in refused.reason
     assert sut.sdfg.hash_sdfg() == before
+
+
+# Reproducer (never remove): compress-indices refusals joined clauses with semicolons, which agent-facing text never has
+# (tactics/stages/compress_indices.py compression_refusal, 0.3.0 review)
+@pytest.mark.parametrize(
+    ("containers", "dtype"),
+    [(["nothing"], "uint8"), (["field"], "uint8"), (["out"], "uint8"), (["idx"], "int64"), ([], "uint8")],
+)
+def test_every_refusal_reads_without_a_semicolon(containers: list[str], dtype: str) -> None:
+    refused = compression_refusal(gather.to_sdfg(simplify=True), containers, dtype)
+
+    assert refused is not None
+    assert ";" not in refused
 
 
 # Reproducer (never remove): a dtype outside the narrow table fell back to numpy's range instead of raising (tactics/stages/compress_indices.py bounds_of_dtype, 0.3.0 review)
