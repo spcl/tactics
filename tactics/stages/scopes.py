@@ -128,15 +128,13 @@ def replace_nsdfg_with_external(boundary: Boundary, name: str) -> ExternalCall:
     own = {*boundary.inputs, *boundary.outputs, *boundary.symbols}
     ext.abi_order = [arg for arg in oracle.args if arg in own]
     state.add_node(ext)
-    # a memlet is never shared between edges
+    # the edges move to the kernel: removing the nest with its edges would remove the order tokens it shares with ext
     for e in state.in_edges(nsdfg):
-        state.add_edge(
-            e.src, e.src_conn, ext, in_conn(e.dst_conn) if e.dst_conn is not None else None, copy.deepcopy(e.data)
-        )
+        state.remove_edge(e)
+        state.add_edge(e.src, e.src_conn, ext, in_conn(e.dst_conn) if e.dst_conn is not None else None, e.data)
     for e in state.out_edges(nsdfg):
-        state.add_edge(
-            ext, out_conn(e.src_conn) if e.src_conn is not None else None, e.dst, e.dst_conn, copy.deepcopy(e.data)
-        )
+        state.remove_edge(e)
+        state.add_edge(ext, out_conn(e.src_conn) if e.src_conn is not None else None, e.dst, e.dst_conn, e.data)
     state.remove_node(nsdfg)
     return ext
 

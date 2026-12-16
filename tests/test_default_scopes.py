@@ -8,12 +8,15 @@
 the same afterwards."""
 
 import dace
+import networkx as nx
 import numpy as np
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg.state import ConditionalBlock, LoopRegion
 from helpers import blocks_of, same_result, session_and_reference
 
+from tactics.ir.extract import extract_map_nest
 from tactics.stages.canonicalize import Targets
+from tactics.stages.scopes import replace_nsdfg_with_external
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 8
@@ -207,3 +210,35 @@ def test_default_scopes_keeps_a_chosen_kernel_inside_a_loop_and_scopes_the_rest(
     assert len(others) == 1 and others[0].name != chosen
     assert sorted(ext.name for ext in external_calls(session.sdfg)) == sorted([chosen, others[0].name])
     assert blocks_of(session.sdfg, LoopRegion) == 1
+
+
+def fill_then_ordered_write() -> dace.SDFG:
+    """A map that fills ``A`` with no input, ordered by an empty edge before a tasklet writing ``b``, as the zero
+    fill of a matrix product's output is ordered before the product in ``conv2d_gn_scale_maxpool_clamp``."""
+    sdfg = dace.SDFG("fill_then_ordered_write")
+    sdfg.add_array("A", [N], dace.float64)
+    sdfg.add_array("b", [1], dace.float64)
+    state = sdfg.add_state()
+    entry, exit_node = state.add_map("fill", dict(i="0:N"))
+    zero = state.add_tasklet("zero", {}, {"y"}, "y = 0.0")
+    state.add_edge(entry, None, zero, None, dace.Memlet())
+    state.add_memlet_path(zero, exit_node, state.add_write("A"), memlet=dace.Memlet("A[i]"), src_conn="y")
+    after = state.add_tasklet("after", {}, {"y"}, "y = 1.0")
+    state.add_edge(exit_node, None, after, None, dace.Memlet())
+    state.add_edge(after, "y", state.add_write("b"), None, dace.Memlet("b[0]"))
+    sdfg.validate()
+    return sdfg
+
+
+# Reproducer (never remove): replacing the extracted nest by its kernel removed the nest with its edges, and with
+# them the order token the kernel shared, so the zero fill of conv2d_gn_scale_maxpool_clamp's product output ran
+# unordered with the product (wrong out)
+def test_a_kernel_keeps_the_order_its_map_had_before_a_later_node() -> None:
+    sdfg = fill_then_ordered_write()
+    state = sdfg.start_state
+    (entry,) = [n for n in state.nodes() if isinstance(n, dace.nodes.MapEntry)]
+    (after,) = [n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet) and n.label == "after"]
+
+    ext = replace_nsdfg_with_external(extract_map_nest(sdfg, entry, name="fill"), "fill")
+
+    assert nx.has_path(state.nx, ext, after)
