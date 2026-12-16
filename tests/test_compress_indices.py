@@ -51,7 +51,7 @@ def run(compiled: dace.CompiledSDFG, idx: np.ndarray) -> np.ndarray:
 
 
 def reference(idx: np.ndarray) -> np.ndarray:
-    return (np.arange(512, dtype=np.float64) + 0.5)[idx] * 2.0
+    return np.asarray((np.arange(512, dtype=np.float64) + 0.5)[idx] * 2.0)
 
 
 def compressed(narrow: str = "uint8") -> dace.CompiledSDFG:
@@ -235,7 +235,7 @@ def control(idx: dace.int32[N], out: dace.float64[N]) -> None:
 def reads_of(sdfg: dace.SDFG, name: str) -> dict[str, int]:
     """How many interstate assignments, conditions, loop headers, guards and memlets of ``sdfg`` name ``name``."""
     word = re.compile(rf"\b{name}\b")
-    found = dict.fromkeys(("assignment", "loop", "guard", "memlet", "access"), 0)
+    found: dict[str, int] = dict.fromkeys(("assignment", "loop", "guard", "memlet", "access"), 0)
     for edge in sdfg.all_interstate_edges():
         found["assignment"] += sum(bool(word.search(str(v))) for v in edge.data.assignments.values())
         found["assignment"] += bool(word.search(edge.data.condition.as_string))

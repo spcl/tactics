@@ -476,7 +476,7 @@ def fresh_name(base: str, taken: OrderedSet[str]) -> str:
 def own_names(sdfg: dace.SDFG) -> OrderedSet[str]:
     """The data, symbols, bindings and map parameters of ``sdfg`` itself, nested SDFGs excluded."""
     names = OrderedSet([*sdfg.arrays, *sdfg.symbols, *own_bindings(sdfg)])
-    names.update(p for e, s in placed(sdfg, nodes.MapEntry) if s.sdfg is sdfg for p in strings(e.map.params))
+    names.update([p for e, s in placed(sdfg, nodes.MapEntry) if s.sdfg is sdfg for p in strings(e.map.params)])
     return names
 
 
@@ -948,9 +948,15 @@ def fold_of(scope: Scope, state: SDFGState, node: nodes.NestedSDFG, edge: MultiC
 def folded_lines(scope: Scope, node: nodes.NestedSDFG, body: list[str], folds: list[Fold]) -> list[str]:
     """``body`` run from each fold's identity, then combined with the value its target held before: the body's own value
     is what the outer write-conflict resolution adds to the target, however the body writes it."""
-    taken = set(re.findall(r"\w+", "\n".join(body)))
-    taken |= (
-        scope.active | set(scope.sdfg.arrays) | set(scope.sdfg.symbols) | set(node.sdfg.arrays) | set(node.sdfg.symbols)
+    taken = OrderedSet(
+        [
+            *re.findall(r"\w+", "\n".join(body)),
+            *scope.active,
+            *scope.sdfg.arrays,
+            *scope.sdfg.symbols,
+            *node.sdfg.arrays,
+            *node.sdfg.symbols,
+        ]
     )
     before: list[str] = []
     after: list[str] = []

@@ -95,7 +95,7 @@ class Ledger:
 
     writes: dict[str, list[Write]] = field(default_factory=dict)
     sizes: dict[str, int | None] = field(default_factory=dict)
-    transients: OrderedSet[str] = field(default_factory=OrderedSet)
+    transients: OrderedSet[str] = field(default_factory=lambda: OrderedSet([]))
 
     def write(self, key: str, write: Write) -> None:
         self.writes.setdefault(key, []).append(write)

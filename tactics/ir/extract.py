@@ -101,7 +101,7 @@ def copy_scope_edges(
             )
 
 
-def twin_of(state: SDFGState, keep: dict[nodes.Node, None]) -> tuple[SDFGState, dict[nodes.Node, nodes.Node]]:
+def twin_of(state: SDFGState, keep: OrderedSet[nodes.Node]) -> tuple[SDFGState, dict[nodes.Node, nodes.Node]]:
     """``keep``'s nodes and the edges between them, copied into a new state of a new SDFG that has the program's
     symbols and the containers they touch, and the copies by original."""
     sdfg = state.sdfg
@@ -131,7 +131,7 @@ def state_twin(state: SDFGState) -> tuple[SDFGState, dict[nodes.Node, nodes.Node
     """A copy of ``state`` with its nodes and the edges between them, alone in a new state of a new SDFG that has the
     program's symbols and the containers they touch: probing a rewrite of the state copies that state, not the
     program."""
-    return twin_of(state, dict.fromkeys(state.nodes()))
+    return twin_of(state, OrderedSet(state.nodes()))
 
 
 def detached_twin(
