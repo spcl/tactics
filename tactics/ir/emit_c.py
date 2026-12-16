@@ -6,11 +6,11 @@
 element its memlet names, and a connector that takes more than one element (a vector lane, a tile) takes the address
 of the first. Nothing is lowered or changed: the live program is read."""
 
-import re
 from collections.abc import Sequence
 
 import dace
 from dace import dtypes, subsets, symbolic
+from dace.codegen import cppunparse
 from dace.codegen.common import sym2cpp
 from dace.codegen.cppunparse import py2cpp
 from dace.data import Array
@@ -85,37 +85,19 @@ def accumulate(target: str, wcr: str, value: str) -> str:
     return f"{target} = ({wcr})({target}, {value});"
 
 
-#: A string or character literal in emitted C: its text names no connector, so the connector pattern below
-#: matches around it, never inside it.
-LITERAL = r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
-
-
 def tasklet_c(state: SDFGState, tasklet: nodes.Tasklet) -> list[str]:
     """``tasklet`` with each connector replaced by the access its memlet names; an accumulated output keeps its
     connector as a local and is combined into its target after the code."""
-    code = tasklet.code.as_string
-    # the connectors are declared (they become accesses below), so no assignment to one is spelled a declaration
-    connectors = {**tasklet.in_connectors, **tasklet.out_connectors}
-    text = py2cpp(code, defined_symbols=connectors) if tasklet.language is dtypes.Language.Python else code
-    named: dict[str, str] = {}
+    reads, writes = cppunparse.tasklet_connector_memlets(state, tasklet)
+    named = {conn: access(memlet, offset_of(state.sdfg, memlet.data)) for conn, memlet in reads.items()}
     folds: list[str] = []
-    for edge in state.in_edges(tasklet):
-        if edge.dst_conn is not None and not edge.data.is_empty():
-            named[edge.dst_conn] = access(edge.data, offset_of(state.sdfg, edge.data.data))
-    for edge in state.out_edges(tasklet):
-        if edge.src_conn is None or edge.data.is_empty():
-            continue
-        target = access(edge.data, offset_of(state.sdfg, edge.data.data))
-        if edge.data.wcr is None:
-            named[edge.src_conn] = target
+    for conn, memlet in writes.items():
+        target = access(memlet, offset_of(state.sdfg, memlet.data))
+        if memlet.wcr is None:
+            named[conn] = target
         else:
-            folds.append(accumulate(target, edge.data.wcr, edge.src_conn))
-    if named:
-        pattern = re.compile(
-            LITERAL + r"|\b(" + "|".join(map(re.escape, sorted(named, key=len, reverse=True))) + r")\b"
-        )
-        text = pattern.sub(lambda match: match.group(0) if match.group(1) is None else named[match.group(1)], text)
-    return [line for line in text.splitlines() if line.strip()] + folds
+            folds.append(accumulate(target, memlet.wcr, conn))
+    return cppunparse.unparse_tasklet_code(tasklet, named) + folds
 
 
 def address_of(access_text: str) -> str:

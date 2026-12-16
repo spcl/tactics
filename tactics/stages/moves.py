@@ -70,7 +70,7 @@ from dace.transformation.passes.canonicalize.untile_loops import (
     map_tile_pairs,
     untile_map_pair,
 )
-from dace.transformation.passes.config_propagation import ConfigPropagation, specialize_variant
+from dace.transformation.passes.config_propagation import ConfigPropagation, check_specializable, specialize_variant
 from dace.transformation.passes.cpu_specialization.interchange_loops_into_lane_maps import lane_axis_of
 from dace.transformation.passes.dead_dataflow_elimination import DeadDataflowElimination
 from dace.transformation.passes.drop_implied_guards import ImpliedGuard, drop_implied_guard, implied_guards
@@ -1570,19 +1570,15 @@ def plan_tile_for(row: Row, tile_sizes: Sequence[int] = ()) -> Rewrite | str:
 
 def plan_untile_for(row: Row) -> Rewrite | str:
     loop = cast(LoopRegion, row[0])
-    # the untiling decides legality as it rewrites, so it is tried on a copy first
-    trial = copy.deepcopy(loop.sdfg)
-    twin = next(r for r in trial.all_control_flow_regions(recursive=True) if r.label == loop.label)
-    if not isinstance(twin, LoopRegion) or not UntileLoops().untile_loop(twin, trial):
+    if not UntileLoops().can_untile(loop):
         return Refused(
             f"{loop.label} is not a loop over tiles holding the loop over one tile's points.", Refusal.WRONG_ROW_KIND
         )
 
     def commit() -> object:
-        # the copy has no parent, so it can untile what the program, with its parent's symbols, refuses
         if not UntileLoops().untile_loop(loop, loop.sdfg):
             return Refused(
-                f"{loop.label} untiled on a copy but not in place; the program changed since the move was listed.",
+                f"{loop.label} no longer untiles; the program changed since the move was listed.",
                 Refusal.UNKNOWN_LABEL,
             )
         propagate_memlets_sdfg(loop.sdfg.root_sdfg)
@@ -1693,7 +1689,7 @@ def plan_propagate_config(
     program: dace.SDFG, config_values: Mapping[str, Sequence[int | float]], output_dir: Path
 ) -> Rewrite | str:
     """A new program: ``if (args == one of the value tuples) <program specialized for it> else <program>``; the
-    variants are written to ``output_dir``. ConfigPropagation leaves ``program`` as it is, so its refusal is read before anything changes."""
+    variants are written to ``output_dir`` when the move is committed. ConfigPropagation leaves ``program`` as it is."""
     if external_calls(program):
         return Refused(
             "the program has kernels: propagate-config specializes the program before its scopes.",
@@ -1709,11 +1705,12 @@ def plan_propagate_config(
     if empty:
         return Refused(f"{empty} list no value: give each name at least one.", Refusal.ARGUMENT)
     domains = {name: list(values) for name, values in config_values.items()}
+    propagation = ConfigPropagation(domains=domains, output_dir=str(output_dir))
     try:
-        root = ConfigPropagation(domains=domains, output_dir=str(output_dir)).apply_pass(program, {})
+        propagation.check_variants(program)
     except ValueError as err:
         return Refused(f"blocked by ConfigPropagation: {err}.", Refusal.DEPENDENCE)
-    return Rewrite("ConfigPropagation", lambda: loaded(root))
+    return Rewrite("ConfigPropagation", lambda: loaded(propagation.apply_pass(program, {})))
 
 
 def specialized_program(program: dace.SDFG, symbol: str | None, value: int | float | None) -> dace.SDFG | str:
@@ -1731,11 +1728,12 @@ def specialized_program(program: dace.SDFG, symbol: str | None, value: int | flo
         )
     if symbol not in names:
         return Refused(f"{symbol!r} names no argument or free symbol of the program; it has {names}.", Refusal.ARGUMENT)
-    fixed = copy.deepcopy(program)
     try:
-        specialize_variant(fixed, {symbol: value})
+        check_specializable(program, {symbol: value})
     except ValueError as err:
         return Refused(f"blocked by specialize_variant: {err}.", Refusal.DEPENDENCE)
+    fixed = copy.deepcopy(program)
+    specialize_variant(fixed, {symbol: value})
     return fixed
 
 

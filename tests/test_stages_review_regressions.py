@@ -114,7 +114,7 @@ def test_untile_for_refuses_rather_than_report_a_change_it_did_not_make(tmp_path
 
     refused = move.commit()
 
-    assert isinstance(refused, Refused) and "untiled on a copy but not in place" in refused, refused
+    assert isinstance(refused, Refused) and "no longer untiles" in refused, refused
 
 
 class DoublingProgram:
