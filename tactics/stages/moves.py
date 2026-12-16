@@ -840,20 +840,32 @@ def plan_map_fission(row: Row) -> Rewrite | str:
 
         return Rewrite(nested.name, split)
     outputs = OrderedSet(e.data.data for e in state.in_edges(state.exit_node(entry)) if not e.data.is_empty())
-    move = pattern(MapFission, state.sdfg, {"map_entry": entry}, expr_index=0) if len(outputs) > 1 else None
-    if move is None:
+    if len(outputs) < 2:
         return MAP_FISSION_REFUSED
-    flat = move
+    # the commit groups the statements first, so MapFission is checked on a trial copy grouped the same way
+    trial_state, trial_entry = map_if_trial(entry, state)
+    group_flat_statements(trial_state, trial_entry)
+    if pattern(MapFission, trial_state.sdfg, {"map_entry": trial_entry}, expr_index=0) is None:
+        return MAP_FISSION_REFUSED
 
     def split_flat() -> None:
-        split_shared_loads(state)
-        scopes = state.scope_dict()
-        for group in statement_groups(state):
-            if sum(isinstance(n, nodes.CodeNode) for n in group) > 1 and all(scopes[n] is entry for n in group):
-                nest_state_subgraph(state.sdfg, state, SubgraphView(state, group))
+        group_flat_statements(state, entry)
+        flat = pattern(MapFission, state.sdfg, {"map_entry": entry}, expr_index=0)
+        if flat is None:
+            raise RuntimeError(f"MapFission refused {entry.map.label} after grouping, which its trial copy accepted")
         flat.commit()
 
-    return Rewrite(flat.name, split_flat)
+    return Rewrite(MapFission.__name__, split_flat)
+
+
+def group_flat_statements(state: SDFGState, entry: nodes.MapEntry) -> None:
+    """Nest each independent statement group of ``entry``'s flat body that holds several statements, so MapFission
+    splits by computation, never per tasklet."""
+    split_shared_loads(state)
+    scopes = state.scope_dict()
+    for group in statement_groups(state):
+        if sum(isinstance(n, nodes.CodeNode) for n in group) > 1 and all(scopes[n] is entry for n in group):
+            nest_state_subgraph(state.sdfg, state, SubgraphView(state, group))
 
 
 def split_point(entry: nodes.MapEntry, state: SDFGState, at: Mapping[str, str] | None) -> tuple[int, Any] | str:
@@ -1746,8 +1758,8 @@ def guarded_doalls(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
 
 
 def map_if_trial(entry: nodes.MapEntry, state: SDFGState) -> tuple[SDFGState, nodes.MapEntry]:
-    """The state and map to try a guard hoist on: a copy of the state alone when it is a state of the program itself,
-    since the hoist decides on that state; else a copy of the whole program, since an enclosing scope can decide it."""
+    """The state and map to try a rewrite of ``entry`` on: a copy of the state alone when it is a state of the program
+    itself, else a copy of the whole program, since an enclosing scope can decide it."""
     if state.sdfg is state.sdfg.root_sdfg:
         twin_state, copies = state_twin(state)
         return twin_state, cast(nodes.MapEntry, copies[entry])

@@ -170,6 +170,39 @@ def test_map_fission_no_moves_without_independent_groups() -> None:
     assert legal_moves(one_statement_map.to_sdfg(simplify=True), "doall-fission") == []
 
 
+def flat_map_two_outputs_one_computation() -> SDFG:
+    """A flat map body writing two outputs from one shared temporary, as ICON VT's ``z_w_concorr`` update does:
+    ``t = 2 a[i]; b[i] = t; c[i] = c[i] - t``."""
+    sdfg = dace.SDFG("flat_two_outputs_one_computation")
+    for name in ("a", "b", "c"):
+        sdfg.add_array(name, [N], f64)
+    sdfg.add_scalar("t", f64, transient=True)
+    state = sdfg.add_state()
+    me, mx = state.add_map("outer", dict(i="0:N"))
+    make = state.add_tasklet("make", {"x"}, {"y"}, "y = 2.0 * x")
+    keep = state.add_tasklet("keep", {"x"}, {"y"}, "y = x")
+    sub = state.add_tasklet("sub", {"x", "v"}, {"y"}, "y = v - x")
+    t = state.add_access("t")
+    state.add_memlet_path(state.add_read("a"), me, make, memlet=dace.Memlet("a[i]"), dst_conn="x")
+    state.add_edge(make, "y", t, None, dace.Memlet("t[0]"))
+    state.add_edge(t, None, keep, "x", dace.Memlet("t[0]"))
+    state.add_edge(t, None, sub, "x", dace.Memlet("t[0]"))
+    state.add_memlet_path(state.add_read("c"), me, sub, memlet=dace.Memlet("c[i]"), dst_conn="v")
+    state.add_memlet_path(keep, mx, state.add_write("b"), memlet=dace.Memlet("b[i]"), src_conn="y")
+    state.add_memlet_path(sub, mx, state.add_write("c"), memlet=dace.Memlet("c[i]"), src_conn="y")
+    sdfg.validate()
+    return sdfg
+
+
+# Reproducer (never remove): doall-fission was listed on a flat body whose two outputs share one computation, and
+# raised "can_be_applied failed" at commit, after grouping the statements had nested the body (ICON VT doall531)
+def test_doall_fission_is_not_listed_when_the_outputs_share_one_computation() -> None:
+    sdfg = flat_map_two_outputs_one_computation()
+    normalize_labels(sdfg)
+
+    assert legal_moves(sdfg, "doall-fission") == []
+
+
 def test_fission_no_op_on_single_statement() -> None:
 
     @dace.program
