@@ -291,10 +291,11 @@ def test_a_gpu_sweep_reports_its_device_compiler_configuration_without_a_cost_mo
     assert result.winner is not None
     config = result.config
     assert config is not None, "a sweep with a winner has its config"
-    compiler, fp_modes, arch = {
-        "cuda": ("nvcc-", flags.CUDA_FP, "-arch=native"),
-        "hip": ("hipcc-", flags.HIP_FP, f"--offload-arch={bench_flags.detect_gfx()}"),
-    }[get_gpu_backend()]
+    # Reproducer (never remove): both arches sat in one dict, so a CUDA node ran rocminfo for the HIP one (0.3.0, ault25)
+    if get_gpu_backend() == "cuda":
+        compiler, fp_modes, arch = "nvcc-", flags.CUDA_FP, "-arch=native"
+    else:
+        compiler, fp_modes, arch = "hipcc-", flags.HIP_FP, f"--offload-arch={bench_flags.detect_gfx()}"
     assert config.compiler.startswith(compiler) and config.cost_model == flags.NO_COST_MODEL
     assert config.fp_mode in fp_modes and arch in config.flags
     ext = session.kernel(name)
