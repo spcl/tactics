@@ -154,8 +154,8 @@ useLibraryCodeForTypes = false
 [tool.pytest.ini_options]
 addopts = "-p no:cacheprovider"
 testpaths = ["tests"]
-# a refusal without a class fails the test that met it
-filterwarnings = ["error::tactics.records.UnclassedRefusal"]
+# every warning fails the test that met it (a refusal without a class included)
+filterwarnings = ["error"]
 markers = [
     "integration: compiles and runs kernels; slow, its own CI job",
     "judge: a finalized library graded by an in-process bench judge; its own CI job",
