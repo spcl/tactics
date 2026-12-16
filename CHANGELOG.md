@@ -8,6 +8,7 @@
 ### Fixed
 
 - **The GPU study arms read right on CUDA**: the `gpu` and `full-gpu` tactics-phases guides and tool texts named HIP and `.hip` alone, so a CUDA agent (GH200) read unit names its kernels never have. They now say "CUDA or HIP" and `.cu` or `.hip`, and a test checks that no study text names one GPU backend alone. A second test checks that `tactics-gpu` and `tactics-full` resolve the same tools and environment for `hip` and `cuda`.
+- **Unit CI runs its tests again**: mypy rejected two `OrderedSet.update` calls given a generator in `tests/test_bench_plugin.py`, so the v0.2.3 unit job stopped before pytest.
 
 ## 0.2.3 (2026-12-15)
 
