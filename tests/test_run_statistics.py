@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``scripts/run_statistics.py`` turns the plugin records a results DB kept into one row per episode: calls and
 refusals by class, wasted attempts, and the tokens before and after the first ``write_kernel``, which add up."""
@@ -56,7 +56,7 @@ def test_two_episodes_give_two_rows_whose_token_split_adds_up(tmp_path: pathlib.
 
     run_script("run_statistics", db, "--setup", SETUP, "--out", out)
 
-    rows = {row["episode"].rsplit(".", 1)[1]: row for row in csv.DictReader(out.open())}
+    rows = {row["episode"].rsplit(".", 1)[1]: row for row in csv.DictReader(out.read_text().splitlines())}
     assert sorted(rows) == ["w1", "w2"]
     a, b = rows["w1"], rows["w2"]
     assert (a["applied"], a["refused"], a["refused_dependence"], a["refusal_rate"]) == ("1", "1", "1", "0.5")
@@ -76,7 +76,7 @@ def test_wrong_kernels_after_the_first_forced_move_are_counted_apart(tmp_path: p
 
     run_script("run_statistics", db, "--setup", SETUP, "--out", out)
 
-    (row,) = csv.DictReader(out.open())
+    (row,) = csv.DictReader(out.read_text().splitlines())
     assert (row["forced"], row["wrong_results"], row["wrong_after_forced"]) == ("2", "2", "1")
 
 
@@ -92,5 +92,5 @@ def test_a_forced_move_a_rollback_took_back_is_not_counted(tmp_path: pathlib.Pat
 
     run_script("run_statistics", db, "--setup", SETUP, "--out", out)
 
-    (row,) = csv.DictReader(out.open())
+    (row,) = csv.DictReader(out.read_text().splitlines())
     assert row["forced"] == "1", "only the forced move at index 3 stays"
