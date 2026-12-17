@@ -91,8 +91,8 @@ override-dependencies = ["dace ; sys_platform == 'never'"]
 # release replaces these with the PyPI floors.
 [tool.uv.sources]
 dace-extended = { git = "https://github.com/ThrudPrimrose/dace", rev = "83b0f9c36410b60801d3786c3d19bc6b4d9a7da8" }
-hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "1cfb4c7e54566baf5a1d1db511f61d48a39092f2" }
-hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "1cfb4c7e54566baf5a1d1db511f61d48a39092f2", subdirectory = "agent" }
+hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "95fd36bc61604b383063636ffc6df41e8d00b556" }
+hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "95fd36bc61604b383063636ffc6df41e8d00b556", subdirectory = "agent" }
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]
@@ -173,8 +173,9 @@ filterwarnings = [
     "ignore:Symbol \".*\" of data descriptor \".*\" is not declared:UserWarning:dace\\.",
     # a corpus program's assert the frontend cannot check at parse time
     "ignore:Runtime assertion at line \\d+ could not be checked:UserWarning:dace\\.",
-    # memcpy lifting leaves a strided copy as a map, which is correct
-    "ignore:Input array \\w+ is not contiguous, cannot remove memcpy/memset:UserWarning:dace\\.",
+    # memcpy lifting leaves a strided copy, or one whose destination has another writer, as a map, which is correct
+    "ignore:(Input|Output) array \\w+ .*is not contiguous:UserWarning:dace\\.",
+    "ignore:Skipping (memcpy|memset) removal:UserWarning:dace\\.",
     # astunparse and gast, which DaCe's expansions run, still read ast.Num, which Python 3.12 deprecates
     "ignore:ast.Num is deprecated:DeprecationWarning:(dace|astunparse|gast)\\.",
     # validation heuristics: a value a loop carries reads as uninitialized, a dynamic memlet's hull as negative
