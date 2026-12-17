@@ -181,7 +181,6 @@ def test_casting_an_array_or_element_type_the_program_does_not_have_is_refused()
 
 def test_a_cast_before_a_zip_makes_a_struct_of_the_cast_types() -> None:
     """A cast before a zip makes a struct whose members are the cast and the kept types (from relayout's own tests)."""
-    pytest.importorskip("fp_arena")
     request = parse_requests(
         {
             "operations": [
@@ -203,7 +202,6 @@ def test_a_cast_before_a_zip_makes_a_struct_of_the_cast_types() -> None:
 
 def test_a_cast_before_an_unzip_splits_the_cast_working_array() -> None:
     """A cast argument's working copy, not its original input buffer, is the array an unzip splits."""
-    pytest.importorskip("fp_arena")
     request = parse_requests(
         {
             "operations": [
@@ -225,7 +223,6 @@ def test_a_cast_before_an_unzip_splits_the_cast_working_array() -> None:
 
 def test_a_cast_changes_the_element_type_before_the_layout() -> None:
     """``cast`` A to fp32 (FP-Arena, the interface stays fp64) and permute the fp32 copy."""
-    pytest.importorskip("fp_arena")
     request = parse_requests(
         {
             "operations": [

@@ -161,8 +161,26 @@ useLibraryCodeForTypes = false
 [tool.pytest.ini_options]
 addopts = "-p no:cacheprovider"
 testpaths = ["tests"]
-# a refusal without a class fails the test that met it
-filterwarnings = ["error::tactics.records.UnclassedRefusal"]
+# Every warning fails a test. The ignores below are warnings DaCe raises from its own modules on programs Tactics
+# reads, each reported upstream. A warning Tactics' own code causes comes from a tactics module and still fails.
+filterwarnings = [
+    "error",
+    # MPI frontend replacements name their temporaries outside an AST visit
+    "ignore:get_target_name\\(\\) called without a current AST node:UserWarning:dace\\.",
+    # the canonicalize pipeline's expand_index_remaps calls the old expand(sdfg, state)
+    "ignore:The expand\\(sdfg, state\\) interface is deprecated:DeprecationWarning:dace\\.",
+    # ConfigPropagation adds a descriptor before the symbol its shape names
+    "ignore:Symbol \".*\" of data descriptor \".*\" is not declared:UserWarning:dace\\.",
+    # a corpus program's assert the frontend cannot check at parse time
+    "ignore:Runtime assertion at line \\d+ could not be checked:UserWarning:dace\\.",
+    # memcpy lifting leaves a strided copy as a map, which is correct
+    "ignore:Input array \\w+ is not contiguous, cannot remove memcpy/memset:UserWarning:dace\\.",
+    # the frontend still reads ast.Num, which Python 3.12 deprecates
+    "ignore:ast.Num is deprecated:DeprecationWarning:dace\\.",
+    # validation heuristics: a value a loop carries reads as uninitialized, a dynamic memlet's hull as negative
+    "ignore:WARNING. Use of uninitialized transient:UserWarning:dace\\.",
+    "ignore:Potential negative out-of-bounds memlet:UserWarning:dace\\.",
+]
 markers = [
     "integration: compiles and runs kernels; slow, its own CI job",
     "judge: a finalized library graded by an in-process bench judge; its own CI job",

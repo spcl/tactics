@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Step-by-step MLIR and LLVM pass moves (``docs/design/mlir-llvm-agent.md``): stores moves as a JSON pipeline
 (:func:`spec_text`), runs MLIR moves with ``canonicalize,cse``, lowers to LLVM IR, and runs one ``opt`` per LLVM move."""
@@ -168,7 +168,7 @@ def made_move(ir: str, kind: str, arguments: dict[str, object]) -> PassMove | st
     try:
         rendered = tuple(sorted((name, argument_text(value)) for name, value in arguments.items()))
     except ValueError as err:
-        return f"{kind} refuses {err}."
+        return f"{kind} refuses its arguments: {err}."
     return PassMove(ir, kind, rendered)
 
 
