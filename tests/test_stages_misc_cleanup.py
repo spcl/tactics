@@ -143,33 +143,19 @@ def test_matches_skips_sites_can_be_applied_rejects(monkeypatch: pytest.MonkeyPa
     assert list(matches(sdfg, move)) == []
 
 
-# Reproducer: set_default_implementations zipped the original and twin node order (stages review, expand.py).
-def test_set_default_implementations_pairs_calls_with_their_twins_by_label(monkeypatch: pytest.MonkeyPatch) -> None:
+# Reproducer: set_default_implementations zipped the original and twin node order (stages review, expand.py); it now
+# asks DaCe's choose_fast_implementation per call, so each call must get the choice made for that call.
+def test_set_default_implementations_gives_each_call_the_choice_made_for_it(monkeypatch: pytest.MonkeyPatch) -> None:
     sdfg = two_mm.to_sdfg(simplify=True)
     libs = [n for n, _ in sdfg.all_nodes_recursive() if isinstance(n, nodes.LibraryNode)]
-    assert len(libs) == 2, "two calls whose twins a rewriting pass could reorder"
+    assert len(libs) == 2, "two calls, so a choice landing on the other call shows"
     assert all(n.implementation is None and n.auto_select_implementation for n in libs)
     libs[0].label, libs[1].label = "mm_first", "mm_second"
-    removed: list[str] = []
-
-    def choose(twin: dace.SDFG, device: object) -> None:
-        for node, _ in twin.all_nodes_recursive():
-            if isinstance(node, nodes.LibraryNode):
-                node.implementation = f"impl_{node.label}"
-        # a rewriting pass drops calls; positional pairing would shift the rest onto the wrong twins
-        victim, vstate = next((n, s) for n, s in twin.all_nodes_recursive() if isinstance(n, nodes.LibraryNode))
-        removed.append(victim.label)
-        vstate.remove_node(victim)
-
-    monkeypatch.setattr(expand_module, "canonicalize_set_fast_implementations", choose)
+    monkeypatch.setattr(expand_module, "choose_fast_implementation", lambda node, state, device: f"impl_{node.label}")
 
     expand_module.set_default_implementations(sdfg, Targets(gpu=True))
 
-    for node in libs:
-        if node.label in removed:
-            assert node.implementation is None, "a dropped call keeps no implementation"
-        else:
-            assert node.implementation == f"impl_{node.label}"
+    assert [node.implementation for node in libs] == ["impl_mm_first", "impl_mm_second"]
 
 
 # Reproducer: is_device/is_host_implementation were two hand-rolled rules (stages review, expand.py).

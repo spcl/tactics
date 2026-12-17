@@ -180,6 +180,14 @@ filterwarnings = [
     # validation heuristics: a value a loop carries reads as uninitialized, a dynamic memlet's hull as negative
     "ignore:WARNING. Use of uninitialized transient:UserWarning:dace\\.",
     "ignore:Potential negative out-of-bounds memlet:UserWarning:dace\\.",
+    # codegen puts a symbol-sized temporary on the heap, which is correct
+    "ignore:Variable-length array \\w+ with size .* was allocated on the heap:UserWarning:dace\\.",
+    # an empty map is legal (a split outside the range leaves one)
+    "ignore:The iteration range of Map .* zero or negative sized range:UserWarning:dace\\.",
+    # work-depth counts a while loop by its executions, which Tactics reports as a loop without costs
+    "ignore:Loop without a static loop variable/bounds:UserWarning:dace\\.",
+    # a corpus program (CG's convergence test) decides on a reassociated sum by design
+    "ignore:.*reach a discrete value:UserWarning:dace\\.",
     # Tactics relays a compiler's own warnings (generated code, a missing device for -arch=native) to the user
     "ignore:[\\w+.-]+ warnings \\[:UserWarning:tactics\\.build\\.toolchain",
 ]

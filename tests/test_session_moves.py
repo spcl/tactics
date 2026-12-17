@@ -1297,7 +1297,7 @@ def test_forced_for_to_doall_keeps_a_loop_whose_call_has_an_ordered_side_effect(
     sdfg = scatter.to_sdfg(simplify=True)  # force lifts it without the side effect
     tasklets = [node for node, _ in sdfg.all_nodes_recursive() if isinstance(node, nodes.Tasklet)]
     for tasklet in tasklets:
-        tasklet.ordered_side_effects = True  # as a communication call is
+        tasklet.side_effects = True  # as a communication call is
     sut = Session(sdfg)
     (loop,) = loops(sut.sdfg)
     before = digest(sut.sdfg)
