@@ -1287,7 +1287,8 @@ def spawned_judge(
     grade initializes the device runtime in the judge's process, and a later test forking this one dies with it."""
     # The judge's shared folder, and the one the session process a test starts writes its library into.
     monkeypatch.setenv("HPCAGENT_BENCH_SHARED_DIR", str(tmp_path))
-    run_config({**SMALL_GRADES, "record.packet": packet})
+    # The session writes its library into the shared root itself: no per-agent folder.
+    run_config({**SMALL_GRADES, "record.packet": packet, "grading.require_agent_folders": False})
     spawn = multiprocessing.get_context("spawn")
     ports: multiprocessing.Queue[int] = spawn.Queue()
     judge = spawn.Process(target=serve_judge, args=(ports,))  # not daemonic: the judge forks its grades
