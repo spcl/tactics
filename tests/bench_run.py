@@ -10,6 +10,8 @@ SMALL_GRADES = {
     "fuzz.size_cap": 4096,
     "service.preset": "S",
     "fuzz.anchor": "S",
+    # A test judge grades on the published development key: it records nothing.
+    "record.enabled": False,
 }
 #: Sets bench config keys (dotted key -> value) for one test; returns the run file.
 SetConfig = Callable[[Mapping[str, object]], pathlib.Path]
