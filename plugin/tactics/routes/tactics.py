@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``POST /tactics/<tool>``: the judge half of every Tactics tool. Each episode's kernel is served by its own
 session process (:mod:`tactics.server`), so the judge's threads never fork and a crash ends that process only.
