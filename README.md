@@ -83,7 +83,7 @@ pytest -m cloudsc                                                      # end-to-
 ```
 
 Keep `HPTT_ROOT` set when building CPU programs with top-level tensor transposes. For ML kernels needing KernelBench's
-PyTorch reference, set `HPCAGENT_BENCH_ML_KERNELBENCH_DIR`.
+PyTorch reference, set the bench config key `ml.kernelbench_dir` in the run file.
 
 ## Layout
 

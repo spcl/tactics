@@ -462,9 +462,9 @@ STOP_GRACE_S = 30.0
 STOP_SIGNAL = signal.SIGUSR1
 
 
-#: The bench setting that points an ML kernel's PyTorch reference at a KernelBench checkout; a pip install of the
+#: The bench config key that points an ML kernel's PyTorch reference at a KernelBench checkout; a pip install of the
 #: bench does not ship the submodule.
-KERNELBENCH_DIR_VAR = "HPCAGENT_BENCH_ML_KERNELBENCH_DIR"
+KERNELBENCH_DIR_KEY = "ml.kernelbench_dir"
 
 
 @dataclass(frozen=True, slots=True)
@@ -522,7 +522,11 @@ def bench_data(setup: Setup, sizes: Mapping[str, int] | None = None) -> tuple[di
         # the bench ships no type information (its names are Unknown); the declared return type is this one
         expected: dict[str, np.ndarray] = compiled_reference(kernel.spec, dict(data))
     except ReferenceUnavailable as err:
-        hint = f"; set {KERNELBENCH_DIR_VAR} to a KernelBench checkout" if "KernelBench" in str(err) else ""
+        hint = (
+            f"; set the bench config key {KERNELBENCH_DIR_KEY} to a KernelBench checkout"
+            if "KernelBench" in str(err)
+            else ""
+        )
         raise ReferenceUnavailable(f"{setup.kernel}: the bench has no reference outputs: {err}{hint}") from err
     datatype = graded_datatype(kernel.spec, setup.datatype)
     rtol, atol = kernel_tolerances(kernel.spec, datatype)

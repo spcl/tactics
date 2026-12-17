@@ -78,11 +78,12 @@ jobs:
           ref: 423217d9fda91e0c2d67e4a43bf62f96f6d104f1
           path: kernelbench
       - name: replay
-        env:
-          HPCAGENT_BENCH_ML_KERNELBENCH_DIR: ${{ github.workspace }}/kernelbench/KernelBench
         # One reference solution per worker: each replay builds the baseline and the reference (#42).
+        # The bench reads ml.kernelbench_dir from the run file $HPCAGENT_BENCH_RUN names, never from the environment.
         run: |
           ulimit -s "$(ulimit -H -s)"
+          export HPCAGENT_BENCH_RUN="$(python -m hpcagent_bench.run_file derive --out "$RUNNER_TEMP/run.json" \
+            "ml.kernelbench_dir=$GITHUB_WORKSPACE/kernelbench/KernelBench")"
           pytest tests/test_replay.py -m integration -n auto --timeout=900 --durations=15 --cov=tactics --cov-report=term
 
   cloudsc:

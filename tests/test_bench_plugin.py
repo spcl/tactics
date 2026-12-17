@@ -58,6 +58,7 @@ from ordered_set import OrderedSet
 from stub_session import Stub, install
 
 import tactics_bench
+from conftest import SMALL_GRADES, SetConfig
 from tactics import plugin_record
 from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal, Refused
@@ -382,7 +383,12 @@ def test_profile_takes_no_code_and_sends_the_library_finalize_built_with_its_scr
     ("language", "instruments"), [("cuda", ("nsys", "ncu")), ("hip", ("rocprofv3", "rocprof-compute"))]
 )
 def test_profile_offers_only_the_gpu_tracks_instruments_in_library_mode(
-    over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, language: str, instruments: tuple[str, str]
+    over_mcp: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    run_config: SetConfig,
+    language: str,
+    instruments: tuple[str, str],
 ) -> None:
     calls: list[str] = []
 
@@ -394,7 +400,7 @@ def test_profile_offers_only_the_gpu_tracks_instruments_in_library_mode(
     setup = registry.Setup.read(
         {
             "LANGUAGE": language,
-            "HPCAGENT_BENCH_SERVICE_INPUT_MODE": "library",
+            config.RUN_ENV: str(run_config({"service.input_mode": "library"})),
             registry.PACKET_TOOLS_ENV: ",".join(PACKETS["tactics"].tools),
             registry.SKILL_DIR_ENV: str(tmp_path),
         }
@@ -411,12 +417,12 @@ def test_profile_offers_only_the_gpu_tracks_instruments_in_library_mode(
     assert refused["ok"] is False and calls == [], "an invalid instrument is refused before finalize or /profile"
 
 
-def gpu_setup(tmp_path: pathlib.Path, language: str, mode: str) -> registry.Setup:
+def gpu_setup(tmp_path: pathlib.Path, run_config: SetConfig, language: str, mode: str) -> registry.Setup:
     """The setup of an agent on a GPU ``language`` in input ``mode``."""
     return registry.Setup.read(
         {
             "LANGUAGE": language,
-            "HPCAGENT_BENCH_SERVICE_INPUT_MODE": mode,
+            config.RUN_ENV: str(run_config({"service.input_mode": mode})),
             registry.PACKET_TOOLS_ENV: ",".join(PACKETS["tactics"].tools),
             registry.SKILL_DIR_ENV: str(tmp_path),
         }
@@ -437,9 +443,11 @@ def recording_judge(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 # The any mode leaves the language to the agent; the GPU target must still decide the instruments (spcl/tactics#129)
 def test_profile_offers_the_gpu_instruments_when_the_agent_chooses_the_language(
-    over_mcp: None, tmp_path: pathlib.Path
+    over_mcp: None, tmp_path: pathlib.Path, run_config: SetConfig
 ) -> None:
-    schema = registry.served(gpu_setup(tmp_path, "cuda", "any"))["profile"].input_schema["properties"]["tool"]
+    schema = registry.served(gpu_setup(tmp_path, run_config, "cuda", "any"))["profile"].input_schema["properties"][
+        "tool"
+    ]
     variants = schema.get("anyOf", [schema])
     assert {choice for variant in variants for choice in variant.get("enum", [])} == {"nsys", "ncu"}
 
@@ -449,19 +457,24 @@ def test_profile_offers_the_gpu_instruments_when_the_agent_chooses_the_language(
     [("hip", "nsys"), ("cuda", "rocprofv3"), ("cuda", ""), ("cuda", " nsys"), ("cuda", "NSYS")],
 )
 def test_profile_refuses_an_instrument_the_target_does_not_serve_before_any_judge_call(
-    over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, language: str, instrument: str
+    over_mcp: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    run_config: SetConfig,
+    language: str,
+    instrument: str,
 ) -> None:
     calls = recording_judge(monkeypatch)
-    sut = registry.served(gpu_setup(tmp_path, language, "library"))["profile"]
+    sut = registry.served(gpu_setup(tmp_path, run_config, language, "library"))["profile"]
 
     assert sut.run({"tool": instrument})["ok"] is False and calls == []
 
 
 def test_profile_sends_the_targets_instrument_through_finalize_to_the_judge(
-    over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig
 ) -> None:
     calls = recording_judge(monkeypatch)
-    sut = registry.served(gpu_setup(tmp_path, "cuda", "library"))["profile"]
+    sut = registry.served(gpu_setup(tmp_path, run_config, "cuda", "library"))["profile"]
 
     answer = sut.run({"tool": "nsys"})
 
@@ -1267,15 +1280,14 @@ def serve_judge(ports: "multiprocessing.Queue[int]") -> None:
         server.serve_forever()
 
 
-def spawned_judge(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> Iterator[str]:
+def spawned_judge(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig, packet: str = ""
+) -> Iterator[str]:
     """A judge in a spawned process, grading at S as the bench's own suite does. Not a thread of this one: a GPU
     grade initializes the device runtime in the judge's process, and a later test forking this one dies with it."""
     # The judge's shared folder, and the one the session process a test starts writes its library into.
     monkeypatch.setenv("HPCAGENT_BENCH_SHARED_DIR", str(tmp_path))
-    monkeypatch.setenv("HPCAGENT_BENCH_FUZZ_SIZE_CAP", "4096")
-    monkeypatch.setenv("HPCAGENT_BENCH_MEASUREMENT_TIMING_BACKEND", "min_of_k")
-    monkeypatch.setenv("HPCAGENT_BENCH_SERVICE_PRESET", "S")
-    monkeypatch.setenv("HPCAGENT_BENCH_FUZZ_ANCHOR", "S")
+    run_config({**SMALL_GRADES, "record.packet": packet})
     spawn = multiprocessing.get_context("spawn")
     ports: multiprocessing.Queue[int] = spawn.Queue()
     judge = spawn.Process(target=serve_judge, args=(ports,))  # not daemonic: the judge forks its grades
@@ -1288,19 +1300,18 @@ def spawned_judge(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> It
 
 
 @pytest.fixture
-def judge_url(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> Iterator[str]:
-    yield from spawned_judge(monkeypatch, tmp_path)
+def judge_url(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig) -> Iterator[str]:
+    yield from spawned_judge(monkeypatch, tmp_path, run_config)
 
 
 @pytest.fixture
 def packet_judge(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig
 ) -> Iterator[str]:
     """A spawned judge of a run on the packet the test's parameter names, its routes and phase gate live, as a study's
     judge has them."""
     monkeypatch.setenv("HPCAGENT_BENCH_USER_PLUGIN_DIRS", str(PLUGIN))
-    monkeypatch.setenv("HPCAGENT_BENCH_RECORD_PACKET", request.param)
-    yield from spawned_judge(monkeypatch, tmp_path)
+    yield from spawned_judge(monkeypatch, tmp_path, run_config, request.param)
 
 
 def graded(judge_url: str, kernel: str, final: dict[str, object], language: Language = Language.CPP) -> GradeAnswer:
@@ -1327,7 +1338,7 @@ def test_the_reference_column_starts_on_the_preset_the_token_resolves_to(monkeyp
     sut = ReferenceOptimizer("dace_cpu_canon_tactics_reference")
 
     for token in ("XL+fuzz", "L+fuzz"):
-        with config.scoped_environment({"HPCAGENT_BENCH_SERVICE_PRESET": token}), pytest.raises(Started):
+        with config.scoped({"service.preset": token}), pytest.raises(Started):
             sut.tune(Task(KERNEL, SourceMode.ANY, Language.CPP), "canon_cpu")
 
     # the fuzzed base keeps its rung: a bare "fuzzed" would start an L+fuzz judge's session at XL (T48-34)
