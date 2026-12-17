@@ -41,7 +41,8 @@ def run_config(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPat
 
     def put(values: Mapping[str, object]) -> pathlib.Path:
         assignments = [f"{dotted}={json.dumps(config.jsonable(value))}" for dotted, value in values.items()]
-        path = run_file.derive(config.run_path(), tmp_path_factory.mktemp("run") / "run.json", assignments)
+        path = tmp_path_factory.mktemp("run") / "run.json"
+        run_file.derive(config.run_path(), path, assignments)
         monkeypatch.setenv(config.RUN_ENV, str(path))
         return path
 
