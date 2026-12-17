@@ -7,6 +7,7 @@ element its memlet names, and a connector that takes more than one element (a ve
 of the first. Nothing is lowered or changed: the live program is read."""
 
 from collections.abc import Sequence
+from typing import cast
 
 import dace
 from dace import dtypes, subsets, symbolic
@@ -97,7 +98,7 @@ def tasklet_c(state: SDFGState, tasklet: nodes.Tasklet) -> list[str]:
             named[conn] = target
         else:
             folds.append(accumulate(target, memlet.wcr, conn))
-    return cppunparse.unparse_tasklet_code(tasklet, named) + folds
+    return cast("list[str]", cppunparse.unparse_tasklet_code(tasklet, named)) + folds
 
 
 def address_of(access_text: str) -> str:

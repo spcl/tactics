@@ -124,7 +124,7 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Install the plugin and check that it loads
         run: |
-          python -m hpcagent_bench.plugins install
+          python -m hpcagent_agent.plugins install
           python -m hpcagent_bench.plugins check
       - name: Stub episodes and every packet's prompts
         timeout-minutes: 40

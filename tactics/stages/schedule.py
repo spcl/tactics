@@ -9,6 +9,7 @@ import copy
 import enum
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from typing import cast
 
 import dace
 from dace import dtypes, nodes
@@ -431,7 +432,7 @@ def on_gpu(state: dace.SDFGState, access: nodes.AccessNode) -> bool:
 
 
 def descendants(state: dace.SDFGState, node: nodes.Node) -> OrderedSet[nodes.Node]:
-    return reached(node, state.successors)
+    return cast("OrderedSet[nodes.Node]", reached(node, state.successors))
 
 
 def touches(first: Op, then: Op) -> frozenset[str]:
