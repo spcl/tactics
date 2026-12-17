@@ -175,8 +175,8 @@ filterwarnings = [
     "ignore:Runtime assertion at line \\d+ could not be checked:UserWarning:dace\\.",
     # memcpy lifting leaves a strided copy as a map, which is correct
     "ignore:Input array \\w+ is not contiguous, cannot remove memcpy/memset:UserWarning:dace\\.",
-    # the frontend still reads ast.Num, which Python 3.12 deprecates
-    "ignore:ast.Num is deprecated:DeprecationWarning:dace\\.",
+    # astunparse and gast, which DaCe's expansions run, still read ast.Num, which Python 3.12 deprecates
+    "ignore:ast.Num is deprecated:DeprecationWarning:(dace|astunparse|gast)\\.",
     # validation heuristics: a value a loop carries reads as uninitialized, a dynamic memlet's hull as negative
     "ignore:WARNING. Use of uninitialized transient:UserWarning:dace\\.",
     "ignore:Potential negative out-of-bounds memlet:UserWarning:dace\\.",
