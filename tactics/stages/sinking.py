@@ -14,10 +14,10 @@ from dace import sdfg as sd
 from dace.memlet import Memlet
 from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, LoopRegion, SDFGState
-from dace.transformation.passes.canonicalize.guards import (
+from dace.transformation.interstate.move_if_into_map import (
     GuardMatch,
+    MoveIfIntoMap,
     descriptor_symbols,
-    guard_fits_map,
     guard_inner_body,
     names_read,
     sibling_maps,
@@ -50,7 +50,7 @@ def match_if_over_maps(cond_block: ConditionalBlock) -> GuardMatch | None:
     if reads & body_writes or not symbols <= defined.keys():
         return None
     match = GuardMatch(sdfg, branch_state, [], reads, set(), set(), symbols)
-    return match if all(guard_fits_map(match, me) for me in sibling_maps(branch_state)) else None
+    return match if all(MoveIfIntoMap.fits(match, me) for me in sibling_maps(branch_state)) else None
 
 
 def push_if_into_maps(cond_block: ConditionalBlock) -> bool:

@@ -59,6 +59,7 @@ def map_writes_what_its_guard_reads() -> dace.SDFG:
     """``if a[0] > 0: map i: a[i] = 2 * a[i]``, the condition reading the array itself (the frontend would copy
     ``a[0]`` into a scalar first, which the map does not write)."""
     sdfg = dace.SDFG("map_writes_what_its_guard_reads")
+    sdfg.add_symbol("N", N.dtype)
     sdfg.add_array("a", [N], dace.float64)
     cond = ConditionalBlock("guard")
     sdfg.add_node(cond, is_start_block=True)

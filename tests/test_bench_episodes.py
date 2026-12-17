@@ -15,6 +15,7 @@ import threading
 from collections.abc import Iterator
 
 import pytest
+from bench_run import SMALL_GRADES, SetConfig
 from hpcagent_agent import plugins as agent_plugins
 from hpcagent_agent import prompt_blocks
 
@@ -27,8 +28,6 @@ from hpcagent_bench.harness import prompt_config
 from hpcagent_bench.harness.sandbox import AGENT_FOLDERS_LOG, AgentFolderLine
 from hpcagent_bench.harness.service_requests import ServiceConfig
 from hpcagent_bench.harness.service_server import make_server
-
-from conftest import SMALL_GRADES, SetConfig
 
 PLUGIN_ROOT = pathlib.Path(__file__).resolve().parents[1] / "plugin" / "tactics"
 MANIFEST = agent_plugins.read(PLUGIN_ROOT).manifest

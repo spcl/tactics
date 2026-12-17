@@ -31,6 +31,7 @@ import numpy as np
 import pytest
 import yaml
 from anthropic.types import Message
+from bench_run import SMALL_GRADES, SetConfig
 from dace.codegen.common import get_gpu_backend
 from hpcagent_agent import judge_mcp
 from hpcagent_agent import plugins as agent_plugins
@@ -58,7 +59,6 @@ from ordered_set import OrderedSet
 from stub_session import Stub, install
 
 import tactics_bench
-from conftest import SMALL_GRADES, SetConfig
 from tactics import plugin_record
 from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal, Refused

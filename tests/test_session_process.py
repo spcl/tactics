@@ -20,11 +20,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from bench_run import SetConfig
 from hpcagent_agent import plugins as agent_plugins
 from hpcagent_bench import plugins
 from hpcagent_bench.harness.judge_scheduler import DeviceSlot
 
-from conftest import SetConfig
 from tactics import server
 from tactics.build import isolation
 from tactics.build.isolation import Result

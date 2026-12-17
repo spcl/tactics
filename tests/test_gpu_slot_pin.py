@@ -4,10 +4,10 @@
 slot ordinal, and narrowing to it left a one-GPU judge's GPU target seeing no GPU. Read off the environment."""
 
 import pytest
+from bench_run import SetConfig
 from hpcagent_bench.harness.judge_scheduler import DeviceSlot
 from test_session_process import report_pin
 
-from conftest import SetConfig
 from tactics.server import SessionProcess, Setup
 
 SETUP = Setup(kernel="none", preset="S", datatype="float64", gpu=True)

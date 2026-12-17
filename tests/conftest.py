@@ -5,9 +5,10 @@ packets once, so two modules that each cleared its caches and loaded it again wo
 
 import json
 import pathlib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 
 import pytest
+from bench_run import SetConfig
 from hpcagent_agent import plugins as agent_plugins
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import config, plugins, run_file
@@ -30,17 +31,6 @@ def tactics_plugin() -> Iterator[tuple[Plugin, ...]]:
         found = plugins.load()
         agent_plugins.import_tools()
         yield found
-
-
-#: The grade at S, as the bench's own suite runs it.
-SMALL_GRADES = {
-    "fuzz.size_cap": 4096,
-    "measurement.timing_backend": "min_of_k",
-    "service.preset": "S",
-    "fuzz.anchor": "S",
-}
-#: Sets bench config keys (dotted key -> value) for one test; returns the run file.
-SetConfig = Callable[[Mapping[str, object]], pathlib.Path]
 
 
 @pytest.fixture
