@@ -32,11 +32,6 @@ class FixSpawnedWrong(Result):
     name: str = ""
 
 
-def make_fix_ok(payload: object) -> FixSpawnedOk:
-    """A spawned child's expected answer."""
-    return FixSpawnedOk(value=int(cast(int, payload)))
-
-
 def make_fix_wrong(payload: object) -> FixSpawnedWrong:
     """A spawned child's answer of an unexpected type."""
     return FixSpawnedWrong(name=str(payload))
