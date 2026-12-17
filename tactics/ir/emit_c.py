@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What one iteration of a leaf doall computes, as C: the tree's second spelling of a body (the first is Python,
-:func:`~tactics.ir.introspect.body_lines`). A Python tasklet is spelled by DaCe's own C++ unparser; a C++ tasklet
+:func:`~tactics.ir.introspect.body_lines`). A Python tasklet is spelled by DaCe's own C++ unparser. A C++ tasklet
 (intrinsics, inline assembly: what vectorization leaves) is printed as written. Each connector reads or writes the
 element its memlet names, and a connector that takes more than one element (a vector lane, a tile) takes the address
 of the first. Nothing is lowered or changed: the live program is read."""
@@ -31,7 +31,7 @@ from tactics.ir.names import in_order, ordered_scope_children
 
 __all__ = ["body_c"]
 
-#: ``ReductionType`` -> the C compound assignment it is; any other accumulation is spelled as a call.
+#: ``ReductionType`` -> the C compound assignment it is. Any other accumulation is spelled as a call.
 COMPOUND = {
     dtypes.ReductionType.Sum: "+=",
     dtypes.ReductionType.Product: "*=",
@@ -52,7 +52,7 @@ def offset_of(sdfg: dace.SDFG, name: str) -> Sequence[object] | None:
 
 
 def shifted_start(start: object, offset: object) -> str:
-    """``start`` moved by ``offset``, as C; DaCe adds the offset to every index."""
+    """``start`` moved by ``offset``, as C. DaCe adds the offset to every index."""
     if offset == 0:
         return str(sym2cpp(start))
     return f"({sym2cpp(start)} + {sym2cpp(offset)})"
@@ -87,7 +87,7 @@ def accumulate(target: str, wcr: str, value: str) -> str:
 
 
 def tasklet_c(state: SDFGState, tasklet: nodes.Tasklet) -> list[str]:
-    """``tasklet`` with each connector replaced by the access its memlet names; an accumulated output keeps its
+    """``tasklet`` with each connector replaced by the access its memlet names. An accumulated output keeps its
     connector as a local and is combined into its target after the code."""
     reads, writes = cppunparse.tasklet_connector_memlets(state, tasklet)
     named = {conn: access(memlet, offset_of(state.sdfg, memlet.data)) for conn, memlet in reads.items()}
@@ -108,7 +108,7 @@ def address_of(access_text: str) -> str:
 
 def copy_c(state: SDFGState, memlet: dace.Memlet, src: nodes.AccessNode, dst: nodes.AccessNode) -> str:
     """A copy between two access nodes: the memlet's subset is of its own data, ``other_subset`` (default the same)
-    of the other end. A multi-element copy is a ``memcpy``; the ``&`` form stays an address a tasklet connector
+    of the other end. A multi-element copy is a ``memcpy``. The ``&`` form stays an address a tasklet connector
     takes, never a whole copy."""
     if memlet.data not in (src.data, dst.data):
         raise ValueError(f"copy memlet {memlet.data!r} names neither {src.data!r} nor {dst.data!r}")
@@ -206,7 +206,7 @@ def loop_c(block: LoopRegion) -> list[str]:
 
 
 def scope_c(state: SDFGState, scope: nodes.MapEntry | None) -> list[str]:
-    """The statements directly in ``scope`` of ``state`` (``None``: its top level), in execution order; a map
+    """The statements directly in ``scope`` of ``state`` (``None``: its top level), in execution order. A map
     becomes its loops, a nested SDFG its control flow, a library call a comment naming it."""
     lines: list[str] = []
     for node in ordered_scope_children(state)[scope]:
@@ -230,7 +230,7 @@ def scope_c(state: SDFGState, scope: nodes.MapEntry | None) -> list[str]:
 
 
 def conditional_c(block: ConditionalBlock) -> list[str]:
-    """``block``'s branches as ``if``/``else if``/``else``; an unconditional branch before the last is refused, as the
+    """``block``'s branches as ``if``/``else if``/``else``. An unconditional branch before the last is refused, as the
     Python emitter refuses it: ``else`` closes the chain."""
     lines: list[str] = []
     for index, (condition, branch) in enumerate(block.branches):

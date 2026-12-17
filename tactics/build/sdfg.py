@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compile DaCe-generated code with a chosen compiler and flags and call it through ctypes, instead of
 ``dace.compile()``, whose ``__call__`` re-marshals arguments on every call."""
@@ -108,7 +108,7 @@ class BuiltSDFG:
 
     def bind(self, buffers: dict[str, np.ndarray], sizes: Mapping[str, SymbolValue]) -> Callable[[], None]:
         """``__program_N(handle, args...)`` with its arguments bound once, for repeated in-place calls (init must
-        have run; ``buffers`` must keep their memory)."""
+        have run. ``buffers`` must keep their memory)."""
         fn = self.function(f"__program_{self.name}", None, [ctypes.c_void_p] + [p.ctype for p in self.prog_params])
         args = [bind_argument(p.name, p.ctype, buffers, sizes) for p in self.prog_params]
         return functools.partial(fn, self.handle, *args)
@@ -125,7 +125,7 @@ class BuiltSDFG:
             self.lib = None
 
     def close(self) -> None:
-        """Run ``__dace_exit`` on the open handle, if any; call it before :meth:`unload`."""
+        """Run ``__dace_exit`` on the open handle, if any. Call it before :meth:`unload`."""
         if self.handle is None:
             return
         handle, self.handle = self.handle, None
@@ -247,7 +247,7 @@ def persistent_candidates(
 def make_persistent(
     sdfg: dace.SDFG, sizes: Mapping[str, SymbolValue], min_bytes: int = PERSISTENT_MIN_BYTES
 ) -> list[str]:
-    """Allocate each candidate (:func:`persistent_candidates`) once at init instead of on every program call; returns
+    """Allocate each candidate (:func:`persistent_candidates`) once at init instead of on every program call. Returns
     their ``sdfg.array`` names. A transient is written before it is read, so a call never reads what the last left."""
     found = list(persistent_candidates(sdfg, sizes, min_bytes))
     for qualified_name, desc in found:
@@ -264,7 +264,7 @@ def on_device(sdfg: dace.SDFG) -> bool:
 def force_register_arrays(sdfg: dace.SDFG, kernels: bool = True) -> int:
     """Settle where every array headed for registers lives: unforced register arrays, scope-lived arrays inside a map
     (DaCe's rule), and, with ``kernels``, a host kernel's scope-lived arrays. Map-scoped arrays and arrays of a
-    constant size are pinned to ``Register(force=True)``, so they stay on the stack; a host array whose size names a
+    constant size are pinned to ``Register(force=True)``, so they stay on the stack. A host array whose size names a
     symbol is a heap allocation, never a variable-length array of the problem's size (CloudSC's kernels held
     megabytes of them). Returns how many."""
     pinned: int = force_map_scoped_registers(sdfg)
@@ -476,7 +476,7 @@ def compile_linked_program(sdfg: dace.SDFG, build_folder: Path) -> Any:
 
 @dataclass(slots=True)
 class GeneratedProgram:
-    """Generated program source, not yet compiled."""
+    """Generated program source before compilation."""
 
     frame: Path
     name: str

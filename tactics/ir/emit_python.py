@@ -3,10 +3,10 @@
 """Emit an SDFG or an extracted nest as one plain Python function, the kernel's correctness oracle.
 
 Tasklets and interstate code are already Python. A library call stays a library call: NumPy's, which runs the BLAS and
-LAPACK the reference runs (:data:`LIBRARY_CALLS`); only a node with no such spelling expands. :func:`lower` prepares a
+LAPACK the reference runs (:data:`LIBRARY_CALLS`). Only a node with no such spelling expands. :func:`lower` prepares a
 copy: those nodes expand, nested SDFGs bind their connectors to the outer arrays, DaCe's ``InlineTaskletConnectors``
 turns connectors into direct array accesses, and :func:`unique_connectors` names the rest uniquely, since a Python
-function has one flat scope. Every array is a caller-allocated buffer; a transient scalar is a local variable."""
+function has one flat scope. Every array is a caller-allocated buffer. A transient scalar is a local variable."""
 
 from __future__ import annotations
 
@@ -122,7 +122,7 @@ REDUCTION_UFUNCS = {
 }
 
 
-#: Marks the loop of a map, whose iterations are independent; a sequential loop carries no mark.
+#: Marks the loop of a map, whose iterations are independent. A sequential loop carries no mark.
 PARALLEL = "# parallel"
 #: How often library nodes are expanded again: an expansion may produce further library nodes.
 EXPANSION_ROUNDS = 16
@@ -218,7 +218,7 @@ def round_call(node: ast.Call) -> ast.AST | None:
 
 
 class Normalize(ast.NodeTransformer):
-    """Rewrite DaCe spellings to NumPy and Python, and data names to how the emitted function holds them; tasklet
+    """Rewrite DaCe spellings to NumPy and Python, and data names to how the emitted function holds them. Tasklet
     code divides and takes remainders as C does."""
 
     __slots__ = ("names", "tasklet")
@@ -311,7 +311,7 @@ class Normalize(ast.NodeTransformer):
 
 
 def python(code: str, names: Names, tasklet: bool = False) -> list[str]:
-    """``code`` (statements or an expression) as emitted Python lines; ``tasklet`` code has C arithmetic."""
+    """``code`` (statements or an expression) as emitted Python lines. ``tasklet`` code has C arithmetic."""
     try:
         tree = ast.parse(code.strip())
     except SyntaxError as exc:
@@ -334,7 +334,7 @@ def placed[N: nodes.Node](sdfg: dace.SDFG, kind: type[N]) -> list[tuple[N, SDFGS
 
 
 def memlet_parts(memlet: dace.Memlet) -> tuple[str, subsets.Subset | None, subsets.Subset | None]:
-    """A data memlet's container, subset and other subset; DaCe annotates the subsets as possibly strings."""
+    """A data memlet's container, subset and other subset. DaCe annotates the subsets as possibly strings."""
     data, subset, other = memlet.data, memlet.subset, memlet.other_subset
     assert isinstance(data, str), f"memlet {memlet} moves no data"
     assert not isinstance(subset, str) and not isinstance(other, str), f"memlet {memlet} has an unparsed subset"
@@ -342,7 +342,7 @@ def memlet_parts(memlet: dace.Memlet) -> tuple[str, subsets.Subset | None, subse
 
 
 def expand_unspelled(sdfg: dace.SDFG) -> None:
-    """Expand every library node with no :func:`spelling`, choosing its ``pure`` implementation where it has one; every
+    """Expand every library node with no :func:`spelling`, choosing its ``pure`` implementation where it has one. Every
     other node stays the library call it is."""
     for round_number in range(EXPANSION_ROUNDS):
         libraries = [(node, state) for node, state in placed(sdfg, nodes.LibraryNode) if spelling(node) is None]
@@ -407,7 +407,7 @@ def rewire_view_nest(
 def bind_nests_through_views(sdfg: dace.SDFG) -> None:
     """Bind each nested SDFG that a slice View alone feeds or drains straight to the viewed window. A multi-state
     nest inside a map (an expansion's init then update) does not inline, RemoveViews keeps a View that binds a
-    nest, and a transient View left behind would be scratch the caller allocates; ``ExpandNestedSDFGInputs`` then
+    nest, and a transient View left behind would be scratch the caller allocates. ``ExpandNestedSDFGInputs`` then
     widens the connector to the whole array."""
     for view, state in placed(sdfg, nodes.AccessNode):
         found = view_nest_edge(view, state)
@@ -431,7 +431,7 @@ def check_binding(inner: dace.SDFG, outer: dace.SDFG, conn: str, data: str, boun
 
 
 def bind_nested_data(sdfg: dace.SDFG) -> None:
-    """Rename each nested SDFG's connector arrays to the outer arrays they bind, with the outer descriptors; the
+    """Rename each nested SDFG's connector arrays to the outer arrays they bind, with the outer descriptors. The
     connectors cover whole arrays after ``ExpandNestedSDFGInputs``."""
     for node, state in placed(sdfg, nodes.NestedSDFG):
         outer, inner = state.sdfg, node.sdfg
@@ -561,7 +561,7 @@ def rename_connector(state: SDFGState, node: nodes.Tasklet, old: str, new: str) 
 
 
 def lower(sdfg: dace.SDFG, expand: bool = True) -> None:
-    """Prepare ``sdfg`` for emission, in place; ``expand=False`` leaves every library node, and emission refuses one
+    """Prepare ``sdfg`` for emission, in place. ``expand=False`` leaves every library node, and emission refuses one
     with no spelling."""
     if expand:
         expand_unspelled(sdfg)
@@ -587,14 +587,14 @@ def lower(sdfg: dace.SDFG, expand: bool = True) -> None:
 
 
 def simplify_as_sizes(extent: sympy.Expr) -> sympy.Expr:
-    """``extent`` simplified with every symbol a positive integer, as sizes are; drops a ``Max`` against zero."""
+    """``extent`` simplified with every symbol a positive integer, as sizes are. Drops a ``Max`` against zero."""
     sizes = {s: sympy.Symbol(str(s), integer=True, positive=True) for s in extent.free_symbols}
     simple = sympy.simplify(extent.xreplace(sizes))
     return simple.xreplace({size: s for s, size in sizes.items()})
 
 
 def positive_as_sizes(expr: sympy.Expr) -> bool:
-    """Whether ``expr`` is positive with every symbol a positive integer, as sizes are; a bare symbol such as a
+    """Whether ``expr`` is positive with every symbol a positive integer, as sizes are. A bare symbol such as a
     kernel size has no sign in sympy, and ``N - M`` stays unproven."""
     sizes = {s: sympy.Symbol(str(s), integer=True, positive=True) for s in expr.free_symbols}
     return expr.xreplace(sizes).is_positive is True
@@ -625,8 +625,8 @@ def widest(dim: Any, ranges: dict[str, tuple[Any, Any]]) -> sympy.Expr:
 
 
 def widen_scratch(sdfg: dace.SDFG, symbols: Iterable[str]) -> None:
-    """Size each transient shaped by a loop variable at that variable's extreme value, so the caller can allocate it;
-    refuse, naming every one, the transients whose extent the caller cannot evaluate (:class:`RuntimeSizedScratch`)."""
+    """Size each transient shaped by a loop variable at that variable's extreme value, so the caller can allocate it.
+    Refuse, naming every one, the transients whose extent the caller cannot evaluate (:class:`RuntimeSizedScratch`)."""
     known, ranges = set(symbols), loop_ranges(sdfg)
     refused: dict[str, str] = {}
     for name in scratch_arrays(sdfg):
@@ -648,8 +648,8 @@ def widen_scratch(sdfg: dace.SDFG, symbols: Iterable[str]) -> None:
 
 
 def scratch_arrays(sdfg: dace.SDFG) -> list[str]:
-    """Transient arrays the caller must pre-allocate; a transient scalar is a local instead, and a constant of the
-    program (cloudsc's ``zvqx``) is defined in the module with its value, as the kernel's C source fixes it."""
+    """Transient arrays the caller must pre-allocate. A transient scalar is a local instead, and a constant of the
+    program is defined in the module with its value, as the kernel's C source fixes it."""
     locals_, constants = names_of(sdfg).locals, sdfg.constants_prop.keys()
     return sorted(
         name for name, desc in sdfg.arrays.items() if desc.transient and name not in locals_ and name not in constants
@@ -673,7 +673,7 @@ def index(subset: subsets.Subset) -> str:
 
 
 def as_range(subset: subsets.Subset) -> subsets.Range:
-    """``subset`` as a range; NumPy indexing needs one."""
+    """``subset`` as a range. NumPy indexing needs one."""
     if not isinstance(subset, subsets.Range):
         raise UnsupportedNest(f"subset {subset} is not a range")
     return subset
@@ -791,7 +791,7 @@ def output_lines(scope: Scope, edge: MultiConnectorEdge[dace.Memlet]) -> tuple[l
 
 
 def copy_line(scope: Scope, src: nodes.AccessNode, dst: nodes.AccessNode, memlet: dace.Memlet) -> str:
-    """``dst[..] = src[..]`` for one copy; a subset missing on one side mirrors the other between equal shapes."""
+    """``dst[..] = src[..]`` for one copy. A subset missing on one side mirrors the other between equal shapes."""
     data, subset, other = memlet_parts(memlet)
     if data == src.data:
         src_sub, dst_sub = subset, other
@@ -836,7 +836,7 @@ def indent(lines: list[str]) -> list[str]:
 
 
 def map_lines(scope: Scope, state: SDFGState, entry: nodes.MapEntry, order: list[nodes.Node]) -> list[str]:
-    """A map as nested ``for`` loops; its dynamic range inputs are read first."""
+    """A map as nested ``for`` loops. Its dynamic range inputs are read first."""
     lines = [
         f"{e.dst_conn} = {access(scope, *memlet_parts(e.data)[:2])}"
         for e in state.in_edges(entry)
@@ -972,7 +972,7 @@ def folded_lines(scope: Scope, node: nodes.NestedSDFG, body: list[str], folds: l
 
 
 def nested_lines(scope: Scope, state: SDFGState, node: nodes.NestedSDFG) -> list[str]:
-    """A nested SDFG inlined; an output its body writes without the WCR of the edge leaving it is folded in."""
+    """A nested SDFG inlined. An output its body writes without the WCR of the edge leaving it is folded in."""
     folds = [
         fold_of(scope, state, node, edge)
         for edge in state.out_edges(node)
@@ -983,7 +983,7 @@ def nested_lines(scope: Scope, state: SDFGState, node: nodes.NestedSDFG) -> list
 
 
 def nest_bindings(scope: Scope, node: nodes.NestedSDFG, outer_names: AbstractSet[str]) -> dict[str, str]:
-    """The symbols ``node`` binds, as expressions over ``scope``; refused when the nest would rebind an outer name."""
+    """The symbols ``node`` binds, as expressions over ``scope``. Refused when the nest would rebind an outer name."""
     binds = {str(k): expr(v, scope.names) for k, v in node.symbol_mapping.items() if not passes_through(str(k), v)}
     private = [
         n
@@ -1006,7 +1006,7 @@ def binding_lines(binds: dict[str, str]) -> list[str]:
 
 
 def inlined_lines(scope: Scope, node: nodes.NestedSDFG) -> list[str]:
-    """A nested SDFG inlined: its symbols bound, then its body; an early return ends a one-trip loop."""
+    """A nested SDFG inlined: its symbols bound, then its body. An early return ends a one-trip loop."""
     inner_sdfg = node.sdfg
     outer_names = scope.active | set(scope.sdfg.arrays) | set(scope.sdfg.symbols)
     binds = nest_bindings(scope, node, outer_names)
@@ -1051,7 +1051,7 @@ def cholesky_lines(scope: Scope, state: SDFGState, node: nodes.LibraryNode) -> l
 
 
 def matmul_lines(scope: Scope, state: SDFGState, node: nodes.LibraryNode) -> list[str]:
-    """``c = alpha op(a) op(b) + beta c``; ``beta`` reads ``c`` itself, or the ``_cin`` a Gemm takes it from."""
+    """``c = alpha op(a) op(b) + beta c``. ``beta`` reads ``c`` itself, or the ``_cin`` a Gemm takes it from."""
     target = write_of(scope, state, node, "_c")
     a = transposed(read_of(scope, state, node, "_a"), node.transA)
     b = transposed(read_of(scope, state, node, "_b"), node.transB)
@@ -1070,7 +1070,7 @@ def kept_axes(subset: subsets.Subset, axes: Iterable[int]) -> tuple[int, ...]:
 
 
 def identity_text(identity: object) -> str:
-    """A reduction's identity as Python: an integer stays one, so an integer reduction stays exact; an infinity is
+    """A reduction's identity as Python: an integer stays one, so an integer reduction stays exact. An infinity is
     ``inf``, which :class:`Normalize` spells as NumPy's."""
     text = str(identity)
     return text if text.lstrip("-").isdigit() else repr(float(text))
@@ -1129,7 +1129,7 @@ def fft_lines(scope: Scope, state: SDFGState, node: nodes.LibraryNode) -> list[s
 
 def scatter_conflict_lines(scope: Scope, state: SDFGState, node: nodes.LibraryNode) -> list[str]:
     """The node's flag as NumPy: 1 when two in-range values of the index array are equal, else 0. A negative value is
-    skipped, and so is one at or past a wired ``_owner_out`` tag array's length; unwired, the node sizes its own tags
+    skipped, and so is one at or past a wired ``_owner_out`` tag array's length. Unwired, the node sizes its own tags
     from ``max(idx) + 1``, a data-dependent extent the caller cannot allocate, so the pure expansion has no spelling."""
     values = read_of(scope, state, node, node.INPUT_CONNECTOR_NAME)
     mask = f"({values} >= 0)"
@@ -1204,7 +1204,7 @@ def interstate_lines(scope: Scope, region: ControlFlowRegion, block: ControlFlow
 
 
 def loop_lines(scope: Scope, loop: LoopRegion) -> list[str]:
-    """A loop as ``while``; a do-while tests its condition at the end of the body."""
+    """A loop as ``while``. A do-while tests its condition at the end of the body."""
     var = loop.loop_variable
     if var and var in scope.active:
         raise UnsupportedNest(f"loop variable {var!r} shadows an enclosing iterator")
@@ -1252,7 +1252,7 @@ def block_lines(scope: Scope, block: ControlFlowBlock, update: str | None) -> li
 
 
 def region_lines(scope: Scope, region: ControlFlowRegion, update: str | None) -> list[str]:
-    """Every block of ``region`` in execution order; ``update`` is the enclosing loop's, run before a continue."""
+    """Every block of ``region`` in execution order. ``update`` is the enclosing loop's, run before a continue."""
     lines: list[str] = []
     for block in dfs_topological_sort(region, [region.start_block]):
         lines += interstate_lines(scope, region, block) + block_lines(scope, block, update)
@@ -1268,7 +1268,7 @@ def constant_line(name: str, value: object) -> str:
 
 def module(fn_name: str, args: list[str], body: list[str], constants: Mapping[str, object] | None = None) -> str:
     """The standalone module defining ``fn_name(args)`` with ``body``, the program ``constants`` it reads defined
-    before it; refuses code Python rejects."""
+    before it. Refuses code Python rejects."""
     function = "\n".join([f"def {fn_name}({', '.join(args)}):", *indent(body)])
     if constants:
         function = "\n".join(constant_line(name, value) for name, value in constants.items()) + "\n\n\n" + function
@@ -1287,7 +1287,7 @@ def module(fn_name: str, args: list[str], body: list[str], constants: Mapping[st
 
 
 def render(fn_name: str, args: list[str], sdfg: dace.SDFG) -> str:
-    """The module defining ``fn_name(args)`` over a lowered ``sdfg``; a constant of the program it reads is defined
+    """The module defining ``fn_name(args)`` over a lowered ``sdfg``. A constant of the program it reads is defined
     in the module with its value, as the kernel's C source fixes it, never taken as an argument."""
     constants = {name: value for name, (prop, value) in sdfg.constants_prop.items() if name not in args}
     return module(fn_name, args, region_lines(scope_of(sdfg), sdfg, None), constants)
@@ -1315,7 +1315,7 @@ def factored_inputs(sdfg: dace.SDFG) -> list[str]:
 
 
 def oracle_sdfg(boundary: Boundary) -> dace.SDFG:
-    """The lowered copy of a nest the oracle is emitted from; its scratch is sized for the caller to allocate."""
+    """The lowered copy of a nest the oracle is emitted from. Its scratch is sized for the caller to allocate."""
     if any(isinstance(b, ReturnBlock) for b in boundary.standalone_sdfg.all_control_flow_blocks()):
         raise UnsupportedNest("the nest returns early, out of its enclosing SDFG; it cannot stand alone")
     sdfg = copy.deepcopy(boundary.standalone_sdfg)
@@ -1329,7 +1329,7 @@ def hoist_nested_scratch(sdfg: dace.SDFG) -> None:
     """Make the transient arrays of every nest :func:`lower` left nested (a multi-state body of a map) scratch of
     the kernel, which the caller allocates: the emitted body writes them, and a kernel allocates nothing. The oracle
     runs serially, so one buffer serves every iteration of the enclosing map. DaCe numbers each SDFG's temporaries
-    (``__tmp3``) on its own, so a nest's scratch can share a name with an unrelated array of the kernel; that one is
+    (``__tmp3``) on its own, so a nest's scratch can share a name with an unrelated array of the kernel. That one is
     renamed in its nest and hoisted under the new name."""
     taken = {name for each in sdfg.all_sdfgs_recursive() for name in each.arrays}
     hoisted: set[str] = set()  # nests share scratch with each other only, never with a kernel array
@@ -1360,8 +1360,8 @@ def hoist_nested_scratch(sdfg: dace.SDFG) -> None:
 
 
 def kernel_arrays(boundary: Boundary, sdfg: dace.SDFG, scratch: bool = True) -> list[str]:
-    """Array arguments in signature order: inputs, further outputs, then scratch, since a kernel allocates nothing;
-    without ``scratch`` for a kernel that allocates its own (:class:`RuntimeSizedScratch`)."""
+    """Array arguments in signature order: inputs, further outputs, then scratch, since a kernel allocates nothing.
+    Without ``scratch`` for a kernel that allocates its own (:class:`RuntimeSizedScratch`)."""
     names = list(boundary.inputs) + [o for o in boundary.outputs if o not in boundary.inputs]
     return names + [s for s in scratch_arrays(sdfg) if s not in names] if scratch else names
 
@@ -1380,7 +1380,7 @@ def emitted_dir() -> Path:
 
 
 def load_emitted(source: str, name: str) -> ModuleType:
-    """Import emitted ``source`` as a module; the file name hashes the source, since bytecode caching keys on mtime."""
+    """Import emitted ``source`` as a module. The file name hashes the source, since bytecode caching keys on mtime."""
     path = emitted_dir() / f"{name}_{hashlib.sha256(source.encode()).hexdigest()[:HASH_DIGITS]}.py"
     path.write_text(source)
     spec = importlib.util.spec_from_file_location(f"tactics_emitted.{name}", path)

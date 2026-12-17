@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The compilers on PATH, the one OpenMP runtime every build links (LLVM libomp), the CUDA and HIP runtimes, and the C
-signature parsing that binds a kernel entry through ctypes. Imports no DaCe; subprocess probes are cached."""
+signature parsing that binds a kernel entry through ctypes. Imports no DaCe. Subprocess probes are cached."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ C_SCALAR: dict[str, type[ctypes._SimpleCData[Any]]] = {
     "bool": ctypes.c_bool,
 }
 
-#: Pointer element types; a complex buffer binds as a pointer to its component type.
+#: Pointer element types. A complex buffer binds as a pointer to its component type.
 C_PTR: dict[str, type[ctypes._SimpleCData[Any]]] = {
     **C_SCALAR,
     "dace::complex64": ctypes.c_float,
@@ -73,20 +73,20 @@ TOOLCHAIN = ToolchainSettings()
 
 DEFAULT_COMPILER = TOOLCHAIN.cxx
 
-#: Records a shared library in DT_NEEDED only when something references it; every link passes it explicitly.
+#: Records a shared library in DT_NEEDED only when something references it. Every link passes it explicitly.
 AS_NEEDED = "-Wl,--as-needed"
 
 CXX_STD = "c++20"
 
 DEFAULT_FLAGS = ["-O3", "-march=native", f"-std={CXX_STD}", "-fPIC", "-shared"]
 
-#: The archiver; no build uses -flto, so no plugin-aware gcc-ar is needed. ``TOOLCHAIN_AR`` names another one.
+#: The archiver. No build uses -flto, so no plugin-aware gcc-ar is needed. ``TOOLCHAIN_AR`` names another one.
 AR = TOOLCHAIN.ar
 
 #: Wall-clock ceiling for one compile, link or archive command.
 COMPILE_TIMEOUT_S: float = TOOLCHAIN.compile_timeout
 
-#: Ceiling on asking a driver something; an unbounded probe hangs the sweep.
+#: Ceiling on asking a driver something. An unbounded probe hangs the sweep.
 PROBE_TIMEOUT_S: float = 15.0
 
 #: Characters of a tool's error output an exception or warning quotes.
@@ -99,19 +99,19 @@ COMMAND_WORDS = 2
 #: libomp carries a GOMP compatibility layer for gcc's calls.
 LIBOMP = "omp"
 
-#: ``readelf``, which names the runtimes a kernel library links; ``TOOLCHAIN_READELF`` names another reader.
+#: ``readelf``, which names the runtimes a kernel library links. ``TOOLCHAIN_READELF`` names another reader.
 READELF = TOOLCHAIN.readelf
 
-#: ``llvm-config``, which locates an LLVM runtime off the default search path; ``TOOLCHAIN_LLVM_CONFIG`` names another.
+#: ``llvm-config``, which locates an LLVM runtime off the default search path. ``TOOLCHAIN_LLVM_CONFIG`` names another.
 LLVM_CONFIG = TOOLCHAIN.llvm_config
 
 
 class ToolchainMissing(RuntimeError):
-    """A build tool neither on PATH nor under its ``TOOLCHAIN_*`` override; the message names the override to set."""
+    """A build tool neither on PATH nor under its ``TOOLCHAIN_*`` override. The message names the override to set."""
 
 
 def tool_path(name: str, env_var: str) -> str:
-    """``name`` under ``env_var`` when set, else on PATH; :class:`ToolchainMissing` when neither names it."""
+    """``name`` under ``env_var`` when set, else on PATH. :class:`ToolchainMissing` when neither names it."""
     configured = os.environ.get(env_var)
     if configured:
         return configured
@@ -130,8 +130,8 @@ def compiler_family(compiler: str) -> str:
 
 
 def tool_stdout(cmd: list[str], timeout: float = PROBE_TIMEOUT_S) -> str | None:
-    """stdout of ``cmd`` under the seal (:func:`sealed_probe`), or ``None`` when it cannot run, times out or fails;
-    the full command is logged at debug, since the short ``None`` hides which probe failed."""
+    """stdout of ``cmd`` under the seal (:func:`sealed_probe`), or ``None`` when it cannot run, times out or fails.
+    The full command is logged at debug, since the short ``None`` hides which probe failed."""
     done = sealed_probe(cmd, timeout=timeout)
     if done is None:
         logger.debug("probe failed to run: %r", cmd)
@@ -145,7 +145,7 @@ def tool_stdout(cmd: list[str], timeout: float = PROBE_TIMEOUT_S) -> str | None:
 def sealed_probe(
     cmd: list[str], *, input_text: str | None = None, timeout: float | None = PROBE_TIMEOUT_S
 ) -> subprocess.CompletedProcess[str] | None:
-    """``cmd`` under the seal (:func:`tactics.build.isolation.sealed_argv`), capturing its output; ``None`` when the
+    """``cmd`` under the seal (:func:`tactics.build.isolation.sealed_argv`), capturing its output. ``None`` when the
     tool cannot run, times out or dies, which the caller maps to its own fallback (a probe must never hang a sweep)."""
     from tactics.build.isolation import sealed_argv  # the package loads DaCe, and this module must not
 
@@ -187,7 +187,7 @@ def search_dirs() -> list[str]:
 @functools.lru_cache(maxsize=None, typed=True)
 def runtime_library(soname: str, compiler: str) -> Path | None:
     """The shared object ``lib<soname>`` links from for ``compiler``: its own driver first, then an LLVM driver on
-    PATH, then :func:`search_dirs`; ``None`` if nothing provides it."""
+    PATH, then :func:`search_dirs`. ``None`` if nothing provides it."""
     for driver in dict.fromkeys((compiler, "clang++", "clang")):
         found = driver_lib_path(soname, driver) if shutil.which(driver) else None
         if found is not None:
@@ -207,8 +207,8 @@ NEW_DTAGS = "-Wl,--enable-new-dtags"
 
 def library_flags(soname: str, compiler: str) -> list[str]:
     """Link ``lib<soname>`` and find it again at load time: always ``-L``, since the flags travel to links another
-    driver runs (a kernel's runtime into the program nvcc's host compiler links); ``-rpath`` only when ``compiler``
-    does not find it unaided; ``-l:<file>`` when only a versioned shared object provides it."""
+    driver runs (a kernel's runtime into the program nvcc's host compiler links). ``-rpath`` only when ``compiler``
+    does not find it unaided. ``-l:<file>`` when only a versioned shared object provides it."""
     found = runtime_library(soname, compiler)
     if found is None:
         return [f"-l{soname}"]
@@ -224,7 +224,7 @@ def openmp_compile_flags(compiler: str) -> list[str]:
 
 
 def openmp_link_flags(compiler: str) -> list[str]:
-    """Link libomp and no other runtime; a bare ``-fopenmp`` would pull in gcc's libgomp."""
+    """Link libomp and no other runtime. A bare ``-fopenmp`` would pull in gcc's libgomp."""
     flags = library_flags(LIBOMP, compiler)
     if compiler_family(compiler) == "llvm":
         return ["-fopenmp=libomp", *[f for f in flags if not f.startswith("-l")]]
@@ -238,8 +238,9 @@ def support_rpath_flags(compiler: str) -> tuple[str, ...]:
     return (f"-Wl,-rpath,{found.parent}", NEW_DTAGS) if found else ()
 
 
-#: The two ctypes shapes a kernel parameter can take: a scalar type, or a pointer to one.
-type CType = type[ctypes._SimpleCData[Any] | ctypes._Pointer[Any]]
+#: The two ctypes shapes a kernel parameter can take: a scalar type, or a pointer to one. Quoted: ctypes' classes are
+#: generic only in the stubs, so evaluating the alias (as Sphinx does) must not subscript them.
+type CType = type["ctypes._SimpleCData[Any] | ctypes._Pointer[Any]"]
 
 #: ctypes' metaclass of every ``POINTER(T)``: tells a by-pointer parameter from a by-value one.
 POINTER_TYPE = type(ctypes.POINTER(ctypes.c_double))
@@ -285,7 +286,7 @@ def cached_cdll(key: tuple[str, int]) -> ctypes.CDLL:
 
 def entry(so: str | Path, symbol: str, argtypes: list[CType]) -> Any:
     """The C function ``symbol`` of library ``so``, typed with ``argtypes`` and returning nothing. One ``CDLL``
-    per library file, so repeated measurements stop paying a ``dlopen`` per call; a path with no file to key on
+    per library file, so repeated measurements stop paying a ``dlopen`` per call. A path with no file to key on
     (a stubbed ``CDLL`` in tests) is loaded uncached."""
     try:
         key = cdll_key(so)
@@ -299,7 +300,7 @@ def entry(so: str | Path, symbol: str, argtypes: list[CType]) -> Any:
 
 
 def parse_params(param_str: str) -> list[Param]:
-    """Parse a C parameter list into typed params; skips the leading N_state_t *__state handle."""
+    """Parse a C parameter list into typed params. Skips the leading ``N_state_t *__state`` handle."""
     params: list[Param] = []
     for raw in split_params(param_str):
         # strip qualifiers as whole words: a substring strip would corrupt names like `const_term`
@@ -339,7 +340,7 @@ def split_params(param_str: str) -> list[str]:
 
 
 def capture_params(text: str, pattern: str, missing: str) -> str:
-    """The parameter text ``pattern`` captures in ``text``; :class:`LookupError` with
+    """The parameter text ``pattern`` captures in ``text``. :class:`LookupError` with
     ``missing`` when it matches nothing. ``[^)]*`` (not ``.*?``): non-greedy backtracks across a preceding
     prototype, capturing a bogus span."""
     m = re.search(pattern, text, re.DOTALL)
@@ -349,7 +350,7 @@ def capture_params(text: str, pattern: str, missing: str) -> str:
 
 
 def raw_signature(text: str, symbol: str) -> str:
-    """The parameter text of the kernel entry's definition; :class:`LookupError` if it is absent. Anchored on
+    """The parameter text of the kernel entry's definition. :class:`LookupError` if it is absent. Anchored on
     ``void`` and the opening brace, since the bare name also matches a comment naming it."""
     return capture_params(
         text,
@@ -359,7 +360,7 @@ def raw_signature(text: str, symbol: str) -> str:
 
 
 def signature(code: str, symbol: str) -> str:
-    """The parameter list of symbol(...) in code; unlike raw_signature, matches a non-void DaCe declaration.
+    """The parameter list of symbol(...) in code. Unlike raw_signature, matches a non-void DaCe declaration.
 
     The first occurrence is the match, which is safe here: DaCe emits the declaration
     before the definition with the same parameters."""
@@ -431,7 +432,8 @@ def nvcc_linker_flag(flag: str) -> str:
 
 def linked_library_dir(compiler: str, flags: list[str], source_name: str, library: str) -> str:
     """The first ``-L`` directory holding ``lib<library>.so`` on ``compiler``'s own verbose link of a probe library
-    against ``-l<library>``: the file ``-l<library>`` resolves, so a directory with only a versioned soname is not it."""
+    against ``-l<library>``: the file ``-l<library>`` resolves, so a directory with only a versioned soname is not
+    it."""
     with tempfile.TemporaryDirectory(prefix=f"nf_{library}_") as scratch:
         source = Path(scratch) / source_name
         source.write_text("int nf_link_probe() { return 0; }\n")
@@ -456,7 +458,7 @@ def cudart_dir(nvcc: str) -> str:
 
 
 def discover_toolchains_of[T](exe: str, make: Callable[[str], T]) -> list[T]:
-    """``make(path)`` of every ``exe`` on PATH; one whose release or runtime cannot be found is skipped, warned."""
+    """``make(path)`` of every ``exe`` on PATH. One whose release or runtime cannot be found is skipped, warned."""
     found: list[T] = []
     for path in path_executables(exe):
         try:
@@ -554,7 +556,7 @@ class WarningLedger:
         self.kinds: dict[str, dict[str, None]] = {}  # ordered sets, dace-free as above
 
     def first_report(self, tool: str, kinds: str) -> bool:
-        """Record ``kinds`` for ``tool``; whether it is new and within :data:`WARN_BUDGET`."""
+        """Record ``kinds`` for ``tool``. Whether it is new and within :data:`WARN_BUDGET`."""
         with self.lock:
             seen = self.kinds.setdefault(tool, {})
             if kinds in seen or len(seen) >= WARN_BUDGET:
@@ -572,7 +574,7 @@ WARNED = WarningLedger()
 
 
 def warning_kinds(stderr: str) -> str:
-    """The distinct [-Wflag] kinds in stderr, or its first line; keyed on kind, not text, to dedup across cells."""
+    """The distinct [-Wflag] kinds in stderr, or its first line. Keyed on kind to dedup across cells."""
     kinds = sorted(dict.fromkeys(m.group(1) for m in re.finditer(r"\[-W([a-z0-9-]+)\]", stderr)))
     return ", ".join(kinds) if kinds else stderr.strip().splitlines()[0][:ERROR_TAIL]
 
@@ -634,7 +636,7 @@ def archive_commands(
 
 
 def resolve_command(cmd: list[str]) -> list[str]:
-    """``cmd`` with its tool resolved on PATH; a bare name nothing provides raises :class:`ToolchainMissing`.
+    """``cmd`` with its tool resolved on PATH. A bare name nothing provides raises :class:`ToolchainMissing`.
     An explicit path is used as is, so discovered toolchains (absolute fake drivers in tests) keep working."""
     if not cmd:
         raise ToolchainMissing("no command to run")

@@ -1,8 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``cast``: an array in another element type, by FP-Arena's floating-point type change. Relocated from relayout's
-SDFG cast adapter (``relayout/passes/sdfg/cast_array.py``): Tactics owns the FP-Arena-backed callback relayout's
-``apply_requests`` takes, so relayout itself stays free of the dependency."""
+"""``cast``: an array in another element type, by FP-Arena's floating-point type change. Tactics owns the callback
+relayout's ``apply_requests`` takes, so relayout stays free of the FP-Arena dependency."""
 
 from typing import cast
 
@@ -24,8 +23,8 @@ PRECISION_TYPES = {
 
 def cast_array(sdfg: dace.SDFG, name: str, precision: Precision, convert: bool = True) -> str:
     """``sdfg``'s array ``name`` in the element type of ``precision``, by FP-Arena's type change and propagation
-    (checkout group ``fparena``). Every other floating-point argument keeps its type; the transients the array reaches
-    take the type the propagation gives them. A transient is cast in place; an argument works through a transient
+    (checkout group ``fparena``). Every other floating-point argument keeps its type. The transients the array reaches
+    take the type the propagation gives them. A transient is cast in place. An argument works through a transient
     converted in and out, or, without ``convert``, is passed in the new type by the caller. Returns the name the
     program now works on."""
     from fp_arena.transformations import change_and_propagate_fp_types  # the checkout group fparena

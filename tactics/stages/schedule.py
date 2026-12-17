@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Manual synchronization phase (``TACTICS_SYNC_MODE=manual``, ``docs/phases.md``): GPU stream assignment, sync
+"""Manual synchronization phase (``TACTICS_SYNC_MODE=manual``, ``docs/phases.rst``): GPU stream assignment, sync
 insertion/removal, persistent-CPU ``nowait``, and static happens-before validation (:func:`check_happens_before`)."""
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ class SyncMode(enum.StrEnum):
 
 
 def checked_sync_mode(name: str) -> SyncMode:
-    """``name`` as a mode; empty: ``auto``.
+    """``name`` as a mode. Empty: ``auto``.
 
     :raises ValueError: ``name`` is no mode."""
     if not name:
@@ -86,7 +86,8 @@ class ScheduleEdit:
 
 @dataclass(frozen=True, slots=True)
 class Violation:
-    """An order the schedule lacks: ``where`` names the edge (or the pair) and the arrays, ``reason`` what is missing."""
+    """An order the schedule lacks: ``where`` names the edge (or the pair) and the arrays, ``reason`` what is
+    missing."""
 
     where: str
     reason: str
@@ -126,8 +127,8 @@ class DataEdge:
 
 @dataclass(frozen=True, slots=True)
 class StageEdge:
-    """Where a grid barrier can go in a persistent body: after ``after`` (before ``before``, or at the end of ``region``,
-    the wrap into the next iteration of a loop)."""
+    """Where a grid barrier can go in a persistent body: after ``after`` (before ``before``, or at the end of
+    ``region``, the wrap into the next iteration of a loop)."""
 
     region: ControlFlowRegion
     after: ControlFlowBlock
@@ -271,7 +272,7 @@ def worksharing(state: dace.SDFGState, node: nodes.Node) -> bool:
 
 
 def apply_edit(sdfg: dace.SDFG, edit: ScheduleEdit, items: Mapping[str, Item] | None = None) -> Refused | None:
-    """Apply ``edit`` to the scheduled body ``sdfg``; why it does not apply (nothing changed), or ``None``.
+    """Apply ``edit`` to the scheduled body ``sdfg``. Why it does not apply (nothing changed), or ``None``.
 
     :param items: :func:`schedule_items` of ``sdfg``, when the caller has them."""
     found = (items if items is not None else schedule_items(sdfg)).get(edit.label)
@@ -505,7 +506,8 @@ def unordered(state: dace.SDFGState, first: Op, then: Op, shared: frozenset[str]
 
 class BarrierCheck:
     """Walks a persistent body in program order, as DaCe's ``GridSyncPlacer`` places barriers, and records the stage
-    pairs no barrier separates; an existing barrier (or an ``omp for`` that keeps its implicit one) clears what is pending."""
+    pairs no barrier separates. An existing barrier (or an ``omp for`` that keeps its implicit one) clears what is
+    pending."""
 
     __slots__ = ("found", "nowait", "target")
 
@@ -515,7 +517,8 @@ class BarrierCheck:
         self.found: list[Violation] = []
 
     def barrier(self, block: ControlFlowBlock) -> bool:
-        """Whether every thread waits at the end of ``block``: a grid barrier, or an ``omp for`` with its implicit one."""
+        """Whether every thread waits at the end of ``block``: a grid barrier, or an ``omp for`` with its implicit
+        one."""
         if is_grid_sync(block):
             return True
         return (
@@ -586,7 +589,7 @@ def team_nowait_violations(body: dace.SDFG) -> list[Violation]:
 
 
 def check_happens_before(sdfg: dace.SDFG) -> list[Violation]:
-    """Every order the scheduled body ``sdfg`` lacks (module docstring); empty: every race is ordered."""
+    """Every order the scheduled body ``sdfg`` lacks (module docstring). Empty: every race is ordered."""
     found = stream_violations(sdfg)
     for body, device, nowait in persistent_bodies(sdfg):
         check = BarrierCheck(device, nowait)

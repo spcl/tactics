@@ -33,7 +33,7 @@ OMP_RUNTIME_SONAMES = ("libgomp.so.1", "libomp.so.5", "libomp.so", "libiomp5.so"
 #: installs alias libomp as ``libgomp.so.1``.
 LIBOMP_SYMBOL = "__kmpc_fork_call"
 
-#: ``omp_soft_pause`` of ``omp_pause_resource_t`` (OpenMP 5.0); unlike a hard pause it keeps threadprivate data.
+#: ``omp_soft_pause`` of ``omp_pause_resource_t`` (OpenMP 5.0). Unlike a hard pause it keeps threadprivate data.
 OMP_PAUSE_SOFT = 1
 
 #: Longest exception message a child reports back, after its type name.
@@ -45,13 +45,13 @@ RUN_TIMEOUT_S = 900.0
 #: The seconds a child gets when its caller names none: :data:`RUN_TIMEOUT_S`, or less inside :func:`run_limit`.
 RUN_LIMIT: contextvars.ContextVar[float] = contextvars.ContextVar("run_limit", default=RUN_TIMEOUT_S)
 
-#: The monotonic deadline of the innermost active :func:`run_limit`; a child started later gets only the time left.
+#: The monotonic deadline of the innermost active :func:`run_limit`. A child started later gets only the time left.
 RUN_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar("run_deadline", default=None)
 
 #: The rounded seconds an isolation timeout names (see :func:`timeout_failure`).
 TIMEOUT_ERROR = re.compile(r"timeout after ([0-9]+)s \(runaway kernel\)")
 
-#: The shared-memory file LLVM libomp registers per process and removes only at a normal exit; a child that
+#: The shared-memory file LLVM libomp registers per process and removes only at a normal exit. A child that
 #: leaves through ``os._exit``, a signal or a kill leaves it behind.
 OPENMP_REGISTRATION = "/dev/shm/__KMP_REGISTERED_LIB_{pid}_{uid}"
 
@@ -61,38 +61,38 @@ PIPE_CHUNK = 65536
 #: Largest child answer accepted: a runaway child's pipe buffer is truncated reads, not a result.
 MAX_RESULT_BYTES = 64 << 20
 
-#: Set in a session that holds agent code, to the folder its builds and runs keep; the bench's seal hides the rest of
+#: Set in a session that holds agent code, to the folder its builds and runs keep. The bench's seal hides the rest of
 #: what the judge can read. Unset, nothing is sealed: everything else that runs is code Tactics generated.
 SEAL_KEEP_ENV = "TACTICS_SEAL_KEEP"
 
 
 @dataclass(slots=True)
 class ChildCpus:
-    """The CPUs an isolated child runs on. Not the caller's current mask: with ``OMP_PROC_BIND`` set, libomp binds
-    the thread that starts it to the first place, often one CPU, and a child given that mask runs its whole team
-    there."""
+    """The CPUs an isolated child runs on, taken from the process's mask at import. The current mask can be narrower:
+    with ``OMP_PROC_BIND`` set, libomp binds the thread that starts it to the first place, often one CPU, and a child
+    given that mask runs its whole team there."""
 
     cpus: set[int]
 
 
-#: Whether the OS lets a process set its CPU mask (Linux does; macOS has no such call).
+#: Whether the OS lets a process set its CPU mask (Linux does, macOS has no such call).
 HAS_AFFINITY = "sched_getaffinity" in vars(os) and "sched_setaffinity" in vars(os)
 
 
 def process_cpus() -> set[int]:
-    """This process's CPU mask; every CPU where the OS has no mask."""
+    """This process's CPU mask. Every CPU where the OS has no mask."""
     if HAS_AFFINITY:
         return os.sched_getaffinity(0)
     return set(range(os.cpu_count() or 1))
 
 
 def pin_cpus(cpus: set[int]) -> None:
-    """Set this process's CPU mask to ``cpus``; nothing where the OS has no mask."""
+    """Set this process's CPU mask to ``cpus``. Nothing where the OS has no mask."""
     if HAS_AFFINITY:
         os.sched_setaffinity(0, cpus)
 
 
-#: The process's mask at import, before any OpenMP runtime ran; only :func:`restrict_cpus` narrows it.
+#: The process's mask at import, before any OpenMP runtime ran. Only :func:`restrict_cpus` narrows it.
 CHILD_CPUS = ChildCpus(process_cpus())
 
 
@@ -114,13 +114,13 @@ CHILD_MEMORY = ChildMemory(set())
 
 
 def bind_children_memory(nodes: set[int]) -> None:
-    """Bind the memory of every child :func:`run_isolated` or :func:`run_spawned` starts from here on to ``nodes``;
-    an empty set for none."""
+    """Bind the memory of every child :func:`run_isolated` or :func:`run_spawned` starts from here on to ``nodes``.
+    An empty set for none."""
     CHILD_MEMORY.nodes = set(nodes)
 
 
 def bind_memory(nodes: set[int]) -> None:
-    """Place every page this child faults in from now on on ``nodes`` only, as the bench binds a graded child; nothing
+    """Place every page this child faults in from now on on ``nodes`` only, as the bench binds a graded child. Nothing
     for an empty set. Pages it inherited stay where they are."""
     if not nodes:
         return
@@ -131,7 +131,7 @@ def bind_memory(nodes: set[int]) -> None:
 
 def offload_env() -> dict[str, str]:
     """The offload runtime environment (``HSA_XNACK`` and the like) the bench sets in a graded GPU child, read with
-    the bench's own call (no vendor, as its graders call it) so a timed child runs as the graded one; a GPU child
+    the bench's own call (no vendor, as its graders call it) so a timed child runs as the graded one. A GPU child
     therefore needs the ``bench`` extra. A spawned child reads it before :func:`enter_seal`, which would seal the
     bench module's import away."""
     from hpcagent_bench import languages_offload
@@ -140,7 +140,7 @@ def offload_env() -> dict[str, str]:
 
 
 def apply_offload_env() -> None:
-    """Set :func:`offload_env`; it is read when a device runtime loads, so it must precede the first load."""
+    """Set :func:`offload_env`. It is read when a device runtime loads, so it must precede the first load."""
     os.environ.update(offload_env())
 
 
@@ -168,7 +168,7 @@ def enter_seal() -> None:
 
 
 def pause_openmp_pools() -> None:
-    """Pause every loaded OpenMP runtime before a fork; a live libgomp pool deadlocks the child."""
+    """Pause every loaded OpenMP runtime before a fork. A live libgomp pool deadlocks the child."""
     paused: OrderedSet[int | None] = OrderedSet([])  # one runtime loads under several sonames; a second pause fails
     for soname in OMP_RUNTIME_SONAMES:
         try:
@@ -210,7 +210,7 @@ def drop_openmp_registration(pid: int) -> None:
 
 
 class Result(BaseModel):
-    """What a child sends back; a subclass names its fields. An infinite or NaN float travels as ``Infinity`` or
+    """What a child sends back. A subclass names its fields. An infinite or NaN float travels as ``Infinity`` or
     ``NaN``: pydantic's default ``null`` fails the float field it came from, so the result read as malformed."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True, ser_json_inf_nan="constants")
@@ -228,7 +228,7 @@ def error_result(e: BaseException) -> Failure:
 
 
 def parse_result[T: Result](buf: bytes, result: type[T]) -> T | Failure:
-    """The child's JSON as a :class:`Failure` or as ``result``; anything else is a malformed result."""
+    """The child's JSON as a :class:`Failure` or as ``result``. Anything else is a malformed result."""
     if not buf:
         return Failure(error="child produced no result")
     for model in (Failure, result):
@@ -263,12 +263,12 @@ def child_timeout(timeout: float | None) -> float:
 
 
 def timeout_failure(timeout: float) -> Failure:
-    """A child that runs past ``timeout`` becomes this; the spawn and fork awaits share the wording."""
+    """A child that runs past ``timeout`` becomes this. The spawn and fork awaits share the wording."""
     return Failure(error=f"timeout after {timeout:.0f}s (runaway kernel)")
 
 
 def timeout_reached(error: str, limit: float) -> bool:
-    """Whether ``error`` is a timeout no longer than ``limit``; both round to whole seconds."""
+    """Whether ``error`` is a timeout no longer than ``limit``. Both round to whole seconds."""
     match = TIMEOUT_ERROR.match(error)
     if match is None:
         return False
@@ -282,7 +282,7 @@ def run_spawned[T: Result](
     """:func:`run_isolated` in a freshly spawned interpreter: a CUDA context does not survive a fork. ``target``
     and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force. The child answers in JSON,
     parsed as ``result`` as :func:`run_isolated` parses it: a child running agent code must not send a pickle. A
-    ``gpu`` child gets the offload environment (:func:`offload_env`); a CPU child gets none."""
+    ``gpu`` child gets the offload environment (:func:`offload_env`). A CPU child gets none."""
     timeout = child_timeout(timeout)
     shared = SPAWNED_CHILD.get()
     if shared is not None:
@@ -316,7 +316,7 @@ def run_spawned[T: Result](
 class SpawnedChild:
     """One spawned interpreter that makes the calls of :func:`run_spawned` in turn, started at the first call: a
     spawn imports DaCe and makes a device context, seconds a call. A call that fails ends the child, as a device
-    context may not survive it; the next call starts a new one."""
+    context may not survive it. The next call starts a new one."""
 
     def __init__(self) -> None:
         self.child: Any = None
@@ -328,7 +328,7 @@ class SpawnedChild:
         self, target: Callable[[Any], T], payload: Any, timeout: float, result: type[T], gpu: bool
     ) -> T | Failure:
         """``target(payload)`` in the child, or a :class:`Failure` on an exception, crash, timeout or bad result. A
-        child starts for the ``gpu`` of its first call; a running child refuses a call of the other ``gpu``, as its
+        child starts for the ``gpu`` of its first call. A running child refuses a call of the other ``gpu``, as its
         offload environment is set once, before the device runtime loads."""
         if self.child is None:
             self.start(gpu)
@@ -394,7 +394,7 @@ def one_spawned_child() -> Iterator[None]:
 
 
 def next_answer[T: Result](receiver: Any, child: Any, timeout: float, result: type[T]) -> T | Failure:
-    """A spawned child's next answer, its JSON parsed as ``result``; on a timeout the child is killed. A child that
+    """A spawned child's next answer, its JSON parsed as ``result``. On a timeout the child is killed. A child that
     dies before answering fails as a crash."""
     if not receiver.poll(timeout):
         child.kill()
@@ -455,7 +455,7 @@ def spawned_entry(
     gpu: bool,
 ) -> None:
     """The spawned child's body, on the CPUs Tactics chose (``cpus``) and with its memory on ``nodes``, under the
-    offload environment if ``gpu``; a Python exception comes back as an error."""
+    offload environment if ``gpu``. A Python exception comes back as an error."""
     faulthandler.disable()  # a child's segfault must not dump the parent's stack
     try:
         pin_cpus(cpus)
@@ -471,7 +471,7 @@ def spawned_entry(
 
 
 def write_all(fd: int, data: bytes) -> None:
-    """Write all of ``data`` to ``fd``; a single :func:`os.write` may write only part of it."""
+    """Write all of ``data`` to ``fd``. A single :func:`os.write` may write only part of it."""
     view = memoryview(data)
     while view:
         written = os.write(fd, view)
@@ -533,7 +533,7 @@ def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: 
 
 def forked_result(pid: int, r: int, timeout: float) -> bytes | Failure:
     """What the forked child wrote to pipe ``r``, or a :class:`Failure` when it crashes, exits nonzero, hangs past
-    ``timeout`` or writes past :data:`MAX_RESULT_BYTES`; the child is reaped either way. A truncated pipe buffer is
+    ``timeout`` or writes past :data:`MAX_RESULT_BYTES`. The child is reaped either way. A truncated pipe buffer is
     refused: without an exit-status check it would decode as a success."""
     start, buf, timed_out, oversized = time.perf_counter(), b"", False, False
     try:

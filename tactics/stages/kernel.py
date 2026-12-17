@@ -112,7 +112,7 @@ class KernelSource:
 @dataclass(slots=True)
 class KernelVerdict:
     """A build built at ``fp_mode``, compared to the NumPy oracle and timed. ``within`` says whether its outputs pass
-    the bench's grade (:func:`~tactics.build.grading.grade_kernel`), the same band at every FP mode; ``md_rel`` is
+    the bench's grade (:func:`~tactics.build.grading.grade_kernel`), the same band at every FP mode. ``md_rel`` is
     the bench's max relative error and ``maxdiff`` the largest absolute difference. ``unchecked`` says why the kernel
     cannot run standalone (a symbol only the program computes), so it was neither compared nor timed."""
 
@@ -142,7 +142,7 @@ def unchecked_verdict(fp_mode: str, reason: str) -> KernelVerdict:
 KILLED_ERRORS = (f"crashed (signal {int(signal.SIGKILL)})", f"crashed (exit code -{int(signal.SIGKILL)})")
 
 #: Why a kernel whose measuring child was killed goes unchecked (issue #126): the kernel's OOM killer takes a child
-#: whose memory, bound to its slot's NUMA node, no longer fits beside what else that node holds; the kernel itself
+#: whose memory, bound to its slot's NUMA node, no longer fits beside what else that node holds. The kernel itself
 #: did nothing wrong.
 KILLED_REASON = (
     "its run alone was killed (signal 9), most likely out of memory on its NUMA node; the whole program checks it"
@@ -150,7 +150,7 @@ KILLED_REASON = (
 
 
 def killed_verdict(fp_mode: str, failure: Failure) -> KernelVerdict | None:
-    """The unchecked verdict of a measurement whose child was killed by SIGKILL; ``None`` for any other failure."""
+    """The unchecked verdict of a measurement whose child was killed by SIGKILL. ``None`` for any other failure."""
     return unchecked_verdict(fp_mode, KILLED_REASON) if failure.error in KILLED_ERRORS else None
 
 
@@ -255,8 +255,8 @@ def process_runtime_libraries() -> list[str]:
 
 
 def cpu_runtime_libraries(compiler: str) -> list[str]:
-    """What a program linking a CPU kernel's library links: the process's runtime (``compiler`` is unused: the
-    runtime is the process's, not the kernel's)."""
+    """What a program linking a CPU kernel's library links: the process's runtime (``compiler`` is unused because the
+    runtime is the process's)."""
     return process_runtime_libraries()
 
 
@@ -396,15 +396,16 @@ GPU_FORMS: dict[str, KernelForm] = {
 
 
 def kernel_form(device: str) -> KernelForm:
-    """How a kernel on ``device`` (``cpu`` or ``gpu``) is scheduled, rendered, built and called; a GPU kernel in
+    """How a kernel on ``device`` (``cpu`` or ``gpu``) is scheduled, rendered, built and called. A GPU kernel in
     the dialect of this machine's GPU backend."""
     return CPU_FORM if device == "cpu" else GPU_FORMS[get_gpu_backend()]
 
 
 def persistent_loops(sdfg: dace.SDFG, device: str, loops: AbstractSet[str]) -> int:
     """Run the sequential loops of kernels labeled ``loops`` in the scheduled kernel ``sdfg`` as one persistent kernel
-    each (DaCe's ``MegakernelLoops``: on the GPU behind a runtime test that every kernel's work fits the resident threads, with the
-    per-launch loop as the fallback; on the CPU as one OpenMP team). The number of loops it fused, 0 for none."""
+    each (DaCe's ``MegakernelLoops``: on the GPU behind a runtime test that every kernel's work fits the resident
+    threads, with the per-launch loop as the fallback. On the CPU as one OpenMP team). The number of loops it fused, 0
+    for none."""
     device_type = dtypes.DeviceType.GPU if device == "gpu" else dtypes.DeviceType.CPU
     return MegakernelLoops(device_type, set(loops)).apply_pass(sdfg, {}) or 0
 
@@ -444,7 +445,7 @@ def thread_block_maps(sdfg: dace.SDFG) -> bool:
 
 def with_default_blocks(sdfg: dace.SDFG) -> None:
     """Give every GPU kernel of ``sdfg`` that sets no thread block and holds no thread-block doall DaCe's default
-    block as a 1-D block, so the size is part of the program rather than DaCe's warned codegen fallback."""
+    block as a 1-D block, so the size is part of the program instead of DaCe's warned codegen fallback."""
     threads = math.prod(int(size) for size in str(dace.Config.get("compiler", "cuda", "default_block_size")).split(","))
     for node, state in sdfg.all_nodes_recursive():
         if not (isinstance(node, nodes.MapEntry) and node.map.schedule == dtypes.ScheduleType.GPU_Device):
@@ -576,10 +577,10 @@ class Workload:
 @dataclass(frozen=True, slots=True)
 class Probe:
     """What a build of a kernel is measured on: timed on ``timed``, compared on ``checked`` to the ``oracle`` outputs
-    of those inputs. ``checked`` is ``timed`` unless the oracle cannot finish at the timed sizes; a kernel checked at
+    of those inputs. ``checked`` is ``timed`` unless the oracle cannot finish at the timed sizes. A kernel checked at
     a smaller size is timed without a comparison. ``unchecked`` says why the oracle finished at no size: such a kernel
     goes unchecked, and the whole program checks it. ``lengths`` is each output's accumulation length at the checked
-    sizes (:func:`~tactics.ir.accumulation.accumulation_lengths`); an output without one takes the bench's default."""
+    sizes (:func:`~tactics.ir.accumulation.accumulation_lengths`). An output without one takes the bench's default."""
 
     timed: Workload
     checked: Workload
@@ -643,7 +644,7 @@ def full_probe(
 ) -> Probe:
     """A probe at ``sizes`` with no timeout: the oracle runs interpreted in this process (:func:`run_oracle`),
     however long that takes. Only callers without a time budget use this (``Session.kernel_probe`` when the session
-    names no ``check_sizes``); everywhere else :func:`bounded_probe` caps the oracle at :data:`ORACLE_TIMEOUT_S`. An
+    names no ``check_sizes``). Everywhere else :func:`bounded_probe` caps the oracle at :data:`ORACLE_TIMEOUT_S`. An
     oracle that raises leaves the kernel unchecked, as in :func:`bounded_probe`: the seeded inputs can be outside its
     domain (an intermediate index array filled as a permutation of its own length subscripts a shorter array).
     ``bench`` is the bench's data :func:`make_inputs` takes the program's arguments from."""
@@ -669,7 +670,7 @@ def bounded_probe(
 
     :param full: Whether to attempt oracle evaluation at ``sizes``.
     :param bench: Whole-program benchmark arrays used to populate matching inputs.
-    :param known_failure: Prior check-size failure reason; skips re-running the oracle when non-empty."""
+    :param known_failure: Prior check-size failure reason. Skips re-running the oracle when non-empty."""
     timed = Workload(make_inputs(boundary, sizes, bench=bench), sizes)
     checked = Workload(make_inputs(boundary, check_sizes, bench=bench), check_sizes)
     if known_failure:

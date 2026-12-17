@@ -1,11 +1,11 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The ``snapshot-reads`` move: a doall that reads a slice of an array which another doall of the same state writes
 (``outer = path[:, k] + path[k, :]`` beside ``path = min(path, outer)``) first copies the slice into a transient, so
 the two doalls no longer touch the same array and ``doall-fusion`` can merge them.
 
-The copy is a doall of its own, not a plain copy: a plain copy between two arrays is folded back into a read of the
-source by the cleanup that follows every move."""
+The copy is a doall of its own, because the cleanup that follows every move folds a plain copy between two arrays back
+into a read of the source."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from tactics.records import Refusal, Refused
 
 #: The suffix of the transient that holds the copied slice.
 SNAPSHOT_SUFFIX = "_snapshot"
-#: The code of the tasklet in the copy doall; a doall that only runs it is a snapshot already.
+#: The code of the tasklet in the copy doall. A doall that only runs it is a snapshot already.
 COPY_CODE = "snap_out = snap_in"
 #: The prefix of the parameters of the copy doall.
 COPY_PARAM = "__snap"
@@ -91,7 +91,7 @@ def is_snapshot_doall(state: SDFGState, entry: nodes.MapEntry) -> bool:
 
 
 def inline_body(state: SDFGState, entry: nodes.MapEntry) -> None:
-    """Inline the nested SDFG that is the body of ``entry``, when it is one, so the reads inside are plain memlets; the
+    """Inline the nested SDFG that is the body of ``entry``, when it is one, so the reads inside are plain memlets. The
     cleanup after the move nests it again."""
     bodies = [n for n in state.all_nodes_between(entry, state.exit_node(entry)) if isinstance(n, nodes.NestedSDFG)]
     for body in bodies:
@@ -102,7 +102,7 @@ def inline_body(state: SDFGState, entry: nodes.MapEntry) -> None:
 def classify(
     entry: nodes.MapEntry, subset: Range
 ) -> tuple[tuple[tuple[int, str], ...], tuple[tuple[int, symbolic.SymbolicType], ...]] | None:
-    """The dimensions of ``subset`` that walk a parameter of ``entry`` and the ones that stay fixed; ``None`` when a
+    """The dimensions of ``subset`` that walk a parameter of ``entry`` and the ones that stay fixed. ``None`` when a
     dimension is a range, mixes a parameter with other terms, or two dimensions walk one parameter."""
     params = {symbolic.pystr_to_symbolic(p): p for p in entry.map.params}
     walked: list[tuple[int, str]] = []
@@ -197,7 +197,7 @@ def snapshot(state: SDFGState, entry: nodes.MapEntry, written: set[str] | None =
 
 
 def snapshot_applies(state: SDFGState, entry: nodes.MapEntry) -> bool:
-    """Whether :func:`snapshot` has something to copy; read from the doall's own memlets, with its body inlined on a
+    """Whether :func:`snapshot` has something to copy. Read from the doall's own memlets, with its body inlined on a
     copy of the doall alone. A doall that reads no array another doall writes is refused without the copy."""
     written = written_by_another_doall(state, entry)
     if not any(e.data.data in written for e in state.in_edges(entry) if isinstance(e.src, nodes.AccessNode)):

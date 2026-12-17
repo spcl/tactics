@@ -69,7 +69,7 @@ BLOCKED_INTERNAL_SUFFIXES = ("values", "scales", "blocked")
 
 @dataclass(frozen=True, slots=True)
 class BlockedArraySpec:
-    """One program argument the request lowers into blocked storage: the handoff §4 request record, validated by
+    """One program argument the request lowers into blocked storage: the handoff section 4 request record, validated by
     :func:`lower_blocked_fp` before anything is rewritten."""
 
     array: str
@@ -111,7 +111,7 @@ def prepare_pointwise(sdfg: dace.SDFG) -> None:
 
 
 def memlet_range(edge: Any, shape: Sequence[object]) -> tuple[tuple[object, object, object], ...] | None:
-    """The range one non-empty access ``edge`` spans, as range triples; an unbounded memlet spans the whole
+    """The range one non-empty access ``edge`` spans, as range triples. An unbounded memlet spans the whole
     container, and a subset of another rank proves nothing (``None``)."""
     subset = edge.data.subset
     ranges = tuple((0, extent, 1) for extent in shape) if subset is None else tuple(subset.ranges)
@@ -193,13 +193,10 @@ def nested_touches_name(program: dace.SDFG, name: str) -> bool:
 
 
 def needs_initial_values(program: dace.SDFG, name: str) -> bool:
-    """Whether the initial values of ``name`` are semantically needed, by a proof that assumes no ordering:
-    there is a read but no write at all; or some read cell lies in no write range of the whole program
-    (Heat3D's boundary, which its interior update never writes); or every write is produced by a tasklet
-    that also consumes ``name`` through a real memlet path, so the first writer to run reads the initial
-    values before it writes. Everything else -- a separate tasklet writing before another reads, however
-    ordered, a view of ``name``, a nested graph touching ``name``, an ambiguous memlet path -- is refused:
-    the scale fitted from the initial values would then be fitted from values no read uses."""
+    """Whether the initial values of ``name`` are provably needed, assuming no ordering: there is a read and no
+    write, or some read cell lies in no write range of the program, or every write comes from a tasklet that also
+    reads ``name`` through a real memlet path. Every other shape (a separate writing tasklet, a view, a nested graph
+    touching ``name``, an ambiguous memlet path) is refused."""
     descriptor = program.arrays.get(name)
     if descriptor is None or isinstance(descriptor, dace.data.View) or nested_touches_name(program, name):
         return False
@@ -256,12 +253,7 @@ def needs_initial_values(program: dace.SDFG, name: str) -> bool:
 
 
 def checked_plan(name: str, spec: BlockedArraySpec, program: dace.SDFG) -> BlockedPlan:
-    """The tiling plan for one request, validated against the program it names.
-
-    :raises ValueError: ``name`` is no ordinary array argument of ``program``, is transient, or disagrees with the
-        requested compute dtype, or the request's tile, dtypes or policy are not one blocked storage takes, or
-        the argument's internal names are taken.
-    """
+    """The tiling plan for one request, validated against the program it names, else a ``ValueError``."""
     if spec.data_dtype != BLOCKED_DATA_DTYPE:
         raise ValueError(f"blocked storage takes {BLOCKED_DATA_DTYPE!r} values; not {spec.data_dtype!r}")
     if spec.scale_dtype not in BLOCKED_FLOAT_TYPES or spec.compute_dtype not in BLOCKED_FLOAT_TYPES:
@@ -311,9 +303,7 @@ def checked_plan(name: str, spec: BlockedArraySpec, program: dace.SDFG) -> Block
 
 
 def tile_working(sdfg: dace.SDFG, plan: BlockedPlan) -> tuple[object, ...]:
-    """Lay one argument out as its plan's digit order says, converting nothing: the working argument keeps the
-    program's precision and no native conversion state is added. The block grid the tiling produced -- relayout's
-    own ceiling forms, whatever spelling it returned -- is returned for the caller's structural verification."""
+    """Lay one argument out as its plan says, converting nothing, and return the block grid it produced."""
     state = run(plan.operations, [ArraySpec(plan.array, plan.rank)], (), "blocked_fp")
     layout = state.layout(plan.array, list(plan.shape))
     relayout_array(sdfg, plan.array, layout, convert=False)
@@ -321,11 +311,7 @@ def tile_working(sdfg: dace.SDFG, plan: BlockedPlan) -> tuple[object, ...]:
 
 
 def make_transient_values(sdfg: dace.SDFG, plan: BlockedPlan) -> str:
-    """The tiled working argument becomes the transient values source of its record, uniquely named so the
-    logical source FP-Arena recreates never collides with it.
-
-    :raises ValueError: the values name is already taken in ``sdfg``.
-    """
+    """The tiled argument becomes the transient values source of its record. A taken name raises ``ValueError``."""
     values = f"{plan.array}_values"
     descriptor = copy.deepcopy(sdfg.arrays[plan.array])
     descriptor.transient = True
@@ -344,11 +330,8 @@ def make_transient_values(sdfg: dace.SDFG, plan: BlockedPlan) -> str:
 
 
 def declare_scale_source(sdfg: dace.SDFG, plan: BlockedPlan, values: str, scale_dtype: dace.types.typeclass) -> str:
-    """One native scalar array over the outer block grid the values source actually got: the record's scalar
-    member source, which receives no numerical operation from tactics.
-
-    :raises ValueError: the scales name is already taken in ``sdfg``.
-    """
+    """One native scalar array over the outer block grid, the record's scale source. A taken name raises
+    ``ValueError``."""
     scales = f"{plan.array}_scales"
     if scales in sdfg.arrays:
         raise ValueError(f"{scales!r} names an existing array; the request's internal names must stay fresh")
@@ -358,12 +341,7 @@ def declare_scale_source(sdfg: dace.SDFG, plan: BlockedPlan, values: str, scale_
 
 
 def form_record(sdfg: dace.SDFG, plan: BlockedPlan, values: str, scales: str) -> str:
-    """The values and scale sources fuse into one ephemeral block record of the argument's logical rank: a
-    transient ``ContainerArray[data.Structure]`` whose array member is the values pair and whose scalar member
-    is the scale store.
-
-    :raises ValueError: the record name is already taken in ``sdfg``.
-    """
+    """The values and scale sources fuse into one ephemeral block record. A taken name raises ``ValueError``."""
     record = f"{plan.array}_blocked"
     if record in sdfg.arrays:
         raise ValueError(f"{record!r} names an existing array; the request's internal names must stay fresh")
@@ -372,14 +350,8 @@ def form_record(sdfg: dace.SDFG, plan: BlockedPlan, values: str, scales: str) ->
 
 
 def split_record(sdfg: dace.SDFG, plan: BlockedPlan, record: str, values: str, scales: str) -> tuple[str, str]:
-    """The record splits back into the independent SoA pair of actual names: the values member keeps the outer
-    grid and the tile suffix, the scale member keeps the grid alone. Composed symbolic lanes survive whole --
-    the comma-aware subscript parser keeps a lane spelled as a call (``CMod(i, 4)``, ``__int_floor(i, 4)``)
-    in one piece -- and the names the split returns are the actual ones the binding takes.
-
-    :raises relayout.passes.sdfg.common.LayoutError: the split refuses a record whose member the structure
-        does not declare.
-    """
+    """The record splits back into the independent SoA pair of actual names, values with the tile suffix and scales with
+    the grid."""
     actual = unzip_array(sdfg, record, [values, scales])
     return (str(actual[0]), str(actual[1]))
 
@@ -392,18 +364,8 @@ def verify_split(
     scales: str,
     record: str,
 ) -> None:
-    """The split's actual pair against the tiling's own grid and the request's tile: the values member keeps
-    the grid the tiling produced and packs exactly the requested tile, the scale member covers that grid
-    alone, and the ephemeral record this operation formed survives nowhere -- not in the program, nor in a
-    nested SDFG the split generated. A record the program already had is not this operation's to remove and
-    is left to the lowering to accept or refuse with its own public error. The comparison is structural --
-    the actual shapes and the tiled forms come from the same relayout machinery, so equal spellings prove
-    the record round trip preserved the geometry; the canonical ceiling against the request is FP-Arena's
-    normalization.
-
-    :raises AssertionError: the split's actual geometry deviates from the tiled one, or this operation's
-        record survives the split.
-    """
+    """Assert that the split pair keeps the tiling's grid and the requested tile and that no record of this operation
+    survives."""
     actual_values = sdfg.arrays[values]
     actual_scales = sdfg.arrays[scales]
     assert len(actual_values.shape) == 2 * plan.rank, f"{values!r} is not a packed grid-plus-tile pair"
@@ -450,20 +412,17 @@ def lower_blocked_fp(
     *,
     preserve_interface: bool = True,
 ) -> BlockedLoweringResult:
-    """A deep copy of ``program`` with every ``arrays`` argument lowered into FP-Arena's blocked storage: the
-    pointwise map form, relayout's blocked tiling, the record pass that forms the canonical values/scales pair,
-    and the checked encode and decode codecs FP-Arena's lowering inserts. The caller's program is never touched;
-    every pair keeps the scale fitted from its argument's initial values throughout, so every named argument's
-    initial values must be provably needed (see :func:`needs_initial_values`): a write-only argument, or one whose
-    reads all follow writes by tasklets that never read it, would be fitted from values no read uses, and is refused
-    before anything is rewritten. An empty request follows FP-Arena's public refusal; it never returns an
-    unprepared native graph.
+    """A deep copy of ``program`` with every ``arrays`` argument lowered into FP-Arena's blocked storage: the pointwise
+    map form, relayout's blocked tiling, the record pass that forms the values/scales pair, and the encode and decode
+    codecs FP-Arena inserts. The caller's program is untouched. Every pair keeps the scale fitted from its
+    argument's initial values, so those values must be provably needed (:func:`needs_initial_values`), or the
+    argument is refused before anything is rewritten. An empty request follows FP-Arena's public refusal.
 
     :raises ValueError: ``arrays`` names no such argument, a transient or a source whose dtype disagrees with its
         requested compute dtype, an argument whose initial values no read provably needs, or a request's tile,
-        dtypes or policy are not one blocked storage takes, or the request's internal names -- values, scales or record, including
-        cross-source aliases -- collide; or ``preserve_interface`` is false, whose caller-supplied SoA interface
-        is not implemented.
+        dtypes or policy are not one blocked storage takes, or the request's internal names -- values, scales or record,
+        including cross-source aliases -- collide, or ``preserve_interface`` is false, whose caller-supplied SoA
+        interface is not implemented.
     """
     if not preserve_interface:
         raise ValueError("caller-supplied SoA interfaces are not implemented; use preserve_interface=True")

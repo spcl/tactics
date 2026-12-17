@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Move families: fixed sets of move kinds a run can switch off as a whole, and the unit the replay attribution sums
-a run's speedup by. The table is the single source; a test keeps it in step with the move kinds."""
+a run's speedup by. The table is the single source. A test keeps it in step with the move kinds."""
 
 import enum
 from collections.abc import Iterable
@@ -84,7 +84,7 @@ class Legality(enum.StrEnum):
     ASSUMED = "assumed"
 
 
-#: The legality label of every move kind; a test keeps the keys those of the move kinds. The moves of the ``authored``
+#: The legality label of every move kind. A test keeps the keys those of the move kinds. The moves of the ``authored``
 #: family are assumed: a run tests them on examples, nothing checks them on the program.
 #: Kinds still to come: specialize-array, which waits for the bench's constant_inputs.
 LEGALITY: dict[str, Legality] = {
@@ -150,7 +150,7 @@ LEGALITY: dict[str, Legality] = {
     "run-on-gpu-persistent": Legality.CHECKED,
 }
 
-#: Move kind -> the kind that takes it back on the rows it made; symmetric, and a kind may be its own inverse. Left
+#: Move kind -> the kind that takes it back on the rows it made. Symmetric, and a kind may be its own inverse. Left
 #: out, as no exact inverse: fusion and fission (a fission splits by groups, not where a fusion joined), and
 #: hoist-invariant-code and sink-invariant-code (a hoist moves every invariant statement, a sink one temporary's).
 INVERSE: dict[str, str] = {
@@ -181,7 +181,7 @@ WAVEFRONT_FAMILY = "wavefront"
 
 
 def family_of(kind: str) -> str | None:
-    """The family of move ``kind``; ``None`` for one in no family (``rollback``)."""
+    """The family of move ``kind``. ``None`` for one in no family (``rollback``)."""
     return next((name for name, kinds in FAMILIES.items() if kind in kinds), None)
 
 

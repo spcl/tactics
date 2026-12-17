@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The HPCAgent-Bench columns of Tactics. ``tactics_reference`` is the column an agent's run is compared against. No
 LLM: the kernel's reference solution (``reference_solutions/<kernel>.py``) picks the moves, Tactics' default moves
@@ -50,7 +50,7 @@ SOLUTIONS = pathlib.Path(reference_solutions.__file__).parent
 
 
 def solution_paths() -> list[pathlib.Path]:
-    """Every reference solution, in name order; the package's own ``__init__.py`` is none."""
+    """Every reference solution, in name order. The package's own ``__init__.py`` is none."""
     return sorted(path for path in SOLUTIONS.glob("*.py") if path.name != "__init__.py")
 
 
@@ -75,9 +75,9 @@ class ReferenceOptimizer(FlavorOptimizer):
     plugin record says which it was."""
 
     __slots__ = ()
-    #: Whether the column reads the kernel's reference solution; the default column does not.
+    #: Whether the column reads the kernel's reference solution. The default column does not.
     references: ClassVar[bool] = True
-    #: The move families the column switches off (``tactics.stages.families``); none by default.
+    #: The move families the column switches off (``tactics.stages.families``). None by default.
     families: ClassVar[tuple[str, ...]] = ()
 
     def tune(self, task: Task, pipeline: str) -> Submission:
@@ -110,7 +110,7 @@ class ReferenceOptimizer(FlavorOptimizer):
         return submission
 
     def keep_episode_record(self, kernel: str, journal: list[JournalCall], kernels: int, replayed: bool) -> None:
-        """The column's plugin record, beside the library in the episode's folder; none without one."""
+        """The column's plugin record, beside the library in the episode's folder. None without one."""
         if self._workdir is None:
             return
         reference = replayed if self.references else None
@@ -145,8 +145,8 @@ STUB_MOVES = 3
 
 
 def tool(name: str, kernel: str, /, **args: object) -> dict[str, Any]:
-    """One Tactics tool call as the agent's tool makes it (``POST /tactics/<name>`` under the episode's identity);
-    raises with the judge's error."""
+    """One Tactics tool call as the agent's tool makes it (``POST /tactics/<name>`` under the episode's identity).
+    Raises with the judge's error."""
     answer: dict[str, Any] = http_json.post_judge(f"/tactics/{name}", {**args, "kernel": kernel})
     if "error" in answer:
         raise RuntimeError(f"{name}: {answer['error']}")
@@ -154,7 +154,8 @@ def tool(name: str, kernel: str, /, **args: object) -> dict[str, Any]:
 
 
 def advance_phase(kernel: str, phase: str) -> None:
-    """End the kernel's phase as the agent's ``advance_phase`` tool does; raises unless Tactics moved it to ``phase``."""
+    """End the kernel's phase as the agent's ``advance_phase`` tool does. Raises unless Tactics moved it to
+    ``phase``."""
     step = tool("advance_phase", kernel)["result"]
     if not isinstance(step, dict) or step.get("status") != "moved" or step.get("phase") != phase:
         raise RuntimeError(f"advance_phase, expected {phase}: {step}")
@@ -201,7 +202,7 @@ def set_one_scope(kernel: str, pick: random.Random) -> None:
 
 
 def write_back(kernel: str, info: dict[str, str]) -> None:
-    """``write_kernel`` of the units ``focus_kernel`` showed, unchanged; refused or wrong raises."""
+    """``write_kernel`` of the units ``focus_kernel`` showed, unchanged. Refused or wrong raises."""
     name = info["name"]
     focused = tool("focus_kernel", kernel, name=name)["result"]
     units = {file: text for file, text in focused["files"].items() if file not in focused["read_only"]}

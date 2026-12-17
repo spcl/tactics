@@ -32,7 +32,7 @@ def match_if_over_maps(cond_block: ConditionalBlock) -> GuardMatch | None:
     """The condition of ``cond_block`` as a guard :func:`push_if_into_maps` can move, or ``None``.
 
     Matches ``if c: <state of sibling maps>`` with no ``else``, anywhere: at the top of an SDFG, in a loop body or in
-    a branch. Unlike DaCe's guard move (``canonicalize.guards``), no outer map and no guard chain are involved; only
+    a branch. Unlike DaCe's guard move (``canonicalize.guards``), no outer map and no guard chain are involved. Only
     the condition moves.
     Refused when the branch writes what the condition reads (the condition would change between iterations), when
     the condition uses a symbol not defined at the maps, and when a map's body already uses one of its names.
@@ -56,7 +56,7 @@ def match_if_over_maps(cond_block: ConditionalBlock) -> GuardMatch | None:
 def push_if_into_maps(cond_block: ConditionalBlock) -> bool:
     """``if c: map i: B`` becomes ``map i: if c: B``, for every sibling map of the branch's one state.
 
-    Each map body becomes a nested SDFG whose blocks run under a copy of the condition; the data the condition reads
+    Each map body becomes a nested SDFG whose blocks run under a copy of the condition. The data the condition reads
     enters through the map, its symbols through ``symbol_mapping``. The condition is evaluated once per iteration and
     has the value it had once, since nothing in the branch writes what it reads. The inverse of
     ``hoist_map_invariant_guards`` (``dace...canonicalize.guards``) for a single map.
@@ -272,7 +272,7 @@ def sink_into_loop(loop: LoopRegion, name: str) -> str | None:
 
     :param loop: The loop that reads ``name``.
     :param name: The transient the statements compute.
-    :returns: ``None`` once moved; else why nothing changed.
+    :returns: ``None`` once moved, else why nothing changed.
     """
     planned = plan_loop(loop, name)
     if isinstance(planned, str):
@@ -337,7 +337,7 @@ def sink_into_map(state: SDFGState, entry: nodes.MapEntry, name: str) -> str | N
     :param state: The state of the map.
     :param entry: The map that reads ``name``.
     :param name: The transient the statements compute.
-    :returns: ``None`` once moved; else why nothing changed.
+    :returns: ``None`` once moved, else why nothing changed.
     """
     planned = plan_map(state, entry, name)
     if isinstance(planned, str):

@@ -82,7 +82,7 @@ def implementations(node: nodes.LibraryNode, gpu: bool, inside_doall: bool = Fal
 @functools.lru_cache(maxsize=None, typed=True)
 def installed(expansion: type[Any]) -> bool:
     """Whether every environment ``expansion`` builds against, dependencies included, passes its own DaCe
-    ``is_installed`` probe; one without a probe counts as present."""
+    ``is_installed`` probe. One without a probe counts as present."""
     names = {env.full_class_path() for env in expansion.environments}
     return all(
         env.is_installed()
@@ -147,7 +147,7 @@ def set_default_implementations(sdfg: dace.SDFG, targets: Targets) -> None:
     by finalization's own rules, so the session shows what a kernel will build. It stays automatic: finalization chooses
     again where a move put the call, until ``set-library-implementation`` pins one. Only when a call has none yet, as
     each choice is worked out on a copy of the program. A call with a fast lowering this host lacks is pinned to
-    ``pure``; a call whose only implementation is ``pure`` has it by default."""
+    ``pure``. A call whose only implementation is ``pure`` has it by default."""
     if not any(selectable(node) and node.implementation is None for node, owner in sdfg.all_nodes_recursive()):
         return
     if not targets.gpu:
@@ -160,12 +160,12 @@ def set_default_implementations(sdfg: dace.SDFG, targets: Targets) -> None:
 
 
 def selectable(node: object) -> bool:
-    """Whether ``node`` is a library call, not a kernel Tactics built."""
+    """Whether ``node`` is a library call and no kernel Tactics built."""
     return isinstance(node, nodes.LibraryNode) and not isinstance(node, ExternalCall)
 
 
 def expand_library(state: SDFGState, node: nodes.LibraryNode) -> list[nodes.NestedSDFG]:
-    """Expand ``node`` and every library node its expansion makes; returns the nested SDFGs it left in ``state``."""
+    """Expand ``node`` and every library node its expansion makes. Returns the nested SDFGs it left in ``state``."""
     implementation = expansion(node)
     if implementation is None:
         raise ValueError(f"{node.label} ({type(node).__name__}) has no vendor-free expansion")

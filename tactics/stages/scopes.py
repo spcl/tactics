@@ -1,9 +1,9 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Stage 3: outline offloading scopes into standalone ``ExternalCall`` kernels (``docs/stages.md``).
+"""Stage 3: outline offloading scopes into standalone ``ExternalCall`` kernels (``docs/stages.rst``).
 
 :func:`default_units` descends loops and conditionals so each top-level parallel map becomes a kernel while sequential
-loops stay whole; oversized maps are split with ``subgraph-fission`` before outlining."""
+loops stay whole. Oversized maps are split with ``subgraph-fission`` before outlining."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ from tactics.stages.moves import map_body, plan_subgraph_fission, tree_label
 
 
 def is_parallel_nest(node: nodes.Node) -> bool:
-    """Whether ``node`` is a doall: a map not scheduled sequentially, or a library call (a black-box doall; a kernel
+    """Whether ``node`` is a doall: a map not scheduled sequentially, or a library call (a black-box doall, but a kernel
     Tactics built is not one)."""
     if isinstance(node, nodes.MapEntry):
         return node.map.schedule is not dace.ScheduleType.Sequential
@@ -101,7 +101,7 @@ def node_boundary(ext: ExternalCall) -> Boundary:
 
 
 def kernel_runtime_sized(ext: ExternalCall) -> tuple[str, ...]:
-    """The temporaries kernel ``ext`` sizes while it runs (:func:`runtime_sized_scratch`); only a kernel without a
+    """The temporaries kernel ``ext`` sizes while it runs (:func:`runtime_sized_scratch`). Only a kernel without a
     NumPy oracle can have any, so one with an oracle costs nothing."""
     if ext.numpy_source or ext.standalone_sdfg is None:
         return ()
@@ -149,7 +149,7 @@ def kernel_name(label: str) -> str:
 
 
 def kernel_names(sdfg: dace.SDFG, count: int) -> list[str]:
-    """``count`` kernel names no kernel of ``sdfg`` holds; a name keys a kernel's library and work directory."""
+    """``count`` kernel names no kernel of ``sdfg`` holds. A name keys a kernel's library and work directory."""
     taken = {ext.name for ext in external_calls(sdfg)}
     return [name for name in (kernel_name(str(i)) for i in range(len(taken) + count)) if name not in taken][:count]
 
@@ -252,7 +252,7 @@ def comm_rows_in(obj: nodes.Node | ControlFlowBlock) -> list[str]:
 
 
 def plan_scope(sdfg: dace.SDFG, rows: Sequence[Row]) -> Extract | str:
-    """How to outline the regions ``rows`` name into one kernel, or why they cannot form one; changes nothing."""
+    """How to outline the regions ``rows`` name into one kernel, or why they cannot form one. Changes nothing."""
     if not rows:
         return "name at least one map or block."
     held = [label for obj, scope in rows for label in comm_rows_in(obj)]
@@ -363,7 +363,7 @@ def best_cut(state: SDFGState, entry: nodes.MapEntry, least: int) -> Callable[[]
 
 def split_large_maps(sdfg: dace.SDFG, max_statements: int) -> int:
     """Split every default map scope above ``max_statements`` (at most :data:`MAX_CUTS` cuts each, every piece at
-    least :data:`MIN_PIECE` of the original); returns how many cuts were made."""
+    least :data:`MIN_PIECE` of the original). Returns how many cuts were made."""
     made = 0
     for entry, state in [row for row in default_units(sdfg) if isinstance(row[0], nodes.MapEntry)]:
         assert state is not None, "a map row carries its state"

@@ -1,8 +1,8 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Performance feedback for every phase: the whole program's time, where each kernel runs with the transfers that
-implies, and each kernel's own time. Stages not reached yet run with their defaults on a copy (:meth:`Session.trial`),
-so asking never changes the program being shaped."""
+implies, and each kernel's own time. Stages not reached yet run with their defaults on a copy
+(:meth:`~tactics.session.Session.trial`), so asking never changes the program being shaped."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from tactics.stages.placement import Transfer
 
 class ProgramReport(Record):
     """The whole program at the session's sizes: its time, and whether its outputs match the reference (``None``
-    without one; ``mismatched`` names the outputs that differ). ``error`` set when it did not build or run.
+    without one. ``mismatched`` names the outputs that differ). ``error`` set when it did not build or run.
     ``unchecked`` says why ``correct`` is ``None``: a time with it set is of a program nothing was compared against.
     ``reference`` is where the reference outputs came from (empty when there was none). ``mismatch_detail`` is the
     bench's account of each mismatched output (the error it measured), when the reference carries the bench's rule."""
@@ -67,7 +67,7 @@ class OffloadReport(Record):
 
 
 class KernelReport(Record):
-    """One kernel against its oracle; ``correct`` is ``None`` when it cannot run alone (``error`` says why)."""
+    """One kernel against its oracle. ``correct`` is ``None`` when it cannot run alone (``error`` says why)."""
 
     name: str
     device: str
@@ -95,7 +95,7 @@ class ProgramTime(Result):
 @dataclass(frozen=True, slots=True)
 class Reference:
     """The outputs the whole program must reproduce, and the tolerance it is graded at. With ``rule`` (a bench
-    kernel), the bench's own ``grade_outputs`` grades them, as the judge does; without one, plain ``allclose``."""
+    kernel), the bench's own ``grade_outputs`` grades them, as the judge does. Without one, plain ``allclose``."""
 
     outputs: dict[str, np.ndarray]
     rtol: float
@@ -104,7 +104,7 @@ class Reference:
     #: their logical shape at ``sizes`` before the comparison, as the harness reads them.
     layouts: Mapping[str, tuple[IndexMap, np.dtype]] = field(default_factory=dict)
     sizes: Mapping[str, int] = field(default_factory=dict)
-    #: How the bench grades this kernel's program; ``None`` for a reference no bench kernel stands behind.
+    #: How the bench grades this kernel's program. ``None`` for a reference no bench kernel stands behind.
     rule: ProgramRule | None = None
 
     def mismatched(self, buffers: dict[str, np.ndarray]) -> list[str]:
@@ -132,7 +132,7 @@ class Reference:
 
 @dataclass(frozen=True, slots=True)
 class ProgramCall:
-    """A built program and its arguments; plain data, so it pickles into a spawned child."""
+    """A built program and its arguments. Plain data, so it pickles into a spawned child."""
 
     so_path: str
     source: str
@@ -192,8 +192,8 @@ def program_symbols(
     sdfg: dace.SDFG, inputs: dict[str, np.ndarray], sizes: Mapping[str, SymbolValue]
 ) -> dict[str, SymbolValue]:
     """``sizes``, and the value of each scalar input the program takes as a symbol: canonicalization makes a scalar
-    parameter a symbol where it sizes or bounds something (``ls3df_scf``'s ``dvol``), and the bench passes it as a
-    0-d array, not a size."""
+    parameter a symbol where it sizes or bounds something, and the bench passes it as a
+    0-d array and never as a size."""
     scalars: dict[str, SymbolValue] = {
         name: inputs[name].item()
         for name in sorted(map(str, sdfg.free_symbols))
@@ -211,8 +211,8 @@ def time_program(
     reps: int,
     gpu: bool,
 ) -> ProgramReport:
-    """Build ``sdfg`` linking its kernels' libraries (:func:`build_linked_program`, not loaded here) and time it in an isolated
-    child: forked on the CPU, spawned once a GPU context is needed."""
+    """Build ``sdfg`` linking its kernels' libraries (:func:`build_linked_program`, which stay unloaded here) and time
+    it in an isolated child: forked on the CPU, spawned once a GPU context is needed."""
     program = copy.deepcopy(sdfg)
     try:
         so_path = str(build_linked_program(program, out_dir))
@@ -267,7 +267,7 @@ def offload_report(
 
 
 def array_bytes(sdfg: dace.SDFG, name: str, sizes: Mapping[str, SymbolValue]) -> int | None:
-    """The bytes of container ``name`` at ``sizes``; ``None`` for no container, or one the running program sizes
+    """The bytes of container ``name`` at ``sizes``. ``None`` for no container, or one the running program sizes
     (gmres' ``m*(m + 1)``, ``m`` computed at run time). Sized by :func:`tactics.build.sdfg.array_bytes`."""
     desc = sdfg.arrays.get(name)
     if desc is None:

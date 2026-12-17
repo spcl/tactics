@@ -1,7 +1,6 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The record every Tactics answer is: a frozen pydantic model, and the outcome enums its ``status`` takes. An
-enum serializes as its lowercase name (``NOT_FOUND`` as ``not-found``), so JSON readers see words, not numbers."""
+"""The record every Tactics answer is: a frozen pydantic model, and the outcome enums its ``status`` takes."""
 
 import enum
 from typing import Annotated, Self
@@ -18,7 +17,7 @@ def spelled(member: enum.Enum) -> str:
 
 
 class MoveStatus(enum.Enum):
-    """What a labeled call did; only ``APPLIED`` changed the program."""
+    """What a labeled call did. Only ``APPLIED`` changed the program."""
 
     APPLIED = enum.auto()
     ILLEGAL = enum.auto()
@@ -37,7 +36,7 @@ class KernelStatus(enum.Enum):
 
 
 class Refusal(enum.Enum):
-    """Why a labeled call changed nothing, as a class the plugin record counts; the text says the rest."""
+    """Why a labeled call changed nothing, as a class the plugin record counts. The text says the rest."""
 
     #: No row holds the label, or a change retired it.
     UNKNOWN_LABEL = enum.auto()
@@ -51,15 +50,14 @@ class Refusal(enum.Enum):
     EFFECTS = enum.auto()
     #: A rule or an invariant of communicating programs.
     COMMUNICATION = enum.auto()
-    #: A bad tile size, cap, implementation, value, layout, or scope.
+    #: A bad tile size, cap, implementation, value, layout or scope.
     ARGUMENT = enum.auto()
-    #: Not classified; the test suite refuses none of these.
+    #: Not classified. The test suite refuses none of these.
     OTHER = enum.auto()
 
 
 class Refused(str):
-    """A refusal's text with its class: a ``str``, so every caller of a planner's ``Rewrite | str`` reads the text as
-    before. A ``str`` subtype takes no ``__slots__``, so the class sits in the instance dict."""
+    """A refusal's text with its class: a ``str``, so every caller of a planner's ``Rewrite | str`` reads the text."""
 
     refusal: Refusal
 

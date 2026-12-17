@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 1: DaCe canonicalization to the canonical parallel form, split at its ``fuse`` stage so stage 2 owns
 the fusion decisions."""
@@ -90,7 +90,7 @@ def canonicalize(sdfg: dace.SDFG, targets: Targets) -> dace.SDFG:
 def copy_maps_to_copies(sdfg: dace.SDFG) -> None:
     """Every top-level map whose body is one copy tasklet becomes a copy library node again (the lift admits a pure
     element-wise copy only). DaCe's canonicalization
-    expands each copy of more than one element to a map before fusion (``ExpandFillCopy``), so fusion can join it;
+    expands each copy of more than one element to a map before fusion (``ExpandFillCopy``), so fusion can join it.
     Tactics stops before fusion, and a copy is a row the ``lib-*`` moves place. A map that also computes stays."""
     lift = AssignmentAndCopyKernelToMemsetAndMemcpy()
     for state in sdfg.states():
@@ -111,8 +111,8 @@ def one_to_one_tasklet(node: nodes.Node) -> bool:
 
 
 def skew_wavefronts(sdfg: dace.SDFG, targets: Targets) -> int:
-    """Skew every loop nest that is a wavefront, innermost first, as canonicalization does with ``wavefront`` on;
-    the number skewed."""
+    """Skew every loop nest that is a wavefront, innermost first, as canonicalization does with ``wavefront`` on.
+    The number skewed."""
     return WavefrontSkew(target=targets.canon_target).apply_pass(sdfg, {}) or 0
 
 
@@ -140,7 +140,7 @@ def move_cleanup(sdfg: dace.SDFG, normalize_bodies: bool = True) -> None:
 
 def explicit_copies(sdfg: dace.SDFG) -> None:
     """Every copy between two access nodes outside a map, in ``sdfg`` itself, becomes a ``CopyLibraryNode``: a
-    ``lib_copy`` row the moves take (codegen's ``InsertExplicitCopies``, run early); :func:`implicit_copies` is the
+    ``lib_copy`` row the moves take (codegen's ``InsertExplicitCopies``, run early). :func:`implicit_copies` is the
     inverse."""
     InsertExplicitCopies(only=lambda state, edge: state.sdfg is sdfg and state.entry_node(edge.src) is None).apply_pass(
         sdfg, {}
@@ -157,7 +157,7 @@ def carrying_edges(state: SDFGState, node: nodes.Node) -> Iterator[MultiConnecto
 def implicit_copies(sdfg: dace.SDFG) -> int:
     """Every copy of ``sdfg`` itself outside a map (a ``CopyLibraryNode`` or a one-element copy's tasklet, ``is_copy``)
     between access nodes of two arrays of one element type becomes a copy edge again, its ordering edges kept on the
-    access nodes, so canonicalization's copy folding sees it and a scope does not make it a kernel; returns how many."""
+    access nodes, so canonicalization's copy folding sees it and a scope does not make it a kernel. Returns how many."""
     count = 0
     for state in sdfg.states():
         for node in [n for n in state.nodes() if is_copy(n) and state.entry_node(n) is None]:
@@ -167,7 +167,7 @@ def implicit_copies(sdfg: dace.SDFG) -> int:
 
 def copy_edge_again(state: SDFGState, node: nodes.Node) -> bool:
     """Turn the copy ``node`` between access nodes of two arrays of one element type into a copy edge, its ordering
-    edges kept on the access nodes; whether it did."""
+    edges kept on the access nodes. Whether it did."""
     ins = [edge for edge in carrying_edges(state, node) if edge.dst is node]
     outs = [edge for edge in carrying_edges(state, node) if edge.src is node]
     if len(ins) != 1 or len(outs) != 1:
@@ -212,7 +212,7 @@ def reduces_into(state: SDFGState, node: nodes.Node, exit_node: nodes.MapExit) -
 def normalize_map_bodies(sdfg: dace.SDFG) -> None:
     """Every innermost map body becomes one nested SDFG (its states are where ``subgraph-fission`` cuts), and a
     reduction leaves it through an access node: ``map { nested SDFG } -> access node -wcr->``. Siblings a fusion left
-    under one map merge into one body; a map whose body holds maps keeps them, so map-map interchange still sees
+    under one map merge into one body. A map whose body holds maps keeps them, so map-map interchange still sees
     the nest."""
     NormalizeWCR().apply_pass(sdfg, {})  # also sources each reduction from an access node
     NormalizeMapBody().apply_pass(sdfg, {})
@@ -223,7 +223,7 @@ def normalize_map_bodies(sdfg: dace.SDFG) -> None:
 
 
 def narrow_nested_memlets(sdfg: dace.SDFG) -> None:
-    """A nest in a map takes whole arrays, and canonicalization leaves its outer memlets whole; narrowed to what one
+    """A nest in a map takes whole arrays, and canonicalization leaves its outer memlets whole. Narrowed to what one
     iteration touches, a fusion across the map sees the per-iteration access instead of the whole array."""
     for state in sdfg.states():
         nests = [n for n in state.nodes() if isinstance(n, nodes.NestedSDFG) and state.entry_node(n) is not None]

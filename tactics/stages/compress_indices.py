@@ -222,7 +222,8 @@ def prepend_convert_state(
 
 
 def add_persistent(sdfg: SDFG, name: str, size: int, dtype: dtypes.typeclass) -> None:
-    """A transient ``name`` of ``size`` elements that lives across calls, which every access node zeroes at allocation."""
+    """A transient ``name`` of ``size`` elements that lives across calls, which every access node zeroes at
+    allocation."""
     sdfg.add_array(
         name,
         [size],
@@ -234,7 +235,8 @@ def add_persistent(sdfg: SDFG, name: str, size: int, dtype: dtypes.typeclass) ->
 
 
 def zeroed(node: nodes.AccessNode) -> nodes.AccessNode:
-    """``node``, set to zero the array when it is allocated (a persistent array starts at zero, so it starts unchecked)."""
+    """``node``, set to zero the array when it is allocated (a persistent array starts at zero, so it starts
+    unchecked)."""
     node.setzero = True
     return node
 
@@ -242,9 +244,9 @@ def zeroed(node: nodes.AccessNode) -> nodes.AccessNode:
 def first_call_check(
     sdfg: SDFG, targets: Sequence[str], lo: int, hi: int, ok_name: str, extents_name: str
 ) -> ConditionalBlock:
-    """The block that sets ``ok_name[0]`` to 1 when every element of ``targets`` lies in ``[lo, hi]`` and to 0 otherwise,
-    and stores the arrays' extents in ``extents_name``. It runs when an extent differs from the stored one, which on
-    the first call every extent does (the stored ones start at zero)."""
+    """The block that sets ``ok_name[0]`` to 1 when every element of ``targets`` lies in ``[lo, hi]`` and to 0
+    otherwise, and stores the arrays' extents in ``extents_name``. It runs when an extent differs from the stored one,
+    which on the first call every extent does (the stored ones start at zero)."""
     region = ControlFlowRegion(label=unique_label(sdfg, "_compress_check"), sdfg=sdfg)
     init_state = region.add_state(unique_label(sdfg, "_compress_check_init"), is_start_block=True)
     init_t = init_state.add_tasklet("_init_ok", {}, {"_out": dtypes.int32}, "_out = 1")
@@ -308,9 +310,9 @@ def insert_before(sdfg: SDFG, block: ControlFlowBlock, new: ControlFlowBlock) ->
 def replace_region_with_conditional(
     sdfg: SDFG, original_region: ControlFlowRegion, fast_region: ControlFlowRegion, dispatch_expr: str
 ) -> ConditionalBlock:
-    """Replace ``original_region`` in ``sdfg`` with a ``ConditionalBlock`` dispatching on ``dispatch_expr``. Each arm is
-    its body region itself: ``version_block`` wraps it in one more region, which the default scopes then take whole as
-    one CPU kernel instead of splitting the arm into the kernels it holds."""
+    """Replace ``original_region`` in ``sdfg`` with a ``ConditionalBlock`` dispatching on ``dispatch_expr``. Each branch
+    is its body region itself: ``version_block`` wraps it in one more region, which the default scopes then take whole
+    as one CPU kernel instead of splitting the branch into the kernels it holds."""
     was_start = sdfg.start_block is original_region
     pre_edges = list(sdfg.in_edges(original_region))
     post_edges = list(sdfg.out_edges(original_region))
@@ -329,7 +331,7 @@ def replace_region_with_conditional(
 
 
 def add_siblings(sdfg: SDFG, array_names: Iterable[str], target_dtype: dtypes.typeclass, suffix: str) -> list[str]:
-    """Declare the narrow transient ``<name>_<suffix>`` of every array in ``array_names``; returns the arrays."""
+    """Declare the narrow transient ``<name>_<suffix>`` of every array in ``array_names``. Returns the arrays."""
     targets = list(dict.fromkeys(array_names))
     for name in targets:
         sibling = f"{name}_{suffix}"

@@ -3,7 +3,7 @@
 """The tactics tools as an MCP server over one kernel's session.
 
 Every tool of :data:`tactics.wire.TOOLS` the session serves is listed with the JSON schema its pydantic model gives
-and the MCP annotations of its effect; a call is validated by that model and runs in a :class:`SessionProcess`, the
+and the MCP annotations of its effect. A call is validated by that model and runs in a :class:`SessionProcess`, the
 isolated session the HPCAgent-Bench judge runs too. ``tactics-mcp KERNEL`` serves a bench kernel over stdio.
 """
 
@@ -61,7 +61,7 @@ def checked_call(name: str, arguments: dict[str, object] | None) -> tuple[str, d
 
 
 def server(session: SessionProcess) -> Server:
-    """The MCP server over ``session``; calls run one at a time, as the session takes them."""
+    """The MCP server over ``session``. Calls run one at a time, as the session takes them."""
     lock = anyio.Lock()
 
     async def on_list_tools(context: object, params: object) -> types.ListToolsResult:

@@ -1,11 +1,11 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 4: the device of every kernel, the host/device copies DaCe's offloading inserts for it, and the
 transfers the kernel DAG implies. Default: parallel kernels on the GPU when it is a target, the rest on the CPU.
 
 A GPU kernel is lowered inside its call: DaCe's ``OffloadToAccelerator`` runs on the kernel's body, its arguments in
 the memory the call passes them in. :func:`place` passes host memory, so the body copies at its own boundary and the
-program around the call is unchanged; :func:`insert_copies` offloads the program first, so the copies sit around the
+program around the call is unchanged. :func:`insert_copies` offloads the program first, so the copies sit around the
 calls, shared by adjacent GPU kernels, and the bodies receive device memory."""
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ class OffloadKernels(OffloadToAccelerator):
 
     The positional parameters are DaCe's, because DaCe places each host-level nested SDFG with a fresh
     ``type(self)(taskloop_overrides, host_maps)``. ``host_kernels`` defaults to none there: that body offloader only
-    places copies; the schedules, the one place ``host_kernels`` is read, are assigned tree-wide by the outer pass."""
+    places copies. The schedules, the one place ``host_kernels`` is read, are assigned tree-wide by the outer pass."""
 
     __slots__ = ("host_kernels",)
 
@@ -87,7 +87,7 @@ def kernel_device(ext: ExternalCall) -> str:
 
 
 def kernel_interfaces(sdfg: dace.SDFG) -> dict[str, tuple[object, ...]]:
-    """Per kernel: its device and each argument's storage, type and passing; a build fits while they are unchanged."""
+    """Per kernel: its device and each argument's storage, type and passing. A build fits while they are unchanged."""
     out: dict[str, tuple[object, ...]] = {}
     for node, state in sdfg.all_nodes_recursive():
         if isinstance(node, ExternalCall):
@@ -110,8 +110,8 @@ def pinned_implementations(ext: ExternalCall) -> list[str]:
 
 
 def default_device(ext: ExternalCall, targets: Targets) -> str:
-    """A kernel holding a call pinned to a device library on the GPU, one pinned to a host library on the CPU;
-    otherwise parallel kernels (doalls, library calls among them) on the GPU when it is a target, except one that
+    """A kernel holding a call pinned to a device library on the GPU, one pinned to a host library on the CPU.
+    Otherwise parallel kernels (doalls, library calls among them) on the GPU when it is a target, except one that
     sizes a temporary while it runs (:func:`kernel_runtime_sized`): a GPU kernel cannot allocate it."""
     pinned = pinned_implementations(ext)
     if targets.gpu and any(implementation_target(i) == DEVICE_TARGET for i in pinned):
@@ -149,7 +149,7 @@ def edge_copies(state: dace.SDFGState) -> list[tuple[str, str]]:
 
 
 def copy_node_ends(state: dace.SDFGState, node: CopyLibraryNode) -> tuple[nodes.AccessNode, nodes.AccessNode] | None:
-    """The access nodes ``node`` copies from and to, as DaCe's ``src_storage``/``dst_storage`` find them; ``None``
+    """The access nodes ``node`` copies from and to, as DaCe's ``src_storage``/``dst_storage`` find them. ``None``
     when either side is unwired or no access node."""
     ins = [e for e in state.in_edges(node) if e.dst_conn == CopyLibraryNode.INPUT_CONNECTOR_NAME]
     outs = [e for e in state.out_edges(node) if e.src_conn == CopyLibraryNode.OUTPUT_CONNECTOR_NAME]
@@ -196,7 +196,7 @@ def check_devices(sdfg: dace.SDFG, targets: Targets, devices: dict[str, str]) ->
 
 
 def runtime_sized_on_gpu(sdfg: dace.SDFG, devices: dict[str, str]) -> str | None:
-    """Why a kernel ``devices`` puts on the GPU cannot run there: it sizes a temporary while it runs; or ``None``."""
+    """Why a kernel ``devices`` puts on the GPU cannot run there: it sizes a temporary while it runs, or ``None``."""
     for ext in external_calls(sdfg):
         sized = kernel_runtime_sized(ext) if devices.get(ext.name) == "gpu" else ()
         if sized:
@@ -237,7 +237,7 @@ def current_placement(sdfg: dace.SDFG) -> Placement:
 
 def place(sdfg: dace.SDFG, devices: dict[str, str]) -> Placement:
     """Run every kernel on its device of ``devices`` (checked by :func:`check_devices`), in place: a GPU kernel's body
-    is offloaded inside its call, with its copies at its boundary; nothing outside the calls changes."""
+    is offloaded inside its call, with its copies at its boundary. Nothing outside the calls changes."""
     for ext in external_calls(sdfg):
         gpu = devices[ext.name] == "gpu"
         ext.schedule = dtypes.ScheduleType.GPU_Device if gpu else dtypes.ScheduleType.Default
@@ -270,7 +270,7 @@ class Transfer:
 
 
 def crossings(arg: str, producers: list[str], consumer: str, device: str, devices: dict[str, str]) -> list[Transfer]:
-    """The transfers of ``arg`` into ``consumer`` on ``device``; a producer that is no kernel is host memory."""
+    """The transfers of ``arg`` into ``consumer`` on ``device``. A producer that is no kernel is host memory."""
     direction = "to_gpu" if device == "gpu" else "to_host"
     return [
         Transfer(direction, arg, label, consumer)
@@ -281,7 +281,7 @@ def crossings(arg: str, producers: list[str], consumer: str, device: str, device
 
 def transfers(graph: KernelGraph, devices: dict[str, str]) -> list[Transfer]:
     """Every kernel input and program exit whose producer sits in the other memory space. Program inputs, host
-    code and the program exit are host memory; ``devices`` maps each kernel to ``cpu`` or ``gpu``."""
+    code and the program exit are host memory. ``devices`` maps each kernel to ``cpu`` or ``gpu``."""
     moves: list[Transfer] = []
     for edge in graph.edges:
         if edge.role == "input":

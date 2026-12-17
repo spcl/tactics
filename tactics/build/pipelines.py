@@ -53,13 +53,12 @@ def cgeist_flags(compiler: str) -> tuple[str, ...]:
 
 
 class PipelineError(RuntimeError):
-    """A step of the pipeline failed; the message names the step and ends with the tool's output."""
+    """A step of the pipeline failed. The message names the step and ends with the tool's output."""
 
 
 def run_step(step: str, command: Sequence[str], timeout: float | None = COMPILE_TIMEOUT_S) -> None:
-    """Run a compiler step under the seal and the timeout of :func:`tactics.build.toolchain.run`.
-
-    :raises PipelineError: The step failed or timed out, with the tool's output."""
+    """Run a compiler step under the seal and the timeout of :func:`tactics.build.toolchain.run`, else a
+    ``PipelineError``."""
     try:
         toolchain_run(list(command), timeout=timeout)
     except RuntimeError as err:
@@ -67,7 +66,8 @@ def run_step(step: str, command: Sequence[str], timeout: float | None = COMPILE_
 
 
 def sibling(compiler: str, tool: str) -> str | None:
-    """``tool`` from the LLVM installation of ``compiler`` (its IR must match the compiler's version), else from PATH."""
+    """``tool`` from the LLVM installation of ``compiler`` (its IR must match the compiler's version), else from
+    PATH."""
     found = shutil.which(compiler)
     if found is not None:
         beside = Path(os.path.realpath(found)).parent / tool
@@ -94,9 +94,8 @@ def backend_flags(compiler: str) -> list[str]:
 
 def archived(compiler: str, objects: Sequence[Path], archive: Path, link: Sequence[str]) -> None:
     """``archive`` from ``objects``, and its shared twin, which the oracle check loads: the one shared
-    :func:`tactics.build.toolchain.archive_commands`, issued through :func:`run_step` so a PipelineError names the
-    step; with the toolchain's OpenMP link flags (never a bare ``-fopenmp``, which links each compiler family its
-    own default runtime)."""
+    :func:`tactics.build.toolchain.archive_commands`, issued through :func:`run_step`, with the toolchain's OpenMP link
+    flags."""
     archive.unlink(missing_ok=True)
     ar_cmd, link_cmd = archive_commands(
         archive, objects, archive.with_suffix(".so"), compiler, [*openmp_link_flags(compiler), *link]
@@ -112,9 +111,7 @@ def compiled_ir(compiler: str, ir: Path) -> Path:
 
 
 def build_llvm_pipeline(units: Sequence[Path], compiler: str, passes: str, archive: Path, link: Sequence[str]) -> None:
-    """``archive`` from ``units`` through ``opt -passes=<passes>``.
-
-    :raises PipelineError: A step failed, with its output."""
+    """``archive`` from ``units`` through ``opt -passes=<passes>``, else a ``PipelineError`` with the output."""
     opt = sibling(compiler, "opt")
     if opt is None:
         raise PipelineError(f"no opt beside {compiler} on this machine")
@@ -157,7 +154,7 @@ EMPTY_MODULE: dict[str, str] = {"llvm": "", "mlir": "module {}\n"}
 
 
 def pipeline_syntax_error(ir: str, compiler: str, pipeline: str) -> str:
-    """Empty when the tool of ``ir`` parses ``pipeline`` (run on an empty module); else the tool's message."""
+    """Empty when the tool of ``ir`` parses ``pipeline`` (run on an empty module), else the tool's message."""
     tool = sibling(compiler, "opt" if ir == "llvm" else "polygeist-opt")
     if tool is None:
         return f"this machine has no {'opt' if ir == 'llvm' else 'polygeist-opt'} for the {ir} pipeline"

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The tools of the ``schedule`` phase (``TACTICS_SYNC_MODE=manual``): ``list_schedule_moves`` and
 ``apply_schedule_move`` on a :class:`~tactics.session.Session`. The moves and their static check are
-:mod:`tactics.stages.schedule`'s; this module lists them per kernel, gates them, runs the stress check and records
+:mod:`tactics.stages.schedule`'s. This module lists them per kernel, gates them, runs the stress check and records
 each applied move as a change of the session, which ``rollback``, ``undo_phase`` and a journal's replay take back or
 repeat like any other."""
 
@@ -59,7 +59,7 @@ StressMode = Literal["stress", "none"]
 
 
 class ScheduleMove(Record):
-    """A schedule move, as :func:`apply_schedule_move` takes it back; ``current`` says what its label stands for."""
+    """A schedule move, as :func:`apply_schedule_move` takes it back. ``current`` says what its label stands for."""
 
     kind: str
     labels: tuple[str, ...]
@@ -101,7 +101,7 @@ def item_moves(name: str, label: str, item: Item) -> list[ScheduleMove]:
 
 
 def list_schedule_moves(session: Session, kind: str | None = None, scope: str | None = None) -> list[ScheduleMove]:
-    """The schedule moves of every kernel the phase is open to, or of ``scope``; of ``kind`` or every kind. A listed
+    """The schedule moves of every kernel the phase is open to, or of ``scope``. Of ``kind`` or every kind. A listed
     move is a candidate: :func:`apply_schedule_move` checks it.
 
     :raises ValueError: ``scope`` names no kernel, or one the phase is not open to."""
@@ -145,7 +145,7 @@ def apply_schedule_move(
 
     :param because: Why the ordering stays correct: a schedule move is assumed (:data:`ASSUMED_KINDS`), so the
         agent asserts it, and a move without it is refused.
-    :param check: The check sizes' data; ``None`` (a journal's repeat) runs no stress check."""
+    :param check: The check sizes' data. ``None`` (a journal's repeat) runs no stress check."""
     names = tuple(labels)
     if session.sync_mode is not SyncMode.MANUAL:
         why = Refused(
@@ -224,7 +224,7 @@ def program_runs(
     session: Session, edits: tuple[ScheduleEdit, ...], check: CheckData, runs: int, keep: bool
 ) -> Runs | str:
     """``runs`` runs of the program with the schedule ``edits``, at the check sizes, built on a trial, each run's
-    buffers kept when ``keep``; or why it did not build or run."""
+    buffers kept when ``keep``, or why it did not build or run."""
     trial = session.trial()
     trial.schedule, trial.sizes, trial.codegen = edits, dict(check.sizes), "first"
     # the trial links the session's prebuilt kernels otherwise, so both schedules would run the same libraries
@@ -266,7 +266,7 @@ def serial_key(session: Session, check: CheckData) -> tuple[object, ...]:
 
 def serial_runs(session: Session, check: CheckData) -> SerialRuns | str:
     """The serial schedule's runs (no schedule move, DaCe's syncs on stream 0), run twice and kept on the session
-    while :func:`serial_key` stays; or why they cannot serve as the stress check's oracle."""
+    while :func:`serial_key` stays, or why they cannot serve as the stress check's oracle."""
     key = serial_key(session, check)
     if session.serial_runs is not None and session.serial_runs.key == key:
         return session.serial_runs
