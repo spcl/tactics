@@ -33,7 +33,7 @@ SCOPED = (
 #: Tracked files without a Python header to check, proving the scope stops where headers stop.
 UNSCOPED = (
     "README.md",
-    "docs/stages.md",
+    "docs/stages.rst",
     "helpers/release_patch.sh",
 )
 

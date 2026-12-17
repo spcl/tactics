@@ -1,6 +1,6 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The four invariants of a program that communicates (``docs/design/comm-nodes.md``, section 4), checked after every
+"""The four invariants of a program that communicates (``docs/design/comm-nodes.rst``, section 4), checked after every
 kept move: I1 the skeleton stays, I2 nothing between a start and its wait touches what is in flight, I3 each row keeps
 a state of its own outside every doall, I4 no kernel holds a row. A move that breaks one is undone and answers
 ``illegal`` naming the row: without the check, a fusion or a tiling could change what the ranks exchange with no data

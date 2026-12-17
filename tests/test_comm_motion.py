@@ -1,6 +1,6 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Communication rows move under their own rules (``docs/design/comm-nodes.md``, section 3): a fixed row stays (R4),
+"""Communication rows move under their own rules (``docs/design/comm-nodes.rst``, section 3): a fixed row stays (R4),
 a row keeps its region (R2) and a state of its own (no ``lib-into``), a row that starts communication never overtakes
 another (R1), and a wait moves only where no block touches what is in flight (R3). Nothing here runs MPI: each
 answer is the plan, made on the program and checked before anything changes."""

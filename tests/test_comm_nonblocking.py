@@ -1,6 +1,6 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Nonblocking communication patterns (``docs/design/comm-nodes.md``, sections 1 to 4), as the frontend builds them
+"""Nonblocking communication patterns (``docs/design/comm-nodes.rst``, sections 1 to 4), as the frontend builds them
 and canonicalization leaves them: one ``Wait`` per request, one ``Waitall`` over every request or over a slice of
 them, two exchanges whose waits complete in the opposite order to their starts, a halo exchange every time step, exchanges pre-posted one step ahead, a row-split Jacobi solver, and
 three programs that break the rules of a request in flight. Each wait must complete exactly the starts whose requests

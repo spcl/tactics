@@ -92,7 +92,7 @@ def test_every_move_kind_lists_its_arguments_and_family() -> None:
 
 
 def test_moves_doc_matches_the_registry() -> None:
-    """``docs/moves.md`` and the prompts' skill pages are generated: run ``python scripts/gen_moves_doc.py`` after a
+    """``docs/moves.rst`` and the prompts' skill pages are generated: run ``python scripts/gen_moves_doc.py`` after a
     change to the move kinds or the skill page."""
     sut = load_script("gen_moves_doc")
 

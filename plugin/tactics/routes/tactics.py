@@ -207,7 +207,7 @@ DROPPED: dict[str, int] = {"calls": 0, "records": 0}
 
 
 def keep_episode_record(episode_id: str, kernel: str, final: object, families: tuple[str, ...]) -> None:
-    """The plugin record of the episode so far (``docs/plugin-record.md``), written at every finalize, since a graded
+    """The plugin record of the episode so far (``docs/plugin-record.rst``), written at every finalize, since a graded
     submission always follows one; a later write replaces it."""
     try:
         file = journal_file(episode_id, kernel, "calls")

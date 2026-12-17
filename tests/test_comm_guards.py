@@ -1,6 +1,6 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A communication row is never a kernel and never part of one (``docs/design/comm-nodes.md``, section 5): the default
+"""A communication row is never a kernel and never part of one (``docs/design/comm-nodes.rst``, section 5): the default
 scopes cut at it, ``set_scope`` refuses it, a kernel source may not call MPI, NCCL or RCCL, a program that
 communicates runs on the CPU, and the row is not inlined and runs on MPI. A kernel that held a row would rewrite the
 exchange in the kernel phase, where nothing checks what the ranks send."""

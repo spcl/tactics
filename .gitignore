@@ -31,3 +31,7 @@ htmlcov/
 
 # Claude Code local state (agent worktrees)
 .claude/
+
+# Sphinx output and the API stubs autosummary generates
+docs/_build/
+docs/api/generated/

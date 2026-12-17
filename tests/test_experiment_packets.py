@@ -3,7 +3,7 @@
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
 """The packets of the tactics-phases experiment, pinned: each arm's tools, agent phases and switched-off move
-families, so no arm offers more than its design (docs/phases.md). Arm 1 is the bench's packet ``none``."""
+families, so no arm offers more than its design (docs/phases.rst). Arm 1 is the bench's packet ``none``."""
 
 from pathlib import Path
 

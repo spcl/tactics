@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""The MLIR and LLVM agent (docs/design/mlir-llvm-agent.md): compiler passes applied one at a time as named moves,
+"""The MLIR and LLVM agent (docs/design/mlir-llvm-agent.rst): compiler passes applied one at a time as named moves,
 with the loops after each move; a move that changes nothing or fails is refused, and rollback takes a move back."""
 
 import re

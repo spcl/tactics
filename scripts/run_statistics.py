@@ -1,7 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """One row per Tactics episode of a results DB, from the plugin record its last graded submission kept
-(docs/plugin-record.md) and the episode's token columns: calls, refusals by class, attempts that failed
+(docs/plugin-record.rst) and the episode's token columns: calls, refusals by class, attempts that failed
 to build or were wrong, and the tokens spent before and after the first ``write_kernel``.
 
     python scripts/run_statistics.py results.db --setup tactics- --out stats.csv

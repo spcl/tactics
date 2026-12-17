@@ -93,7 +93,7 @@ packets:
     overlays: ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "tactics:prompt/passes-mlir.yaml"]
     env: {HPCAGENT_BENCH_SERVICE_INPUT_MODE: library, HPCAGENT_BENCH_NATIVE_TOOLS: Read, TACTICS_DISABLED_FAMILIES: all}
 
-  # The pass-move agent (docs/design/mlir-llvm-agent.md): named MLIR, then LLVM, passes one at a time, with the loops
+  # The pass-move agent (docs/design/mlir-llvm-agent.rst): named MLIR, then LLVM, passes one at a time, with the loops
   # after each move. CPU kernels only until the bench image has MLIR's CUDA runtime.
   tactics-passes:
     extends: tactics

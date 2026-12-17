@@ -77,6 +77,12 @@ dev = [
     # Pinned to the pre-commit hook's rev: a new release widens the default rules.
     "ruff==0.17.6",
 ]
+# The Sphinx site under docs/ (.github/workflows/docs.yml).
+docs = [
+    "sphinx>=9.1.1",
+    "myst-parser>=5.2.1",
+    "furo>=2025.12.19",
+]
 
 [project.urls]
 Homepage = "https://github.com/spcl/tactics"
