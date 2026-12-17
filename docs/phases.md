@@ -48,11 +48,12 @@ Controlled by `TACTICS_SYNC_MODE` (`auto` by default; `manual` in `tactics-full-
 `schedule` phase sits between `scopes` and `scoped` and offers `list_schedule_moves` / `apply_schedule_move` for GPU
 kernels and persistent CPU kernels:
 
-- **Moves**: `assign-stream`, `insert-sync` (`stream`, `device`, or `grid`), `remove-sync`, and `mark-nowait`. All four
-  are assumed moves requiring a `because` rationale. Edits are replayed whenever the kernel rebuilds; later structural
+- **Moves**: `assign-stream`, `insert-sync` (`stream`, `device`, or `grid`), and `remove-sync`. All three are
+  assumed moves requiring a `because` rationale. Edits are replayed whenever the kernel rebuilds; later structural
   moves that invalidate an edit are refused.
 - **Static happens-before check**: `check_happens_before` runs after every move and before every build, refusing
-  unsynchronized cross-stream/host conflicts, missing persistent-stage grid barriers, and unsafe `nowait` overlaps.
+  unsynchronized cross-stream/host conflicts, missing persistent-stage grid barriers, and unsafe `nowait` overlaps (DaCe drops the implicit
+  barrier of every worksharing loop in a persistent team that has a team barrier).
 - **Stress verification**: by default (`verify=stress`), runs the scheduled program repeatedly at check sizes and
   compares against a serial baseline (bitwise if serial runs are deterministic, else within oracle tolerance).
 
@@ -76,5 +77,5 @@ Leaving `kernels` clears focus, done marks, and kernel timings.
   any transformations no move covered. With `TACTICS_REQUESTS_AT=kernels`, `advance_phase` gates entry until a request
   or `no_requests` reason is recorded.
 - **Configuration via packet env**: `TACTICS_AGENT_PHASES`, `TACTICS_SYNC_MODE`, `TACTICS_PHASE_GUIDES`, and
-  `TACTICS_TOOL_TEXTS` travel from packet definitions to the judge via MCP `_meta` (`[judge_mcp] meta` in
-  `plugin.toml`). The server gates every tool against `TOOL_PHASES` (`tactics/server.py`) except during journal replay.
+  `TACTICS_TOOL_TEXTS` travel from packet definitions to the judge via MCP `_meta` (`judge_mcp.meta` in
+  `plugin.yaml`). The server gates every tool against `TOOL_PHASES` (`tactics/server.py`) except during journal replay.

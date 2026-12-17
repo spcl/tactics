@@ -235,7 +235,7 @@ def sent_sync_mode(sent: object) -> str:
     return checked_sync_mode(names[0] if names else "").value
 
 
-#: The packet settings a call carries as one value each (plugin.toml ``[judge_mcp] meta``): the folder of user moves
+#: The packet settings a call carries as one value each (plugin.yaml ``judge_mcp.meta``): the folder of user moves
 #: (``TACTICS_CATALOGUE``) and the phase entered only after a transformation request (``TACTICS_REQUESTS_AT``).
 PACKET_SETTINGS = ("catalogue", "requests_at")
 

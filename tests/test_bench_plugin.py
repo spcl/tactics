@@ -20,7 +20,6 @@ import re
 import sys
 import tempfile
 import threading
-import tomllib
 from collections.abc import AsyncIterator, Callable, Iterator
 from http import HTTPMethod, HTTPStatus
 from types import SimpleNamespace
@@ -30,6 +29,7 @@ import anthropic
 import dace
 import numpy as np
 import pytest
+import yaml
 from anthropic.types import Message
 from dace.codegen.common import get_gpu_backend
 from hpcagent_agent import judge_mcp
@@ -200,7 +200,7 @@ def stub(loaded: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[Stub]:
 
 @pytest.fixture
 def over_mcp(loaded: None, tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch) -> None:
-    """The judge's tools registered as the agent's MCP server registers them (``[judge_mcp]``): the listing goes
+    """The judge's tools registered as the agent's MCP server registers them (``judge_mcp``): the listing goes
     to the route in this process."""
 
     def post_judge(route: str, body: dict[str, object]) -> dict[str, object]:
@@ -211,7 +211,7 @@ def over_mcp(loaded: None, tactics_plugin: tuple[Plugin, ...], monkeypatch: pyte
 
     monkeypatch.setattr(http_json, "post_judge", post_judge)
     (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == PLUGIN]
-    assert block is not None, "plugin.toml has a [judge_mcp] block"
+    assert block is not None, "plugin.yaml has a judge_mcp block"
     judge_mcp.register(block, os.environ)
 
 
@@ -268,7 +268,7 @@ def plugin_modules_imported(path: pathlib.Path) -> OrderedSet[str]:
 
 
 def test_agent_paths_name_every_plugin_module_the_agent_side_imports() -> None:
-    manifest = tomllib.loads((PLUGIN / "plugin.toml").read_text())
+    manifest = yaml.safe_load((PLUGIN / "plugin.yaml").read_text())
     agent_side = [*sorted((PLUGIN / "tools").glob("*.py")), *(PLUGIN / name for name in manifest["agent_paths"])]
     imported = OrderedSet(module for path in agent_side for module in plugin_modules_imported(path))
 
@@ -296,7 +296,7 @@ def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: N
 
     from tactics.wire import TOOLS, Phase
 
-    manifest = tomllib.loads((PLUGIN / "plugin.toml").read_text())
+    manifest = yaml.safe_load((PLUGIN / "plugin.yaml").read_text())
     gated = {tool: {p.value for p in phases} for tool, phases in TOOL_PHASES.items()}
     labelled = {tool: {p.value for p in d.phases} for tool, d in TOOLS.items() if Phase.ANY not in d.phases}
 
@@ -1426,7 +1426,7 @@ def test_the_plugin_declares_the_reference_and_the_default_column(
     loaded: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HPCAGENT_BENCH_USER_PLUGIN_DIRS", str(PLUGIN))
-    manifest = tomllib.loads((PLUGIN / "plugin.toml").read_text())
+    manifest = yaml.safe_load((PLUGIN / "plugin.yaml").read_text())
 
     assert manifest["flavors"]["tactics_default"]["optimizer"] == "tactics_bench:DefaultOptimizer"
     assert manifest["flavors"]["tactics_cpf_nowave"]["optimizer"] == "tactics_bench:NoWaveOptimizer"
@@ -1499,7 +1499,7 @@ def scripted_episode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[ScriptedModel, runner_common.EndReason, str]:
     """One episode of the bench's Anthropic harness on ``packet_name``: its MCP server lists the judge's tools over
-    ``[judge_mcp]`` and ``replies`` are the model's turns. Answers the model, with every request it got, and the end."""
+    ``judge_mcp`` and ``replies`` are the model's turns. Answers the model, with every request it got, and the end."""
     home, work = tmp_path / "home", tmp_path / "work"
     work.mkdir()
     packet = packets.resolve(packet_name, "cpp")

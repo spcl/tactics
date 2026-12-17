@@ -5,12 +5,12 @@
 
 import enum
 import os
-import tomllib
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 import pydantic
+import yaml
 
 __all__ = [
     "AGENT_PHASES_ENV",
@@ -82,7 +82,7 @@ AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
 #: The packet setting choosing how streams and synchronization are made: ``auto`` (unset: DaCe's scheduler) or
 #: ``manual`` (the agent's ``schedule`` phase). Every call carries it, and the judge fixes it at the first, as the phases.
 SYNC_MODE_ENV = "TACTICS_SYNC_MODE"
-#: Optional TOML file overriding MCP tool (and argument) descriptions served by ``tools/list``. The judge lists them from
+#: Optional YAML file overriding MCP tool (and argument) descriptions served by ``tools/list``. The judge lists them from
 #: its own environment, since the bench sends no packet setting with ``tools/list``; every call carries the packet's
 #: value as ``_meta.tool_texts``, and the judge refuses one that differs (``plugin/tactics/mcp_endpoint.py``).
 TOOL_TEXTS_ENV = "TACTICS_TOOL_TEXTS"
@@ -110,7 +110,7 @@ EXAMPLES_MIN = 3
 
 
 class Phase(enum.StrEnum):
-    """A tool's phase: the id of its ``[phases.<id>]`` in plugin.toml, or any phase."""
+    """A tool's phase: the id of its ``phases.<id>`` in plugin.yaml, or any phase."""
 
     STRUCTURED = "structured"
     SCOPES = "scopes"
@@ -809,20 +809,19 @@ TOOL_TEXTS_FILE: pydantic.TypeAdapter[dict[str, str | ToolText]] = pydantic.Type
 
 
 def load_tool_texts(path: Path) -> dict[str, ToolText]:
-    """Read tool description overrides from ``path`` (TOML).
+    """Read tool description overrides from ``path`` (YAML).
 
     :raises FileNotFoundError: ``path`` does not exist.
     :raises ValueError: The file names an unknown tool or holds an entry of another shape."""
     if not path.is_file():
         raise FileNotFoundError(f"{TOOL_TEXTS_ENV}: {path} does not exist")
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
-    unknown = sorted(set(data) - set(TOOLS))
-    if unknown:
-        raise ValueError(f"{TOOL_TEXTS_ENV}: unknown tool {unknown}; tools: {sorted(TOOLS)}")
     try:
-        entries = TOOL_TEXTS_FILE.validate_python(data)
+        entries = TOOL_TEXTS_FILE.validate_python(yaml.safe_load(path.read_text(encoding="utf-8")))
     except pydantic.ValidationError as err:
         raise ValueError(f"{TOOL_TEXTS_ENV}: {path}: {err}") from err
+    unknown = sorted(set(entries) - set(TOOLS))
+    if unknown:
+        raise ValueError(f"{TOOL_TEXTS_ENV}: unknown tool {unknown}; tools: {sorted(TOOLS)}")
     return {name: ToolText(description=entry) if isinstance(entry, str) else entry for name, entry in entries.items()}
 
 

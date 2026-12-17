@@ -111,7 +111,7 @@ jobs:
 
 
   # Tactics as a bench user plugin, tested against the bench its `bench` extra resolves to (PyPI): the plugin installed
-  # into that environment, then every episode of plugin.toml's [ci] block (tests/test_bench_episodes.py) run against a
+  # into that environment, then every episode of plugin.yaml's ci block (tests/test_bench_episodes.py) run against a
   # judge that must grade the submission correct.
   bench-plugin:
     runs-on: ubuntu-24.04

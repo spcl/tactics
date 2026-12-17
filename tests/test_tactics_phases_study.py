@@ -69,7 +69,7 @@ def test_study_prompt_overlays_load_cleanly_through_prompt_build(
 
 @pytest.mark.parametrize("setup", SETUPS)
 def test_tool_texts_env_overrides_mcp_tool_descriptions(monkeypatch: pytest.MonkeyPatch, setup: str) -> None:
-    path = STUDIES_DIR / setup / "tools.toml"
+    path = STUDIES_DIR / setup / "tools.yaml"
     monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(path))
 
     listed = {
@@ -84,24 +84,24 @@ def test_tool_texts_env_overrides_mcp_tool_descriptions(monkeypatch: pytest.Monk
 def test_tool_texts_env_fails_loudly_on_missing_file_or_unknown_tool(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(tmp_path / "missing.toml"))
+    monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(tmp_path / "missing.yaml"))
     with pytest.raises(FileNotFoundError):
         wire.mcp_tools(["get_performance"])
 
-    bad = tmp_path / "bad.toml"
-    bad.write_text('not_a_real_tool = "oops"\n', encoding="utf-8")
+    bad = tmp_path / "bad.yaml"
+    bad.write_text('not_a_real_tool: "oops"\n', encoding="utf-8")
     monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(bad))
     with pytest.raises(ValueError, match="unknown tool"):
         wire.mcp_tools(["get_performance"])
 
 
 def test_tool_texts_env_refuses_an_entry_of_another_shape(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    bad = tmp_path / "bad.toml"
+    bad = tmp_path / "bad.yaml"
     monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(bad))
     for entry in (
-        "[get_performance]\nsummary = 'x'\n",
-        "[get_performance]\nargs = {kernel = 3}\n",
-        "get_performance = 3\n",
+        "get_performance:\n  summary: x\n",
+        "get_performance:\n  args: {kernel: 3}\n",
+        "get_performance: 3\n",
     ):
         bad.write_text(entry, encoding="utf-8")
         with pytest.raises(ValueError, match="TACTICS_TOOL_TEXTS"):
@@ -156,7 +156,7 @@ LIST_TOOLS = RouteRequest(
 
 def packet_call(tactics_plugin: tuple[Plugin, ...], env: Mapping[str, str], name: str) -> RouteRequest:
     """``tools/call`` of ``name`` with the ``_meta`` the bench's agent side builds from a packet's ``env`` through
-    the plugin's ``[judge_mcp] meta`` map."""
+    the plugin's ``judge_mcp.meta`` map."""
     (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == STUDIES_DIR.parents[1]]
     assert block is not None
     meta = judge_mcp.call_meta(block, {"kernel": "jacobi_1d"}, env)
@@ -179,7 +179,7 @@ def test_packet_env_reaches_the_judge_tool_texts(
 ) -> None:
     from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
 
-    texts = str(STUDIES_DIR / "gpu" / "tools.toml")
+    texts = str(STUDIES_DIR / "gpu" / "tools.yaml")
     monkeypatch.setenv(wire.TOOL_TEXTS_ENV, texts)  # the judge's own environment, which tools/list reads
     request = packet_call(tactics_plugin, {wire.TOOL_TEXTS_ENV: texts}, "list_kernels")
     seen: list[Mapping[str, object]] = []
@@ -201,7 +201,7 @@ def test_a_call_whose_packet_tool_texts_the_judge_did_not_list_is_refused(
 
     monkeypatch.delenv(wire.TOOL_TEXTS_ENV, raising=False)
     request = packet_call(
-        tactics_plugin, {wire.TOOL_TEXTS_ENV: str(STUDIES_DIR / "gpu" / "tools.toml")}, "list_kernels"
+        tactics_plugin, {wire.TOOL_TEXTS_ENV: str(STUDIES_DIR / "gpu" / "tools.yaml")}, "list_kernels"
     )
     seen: list[Mapping[str, object]] = []
 

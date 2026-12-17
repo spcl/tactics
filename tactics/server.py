@@ -1181,7 +1181,7 @@ class SessionProcess:
         # not a daemon: the session forks and spawns children of its own; the finalizer ends it with the caller, ahead
         # of the join of every child that multiprocessing makes at exit, which a weakref.finalize may come after
         self.process = context.Process(target=own_group, args=(target, child, setup, os.getpid(), scratch))
-        # libomp, the one runtime Tactics links (plugin.toml openmp), with the BLAS and FFTW built against it
+        # libomp, the one runtime Tactics links (plugin.yaml openmp), with the BLAS and FFTW built against it
         with openmp_environment("tactics"):
             self.process.start()
         child.close()

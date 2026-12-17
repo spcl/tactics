@@ -5,6 +5,18 @@
 
 ## Unreleased
 
+### Changed
+
+- **dace-extended v1.2.0**: Tactics builds on the v1.2.0 passes (guard hoisting, vectorization, megakernel, staging)
+  and its non-mutating legality checks (untile, config propagation, specialization).
+- **YAML manifests**: `plugin/tactics/plugin.toml` and the study `tools.toml` files are now `plugin.yaml` and
+  `tools.yaml`, matching HPCAgent-Bench v1.2.0. `TACTICS_TOOL_TEXTS` names a YAML file.
+
+### Removed
+
+- **`mark-nowait`**: DaCe v1.2.0 derives `nowait` from the team's barriers, so a persistent CPU kernel with a team
+  barrier runs its worksharing loops without implicit barriers.
+
 ### Added
 
 - **`specialize-symbol`**: assumed move (`specialize` family) fixing one scalar argument or free symbol to a constant

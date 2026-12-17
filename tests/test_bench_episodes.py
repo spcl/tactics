@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The episodes of Tactics' own bench plugin (the ``[ci]`` block of plugin/tactics/plugin.toml): each optimizer runs one
+"""The episodes of Tactics' own bench plugin (the ``ci`` block of plugin/tactics/plugin.yaml): each optimizer runs one
 tuner episode per kernel against a judge, through the same tools and ``/submit`` an agent uses, and the judge grades
 what it submits correct. The bench version is the one Tactics' ``bench`` extra resolves to: Tactics tests itself
 against it, the bench checks out nothing of Tactics. CI installs the plugin first
@@ -46,8 +46,8 @@ pytestmark = pytest.mark.bench_episodes
 
 
 def cases() -> list[tuple[str, str, str, str]]:
-    """``(optimizer, kernel, language, packet)`` of the plugin's ``[ci]`` block."""
-    assert MANIFEST.ci is not None, "plugin.toml has no [ci] block"
+    """``(optimizer, kernel, language, packet)`` of the plugin's ``ci`` block."""
+    assert MANIFEST.ci is not None, "plugin.yaml has no ci block"
     ci = MANIFEST.ci
     return [
         (optimizer, kernel, ci.language, ci.packets.get(optimizer, ""))

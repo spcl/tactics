@@ -13,7 +13,7 @@ judge route do.
 
 | Layer | Location | Responsibility |
 |---|---|---|
-| Agent tools | `plugin/tactics/` (`plugin.toml`, `mcp_endpoint.py`, `tools/tactics.py`) | Bench MCP server lists `POST /tactics/mcp`; thin agent wrappers handle `submit`, `score`, `profile`. |
+| Agent tools | `plugin/tactics/` (`plugin.yaml`, `mcp_endpoint.py`, `tools/tactics.py`) | Bench MCP server lists `POST /tactics/mcp`; thin agent wrappers handle `submit`, `score`, `profile`. |
 | Tool schema | `tactics/wire.py` | Pure-pydantic tool definitions, phases, arguments, descriptions, and effects. |
 | Judge route | `plugin/tactics/routes/tactics.py` | Manages one isolated session process per episode and kernel, serialized per session. |
 | Session process | `tactics/server.py` | Runs `Session` in a worker process; maps tools to calls and enforces phase/state gates. |
@@ -29,7 +29,7 @@ alters the active program.
 
 ## Phases and packets
 
-Tactics owns its agent phases ([phases.md](phases.md)). Packets in `plugin/tactics/plugin.toml` restrict the tools and
+Tactics owns its agent phases ([phases.md](phases.md)). Packets in `plugin/tactics/plugin.yaml` restrict the tools and
 phases exposed to each agent configuration and limit built-in harness tools to `Read`. For `tactics-subagents`, the
 parent focuses a kernel before delegating to a subagent; only the focused kernel may be edited.
 
@@ -39,7 +39,7 @@ parent focuses a kernel before delegating to a subagent; only the focused kernel
   `Rewrite.commit` mutates), `CANDIDATES`, `MOVE_ARGS`, and `move_kinds`. Add its family, legality, and inverse in
   `tactics/stages/families.py`. Regenerate docs and prompt pages with `python scripts/gen_moves_doc.py`.
 - **Add a tool**: declare a `ToolDef` in `tactics/wire.py` (`TOOLS`), map it in `tactics/server.py` (`CALLS`, plus
-  `TIMED` if it reports performance), and expose it in `plugin/tactics/plugin.toml`. `tests/test_bench_plugin.py` checks
+  `TIMED` if it reports performance), and expose it in `plugin/tactics/plugin.yaml`. `tests/test_bench_plugin.py` checks
   consistency across all three.
 - **Add a closing rule**: wrap the handler with `until(closed, why, call)` in `tactics/server.py` so `Session` stays
   unrestricted for direct callers. Keep persistent state on `Session` and copy it in `trial()`.
@@ -47,7 +47,7 @@ parent focuses a kernel before delegating to a subagent; only the focused kernel
   `Phase` (`tactics/wire.py`), and add its guide at `plugin/tactics/prompt/phases/<id>.md`.
 - **Add a default stage**: add it to `Stage` (`session.py`), `RunDefaults` (`wire.py`), and `Session.run_defaults`. End
   mutating defaults with `self.bump()`.
-- **Add a packet**: add `[packets.<key>]` in `plugin/tactics/plugin.toml` (typically via `extends`) and any prompt
+- **Add a packet**: add `packets.<key>` in `plugin/tactics/plugin.yaml` (typically via `extends`) and any prompt
   overlays; inspect rendered prompts with `python -m hpcagent_bench.prompt_build --packet <key> --show`.
 - **Add a user move**: drop `<kind>/move.py` into a `TACTICS_CATALOGUE` directory ([user-moves.md](user-moves.md)).
 - **Add a subagent**: add `plugin/tactics/agents/<name>.md` and list it under the packet's `agents`.
