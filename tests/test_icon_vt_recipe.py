@@ -149,7 +149,7 @@ def round_trips(copies: list[tuple[str, str]], storage: dict[str, dace.data.Data
 
 
 @pytest.mark.integration
-@pytest.mark.timeout(3600)
+@pytest.mark.timeout(1800)
 def test_the_bench_vt_kernel_runs_on_the_gpu_and_sends_only_a_one_element_array_back_mid_program() -> None:
     # Owner ruling (2026-12-16): ICON VT runs fully on the GPU, as its OpenACC version does; only a length-1 array is
     # copied back to the host. Static: every kernel is rendered for the GPU, nothing is compiled or run.
