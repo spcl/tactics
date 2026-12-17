@@ -5,6 +5,7 @@ SDFG cast adapter (``relayout/passes/sdfg/cast_array.py``): Tactics owns the FP-
 ``apply_requests`` takes, so relayout itself stays free of the dependency."""
 
 import dace
+from dace.sdfg import utils as sdutil
 from relayout.ops import Precision
 from relayout.passes.sdfg.common import LayoutError, array_desc
 
@@ -46,6 +47,6 @@ def cast_array(sdfg: dace.SDFG, name: str, precision: Precision, convert: bool =
     # FP-Arena's working copy is the transient ``fp_casted_<name>_<type>``; give it the name the Python pass gives it
     # (a zip's struct member is named after it), minted fresh so an existing array of that name is not overwritten.
     internal = f"fp_casted_{name}_{target.to_string()}"
-    working = str(sdfg.find_new_name_avoiding_connectors(f"{name}_{target.to_string()}"))
+    working = sdutil.find_new_name_avoiding_connectors(sdfg, f"{name}_{target.to_string()}")
     sdfg.replace_dict({internal: working})
     return working
