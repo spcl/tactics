@@ -5,12 +5,12 @@
 
 import enum
 import os
-import tomllib
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 import pydantic
+import yaml
 
 __all__ = [
     "AGENT_PHASES_ENV",
@@ -45,7 +45,7 @@ ROUTE = "tactics"
 #: The judge path, ``/tactics/mcp``, that serves the same tools over MCP (JSON-RPC in a POST body).
 MCP_PATH = "mcp"
 
-#: Body fields the transport adds to every request; never a tool argument.
+#: Body fields the transport adds to every request. Never a tool argument.
 IDENTITY = frozenset(
     {
         "kernel",
@@ -63,7 +63,7 @@ IDENTITY = frozenset(
         "sync_mode",
     }
 )
-#: What ``http_json.post_judge`` adds to every body beside the identity; a route strips it before validation, never
+#: What ``http_json.post_judge`` adds to every body beside the identity. A route strips it before validation, never
 #: validating it as a tool's argument.
 CALL_REPORT = frozenset(
     {
@@ -76,41 +76,41 @@ CALL_REPORT = frozenset(
         "start_source_hash",
     }
 )
-#: The packet setting naming the phases its agent runs, comma-separated; unset, every phase. Like the families, a
+#: The packet setting naming the phases its agent runs, comma-separated. Unset, every phase. Like the families, a
 #: packet's ``env`` reaches only the agent's side, so every call carries it to the judge, which fixes it at the first.
 AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
 #: The packet setting choosing how streams and synchronization are made: ``auto`` (unset: DaCe's scheduler) or
 #: ``manual`` (the agent's ``schedule`` phase). Every call carries it, and the judge fixes it at the first, as the phases.
 SYNC_MODE_ENV = "TACTICS_SYNC_MODE"
-#: Optional TOML file overriding MCP tool (and argument) descriptions served by ``tools/list``. The judge lists them from
-#: its own environment, since the bench sends no packet setting with ``tools/list``; every call carries the packet's
+#: Optional YAML file overriding MCP tool (and argument) descriptions served by ``tools/list``. The judge lists them from
+#: its own environment, since the bench sends no packet setting with ``tools/list``. Every call carries the packet's
 #: value as ``_meta.tool_texts``, and the judge refuses one that differs (``plugin/tactics/mcp_endpoint.py``).
 TOOL_TEXTS_ENV = "TACTICS_TOOL_TEXTS"
 
-#: The pipeline stages ``set-pipeline-depth`` applies when ``depth`` is not given; mirrors ``PROBE_PIPELINE_DEPTH``.
+#: The pipeline stages ``set-pipeline-depth`` applies when ``depth`` is not given. Mirrors ``PROBE_PIPELINE_DEPTH``.
 DEFAULT_PIPELINE_DEPTH = 2
-#: The largest trip count an unroll applies with when ``max_iterations`` is not given; mirrors ``PROBE_UNROLL``.
+#: The largest trip count an unroll applies with when ``max_iterations`` is not given. Mirrors ``PROBE_UNROLL``.
 DEFAULT_UNROLL_CAP = 16
-#: How many of the last changes ``rollback`` can take back, and the most moves one ``apply_moves`` takes; mirrors
+#: How many of the last changes ``rollback`` can take back, and the most moves one ``apply_moves`` takes. Mirrors
 #: :data:`tactics.session.UNDO_DEPTH`.
 ROLLBACK_WINDOW = 8
 #: How many percent slower than the fastest measured program a program must be before ``get_performance`` rolls it back.
 ROLLBACK_SLOWDOWN = 3
-#: The fewest and most sizes one ``tune_move`` call tries; the most mirrors :data:`tactics.session.MAX_TUNED_VALUES`.
+#: The fewest and most sizes one ``tune_move`` call tries. The most mirrors :data:`tactics.session.MAX_TUNED_VALUES`.
 TUNE_SIZES_MIN = 1
 TUNE_SIZES_MAX = 4
-#: How many GPU streams the schedule phase assigns, 0 to this minus one; the manual mode builds with as many
+#: How many GPU streams the schedule phase assigns, 0 to this minus one. The manual mode builds with as many
 #: concurrent streams (DaCe's ``compiler.cuda.max_concurrent_streams``).
 SCHEDULE_STREAMS = 4
-#: How often verify stress runs the program with a manual schedule; each run must match the serial schedule bit
+#: How often verify stress runs the program with a manual schedule. Each run must match the serial schedule bit
 #: for bit.
 STRESS_RUNS = 5
-#: The fewest before/after program pairs a transformation request shows; mirrors :data:`tactics.stages.requests.MIN_EXAMPLES`.
+#: The fewest before/after program pairs a transformation request shows. Mirrors :data:`tactics.stages.requests.MIN_EXAMPLES`.
 EXAMPLES_MIN = 3
 
 
 class Phase(enum.StrEnum):
-    """A tool's phase: the id of its ``[phases.<id>]`` in plugin.toml, or any phase."""
+    """A tool's phase: the id of its ``phases.<id>`` in plugin.yaml, or any phase."""
 
     STRUCTURED = "structured"
     SCOPES = "scopes"
@@ -404,7 +404,7 @@ class ListScopeMoves(KindFilter, InScope):
     pass
 
 
-#: The value each optional ``apply_move`` argument takes when not given; a listed move prints only the others.
+#: The value each optional ``apply_move`` argument takes when not given. A listed move prints only the others.
 MOVE_DEFAULTS: dict[str, object] = {
     name: field.get_default(call_default_factory=True)
     for name, field in ApplyMove.model_fields.items()
@@ -473,7 +473,7 @@ class GotoPhase(Args):
 
 
 class ListScheduleMoves(Args):
-    kind: Literal["assign-stream", "insert-sync", "remove-sync", "mark-nowait"] | None = pydantic.Field(
+    kind: Literal["assign-stream", "insert-sync", "remove-sync"] | None = pydantic.Field(
         default=None, description="Only moves of this kind."
     )
     scope: str | None = pydantic.Field(
@@ -482,11 +482,11 @@ class ListScheduleMoves(Args):
 
 
 class ApplyScheduleMove(Args):
-    kind: Literal["assign-stream", "insert-sync", "remove-sync", "mark-nowait", "rollback"] = pydantic.Field(
+    kind: Literal["assign-stream", "insert-sync", "remove-sync", "rollback"] = pydantic.Field(
         description="A move list_schedule_moves listed, or rollback (labels []) to take the last change back."
     )
     labels: list[str] = pydantic.Field(
-        description="One label list_schedule_moves printed: a doall (assign-stream, mark-nowait), an edge "
+        description="One label list_schedule_moves printed: a doall (assign-stream), an edge "
         "(insert-sync) or a sync (remove-sync). None for rollback."
     )
     scope: str | None = pydantic.Field(default=None, description="The kernel the label belongs to. None for rollback.")
@@ -711,8 +711,9 @@ TOOLS: dict[str, ToolDef] = {
         phases(Phase.SCHEDULE),
         ListScheduleMoves,
         "The schedule move candidates, per kernel: assign-stream on a GPU doall, insert-sync on an edge whose ends may "
-        "race, remove-sync on a sync, mark-nowait on a doall of a persistent CPU kernel. Each names the doall, edge or "
-        "sync by a label of this listing, and says what it orders.",
+        "race, remove-sync on a sync. A persistent CPU kernel with a grid sync places every barrier itself, so each of its "
+        "doalls ends without its implicit one (nowait). Each names the doall, edge or sync by a label of this listing, "
+        "and says what it orders.",
         Effect.READ,
     ),
     "apply_schedule_move": ToolDef(
@@ -808,20 +809,19 @@ TOOL_TEXTS_FILE: pydantic.TypeAdapter[dict[str, str | ToolText]] = pydantic.Type
 
 
 def load_tool_texts(path: Path) -> dict[str, ToolText]:
-    """Read tool description overrides from ``path`` (TOML).
+    """Read tool description overrides from ``path`` (YAML).
 
     :raises FileNotFoundError: ``path`` does not exist.
     :raises ValueError: The file names an unknown tool or holds an entry of another shape."""
     if not path.is_file():
         raise FileNotFoundError(f"{TOOL_TEXTS_ENV}: {path} does not exist")
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
-    unknown = sorted(set(data) - set(TOOLS))
-    if unknown:
-        raise ValueError(f"{TOOL_TEXTS_ENV}: unknown tool {unknown}; tools: {sorted(TOOLS)}")
     try:
-        entries = TOOL_TEXTS_FILE.validate_python(data)
+        entries = TOOL_TEXTS_FILE.validate_python(yaml.safe_load(path.read_text(encoding="utf-8")))
     except pydantic.ValidationError as err:
         raise ValueError(f"{TOOL_TEXTS_ENV}: {path}: {err}") from err
+    unknown = sorted(set(entries) - set(TOOLS))
+    if unknown:
+        raise ValueError(f"{TOOL_TEXTS_ENV}: unknown tool {unknown}; tools: {sorted(TOOLS)}")
     return {name: ToolText(description=entry) if isinstance(entry, str) else entry for name, entry in entries.items()}
 
 

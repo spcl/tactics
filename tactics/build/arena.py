@@ -41,10 +41,10 @@ def resolve_shape(shape: Sequence[Any], sizes: Mapping[str, SymbolValue]) -> tup
     return tuple(int(symbolic.evaluate(d, env)) for d in shape)
 
 
-#: Upper bound of random inputs [0, INPUT_HIGH); must stay <= 1/4 so TSVC s232's squaring recurrence converges.
+#: Upper bound of random inputs [0, INPUT_HIGH). Must stay <= 1/4 so squaring recurrences converge.
 INPUT_HIGH = 0.25
 
-#: Probability a random bool input is true; both truth values must occur across a kernel's inputs.
+#: Probability a random bool input is true. Both truth values must occur across a kernel's inputs.
 BOOL_TRUE_PROB = 0.5
 
 
@@ -55,9 +55,9 @@ def make_inputs(
     bench: Sequence[Mapping[str, np.ndarray]] = (),
 ) -> dict[str, np.ndarray]:
     """Seeded random inputs, and zeroed outputs and scratch buffers, all allocated by the caller. A bool input takes
-    both truth values; an integer input is filled as the bench fills it (:func:`index_fill`).
+    both truth values. An integer input is filled as the bench fills it (:func:`index_fill`).
 
-    :param bench: Whole-program benchmark data; matching inputs are copied directly to preserve domain invariants
+    :param bench: Whole-program benchmark data. Matching inputs are copied directly to preserve domain invariants
         (such as CSR offsets and bounded index arrays)."""
     sdfg = oracle_sdfg(boundary)  # the raw nest's scratch is too small
     rng = np.random.default_rng(seed)
@@ -87,7 +87,7 @@ def make_inputs(
 
 def index_fill(shape: tuple[int, ...], dt: np.dtype, seed: int, stream: int, extent: int | None = None) -> np.ndarray:
     """Fill an integer index array using the bench generator, clamping values below ``extent`` when provided so
-    1-D index permutations stay in bounds of shorter indexed arrays; 0-D scalars stay zero."""
+    1-D index permutations stay in bounds of shorter indexed arrays. 0-D scalars stay zero."""
     if not shape:
         return np.zeros(shape, dt)
     from hpcagent_bench.initialize import fill_index_array  # the bench imports Tactics: no top-level import
@@ -117,7 +117,7 @@ def run_oracle(
 
 
 def emitted_function(module: ModuleType, name: str) -> Callable[..., float]:
-    """The emitted oracle ``name`` of ``module``; :class:`AttributeError` when the emit renamed it."""
+    """The emitted oracle ``name`` of ``module``. :class:`AttributeError` when the emit renamed it."""
     try:
         func = module.__dict__[name]
     except KeyError:
@@ -130,7 +130,7 @@ def emitted_function(module: ModuleType, name: str) -> Callable[..., float]:
 def call_oracle(
     prep: Prepared, boundary: Boundary, args: dict[str, np.ndarray], sizes: Mapping[str, SymbolValue]
 ) -> float:
-    """The kernel's NumPy oracle on ``args``, in place; returns the seconds the call took."""
+    """The kernel's NumPy oracle on ``args``, in place. Returns the seconds the call took."""
     missing = [s for s in boundary.symbols if s not in sizes]
     if missing:
         raise KeyError(
@@ -152,7 +152,7 @@ def shared_copy(array: np.ndarray) -> np.ndarray:
 
 
 class OracleDone(Result):
-    """The oracle's child finished in ``seconds``; its outputs are in the shared arrays."""
+    """The oracle's child finished in ``seconds``. Its outputs are in the shared arrays."""
 
     seconds: float
 
@@ -177,7 +177,7 @@ def bounded_oracle(
 
 
 def accumulating_outputs(boundary: Boundary, buffers: dict[str, np.ndarray]) -> list[str]:
-    """Outputs the kernel both reads and writes; a timed rep loop restores these so an unrestored in-place
+    """Outputs the kernel both reads and writes. A timed rep loop restores these so an unrestored in-place
     kernel does not decay into denormals within a few reps and time subnormal arithmetic instead."""
     return [o for o in boundary.outputs if o in boundary.inputs and o in buffers]
 
@@ -208,9 +208,9 @@ def call_native(
 ) -> tuple[dict[str, np.ndarray] | None, float]:
     """Call the compiled entry once and snapshot its outputs, then time ``reps`` calls on the same buffers.
 
-    ``order`` is the compiled signature's order, not the oracle's: same-typed buffers in the wrong slot go
+    ``order`` is the compiled signature's order, since a different order lets same-typed buffers in the wrong slot go
     unnoticed. A read-write output is restored before every timed call (see :func:`accumulating_outputs`).
-    ``copy_inputs=False`` works on the caller's buffers; ``copy_outputs=False`` skips the snapshot.
+    ``copy_inputs=False`` works on the caller's buffers. ``copy_outputs=False`` skips the snapshot.
     ``on_outputs`` sees the outputs of the correctness call in place, before any timed call overwrites them: a caller
     that only compares them needs no snapshot, which for a large kernel is as big as its outputs. The mapping
     aliases the timed buffers, so the callback must copy anything it keeps.
@@ -242,7 +242,7 @@ TIMED_BUDGET_S = 60.0
 
 def time_reps(reps: int, prepare: Callable[[], None], call: Callable[[], None]) -> float:
     """One warm call (prepared, outside the timed region), then ``reps`` timed calls, each prepared outside its own
-    timed region; the mean call time in microseconds. ``reps`` is cut to :data:`TIMED_BUDGET_S` on the warm call."""
+    timed region. The mean call time in microseconds. ``reps`` is cut to :data:`TIMED_BUDGET_S` on the warm call."""
     prepare()
     warm = time.perf_counter()
     call()
@@ -256,7 +256,8 @@ def time_reps(reps: int, prepare: Callable[[], None], call: Callable[[], None]) 
 
 
 def reps_within_budget(reps: int, call_s: float) -> int:
-    """``reps``, cut so that calls of ``call_s`` seconds stay near :data:`TIMED_BUDGET_S`; a call is never left untimed."""
+    """``reps``, cut so that calls of ``call_s`` seconds stay near :data:`TIMED_BUDGET_S`. A call is never left
+    untimed."""
     return max(1, min(reps, int(TIMED_BUDGET_S / call_s))) if call_s > 0.0 else reps
 
 
@@ -276,7 +277,7 @@ class DeviceRuntime:
     api: str
 
     def call(self, function: str, *args: object) -> int:
-        """``<api><function>(*args)``, e.g. ``cudaMalloc`` or ``hipMalloc``; returns its status."""
+        """``<api><function>(*args)``, e.g. ``cudaMalloc`` or ``hipMalloc``. Returns its status."""
         return int(self.library[f"{self.api}{function}"](*args))
 
     def check(self, status: int, what: str) -> None:
@@ -313,7 +314,7 @@ class DeviceMemory:
         self.runtime.check(status, f"copy of {name} to the host")
 
     def free(self) -> None:
-        """Free every device buffer; a failed free raises, but only after the rest are still freed, so one bad
+        """Free every device buffer. A failed free raises, but only after the rest are still freed, so one bad
         status leaks nothing else."""
         try:
             failed: str | None = None
@@ -328,7 +329,7 @@ class DeviceMemory:
 
 
 def device_memory(runtime: DeviceRuntime, buffers: dict[str, np.ndarray], names: Sequence[str]) -> DeviceMemory:
-    """A device buffer per name, holding the host contents; a failed allocation frees what it already took."""
+    """A device buffer per name, holding the host contents. A failed allocation frees what it already took."""
     memory = DeviceMemory(runtime, {})
     try:
         for name in names:
@@ -352,7 +353,7 @@ def time_device_reps(
     host: dict[str, np.ndarray],
     reps: int,
 ) -> tuple[dict[str, np.ndarray], float]:
-    """One correctness call and its outputs, a warm call, then ``reps`` timed calls; an accumulating output in
+    """One correctness call and its outputs, a warm call, then ``reps`` timed calls. An accumulating output in
     ``restore`` is uploaded again from its pristine host copy before every call, outside the timed region.
 
     :raises KeyError: An output names no device buffer (only pointer arguments are copied to the device)."""
@@ -399,7 +400,7 @@ class DeviceCall:
 
 
 class DeviceResult(Result):
-    """A device measurement's time per call; its outputs are in the call's output files."""
+    """A device measurement's time per call. Its outputs are in the call's output files."""
 
     time_us: float
 
@@ -408,13 +409,13 @@ class DeviceResult(Result):
 def output_files(names: Sequence[str]) -> Iterator[dict[str, str]]:
     """An ``.npy`` path per output in ``names``, in a folder under the temporary directory that is removed on exit: a
     spawned child writes its outputs there and answers in JSON, never in a pickle the parent would have to load. The
-    temporary directory is the one a sealed child keeps (``TACTICS_SEAL_KEEP``); the seal hides ``/dev/shm``."""
+    temporary directory is the one a sealed child keeps (``TACTICS_SEAL_KEEP``). The seal hides ``/dev/shm``."""
     with tempfile.TemporaryDirectory(prefix="tactics-outputs-") as folder:
         yield {name: os.path.join(folder, f"{index}.npy") for index, name in enumerate(names)}
 
 
 def read_output(path: str, like: np.ndarray) -> np.ndarray:
-    """The output a child wrote to ``path``, refused unless it has ``like``'s shape and dtype; never unpickled.
+    """The output a child wrote to ``path``, refused unless it has ``like``'s shape and dtype. Never unpickled.
 
     :raises ValueError: The file holds another shape or dtype."""
     array: np.ndarray = np.load(path, allow_pickle=False)
@@ -425,7 +426,7 @@ def read_output(path: str, like: np.ndarray) -> np.ndarray:
 
 def call_device(call: DeviceCall) -> DeviceResult:
     """The spawned child's side of a device measurement: the kernel's outputs and its time per call. Every
-    pointer argument is a device buffer, copied down once and read back once; scalars and sizes go by value."""
+    pointer argument is a device buffer, copied down once and read back once. Scalars and sizes go by value."""
     argtypes = [param.ctype for param in parse_params(call.parameters)]
     fn = entry(call.shared, call.symbol, argtypes)
     host = {k: v.copy() for k, v in call.inputs.items()}

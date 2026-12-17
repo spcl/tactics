@@ -1,6 +1,6 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Soundness gate for authored user moves (``docs/design/transformation-requests.md``): checks cluster examples,
+"""Soundness gate for authored user moves (``docs/design/transformation-requests.rst``): checks cluster examples,
 cleanup fixed points, and corpus reference matches."""
 
 import copy
@@ -31,7 +31,7 @@ GATE_SEED = 0
 
 @dataclass(slots=True)
 class GateReport:
-    """What the gate found for one authored move; it passes when every list is empty and some site was tried."""
+    """What the gate found for one authored move. It passes when every list is empty and some site was tried."""
 
     kind: str
     example_failures: list[str] = field(default_factory=list)
@@ -44,7 +44,7 @@ class GateReport:
 
 
 def fixed_point_failure(session: Session, where: str) -> str:
-    """Empty when the session's cleanup leaves its program as it is; else what it changed, by the tree before."""
+    """Empty when the session's cleanup leaves its program as it is, else what it changed, by the tree before."""
     tree = describe_graph(session.sdfg)
     cleaned = copy.deepcopy(session.sdfg)
     move_cleanup(cleaned)
@@ -73,7 +73,7 @@ def applied_everywhere(session: Session, kind: str, where: str) -> tuple[int, li
 
 def computes_like(session: Session, after: tuple[DaceProgram, dict[str, Any]], where: str) -> str:
     """Empty when the session's program leaves the values ``after`` leaves in every argument, on one draw of random
-    inputs at :data:`~tactics.stages.requests.EXAMPLE_SIZE`; else why not."""
+    inputs at :data:`~tactics.stages.requests.EXAMPLE_SIZE`, else why not."""
     parameters = inspect.signature(after[0].f).parameters
     symbols = {str(v): EXAMPLE_SIZE for v in after[1].values() if isinstance(v, dace.symbolic.symbol)}
     rng = np.random.default_rng(GATE_SEED)

@@ -4,9 +4,8 @@
 finalize's library, reads what Tactics does right after the intro, and the agent's prompt carries the guide of its
 first phase, the one ``TACTICS_AGENT_PHASES`` names first."""
 
-import tomllib
-
 import pytest
+import yaml
 from helpers import load_script
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import config, packets, prompt_build
@@ -22,7 +21,7 @@ from tactics.stages.phases import PhaseName, checked_phases
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
 ABOUT = (PLUGIN / "prompt" / "about.md").read_text(encoding="utf-8")
-MANIFEST = tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))["packets"]
+MANIFEST = yaml.safe_load((PLUGIN / "plugin.yaml").read_text(encoding="utf-8"))["packets"]
 
 
 def manifest_env(name: str) -> dict[str, str]:
@@ -113,7 +112,7 @@ def disabled_families(packet: str) -> frozenset[str]:
 
 
 def test_packets_with_kernel_tools_and_moves_prefer_moves(registered: None) -> None:
-    own = tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))["packets"]
+    own = yaml.safe_load((PLUGIN / "plugin.yaml").read_text(encoding="utf-8"))["packets"]
     with_kernels = [name for name in own if "write_kernel" in packets.resolve(name, "cpp").tools]
     with_moves = [name for name in with_kernels if disabled_families(name) != checked_families(["all"])]
 
@@ -205,7 +204,7 @@ def test_the_skill_page_of_every_packet_names_the_kinds_its_session_offers_and_n
 # Reproducer (never remove): the prefer-moves sentence told every packet to "Edit kernel code only for what no move
 # offers", also the arms without a kernels phase that sending_code_no_kernels.md forbids to edit code.
 def test_no_packet_without_write_kernel_is_told_to_edit_kernel_code(registered: None) -> None:
-    own = tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))["packets"]
+    own = yaml.safe_load((PLUGIN / "plugin.yaml").read_text(encoding="utf-8"))["packets"]
     without = [name for name in own if "write_kernel" not in packets.resolve(name, "cpp").tools]
 
     told = [name for name in without if any("Edit kernel code" in text for text in inserted_texts(name))]

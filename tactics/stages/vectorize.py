@@ -1,7 +1,7 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``vectorize-doall``: DaCe's vectorizer on one top-level doall (``VectorizeMap``), every other doall left
-scalar. Its innermost maps become tiles of ``tile_sizes`` lanes for ``isa``; the body becomes tile loads, tile
+scalar. Its innermost maps become tiles of ``tile_sizes`` lanes for ``isa``. The body becomes tile loads, tile
 operations and tile stores, which the C view of the tree shows as the ISA's tile functions over its intrinsics."""
 
 import copy
@@ -15,7 +15,7 @@ from dace.sdfg import nodes
 from dace.sdfg.state import SDFGState
 from dace.transformation.passes.vectorization.config import VectorizeConfig
 from dace.transformation.passes.vectorization.enums import ISA
-from dace.transformation.passes.vectorization.vectorize_map import VectorizeMap
+from dace.transformation.passes.vectorization.vectorize_multi_dim import VectorizeMap
 
 from tactics.records import Refusal, Refused
 
@@ -31,7 +31,7 @@ __all__ = [
     "vectorize_refusal",
 ]
 
-#: The move kind; it takes ``tile_sizes`` (lanes per vectorized dimension) and ``isa``.
+#: The move kind. It takes ``tile_sizes`` (lanes per vectorized dimension) and ``isa``.
 VECTORIZE_DOALL = "vectorize-doall"
 #: The ISA names the move takes, by DaCe's tile-op ISA.
 ISAS: dict[str, ISA] = {
@@ -93,7 +93,7 @@ def shorter_than_lanes(entry: nodes.MapEntry, lanes: int) -> int | None:
 
 
 def vectorize_refusal(state: SDFGState, entry: nodes.MapEntry, config: VectorizeConfig) -> str | None:
-    """Why :class:`VectorizeMap` cannot vectorize ``entry``, found on a copy of the whole program; None when it can."""
+    """Why :class:`VectorizeMap` cannot vectorize ``entry``, found on a copy of the whole program. None when it can."""
     if state.entry_node(entry) is not None:
         return Refused(
             f"{entry.map.label} is inside another doall; vectorize the outermost one around it.", Refusal.WRONG_ROW_KIND

@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """bench_data: the bench's inputs and reference outputs, named as the generated program names them."""
 
@@ -10,7 +10,7 @@ from helpers import corpus_kernel
 from hpcagent_bench.plugin_api import ReferenceUnavailable
 
 from tactics.server import (
-    KERNELBENCH_DIR_VAR,
+    KERNELBENCH_DIR_KEY,
     Setup,
     bench_data,
     check_data,
@@ -54,7 +54,7 @@ def test_a_missing_kernelbench_reference_raises_and_names_the_setting_that_point
 
     monkeypatch.setattr(oracle_mod, "compiled_reference", no_submodule)
 
-    with pytest.raises(ReferenceUnavailable, match=KERNELBENCH_DIR_VAR):
+    with pytest.raises(ReferenceUnavailable, match=KERNELBENCH_DIR_KEY):
         bench_data(Setup("conv3d_gn_mean", "S", "float64", False))
 
 

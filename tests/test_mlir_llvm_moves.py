@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""The MLIR and LLVM agent (docs/design/mlir-llvm-agent.md): compiler passes applied one at a time as named moves,
+"""The MLIR and LLVM agent (docs/design/mlir-llvm-agent.rst): compiler passes applied one at a time as named moves,
 with the loops after each move; a move that changes nothing or fails is refused, and rollback takes a move back."""
 
 import re
@@ -88,7 +88,7 @@ def test_an_argument_that_would_close_the_option_and_append_a_pass_is_refused() 
     # and the agent appended any pass it liked, outside the named moves.
     refused = made_move("mlir", "fuse", {"mode": "greedy},affine-loop-tile{tile-sizes=1"})
 
-    assert isinstance(refused, str) and refused.startswith("fuse refuses an argument is one word")
+    assert isinstance(refused, str) and refused.startswith("fuse refuses its arguments: an argument is one word")
 
 
 def test_the_ir_of_two_folders_compares_equal_without_the_module_id_opt_writes(tmp_path: Path) -> None:

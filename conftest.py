@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Repo-wide pytest setup. With ``TACTICS_CI_NO_SKIP`` set, as in CI's unit job, a skipped or xfailed test fails
 the run."""
@@ -9,8 +9,12 @@ from typing import TYPE_CHECKING
 
 import dace
 import pytest
+from hpcagent_agent import judge_key
 
 from tactics.corpus.bench import materialize_dace_corpus
+
+# The suite grades on the bench's published development key, as the bench's own suite does; a deployment sets its own.
+os.environ.setdefault(judge_key.JUDGE_KEY_ENV, judge_key.PUBLIC_DEV_KEY)
 
 if TYPE_CHECKING:
     import numpy as np

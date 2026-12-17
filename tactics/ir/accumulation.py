@@ -2,15 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The accumulation length ``l`` of each output of a kernel: how many terms the kernel folds into one element, the
 ``l`` of HPCAgent-Bench's reassociation floor ``eps_acc * sqrt(l)``. The bench derives it per program output from
-the BenchSpec (``harness.grading.contracted_extent``); a kernel's outputs are often transients no spec names, so here
+the BenchSpec (``harness.grading.contracted_extent``). A kernel's outputs are often transients no spec names, so here
 it comes from the kernel's SDFG: the executions of everything that writes an output, over the output's size.
 
 Counted at the check sizes. A bound that reads an enclosing iterator (a triangular loop) takes its larger end, so a
 count is an upper bound, at most a small factor high. An output takes the longest ``l`` of the transients its writers
 read, so a sum kept in scratch and copied out keeps its length. A writer that cannot be counted (a library node, a
 loop with no counted trips, a size with no value) gives its outputs the element count of the largest input array, the
-rule of the bench's ``harness.grading.largest_input_extent`` (the largest materialized input, at least 1; outputs and
-scratch never count)."""
+rule of the bench's ``harness.grading.largest_input_extent`` (the largest materialized input, at least 1, and outputs
+and scratch never count)."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ type Interval = tuple[int, int]
 
 
 def corners(expr: object, env: Mapping[str, Interval]) -> Interval | None:
-    """The least and greatest value of ``expr`` over the ends of the intervals of its free symbols; exact for a bound
+    """The least and greatest value of ``expr`` over the ends of the intervals of its free symbols. Exact for a bound
     linear in each symbol. ``None`` when a symbol has no interval or the value is not a number."""
     symbolic = dace.symbolic.pystr_to_symbolic(expr) if isinstance(expr, str) else sympy.sympify(expr)
     names = sorted({str(sym) for sym in symbolic.free_symbols}) if isinstance(symbolic, sympy.Basic) else []
@@ -157,7 +157,7 @@ def map_frame(entry: nodes.MapEntry, frame: Frame) -> Frame:
 
 
 def loop_frame(loop: LoopRegion, frame: Frame) -> Frame:
-    """``frame`` inside ``loop``: repeated by its largest trip count, its iterator in scope; not countable when the
+    """``frame`` inside ``loop``: repeated by its largest trip count, its iterator in scope. Not countable when the
     loop has no counted bounds (a while loop)."""
     start, end = loop_analysis.get_init_assignment(loop), loop_analysis.get_loop_end(loop)
     stride = loop_analysis.get_loop_stride(loop)
@@ -277,7 +277,7 @@ def count_sdfg(sdfg: dace.SDFG, frame: Frame, ledger: Ledger) -> None:
 def own_length(ledger: Ledger, key: str, fallback: int) -> int:
     """``l`` of ``key`` from its own writers: the accumulating writes (a WCR, or a write that reads ``key``) over the
     chains they extend, at least one per element and one per initialization of the cycle the value goes round
-    (:meth:`Ledger.starts`); at least 1."""
+    (:meth:`Ledger.starts`). At least 1."""
     writes = ledger.writes.get(key, [])
     chained = [write for write in writes if write.accumulates or ledger.feeds(write, key)]
     if not chained:
@@ -297,7 +297,7 @@ def accumulation_lengths(
 ) -> dict[str, int]:
     """``l`` for each of ``outputs`` of the kernel ``sdfg`` at ``sizes``.
 
-    :param arrays: The kernel's arrays at ``sizes`` (inputs and outputs), by top-level name; their sizes stand in for
+    :param arrays: The kernel's arrays at ``sizes`` (inputs and outputs), by top-level name. Their sizes stand in for
         the declared ones.
     :param inputs: The names of ``arrays`` that are the kernel's inputs. The largest of them is the length of a writer
         that cannot be counted, as the bench's ``largest_input_extent`` takes it."""

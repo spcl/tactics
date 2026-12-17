@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The ``precision`` family: ``set-fp-mode`` fixes the floating-point flags every kernel is built with, and
 ``change-precision`` stores one internal array in another floating-point type. Both change results within rounding,
@@ -50,7 +50,7 @@ def nested_arrays(sdfg: dace.SDFG, name: str) -> Iterator[tuple[dace.SDFG, str]]
 
 
 def use_refusal(sdfg: dace.SDFG, name: str) -> str:
-    """Empty when only statements read and write ``name``, directly or through nests; else what else touches it.
+    """Empty when only statements read and write ``name``, directly or through nests, else what else touches it.
     A copy to or from another array, or a library call, would read the bytes in the old type."""
     for state, node in bindings(sdfg, name):
         for edge in state.all_edges(node):

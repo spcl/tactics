@@ -1,14 +1,14 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Authored moves: moves written from agents' transformation requests (``docs/design/transformation-requests.md``)
-and kept in a catalogue folder that every session loads. Each is a DaCe pattern transformation; Tactics offers it
+"""Authored moves: moves written from agents' transformation requests (``docs/design/transformation-requests.rst``)
+and kept in a catalogue folder that every session loads. Each is a DaCe pattern transformation. Tactics offers it
 wherever DaCe's pattern matcher finds it, applies it through ``apply_to`` (its ``can_be_applied`` checked first), and
-checks the result against the oracle like every move. They are tested, not proven.
+checks the result against the oracle like every move. They are tested and never proven.
 
 A catalogue entry is a folder ``<kind>/move.py`` defining:
 
-- ``TRANSFORMATION``: the DaCe ``PatternTransformation`` subclass;
-- ``ROWS``: the names of its pattern nodes the move's rows bind to, in the order ``apply_move`` takes the labels;
+- ``TRANSFORMATION``: the DaCe ``PatternTransformation`` subclass.
+- ``ROWS``: the names of its pattern nodes the move's rows bind to, in the order ``apply_move`` takes the labels.
 - ``TEXT``: what the move does, in one or two sentences, as ``list_move_kinds`` shows it.
 """
 
@@ -26,9 +26,9 @@ from dace.transformation.passes.pattern_matching import match_patterns
 from tactics.paths import REPO_ROOT
 from tactics.settings import TacticsSettings
 
-#: The family every authored move belongs to; a run switches them off together.
+#: The family every authored move belongs to. A run switches them off together.
 AUTHORED_FAMILY = "authored"
-#: The environment variable naming the catalogue folder; unset, the repository's ``catalogue``.
+#: The environment variable naming the catalogue folder. Unset, the repository's ``catalogue``.
 CATALOGUE_ENV = "TACTICS_CATALOGUE"
 #: The row keyword of each pattern node type, as the tree and ``list_move_kinds`` name rows.
 ROW_KINDS: dict[type, str] = {
@@ -65,7 +65,7 @@ def row_kind(node_type: type) -> str:
 
 
 class CatalogueError(ValueError):
-    """A catalogue entry that does not load; the message names the entry and what is wrong."""
+    """A catalogue entry that does not load. The message names the entry and what is wrong."""
 
 
 def catalogue_dir() -> Path:
@@ -102,7 +102,7 @@ def load_move(folder: Path) -> AuthoredMove:
 
 
 def load_catalogue(folder: Path) -> dict[str, AuthoredMove]:
-    """Every entry of ``folder`` by kind; an absent folder is an empty catalogue.
+    """Every entry of ``folder`` by kind. An absent folder is an empty catalogue.
 
     :raises CatalogueError: An entry does not load."""
     if not folder.is_dir():
@@ -134,7 +134,7 @@ def matches(sdfg: dace.SDFG, move: AuthoredMove) -> Iterator[tuple[nodes.Node | 
 
 
 def row_owner(sdfg: dace.SDFG, row: nodes.Node | ControlFlowBlock) -> dace.SDFG | None:
-    """The (nested) SDFG of ``sdfg`` holding ``row``; ``None`` when none holds it."""
+    """The (nested) SDFG of ``sdfg`` holding ``row``. ``None`` when none holds it."""
     if isinstance(row, ControlFlowBlock):
         return row.sdfg
     return next(
@@ -148,7 +148,7 @@ def row_owner(sdfg: dace.SDFG, row: nodes.Node | ControlFlowBlock) -> dace.SDFG 
 
 
 def match_owner(sdfg: dace.SDFG, rows: Sequence[nodes.Node | ControlFlowBlock]) -> dace.SDFG | str:
-    """The one SDFG of ``sdfg`` holding every row of one match; a string names why there is none: no rows, a
+    """The one SDFG of ``sdfg`` holding every row of one match. A string names why there is none: no rows, a
     row in no SDFG, or rows of different SDFGs (one match lives in one)."""
     if not rows:
         return "the move binds no rows, so there is no program to apply it to."
@@ -162,7 +162,7 @@ def match_owner(sdfg: dace.SDFG, rows: Sequence[nodes.Node | ControlFlowBlock]) 
 
 
 def apply_authored(sdfg: dace.SDFG, move: AuthoredMove, rows: Sequence[nodes.Node | ControlFlowBlock]) -> str | None:
-    """Apply the move on ``rows`` of ``sdfg``; ``None`` when applied, else why it is refused (nothing changed)."""
+    """Apply the move on ``rows`` of ``sdfg``. ``None`` when applied, else why it is refused (nothing changed)."""
     if len(rows) != len(move.rows):
         return f"{move.kind} takes {len(move.rows)} rows, not {len(rows)}."
     owner = match_owner(sdfg, rows)

@@ -1,6 +1,6 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Transformation request validation and clustering (``docs/design/transformation-requests.md``).
+"""Transformation request validation and clustering (``docs/design/transformation-requests.rst``).
 
 Validates agent-submitted before/after Python or C example pairs without mutating the program, and clusters recorded
 requests by canonicalized structural equivalence via :func:`cluster_requests`."""
@@ -69,7 +69,7 @@ class Request(Record):
 
 
 class ExampleError(Exception):
-    """An example that does not define, build or run one program; the message says which and why."""
+    """An example that does not define, build or run one program. The message says which and why."""
 
 
 def program_of(source: str, where: str) -> tuple[DaceProgram, dict[str, Any]]:
@@ -148,7 +148,7 @@ def outputs_match(
     before: tuple[DaceProgram, dict[str, Any]], after: tuple[DaceProgram, dict[str, Any]], where: str
 ) -> str:
     """Empty when ``before`` and ``after`` leave the same values in every argument and return the same, on one draw of
-    random inputs; else why not."""
+    random inputs, else why not."""
     parameters = inspect.signature(before[0].f).parameters
     if list(parameters) != list(inspect.signature(after[0].f).parameters):
         return f"{where}: before and after take different parameters"
@@ -204,7 +204,7 @@ def normalized(source: str) -> str:
 
 
 def c_refusal(example: Example, where: str) -> str:
-    """Empty when both sides of a C pair compile and differ; else why not."""
+    """Empty when both sides of a C pair compile and differ, else why not."""
     compiler = shutil.which(C_COMPILER)
     if compiler is None:
         return f"{where}: no C compiler ({C_COMPILER}) to check a C example; write it as a @dace.program"
@@ -327,7 +327,7 @@ class ExampleVerdict(Result):
 
 
 def example_refusal(examples: Sequence[Example], targets: Targets, reference: str) -> str:
-    """Empty when every example passes the checks of the module docstring; else the first failure. The examples are
+    """Empty when every example passes the checks of the module docstring, else the first failure. The examples are
     agent code: they run in a spawned child (sealed once the session holds agent code), which holds only the
     examples, so neither the session's memory nor the task's reference is in reach of them."""
     if len(examples) < MIN_EXAMPLES:
@@ -349,7 +349,7 @@ def checked_examples(check: ExampleCheck) -> ExampleVerdict:
 
 
 def examples_reason(examples: Sequence[Example], targets: Targets) -> str:
-    """Empty when every example compiles or runs, differs before and after, and keeps its results; else why not."""
+    """Empty when every example compiles or runs, differs before and after, and keeps its results, else why not."""
     for index, example in enumerate(examples):
         where = f"example {index}"
         if example.language == "c":

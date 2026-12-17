@@ -35,8 +35,7 @@ FP: dict[str, dict[str, list[str]]] = {
 #: Vectorizer cost models: the compiler's own, fewer vectorizations (gcc only), and none.
 COST_MODELS: tuple[str, ...] = ("default", "cheap", "no-vec")
 
-#: The per-family flags of the ``no-vec`` cost model, hoisted out of :func:`cost_flags` so the matrix builds no dict
-#: per cell.
+#: The per-family flags of the ``no-vec`` cost model.
 NO_VEC_FLAGS: dict[str, list[str]] = {
     "gnu": ["-fno-tree-vectorize"],
     "llvm": ["-fno-vectorize", "-fno-slp-vectorize"],
@@ -59,7 +58,7 @@ def fp_flags(family: str, level: str) -> list[str]:
 
 
 def cost_flags(family: str, model: str) -> list[str]:
-    """Vectorizer cost-model flags for ``family``; empty where it has no such knob."""
+    """Vectorizer cost-model flags for ``family``. Empty where it has no such knob."""
     if model == "no-vec":
         return list(NO_VEC_FLAGS.get(family, []))
     if model == "cheap":
@@ -83,7 +82,7 @@ def flag_matrix(family: str) -> list[tuple[str, str, list[str]]]:
     return matrix
 
 
-#: Device and host FP flags per mode a GPU kernel sweeps; ``--fmad`` fuses multiply-adds on the device. nvcc has
+#: Device and host FP flags per mode a GPU kernel sweeps. ``--fmad`` fuses multiply-adds on the device. nvcc has
 #: no fast-math mode that matches the CPU one.
 CUDA_FP: dict[str, list[str]] = {
     "strict-ieee": ["--fmad=false", "-Xcompiler=-ffp-contract=off"],
@@ -96,7 +95,7 @@ NO_COST_MODEL = "none"
 
 def cuda_base_flags(build_flags: Sequence[str]) -> list[str]:
     """``build_flags`` (what a CPF CUDA unit needs), then the prefix every GPU cell shares. ``NVTX_DISABLE`` keeps CUB's
-    header-only NVTX out of the library: its loader calls (``dlopen``, ``dlsym``) are what the judge's timer audit refuses."""
+    NVTX out of the library, since its loader calls fail the judge's timer audit."""
     return [*build_flags, "-O3", "-arch=native", "-Xcompiler=-fPIC", "-DNVTX_DISABLE", "-shared"]
 
 
@@ -131,9 +130,8 @@ def hip_arch() -> str:
 
 
 def hip_base_flags(build_flags: Sequence[str] = HIP_BUILD_FLAGS) -> list[str]:
-    """``build_flags``, then the prefix every HIP cell shares, compiled for the GFX target the bench builds the
-    finalized library for, never ``native``: a target other than the graded one faults on an MI300A. The probe
-    needs a visible GPU (``rocminfo``); a build on a node without one needs ``HPCAGENT_BENCH_GFX`` set."""
+    """``build_flags``, then the prefix every HIP cell shares, compiled for the bench's GFX target and never ``native``.
+    The probe needs a visible GPU (``rocminfo``), and a node without one needs ``HPCAGENT_BENCH_GFX`` set."""
     return [*build_flags, "-O3", f"--offload-arch={hip_arch()}", "-fPIC", "-shared"]
 
 

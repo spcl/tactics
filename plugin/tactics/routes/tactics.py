@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``POST /tactics/<tool>``: the judge half of every Tactics tool. Each episode's kernel is served by its own
 session process (:mod:`tactics.server`), so the judge's threads never fork and a crash ends that process only.
@@ -207,7 +207,7 @@ DROPPED: dict[str, int] = {"calls": 0, "records": 0}
 
 
 def keep_episode_record(episode_id: str, kernel: str, final: object, families: tuple[str, ...]) -> None:
-    """The plugin record of the episode so far (``docs/plugin-record.md``), written at every finalize, since a graded
+    """The plugin record of the episode so far (``docs/plugin-record.rst``), written at every finalize, since a graded
     submission always follows one; a later write replaces it."""
     try:
         file = journal_file(episode_id, kernel, "calls")
@@ -235,7 +235,7 @@ def sent_sync_mode(sent: object) -> str:
     return checked_sync_mode(names[0] if names else "").value
 
 
-#: The packet settings a call carries as one value each (plugin.toml ``[judge_mcp] meta``): the folder of user moves
+#: The packet settings a call carries as one value each (plugin.yaml ``judge_mcp.meta``): the folder of user moves
 #: (``TACTICS_CATALOGUE``) and the phase entered only after a transformation request (``TACTICS_REQUESTS_AT``).
 PACKET_SETTINGS = ("catalogue", "requests_at")
 

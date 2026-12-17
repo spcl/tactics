@@ -49,7 +49,7 @@ PYTHON: Language = "python"
 C: Language = "c"
 LANGUAGES: tuple[Language, ...] = (PYTHON, C)
 
-#: Entries of each cache of parsed index and bound texts; a program repeats a few hundred.
+#: Entries of each cache of parsed index and bound texts. A program repeats a few hundred.
 CACHE_SIZE = 4096
 
 #: What a ``Handle`` is asked to name: kind ``region`` for a control-flow block, ``nest`` for a map or library node.
@@ -62,12 +62,12 @@ WorkDepth = dict[str, tuple[sympy.Expr, sympy.Expr]]
 Notes = Callable[[nodes.LibraryNode], str | None]
 
 #: The view state of the tree: a state or map label -> ``True`` opened (with everything below it), ``False`` closed
-#: although a row above it is open. The nearest labeled row decides; with none, a row is closed.
+#: although a row above it is open. The nearest labeled row decides. With none, a row is closed.
 View = Mapping[str, bool]
 
 
 def interstate_definitions(sdfg: dace.SDFG) -> dict[str, str]:
-    """``name -> expression`` for every interstate assignment in the SDFG; a name assigned more than
+    """``name -> expression`` for every interstate assignment in the SDFG. A name assigned more than
     one distinct expression is dropped (which one reaches a block depends on the path taken)."""
     assigned: dict[str, set[str]] = {}
     # this SDFG's loops and branches only: a nested SDFG has its own symbol namespace
@@ -80,7 +80,7 @@ def interstate_definitions(sdfg: dace.SDFG) -> dict[str, str]:
 def resolve_scalars(expression: str, definitions: dict[str, str]) -> str:
     """Fold scalar definitions into ``expression`` until only arrays, non-transients and free symbols
     are left -- ``A_index > 0.0`` becomes ``A[i + 1] > 0.0``. Each name is substituted at most once,
-    so a cyclic definition (``i = i + 1`` on a back edge) terminates rather than expanding forever."""
+    so a cyclic definition (``i = i + 1`` on a back edge) terminates instead of expanding forever."""
     try:
         tree = ast.parse(expression, mode="eval")
     except SyntaxError:  # a condition the frontend wrote in something other than python
@@ -102,8 +102,8 @@ def simplified_index(text: str) -> str:
 
 
 def simplify_indices(tree: ast.AST) -> ast.AST:
-    """Rewrite every subscript index through sympy, so a hoisted read prints ``A[i + 1]`` rather than
-    the ``A[(1 + (1 * i))]`` the frontend builds it as."""
+    """Rewrite every subscript index through sympy, so a hoisted read prints ``A[i + 1]``, while the frontend builds
+    ``A[(1 + (1 * i))]``."""
     for node in [node for node in ast.walk(tree) if isinstance(node, ast.Subscript)]:
         try:
             node.slice = ast.parse(simplified_index(astutils.unparse(node.slice)), mode="eval").body
@@ -117,7 +117,7 @@ Twin = dict[int, Any]
 
 
 def lowered_twin(sdfg: dace.SDFG) -> Twin:
-    """A copy of ``sdfg`` lowered for Python emission, found by the ids of the live states and nodes; emission never
+    """A copy of ``sdfg`` lowered for Python emission, found by the ids of the live states and nodes. Emission never
     touches the live program."""
     twin = copy.deepcopy(sdfg)
     pairs: Twin = {id(a): b for a, b in zip(sdfg.states(), twin.states())}
@@ -214,7 +214,7 @@ def shortened_locals(lines: list[str], declared: frozenset[str]) -> list[str]:
 
 
 def body_lines(twin: Twin, state: SDFGState, entry: nodes.MapEntry) -> list[str]:
-    """What one iteration of ``entry`` computes, as Python; an emitter refusal becomes the line's text."""
+    """What one iteration of ``entry`` computes, as Python. An emitter refusal becomes the line's text."""
     try:
         return map_python(twin[id(state)], twin[id(entry)], body_only=True)
     except UnsupportedNest as exc:
@@ -231,7 +231,7 @@ def kernel_source(state: SDFGState, sdfg: dace.SDFG, entry: nodes.MapEntry) -> s
     return module(entry.map.label, arrays + symbols, map_python(twin[id(state)], twin[id(entry)]))
 
 
-#: ``ReductionType`` -> how the tree spells it; anything absent renders its lowercased enum name.
+#: ``ReductionType`` -> how the tree spells it. Anything absent renders its lowercased enum name.
 REDUCTION_SPELLING = {dtypes.ReductionType.Sum: "+", dtypes.ReductionType.Product: "*"}
 
 
@@ -258,7 +258,7 @@ def kernel_reductions(state: SDFGState, entry: nodes.MapEntry) -> list[str]:
 def nest_reads_writes(
     container: SDFGState | dace.SDFG, node: nodes.Node | ControlFlowBlock
 ) -> tuple[list[str], list[str]]:
-    """Arrays a nest or library node reads and writes, without outlining it; ``container`` is the state of a
+    """Arrays a nest or library node reads and writes, without outlining it. ``container`` is the state of a
     ``MapEntry``, ``LibraryNode`` or one-element copy's tasklet."""
     if isinstance(node, (nodes.MapEntry, nodes.LibraryNode)) or is_copy_tasklet(node):
         assert isinstance(container, SDFGState), "a map or library node lives in a state"
@@ -289,7 +289,7 @@ def loop_domain(loop: LoopRegion, defs: dict[str, str]) -> str:
 
 @functools.lru_cache(maxsize=CACHE_SIZE, typed=True)
 def exclusive_end(end_text: str, delta: int) -> str:
-    """``end + delta``, simplified; the same bound recurs across a program's kernels."""
+    """``end + delta``, simplified. The same bound recurs across a program's kernels."""
     return str(dace.symbolic.simplify(cast(sympy.Expr, dace.symbolic.pystr_to_symbolic(end_text)) + delta))
 
 
@@ -341,7 +341,7 @@ def tree_rows(sdfg: dace.SDFG) -> dict[str, Row]:
 
 #: Wall-clock seconds DaCe's work-depth pass may take before the tree prints without costs.
 WORK_DEPTH_BUDGET_S = 60
-#: What the work-depth pass raises on a program it cannot cost: SymPy recursion on large nests, an unorderable NaN; an
+#: What the work-depth pass raises on a program it cannot cost: SymPy recursion on large nests, an unorderable NaN. An
 #: unbounded loop below the top of an SDFG (looked up among the top-level blocks), a loop inside an uncounted one (no
 #: range recorded for it), a WCR memlet whose subset is its other subset, SymPy's ``simplify`` on some sums of a tiled loop.
 WORK_DEPTH_FAILURES = (
@@ -366,7 +366,7 @@ class WorkDepthTimeout(Exception):
 
 @contextlib.contextmanager
 def time_budget(seconds: int) -> Iterator[None]:
-    """Raise :class:`WorkDepthTimeout` in the body after ``seconds``; only the main thread can be interrupted by a
+    """Raise :class:`WorkDepthTimeout` in the body after ``seconds``. Only the main thread can be interrupted by a
     signal, so elsewhere the body runs unbounded."""
     if threading.current_thread() is not threading.main_thread():
         yield
@@ -384,7 +384,7 @@ def time_budget(seconds: int) -> Iterator[None]:
         signal.signal(signal.SIGALRM, previous)
 
 
-#: What sympy raises on an expression it cannot simplify or evaluate; the cost then prints as it is.
+#: What sympy raises on an expression it cannot simplify or evaluate. The cost then prints as it is.
 SYMPY_FAILURES = (TypeError, ValueError, AttributeError, NotImplementedError, RecursionError, ZeroDivisionError)
 
 #: Significant digits of a cost evaluated at the session's sizes.
@@ -461,15 +461,15 @@ def describe_graph(
     costs: WorkDepth | None = None,
     languages: Mapping[str, Language] | None = None,
 ) -> str:
-    """The program as a text tree, one line per block or kernel; loop and map rows carry their work and depth.
+    """The program as a text tree, one line per block or kernel. Loop and map rows carry their work and depth.
 
     :param handle: Returns the id to print on a row.
     :param bodies: Also print what each leaf kernel of a shown state computes, as Python.
     :param notes: Returns a line to print under a library node's row.
-    :param expanded: The :data:`View`: an opened state shows its kernels and maps as rows; an opened map shows
+    :param expanded: The :data:`View`: an opened state shows its kernels and maps as rows. An opened map shows
         everything below it (nested maps and states, leaf-kernel bodies) but what is closed in it, and the maps of an
         open state stay closed until opened themselves. A closed state is one row naming how many kernels it holds, a
-        closed map one row naming its nested states. Bare labels are opened ones; ``None`` shows every content.
+        closed map one row naming its nested states. Bare labels are opened ones. ``None`` shows every content.
     :param costs: :func:`program_work_depth` of ``sdfg``, when the caller holds it already.
     :param languages: The language leaf bodies under a state or map row are printed in (:data:`LANGUAGES`): its own
         entry, else that of the nearest row around it, else Python.
@@ -533,7 +533,7 @@ class Tree:
 def walk_regions(
     tree: Tree, cfg: dace.SDFG | ControlFlowRegion, prefix: str, inside: bool = False, language: Language = PYTHON
 ) -> None:
-    """Render one CFG's blocks under ``prefix``, recursing; ``inside``: an open row holds them; ``language``: the one
+    """Render one CFG's blocks under ``prefix``, recursing. ``inside``: an open row holds them. ``language``: the one
     the row around them prints bodies in."""
     blocks = in_order(cfg)
     for index, block in enumerate(blocks):
@@ -603,7 +603,7 @@ def walk_state(tree: Tree, state: SDFGState, prefix: str, language: Language) ->
 
 
 def note_lines(node: nodes.Node, below: str, notes: Notes | None) -> list[str]:
-    """The line ``notes`` gives a library node, under its row; nothing for any other node."""
+    """The line ``notes`` gives a library node, under its row. Nothing for any other node."""
     if notes is None or not isinstance(node, nodes.LibraryNode):
         return []
     note = notes(node)
@@ -635,7 +635,7 @@ def comm_count(state: SDFGState) -> int:
 
 
 def block_row(tree: Tree, block: ControlFlowBlock, shown: bool) -> str:
-    """A block's row: :func:`block_line`, then its size when it is collapsed or innermost, then its cost; a state's
+    """A block's row: :func:`block_line`, then its size when it is collapsed or innermost, then its cost. A state's
     also the arrays it reads and writes, as a doall's row."""
     text = block_line(block, tree.defs)
     if isinstance(block, SDFGState):

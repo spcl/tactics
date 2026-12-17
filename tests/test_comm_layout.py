@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""The layout rule of a program that communicates (``docs/design/comm-nodes.md``, section 6): the bench splits some
+"""The layout rule of a program that communicates (``docs/design/comm-nodes.rst``, section 6): the bench splits some
 arguments over the ranks along their own axes (its spec's ``mpi.arrays``), so ``relayout`` refuses them and does not
 list them. A permuted argument would reach every rank split along the wrong axis. The buffers of a communication row
 are relayout's to pack (``pack_mpi_buffers``, ``tests/test_comm_ranks.py``)."""

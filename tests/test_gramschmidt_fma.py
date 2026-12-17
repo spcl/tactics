@@ -1,6 +1,6 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""gramschmidt shows when an FP mode matters (docs/fp-and-vectorization.md).
+"""gramschmidt shows when an FP mode matters (docs/fp-and-vectorization.rst).
 
 Its dot products reassociate under ``-ffast-math``. For a well-conditioned input every mode agrees to about machine
 epsilon; for an ill-conditioned one a near-zero pivot amplifies the reassociation, and fast-math diverges by orders

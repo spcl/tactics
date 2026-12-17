@@ -6,7 +6,6 @@ is shown (pages, prompt texts, tool and argument descriptions, what each move ki
 "X, not Y"."""
 
 import re
-import tomllib
 from collections.abc import Iterator
 from typing import Any
 
@@ -76,10 +75,10 @@ def prose() -> Iterator[tuple[str, str]]:
         text = (PLUGIN / name).read_text(encoding="utf-8")
         if name.endswith(".md"):
             yield name, CODE.sub("", text)
+        elif name.endswith("tools.yaml"):
+            yield from ((name, value) for value in strings(yaml.safe_load(text)))
         elif name.endswith(".yaml"):
             yield from ((name, value) for value in yaml_texts(yaml.safe_load(text)))
-        elif name.endswith("tools.toml"):
-            yield from ((name, value) for value in strings(tomllib.loads(text)))
     for tool in wire.mcp_tools(wire.TOOLS):
         yield tool["name"], tool["description"]
         yield from ((tool["name"], text) for text in schema_texts(tool["inputSchema"]))

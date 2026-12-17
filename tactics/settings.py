@@ -5,7 +5,7 @@
 :class:`TacticsSettings` is read on each call, so a variable set while a session runs takes effect. The build tools
 of :class:`tactics.build.toolchain.ToolchainSettings` are read once, when that module is imported. ``wire.py``
 reads its variables through ``os.environ``, and the plugin's ``answers.py`` takes them as arguments: the agent image
-has pydantic, not pydantic-settings.
+has pydantic but lacks pydantic-settings.
 """
 
 from __future__ import annotations

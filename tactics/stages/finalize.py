@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Assembly: the program in the bench C ABI, its kernels linked from their own archives, built into the ``.so`` a
 library submission (``source_mode any``) hands the judge. Each kernel keeps the compiler and flags it was built with."""
@@ -38,7 +38,7 @@ class Final(Record):
     library: Path
     workspace_bytes: str
     source: str
-    #: The HIP device unit on a GPU target with device code; empty otherwise.
+    #: The HIP device unit on a GPU target with device code. Empty otherwise.
     device_source: str = ""
     link: tuple[str, ...]
     kernels: dict[str, str]
@@ -83,7 +83,7 @@ def host_twin(sdfg: dace.SDFG, name: str, first: SDFGState, lasts: list[SDFGStat
 
 
 def device_arguments(sdfg: dace.SDFG) -> None:
-    """The judge grades a GPU task with every argument in device memory (#98): each array argument of ``sdfg`` becomes
+    """The judge grades a GPU task with every argument in device memory: each array argument of ``sdfg`` becomes
     device memory, and one the host touches is read through a host copy, copied in first and back last when written."""
     names = [
         name
@@ -118,8 +118,9 @@ def assemble(
 ) -> Final:
     """Render ``sdfg`` (every kernel already bound to its archive) by CPF in the bench C ABI and build it into
     ``out_dir``. On a GPU target with device code the form is a C++ host unit and a device unit in the GPU backend's
-    language (CUDA or HIP), built into one library as the judge builds a two-unit GPU submission; without device code it is the CPU form. ``kernels`` maps each kernel to the variant that built it,
-    for the answer only; ``requests`` lays out the arguments the program works on laid out."""
+    language (CUDA or HIP), built into one library as the judge builds a two-unit GPU submission. Without device code it
+    is the CPU form. ``kernels`` maps each kernel to the variant that built it, for the answer only. ``requests`` lays
+    out the arguments the program works on laid out."""
     from hpcagent_bench import languages_build as languages
     from hpcagent_bench.categories import Language
     from hpcagent_bench.cpf.bridge import render_canonical

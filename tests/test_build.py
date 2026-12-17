@@ -1,6 +1,6 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tactics owns the DaCe build (docs/build.md): generate DaCe's C++, compile+link it ourselves, call it via
+"""Tactics owns the DaCe build (docs/build.rst): generate DaCe's C++, compile+link it ourselves, call it via
 ctypes with manual init/program/exit -- not ``dace.compile``.
 
 Tests build real corpus nests through :mod:`tactics.build.sdfg` and check the owned-built kernel matches the

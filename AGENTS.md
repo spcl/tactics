@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guide for LLM agents that drive Tactics and for coding agents that change it. Stage details live in
-[docs/stages.md](docs/stages.md); agents reach Tactics through the bench plugin in [plugin/tactics](plugin/tactics).
+[docs/stages.rst](docs/stages.rst); agents reach Tactics through the bench plugin in [plugin/tactics](plugin/tactics).
 
 ## Driving Tactics
 

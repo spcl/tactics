@@ -6,7 +6,6 @@
 nothing is checked or timed, so a check near its tolerance cannot end the episode."""
 
 from pathlib import Path
-from typing import Any
 
 import dace
 import numpy as np
@@ -36,10 +35,6 @@ def one_kernel_session(tmp_path: Path) -> tuple[Session, str]:
     (kernel,) = sut.default_scopes()
     sut.focus_kernel(kernel.name)
     return sut, kernel.name
-
-
-def never(*args: Any, **kwargs: Any) -> None:
-    raise AssertionError("a repeat checks or times nothing")
 
 
 def test_a_journaled_kernel_source_is_linked_again_even_where_its_check_would_now_fail(

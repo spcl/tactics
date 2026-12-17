@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The dynamic backstop of the manual synchronization mode (:mod:`tactics.stages.schedule`): the program built with
 the agent's schedule runs several times at the small check sizes, and every run must match the serial schedule (every
-GPU stream the default one, DaCe's syncs). A race at those sizes often passes by luck once; it rarely passes five times.
+GPU stream the default one, DaCe's syncs). A race at those sizes often passes by luck once. It rarely passes five times.
 
 The serial schedule runs twice. When its two runs agree bit for bit, every scheduled run must match it bit for bit
 (``bitwise``). When they differ, as a non-associative reduction or an atomic makes them, every scheduled run must
@@ -41,7 +41,7 @@ class SerialRuns:
     oracle: StressOracle
     #: The digest of the first serial run's outputs.
     digest: str
-    #: The first serial run's outputs graded at the task's oracle tolerance; set only for the ``tolerance`` oracle.
+    #: The first serial run's outputs graded at the task's oracle tolerance. Set only for the ``tolerance`` oracle.
     reference: Reference | None
 
 
@@ -53,7 +53,7 @@ class Digests(Result):
 
 @dataclass(frozen=True, slots=True)
 class DigestCall:
-    """A built program, its arguments and how often to run it; plain data, so it pickles into a spawned child."""
+    """A built program, its arguments and how often to run it. Plain data, so it pickles into a spawned child."""
 
     so_path: str
     source: str
@@ -61,7 +61,7 @@ class DigestCall:
     buffers: dict[str, np.ndarray]
     sizes: Mapping[str, SymbolValue]
     runs: int
-    #: The folder each run's buffers are saved to (``run<i>.npz``); empty: none saved.
+    #: The folder each run's buffers are saved to (``run<i>.npz``). Empty: none saved.
     keep: str
 
 
@@ -131,7 +131,7 @@ def program_digests(
 ) -> list[str] | str:
     """The digests of ``runs`` runs of ``sdfg`` built linking its kernels' libraries, or why it did not build or run.
 
-    :param keep: A folder to save each run's buffers to (:func:`keep_run`); ``None``: none saved."""
+    :param keep: A folder to save each run's buffers to (:func:`keep_run`). ``None``: none saved."""
     program = copy.deepcopy(sdfg)
     try:
         so_path = str(build_linked_program(program, out_dir))

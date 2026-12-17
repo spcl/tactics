@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """HPCAgent-Bench's kernels as SDFGs, the Tactics corpus. A kernel's ``_dace.py`` reads HPCAgent-Bench's precision
 global, which is set to float64 before it is imported.
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from hpcagent_bench.spec import BenchSpec
 
 #: The generated ``_dace.py``'s map of bench argument names to the program's, for names the generator renamed
-#: (``frac`` -> ``__frac``); the name is the generator's, read from the module.
+#: (``frac`` -> ``__frac``). The name is the generator's, read from the module.
 RENAMES = "__hpcagent_bench_renames__"
 
 #: Tracks whose ``_dace.py`` this module generates on demand (gitignored, never committed).
@@ -58,7 +58,7 @@ class CorpusKernel:
         return module
 
     def program(self) -> dace.frontend.python.parser.DaceProgram:
-        """The kernel's entry ``@dace.program``, named by the spec's ``func_name``; without one, the last
+        """The kernel's entry ``@dace.program``, named by the spec's ``func_name``. Without one, the last
         program the module defines, since helpers precede the entry."""
         import hpcagent_bench.frameworks.dace_framework as dfw
 
@@ -75,7 +75,7 @@ class CorpusKernel:
         return programs[-1]
 
     def renames(self) -> dict[str, str]:
-        """Bench argument name -> the program's, for each name the generator renamed; empty when none was."""
+        """Bench argument name -> the program's, for each name the generator renamed. Empty when none was."""
         self.program()  # imports the module with HPCAgent-Bench's dtype globals set
         return dict(vars(self.module()).get(RENAMES, {}))
 
@@ -143,8 +143,8 @@ EMIT_WORKERS = 4
 
 
 def materialize_dace_corpus() -> None:
-    """Generate every missing or stale ``_dace.py`` in a pool of up to :data:`EMIT_WORKERS` processes. The bench locks each
-    kernel's generation, so the pool never races a write; spawned children start without this process's OpenMP
+    """Generate every missing or stale ``_dace.py`` in a pool of up to :data:`EMIT_WORKERS` processes. The bench locks
+    each kernel's generation, so the pool never races a write. Spawned children start without this process's OpenMP
     threads."""
     names = track_names(None)
     context = multiprocessing.get_context("spawn")
@@ -158,10 +158,10 @@ def is_size(value: object) -> bool:
 
 
 def preset_sizes(kernel: CorpusKernel, preset: str) -> dict[str, int]:
-    """The integer symbol sizes of one preset in the kernel's manifest; config knobs merged into it are not sizes.
+    """The integer symbol sizes of one preset in the kernel's manifest. Config knobs merged into it are not sizes.
     An integer the manifest fixes for every preset (an ``args`` entry with a ``value`` that ``initialize()`` does not
-    return, or an ``init.constants`` entry) is a size too: ``icon_aes_graupel``'s ``kstart`` bounds a loop, and nothing
-    else would bind it. A returned value is only a default the initializer replaces, so it stays out."""
+    return, or an ``init.constants`` entry) is a size too. A returned value is only a default the initializer
+    replaces."""
     init = kernel.spec.init
     fixed = (
         {}

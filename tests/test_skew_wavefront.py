@@ -7,6 +7,7 @@ whose diagonals DaCe proves independent, refuses one that is no wavefront with D
 ``rollback``. The default moves skew every wavefront first, so ``tactics_default`` keeps today's program."""
 
 import ctypes
+import re
 
 import dace
 import numpy as np
@@ -147,10 +148,9 @@ def test_tile_sizes_set_the_extents_of_the_tiles() -> None:
 
     sut.apply_move(SKEW_WAVEFRONT, list(labels), tile_sizes=[32, 32])
 
-    assert sut.sdfg is not None
     steps = {str(loop.loop_condition.as_string) for loop in sut.sdfg.all_control_flow_regions(recursive=True)
              if isinstance(loop, LoopRegion)}  # fmt: skip
-    assert any("32" in step for step in steps), steps
+    assert any(re.search(r"\b32\b", step) for step in steps), steps
 
 
 def test_tile_sizes_other_than_two_positive_extents_are_refused() -> None:

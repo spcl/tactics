@@ -105,7 +105,7 @@ class KernelGraph:
         return [self.line(kernel) for kernel in self.kernels] + exits
 
 
-#: What reaches each container or symbol name at one program point; an absent name has no producer.
+#: What reaches each container or symbol name at one program point. An absent name has no producer.
 Env = dict[str, Fact]
 PROGRAM = Fact((Producer("program"),))
 
@@ -135,7 +135,7 @@ class Outcome:
 
 @dataclass(slots=True)
 class Tracker:
-    """Kernels in visit order and each ``(consumer, role, arg)`` edge; a loop's last visit is its fixpoint."""
+    """Kernels in visit order and each ``(consumer, role, arg)`` edge. A loop's last visit is its fixpoint."""
 
     kernels: OrderedSet[str]
     edges: dict[tuple[str, str, str], ArgEdge]
@@ -164,7 +164,7 @@ def record(tracker: Tracker, consumer: str, arg: str, role: Role, fact: Fact) ->
 
 def view_roots(state: SDFGState) -> tuple[OrderedSet[int], dict[int, str]]:
     """View-binding edges (they move no data) and each view node's viewed container. A view with no binding is
-    skipped when it carries no memlet; one that does is refused."""
+    skipped when it carries no memlet. One that does is refused."""
     bindings: OrderedSet[int] = OrderedSet([])
     roots: dict[int, str] = {}
     for node in state.data_nodes():
@@ -232,7 +232,7 @@ def state_flow(state: SDFGState, env: Env, tracker: Tracker) -> Env:
 
 
 def region_flow(region: ControlFlowRegion, entry: Env, tracker: Tracker) -> Outcome:
-    """Blocks in order, each entered with the join of the edges reaching it; a structured region has no cycle."""
+    """Blocks in order, each entered with the join of the edges reaching it. A structured region has no cycle."""
     blocks = in_order(region)
     rank = {id(block): index for index, block in enumerate(blocks)}
     if any(rank[id(e.dst)] <= rank[id(e.src)] for e in region.edges()):
@@ -262,7 +262,7 @@ def region_flow(region: ControlFlowRegion, entry: Env, tracker: Tracker) -> Outc
 
 
 def loop_flow(loop: LoopRegion, env: Env, tracker: Tracker) -> Outcome:
-    """Iterate the body until the head stops growing; a producer arriving fresh over the back edge is carried."""
+    """Iterate the body until the head stops growing. A producer arriving fresh over the back edge is carried."""
     init = loop_analysis.assignment_text(loop.init_statement, loop.loop_variable)
     update = loop_analysis.assignment_text(loop.update_statement, loop.loop_variable)
     incoming = env if init is None else assign(env, {loop.loop_variable: init})
@@ -316,7 +316,7 @@ def block_flow(block: ControlFlowBlock, env: Env, tracker: Tracker) -> Outcome:
 def kernel_dependencies(sdfg: dace.SDFG) -> KernelGraph:
     """The producers reaching every ``ExternalCall`` argument of ``sdfg``, and every program output at exit.
 
-    :param sdfg: The top-level SDFG holding the kernels; it is not modified.
+    :param sdfg: The top-level SDFG holding the kernels. It is not modified.
     :returns: The kernel graph, in kernel program order, then role, then argument name.
     :raises UnsupportedProgram: On a ``Reference`` container, a view bound to no container, an ``ExternalCall``
         inside a nested SDFG or without an ``abi_order``, or a control-flow cycle outside a loop region.

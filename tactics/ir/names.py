@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The labels the structure tree prints, ``<kind><n>`` and stable while their row lives (:class:`Namer`), and the inlining
-of top-level nested SDFGs that canonicalization runs first."""
+"""The labels the structure tree prints, ``<kind><n>`` and stable while their row lives (:class:`Namer`), and the
+inlining of top-level nested SDFGs that canonicalization runs first."""
 
 from __future__ import annotations
 
@@ -63,6 +63,15 @@ def top_level_map_entries(state: SDFGState) -> list[nodes.MapEntry]:
     return [n for n in state.scope_children()[None] if isinstance(n, nodes.MapEntry)]
 
 
+def inside_map(sdfg: dace.SDFG) -> bool:
+    """Whether ``sdfg`` is the body of a map at some level of nesting."""
+    while sdfg.parent_nsdfg_node is not None:
+        if sdfg.parent.entry_node(sdfg.parent_nsdfg_node) is not None:
+            return True
+        sdfg = sdfg.parent_sdfg
+    return False
+
+
 def is_copy_tasklet(node: nodes.Node) -> bool:
     """Whether ``node`` is the tasklet DaCe's ``copy_node`` makes of a one-element copy (``_cpy_out = _cpy_in``, a cast
     when the types differ): the same copy as a ``CopyLibraryNode``, which its automatic expansion would become."""
@@ -85,9 +94,9 @@ def is_call(state: SDFGState, node: nodes.Node) -> bool:
 
 
 def top_level_doalls(state: SDFGState) -> list[nodes.MapEntry | nodes.CodeNode]:
-    """The doalls of ``state`` not nested in a map: its maps, and its library calls (each a black-box doall; a
-    kernel Tactics built is not one, nor is a communication row, which never joins a kernel), in
-    ``scope_children`` order."""
+    """The doalls of ``state`` not nested in a map: its maps, and its library calls (each a black-box doall, but a
+    kernel Tactics built is not one, nor is a communication row, which never joins a kernel), in ``scope_children``
+    order."""
     return [
         n
         for n in state.scope_children()[None]
@@ -96,7 +105,7 @@ def top_level_doalls(state: SDFGState) -> list[nodes.MapEntry | nodes.CodeNode]:
 
 
 def top_level_nsdfgs(sdfg: dace.SDFG) -> list[tuple[SDFGState, nodes.NestedSDFG]]:
-    """Every ``NestedSDFG`` outside all map scopes; one inside a map is a kernel body."""
+    """Every ``NestedSDFG`` outside all map scopes. One inside a map is a kernel body."""
     return [
         (state, node)
         for state in sdfg.states()
@@ -106,7 +115,7 @@ def top_level_nsdfgs(sdfg: dace.SDFG) -> list[tuple[SDFGState, nodes.NestedSDFG]
 
 
 def inline_top_level_nsdfgs(sdfg: dace.SDFG) -> int:
-    """Widen and inline every top-level nested SDFG; returns how many transformations applied."""
+    """Widen and inline every top-level nested SDFG. Returns how many transformations applied."""
     if not top_level_nsdfgs(sdfg):
         return 0
     applied: int = sdfg.apply_transformations_repeated(
@@ -119,7 +128,7 @@ def inline_top_level_nsdfgs(sdfg: dace.SDFG) -> int:
 
 
 def counted(loop: LoopRegion) -> bool:
-    """Whether ``loop`` runs over a range it knows up front (a ``for``), not until a condition fails (a ``while``)."""
+    """Whether ``loop`` is a ``for`` over a range it knows up front. A ``while`` runs until a condition fails."""
     return bool(loop.loop_variable) and all(
         part is not None for part in (loop_analysis.get_init_assignment(loop), loop_analysis.get_loop_end(loop))
     )
@@ -127,8 +136,8 @@ def counted(loop: LoopRegion) -> bool:
 
 def block_kind(block: ControlFlowBlock) -> str:
     """The tree keyword of a block: a sequential loop over a known range is a ``for``, one that runs until its
-    condition fails a ``while``; a parallel map is a ``doall`` (:func:`relabel_state`), a loop proven to have
-    independent iterations. A kernel is a scope, not a row."""
+    condition fails a ``while``. A parallel map is a ``doall`` (:func:`relabel_state`), a loop proven to have
+    independent iterations. A kernel is a scope and never a row."""
     if isinstance(block, LoopRegion):
         return "for" if counted(block) else "while"
     if isinstance(block, ConditionalBlock):
@@ -205,9 +214,9 @@ def scalar_like(desc: dace.data.Data) -> bool:
 def shorten_temporaries(sdfg: dace.SDFG, namer: Namer) -> None:
     """Rename every generated temporary in the program itself, so the tree, the kernel source and a move's
     ``container`` all say one short name: a scalar ``tmp<n>``, an array ``Tmp<n>``, and the frontend's read of an
-    index array (``<program>_A_index``) ``A_index`` while no other container holds that name. A name is renamed in every program it is declared in, a nested
-    program's connector of that name with it; an argument of the program keeps its name, and no name is handed out
-    twice."""
+    index array (``<program>_A_index``) ``A_index`` while no other container holds that name. A name is renamed in every
+    program it is declared in, a nested program's connector of that name with it. An argument of the program keeps its
+    name, and no name is handed out twice."""
     renames = temporary_renames(sdfg, namer)
     for node, state in list(sdfg.all_nodes_recursive()):
         if isinstance(node, nodes.NestedSDFG):
@@ -340,7 +349,7 @@ def unique_library_labels(sdfg: dace.SDFG) -> None:
 
 
 def library_family(node: nodes.CodeNode) -> str:
-    """The DaCe library ``node`` comes from (``blas``, ``fft``, ``linalg``, ...); a standard node is named by its own
+    """The DaCe library ``node`` comes from (``blas``, ``fft``, ``linalg``, ...). A standard node is named by its own
     kind (``reduce``, ``scan``, ``fill``, ``copy``), a one-element copy's tasklet ``copy`` too."""
     if is_copy_tasklet(node):
         return "copy"

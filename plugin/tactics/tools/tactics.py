@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The agent side of Tactics: submit, score and profile. The other tools come from the judge's ``POST /tactics/mcp``
-([judge_mcp] in plugin.toml); these three finalize the session's program first, so they stay here."""
+(judge_mcp in plugin.yaml); these three finalize the session's program first, so they stay here."""
 
 import dataclasses
 import os

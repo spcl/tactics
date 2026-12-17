@@ -77,6 +77,12 @@ dev = [
     # Pinned to the pre-commit hook's rev: a new release widens the default rules.
     "ruff==0.17.6",
 ]
+# The Sphinx site under docs/ (.github/workflows/docs.yml).
+docs = [
+    "sphinx>=9.1.1",
+    "myst-parser>=5.2.1",
+    "furo>=2025.12.19",
+]
 
 [project.urls]
 Homepage = "https://github.com/spcl/tactics"
@@ -85,7 +91,16 @@ Changelog = "https://github.com/spcl/tactics/blob/main/CHANGELOG.md"
 
 [tool.uv]
 # spcl's PyPI `dace` installs the same `dace` package as dace-extended: never install it.
-override-dependencies = ["dace ; sys_platform == 'never'"]
+# The bench's v1.2.0 branch pins its own dace-extended candidate; the port's candidate wins.
+override-dependencies = ["dace ; sys_platform == 'never'",
+    "dace-extended @ git+https://github.com/ThrudPrimrose/dace@986eb303ad8df8d22b492d94dffdef537c3446c5"]
+
+# The v1.2.0 port tests against the unreleased dace-extended v1.2.0 candidate and HPCAgent-Bench v1.2.0 branch; the
+# release replaces these with the PyPI floors.
+[tool.uv.sources]
+dace-extended = { git = "https://github.com/ThrudPrimrose/dace", rev = "986eb303ad8df8d22b492d94dffdef537c3446c5" }
+hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "12d0d8d0a7814b7873f0254127df5366f80b73f7" }
+hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "12d0d8d0a7814b7873f0254127df5366f80b73f7", subdirectory = "agent" }
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]
@@ -154,8 +169,37 @@ useLibraryCodeForTypes = false
 [tool.pytest.ini_options]
 addopts = "-p no:cacheprovider"
 testpaths = ["tests"]
-# a refusal without a class fails the test that met it
-filterwarnings = ["error::tactics.records.UnclassedRefusal"]
+# Every warning fails a test. The ignores below are warnings DaCe raises from its own modules on programs Tactics
+# reads, each reported upstream. A warning Tactics' own code causes comes from a tactics module and still fails.
+filterwarnings = [
+    "error",
+    # MPI frontend replacements name their temporaries outside an AST visit
+    "ignore:get_target_name\\(\\) called without a current AST node:UserWarning:dace\\.",
+    # the canonicalize pipeline's expand_index_remaps calls the old expand(sdfg, state)
+    "ignore:The expand\\(sdfg, state\\) interface is deprecated:DeprecationWarning:dace\\.",
+    # ConfigPropagation adds a descriptor before the symbol its shape names
+    "ignore:Symbol \".*\" of data descriptor \".*\" is not declared:UserWarning:dace\\.",
+    # a corpus program's assert the frontend cannot check at parse time
+    "ignore:Runtime assertion at line \\d+ could not be checked:UserWarning:dace\\.",
+    # memcpy lifting leaves a strided copy, or one whose destination has another writer, as a map, which is correct
+    "ignore:(Input|Output) array \\w+ .*is not contiguous:UserWarning:dace\\.",
+    "ignore:Skipping (memcpy|memset) removal:UserWarning:dace\\.",
+    # astunparse and gast, which DaCe's expansions run, still read ast.Num, which Python 3.12 deprecates
+    "ignore:ast.Num is deprecated:DeprecationWarning:(dace|astunparse|gast)\\.",
+    # validation heuristics: a value a loop carries reads as uninitialized, a dynamic memlet's hull as negative
+    "ignore:WARNING. Use of uninitialized transient:UserWarning:dace\\.",
+    "ignore:Potential negative out-of-bounds memlet:UserWarning:dace\\.",
+    # codegen puts a symbol-sized temporary on the heap, which is correct
+    "ignore:Variable-length array \\w+ with size .* was allocated on the heap:UserWarning:dace\\.",
+    # an empty map is legal (a split outside the range leaves one)
+    "ignore:The iteration range of Map .* zero or negative sized range:UserWarning:dace\\.",
+    # work-depth counts a while loop by its executions, which Tactics reports as a loop without costs
+    "ignore:Loop without a static loop variable/bounds:UserWarning:dace\\.",
+    # a corpus program (CG's convergence test) decides on a reassociated sum by design
+    "ignore:.*reach a discrete value:UserWarning:dace\\.",
+    # Tactics relays a compiler's own warnings (generated code, a missing device for -arch=native) to the user
+    "ignore:[\\w+.-]+ warnings \\[:UserWarning:tactics\\.build\\.toolchain",
+]
 markers = [
     "integration: compiles and runs kernels; slow, its own CI job",
     "judge: a finalized library graded by an in-process bench judge; its own CI job",

@@ -1,8 +1,8 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Parts of the printed tree: one row's subtree, and what a change rewrote. A move answers with the subtree it
 rewrote instead of the whole program, since the agent holds the rest from the tree it last read
-(``docs/subtree-answers.md``)."""
+(``docs/subtree-answers.rst``)."""
 
 import difflib
 from dataclasses import dataclass
@@ -75,7 +75,7 @@ def ancestors(found: dict[str, Span], label: str) -> list[str]:
 
 
 def changed_lines(old: list[str], new: list[str]) -> tuple[set[int], set[int]]:
-    """The lines of ``old`` and of ``new`` a line diff does not match; an insertion counts the line before it."""
+    """The lines of ``old`` and of ``new`` a line diff does not match. An insertion counts the line before it."""
     before: set[int] = set()
     after: set[int] = set()
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
@@ -95,7 +95,7 @@ def covers(found: dict[str, Span], label: str, changed: set[int], path: list[str
 
 def rewritten_root(old: str, new: str) -> str | None:
     """The deepest row whose subtree holds every line the change from ``old`` to ``new`` touched, in both trees,
-    besides the lines of the rows around it; ``None`` when no row does (the change reaches the top level)."""
+    besides the lines of the rows around it. ``None`` when no row does (the change reaches the top level)."""
     before, after = old.splitlines(), new.splitlines()
     old_rows, new_rows = spans(before), spans(after)
     touched_old, touched_new = changed_lines(before, after)

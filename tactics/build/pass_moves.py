@@ -1,7 +1,8 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Step-by-step MLIR and LLVM pass moves (``docs/design/mlir-llvm-agent.md``): stores moves as a JSON pipeline
-(:func:`spec_text`), runs MLIR moves with ``canonicalize,cse``, lowers to LLVM IR, and runs one ``opt`` per LLVM move."""
+"""Step-by-step MLIR and LLVM pass moves (``docs/design/mlir-llvm-agent.rst``): stores moves as a JSON pipeline
+(:func:`spec_text`), runs MLIR moves with ``canonicalize,cse``, lowers to LLVM IR, and runs one ``opt`` per LLVM
+move."""
 
 from __future__ import annotations
 
@@ -87,7 +88,7 @@ class PassMove:
     arguments: tuple[tuple[str, str], ...] = ()
 
     def text(self) -> str:
-        """The pass string the move runs; for an LLVM move, without its knobs."""
+        """The pass string the move runs. For an LLVM move, without its knobs."""
         kind, given = KINDS[self.ir][self.kind], dict(self.arguments)
         options = " ".join(f"{option}={given[name]}" for name, option in kind.options if name in given)
         return f"{kind.passes}{{{options}}}" if options else kind.passes
@@ -168,12 +169,12 @@ def made_move(ir: str, kind: str, arguments: dict[str, object]) -> PassMove | st
     try:
         rendered = tuple(sorted((name, argument_text(value)) for name, value in arguments.items()))
     except ValueError as err:
-        return f"{kind} refuses {err}."
+        return f"{kind} refuses its arguments: {err}."
     return PassMove(ir, kind, rendered)
 
 
 def mlir_pipeline(moves: Sequence[PassMove]) -> str:
-    """The ``polygeist-opt --pass-pipeline`` of the MLIR ``moves``, each followed by ``canonicalize,cse``; with no
+    """The ``polygeist-opt --pass-pipeline`` of the MLIR ``moves``, each followed by ``canonicalize,cse``. With no
     move, ``canonicalize,cse`` alone, so a move that changes nothing leaves the IR as it was."""
     steps = ",".join(f"{move.text()},canonicalize,cse" for move in moves)
     return f"builtin.module(func.func({steps or 'canonicalize,cse'}))"
