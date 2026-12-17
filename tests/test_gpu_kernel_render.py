@@ -17,7 +17,7 @@ from test_kernel_stage import gpu_lowered_kernel, lowered_kernel, vadd
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
-from tactics.stages.kernel import kernel_text, launches, schedule_kernel
+from tactics.stages.kernel import kernel_text, launches, schedule_kernel, scheduled_kernel
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -57,6 +57,21 @@ def test_a_gpu_kernel_renders_a_global_kernel_and_its_launch_in_the_backends_dia
     assert other_launch not in device
 
 
+# Reproducer (never remove): a GPU kernel reached codegen with no thread block, so DaCe chose its config default
+# behind a warning the build never saw (warnings-as-errors CI, test_gpu_kernel_render).
+def test_every_gpu_kernel_states_its_thread_block_before_codegen() -> None:
+    with dace_gpu_backend("cuda"):
+        _, ext, boundary = gpu_lowered_kernel(vadd)
+        sut = scheduled_kernel(ext, boundary)
+
+    blocks = [
+        node.map.gpu_block_size
+        for node, _ in sut.all_nodes_recursive()
+        if isinstance(node, dace.nodes.MapEntry) and node.map.schedule == dace.ScheduleType.GPU_Device
+    ]
+    assert blocks == [[128]]
+
+
 def test_a_gpu_scope_of_a_branch_over_two_doalls_launches_one_megakernel(tmp_path: Path) -> None:
     session = Session(branchy.to_sdfg(simplify=True), targets=Targets(gpu=True), work_dir=str(tmp_path))
     session.canonicalize()
@@ -73,7 +88,9 @@ def test_a_gpu_scope_of_a_branch_over_two_doalls_launches_one_megakernel(tmp_pat
 
     assert src.device_unit is not None
     device = src.device_unit.read_text()
-    assert "cudaLaunchCooperativeKernel(" in device and "cudaLaunchKernel(" not in device
+    assert len(re.findall(r"__global__\s+void", device)) == 1 and device.count("cudaLaunchKernel(") == 1
+    # only one branch runs, so no grid barrier: DaCe v1.2.0 launches cooperatively only for a grid Sync
+    assert "cudaLaunchCooperativeKernel(" not in device
 
 
 def test_a_cpu_kernel_renders_no_device_code(tmp_path: Path) -> None:

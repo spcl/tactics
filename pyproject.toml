@@ -180,6 +180,8 @@ filterwarnings = [
     # validation heuristics: a value a loop carries reads as uninitialized, a dynamic memlet's hull as negative
     "ignore:WARNING. Use of uninitialized transient:UserWarning:dace\\.",
     "ignore:Potential negative out-of-bounds memlet:UserWarning:dace\\.",
+    # Tactics relays a compiler's own warnings (generated code, a missing device for -arch=native) to the user
+    "ignore:[\\w+.-]+ warnings \\[:UserWarning:tactics\\.build\\.toolchain",
 ]
 markers = [
     "integration: compiles and runs kernels; slow, its own CI job",

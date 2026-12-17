@@ -442,6 +442,26 @@ def thread_block_maps(sdfg: dace.SDFG) -> bool:
     )
 
 
+def with_default_blocks(sdfg: dace.SDFG) -> None:
+    """Give every GPU kernel of ``sdfg`` that sets no thread block and holds no thread-block doall DaCe's default
+    block as a 1-D block, so the size is part of the program rather than DaCe's warned codegen fallback."""
+    threads = math.prod(int(size) for size in str(dace.Config.get("compiler", "cuda", "default_block_size")).split(","))
+    for node, state in sdfg.all_nodes_recursive():
+        if not (isinstance(node, nodes.MapEntry) and node.map.schedule == dtypes.ScheduleType.GPU_Device):
+            continue
+        body = state.scope_subgraph(node).nodes()
+        if node.map.gpu_block_size or any(
+            thread_block_maps(inner.sdfg)
+            if isinstance(inner, nodes.NestedSDFG)
+            else inner.map.schedule
+            in (dtypes.ScheduleType.GPU_ThreadBlock, dtypes.ScheduleType.GPU_ThreadBlock_Dynamic)
+            for inner in body
+            if isinstance(inner, (nodes.NestedSDFG, nodes.MapEntry)) and inner is not node
+        ):
+            continue
+        node.map.gpu_block_size = [threads, *[1] * (min(len(node.map.params), MAX_BLOCK_DIMS) - 1)]
+
+
 def scheduled_kernel(
     ext: ExternalCall,
     boundary: Boundary,
@@ -464,6 +484,8 @@ def scheduled_kernel(
         # launches per doall; upgrade when MegaKernelOptimization keeps an inner block's size
         MegaKernelOptimization().apply_pass(sdfg, {})
     apply_edits(sdfg, edits)
+    if device == "gpu":
+        with_default_blocks(sdfg)
     return sdfg
 
 
