@@ -559,8 +559,9 @@ def intermediates(state: SDFGState, producer: nodes.MapEntry, consumer: nodes.Ma
     ]
 
 
-#: LoopFusion without its guards against serializing a parallel loop, for loops whose parallelism is in maps inside.
-UNGUARDED_LOOP_FUSION = {"defer_doall": False, "dont_mix_known_parallel": False}
+#: LoopFusion without its guard against serializing a parallel loop, for loops whose parallelism is in maps inside.
+#: DaCe 1.2.0 dropped ``dont_mix_known_parallel`` with its known-parallel caches, so fusing both ways is the only form.
+UNGUARDED_LOOP_FUSION = {"defer_doall": False}
 
 
 def body_states(loop: LoopRegion) -> list[SDFGState]:
