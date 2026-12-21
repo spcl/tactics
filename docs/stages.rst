@@ -124,10 +124,10 @@ program.
   the only structural rewrites.
 
 - **ABI order**: ``ExternalCall.abi_order`` is fixed by the kernel's boundary, never by a manifest dict or connector
-  insertion order: read-only inputs first, then output-only data, then symbols, each sorted and spelled as a bare data
-  or symbol name (no ``_in_``/``_out_`` prefix). The oracle, the emitted entry and the C call use this one order. A
-  kernel nested into another keeps it: stage 3 restores the order after DaCe's ``reference_sdfg`` renames the copied
-  nest's boundary data to connectors.
+  insertion order: input data first (in-place data included), then output-only data, then symbols, each sorted and
+  spelled as a bare data or symbol name (no ``_in_``/``_out_`` prefix). The oracle, the emitted entry and the C call
+  use this one order. A kernel nested into another keeps it: stage 3 restores the order after DaCe's ``reference_sdfg``
+  renames the copied nest's boundary data to connectors.
 
 - **Agent editing**: agents inspect units with ``focus_kernel`` and replace them via ``write_kernel``
   (``set_kernel_source``). Tactics compiles the replacement, checks it against the kernel's :doc:`Python

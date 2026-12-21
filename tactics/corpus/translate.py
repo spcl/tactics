@@ -23,8 +23,8 @@ class Prepared:
 
     name: str
     numpy_source: str
-    #: The kernel's ABI order: bare read-only inputs, then output-only data, then symbols, each sorted. Fixed by the
-    #: boundary, so the oracle, the entry and the call agree regardless of dict or connector order.
+    #: The kernel's ABI order: bare input data (in-place data included), then output-only data, then symbols, each
+    #: sorted. Fixed by the boundary, so the oracle, the entry and the call agree regardless of dict or connector order.
     args: tuple[str, ...]
     #: Why the body has no NumPy spelling (a C++ tasklet: a vectorized body), so builds of the kernel go unchecked
     #: and the whole program checks them. Empty when ``numpy_source`` is the oracle.
