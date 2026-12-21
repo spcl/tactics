@@ -108,6 +108,17 @@ def kernel_runtime_sized(ext: ExternalCall) -> tuple[str, ...]:
     return runtime_sized_scratch(node_boundary(ext))
 
 
+def reference_sdfg_with_bare_abi(nsdfg: nodes.NestedSDFG) -> dace.SDFG:
+    """DaCe's :func:`reference_sdfg` renames a nest's boundary data to ``_in_``/``_out_`` connectors in the detached
+    copy. That rename also rewrites ``abi_order`` of any kernel the nest already holds, which DaCe requires to be bare
+    data and symbol names. Restore those, keeping the ABI Tactics emits fixed and spelled alike at every nesting depth.
+    """
+    ref = reference_sdfg(nsdfg)
+    for call in external_calls(ref):
+        call.abi_order = [data_name(arg) for arg in call.abi_order]
+    return ref
+
+
 def replace_nsdfg_with_external(boundary: Boundary, name: str) -> ExternalCall:
     state, nsdfg = boundary.state, boundary.nsdfg_node
     if state is None or nsdfg is None:
@@ -117,16 +128,18 @@ def replace_nsdfg_with_external(boundary: Boundary, name: str) -> ExternalCall:
         name,
         inputs=[in_conn(i) for i in boundary.inputs],
         outputs=[out_conn(o) for o in boundary.outputs],
-        standalone_sdfg=reference_sdfg(nsdfg),
+        standalone_sdfg=reference_sdfg_with_bare_abi(nsdfg),
         numpy_source=oracle.numpy_source,
     )
     # DaCe's reference_sdfg cuts the parent, and with it the signs the program declares for the kernel's symbols
     # and the ranges of the loops around it
     inherit_symbol_predicates(ext.standalone_sdfg, nsdfg, state)
     inherit_loop_ranges(ext.standalone_sdfg, nsdfg, state)
-    # The oracle's scratch is the oracle harness's to allocate; the kernel allocates its own.
-    own = {*boundary.inputs, *boundary.outputs, *boundary.symbols}
-    ext.abi_order = [arg for arg in oracle.args if arg in own]
+    # The ABI order is the oracle's bare names in signature order (inputs, further outputs, then symbols). Connector
+    # names and scratch never cross the call, so neither is an argument; normalizing keeps the order independent of
+    # how a nesting renamed the boundary.
+    own = OrderedSet(map(data_name, [*boundary.inputs, *boundary.outputs, *boundary.symbols]))
+    ext.abi_order = list(OrderedSet(data_name(arg) for arg in oracle.args if data_name(arg) in own))
     state.add_node(ext)
     # the edges move to the kernel: removing the nest with its edges would remove the order tokens it shares with ext
     for e in state.in_edges(nsdfg):
