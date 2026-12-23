@@ -103,7 +103,7 @@ def attribute(
             break
         arguments = journaled_arguments(arguments)
         reply = answer(session, tool, arguments, data, timed=False)
-        if not applied(reply):
+        if not applied(tool, reply):
             raise RuntimeError(f"call {index} ({tool} {arguments}) does not replay: {reply.error or reply.result}")
         after, spread_after = measured(session, data, repeats)
         ratio = before / after
