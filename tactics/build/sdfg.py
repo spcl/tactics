@@ -24,7 +24,7 @@ from dace.codegen import compiler as dace_compiler
 from dace.data import Array
 from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg.scope import is_devicelevel_gpu
-from dace.transformation.passes.canonicalize.finalize import force_map_scoped_registers
+from dace.transformation.passes.finalize.finalize import force_map_scoped_registers
 from dace.transformation.passes.persistent_transients import MakeTransientsPersistent, persistent_size_symbols
 
 from tactics.build.toolchain import (

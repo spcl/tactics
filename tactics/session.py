@@ -2287,15 +2287,29 @@ class Session:
     def program_change(
         self, kind: str, reason: str, change: Callable[[], None], warning: str | None = None
     ) -> MoveResult:
-        """Apply ``change``, a setting of the whole program, as one change of ``kind``, undone by ``rollback``: every
-        kernel is rendered and built again. ``warning``: what the answer tells the agent besides."""
+        """Apply ``change``, a setting of the kernels, as one change of ``kind``, undone by ``rollback``: every kernel
+        is rendered and built again where it is placed. ``warning``: what the answer tells the agent besides."""
         with self.atomic():
             change()
-            self.unplaced, self.sources, self.builds, self.measured = None, {}, {}, None
+            self.sources, self.builds, self.measured = {}, {}, None
             self.kernel_times = {}
             return self.recorded(
                 MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=(), reason=reason, warning=warning)
             )
+
+    def program_rewrite(
+        self, kind: str, reason: str, rewrite: Callable[[], None], warning: str | None = None
+    ) -> MoveResult:
+        """Apply ``rewrite`` of the whole program as one :meth:`program_change`; a placement of the program before it
+        no longer holds."""
+
+        def change() -> None:
+            rewrite()
+            self.unplaced = None
+            self.bump()
+            self.sdfg.validate()
+
+        return self.program_change(kind, reason, change, warning)
 
     def apply_authored_move(self, move: AuthoredMove, names: tuple[str, ...], scope: str | None) -> MoveResult:
         """Apply the authored ``move`` on the rows ``names`` (of kernel ``scope``'s body, or the program). Refused,
@@ -2316,9 +2330,14 @@ class Session:
             why = apply_authored(program, move, [obj for obj, _ in rows])
             if why is not None:
                 return illegal(move.kind, names, Refused(why, Refusal.WRONG_ROW_KIND))
+            if scope is None:
+                self.unplaced = None
+            elif self.unplaced is not None:
+                self.keep_valid_gpu_choices(scope)
+                self.lower_again()
             self.bump()
             program.validate()
-            self.unplaced, self.sources, self.builds, self.measured = None, {}, {}, None
+            self.sources, self.builds, self.measured = {}, {}, None
             self.kernel_times = {}
             return self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=move.kind, labels=names, reason=move.text))
 
@@ -2536,12 +2555,10 @@ class Session:
             return illegal(CHANGE_PRECISION, (), refused)
         assert container is not None and dtype is not None, "precision_refusal requires both"
 
-        def change() -> None:
+        def rewrite() -> None:
             set_precision(self.sdfg, container, dtype)
-            self.bump()
-            self.sdfg.validate()
 
-        return self.program_change(CHANGE_PRECISION, f"{container} stored as {dtype}", change, PRECISION_WARNING)
+        return self.program_rewrite(CHANGE_PRECISION, f"{container} stored as {dtype}", rewrite, PRECISION_WARNING)
 
     def compress_indices(self, kind: str, containers: Sequence[str], dtype: str | None) -> MoveResult:
         """Narrow the integer index arrays ``containers`` to ``dtype``: ``compress-indices`` keeps the original body
@@ -2553,13 +2570,11 @@ class Session:
         target_dtype, _, _ = NARROW_DTYPES[dtype]
         narrow = compress_index_arrays if kind == COMPRESS_INDICES else narrow_index_arrays
 
-        def change() -> None:
+        def rewrite() -> None:
             narrow(self.sdfg, containers, target_dtype)
-            self.bump()
-            self.sdfg.validate()
 
         how = "first-call range check" if kind == COMPRESS_INDICES else "no check"
-        return self.program_change(kind, f"{', '.join(containers)} as {dtype} ({how})", change)
+        return self.program_rewrite(kind, f"{', '.join(containers)} as {dtype} ({how})", rewrite)
 
     def privatize_transient(self, container: str | None) -> MoveResult:
         """Move the program's temporary ``container`` into the one doall body that uses it."""
@@ -2568,12 +2583,10 @@ class Session:
             return illegal(PRIVATIZE_TRANSIENT, (), refused)
         assert container is not None, "privatization_refusal requires one"
 
-        def change() -> None:
+        def rewrite() -> None:
             privatize_transient(self.sdfg, container)
-            self.bump()
-            self.sdfg.validate()
 
-        return self.program_change(PRIVATIZE_TRANSIENT, f"{container} moved into the doall that uses it", change)
+        return self.program_rewrite(PRIVATIZE_TRANSIENT, f"{container} moved into the doall that uses it", rewrite)
 
     def set_lifetime(self, container: str | None, lifetime: str | None) -> MoveResult:
         """Allocate the temporary ``container`` per ``lifetime``. Refused with :func:`lifetime_refusal`'s reason."""
@@ -2582,12 +2595,10 @@ class Session:
             return illegal(SET_LIFETIME, (), refused)
         assert container is not None and lifetime is not None, "lifetime_refusal requires both"
 
-        def change() -> None:
+        def rewrite() -> None:
             change_lifetime(self.sdfg, container, lifetime)
-            self.bump()
-            self.sdfg.validate()
 
-        return self.program_change(SET_LIFETIME, f"{container} has lifetime {lifetime}", change)
+        return self.program_rewrite(SET_LIFETIME, f"{container} has lifetime {lifetime}", rewrite)
 
     def relayout_refusal(self) -> str | None:
         """Why no argument can be laid out now, or None: the layouts come first, before every other change."""
@@ -2613,12 +2624,10 @@ class Session:
         except ValueError as err:  # relayout's refusal, naming what it cannot lay out
             return illegal(RELAYOUT, (), Refused(str(err), Refusal.ARGUMENT))
 
-        def change() -> None:
+        def rewrite() -> None:
             self.sdfg = laid
-            self.bump()
-            self.sdfg.validate()
 
-        return self.program_change(RELAYOUT, f"relayout {op.action.value} {LOCAL_MARK}", change)
+        return self.program_rewrite(RELAYOUT, f"relayout {op.action.value} {LOCAL_MARK}", rewrite)
 
     def relayout(self, operation: Mapping[str, object]) -> MoveResult:
         """Lay one argument out by ``operation`` (one relayout operation, as the bench's ``requests`` take it): the
@@ -2637,12 +2646,10 @@ class Session:
         except ValueError as err:  # relayout's refusal, naming what it cannot lay out
             return illegal(RELAYOUT, (), Refused(str(err), Refusal.ARGUMENT))
 
-        def change() -> None:
+        def rewrite() -> None:
             self.unlaid, self.layout, self.sdfg = unlaid, (*self.layout, op), laid
-            self.bump()
-            self.sdfg.validate()
 
-        return self.program_change(RELAYOUT, f"relayout {op.action.value}", change)
+        return self.program_rewrite(RELAYOUT, f"relayout {op.action.value}", rewrite)
 
     @stated_assumption
     def apply_move(
@@ -4226,14 +4233,17 @@ class Session:
                 # the library holds the kernels' archives; a long session would otherwise keep every trial until it exits
                 shutil.rmtree(trial.work_dir, ignore_errors=True)
 
-    def trial(self) -> Session:
-        """A copy of this session in its own work directory, at the same stage, for defaults that must not stick."""
+    def trial(self, sizes: Mapping[str, SymbolValue] | None = None) -> Session:
+        """A copy of this session in its own work directory, at the same stage, for defaults that must not stick.
+
+        :param sizes: The sizes the copy measures at, where no time taken at the session's holds; the session's own
+            when ``None``."""
         # same labels, same namer state: what was read on this session names the same rows of the copy
         copied = Session(
             copy.deepcopy(self.sdfg),
             self.targets,
             self.name,
-            sizes=self.sizes,
+            sizes=self.sizes if sizes is None else dict(sizes),
             codegen=self.codegen,
             namer=copy.deepcopy(self.namer),
             catalogue=self.authored,
@@ -4256,6 +4266,10 @@ class Session:
         copied.schedule = self.schedule
         # the copied kernels link this session's libraries, so the trial measures them instead of rebuilding defaults
         copied.sources, copied.builds = dict(self.sources), dict(self.builds)
+        if sizes is not None:
+            copied.builds = {name: dataclasses.replace(build, verdict=None) for name, build in self.builds.items()}
+        # a placement of the copy lowers the kernels afresh and sets these again
+        copied.gpu_choices, copied.device_moves = self.gpu_choices, self.device_moves
         return copied
 
     def performance(
@@ -4288,10 +4302,8 @@ class Session:
             return cached[4]
         with self.stopper.armed():
             origins = self.origins()  # the rows as the agent sees them, before the trial cuts them into kernels
-            trial = self.trial()
+            trial = self.trial(sizes)
             trial.codegen = codegen
-            if sizes is not None:
-                trial.sizes = dict(sizes)
             try:
                 measured = trial.measure(inputs, reference, reps, origins, self.last_change())
             finally:

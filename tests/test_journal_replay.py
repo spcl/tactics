@@ -47,7 +47,7 @@ def test_a_journaled_kernel_source_is_linked_again_even_where_its_check_would_no
 
     reply = answer(sut, "write_kernel", repeat, NO_DATA, timed=False)
 
-    assert applied(reply), reply
+    assert applied("write_kernel", reply), reply
     assert (reply.result.status, reply.result.reason) == (KernelStatus.UNCHECKED, REPEATED)
     assert sut.kernel_source(name) == source
     assert [move.kind for move in sut.applied] == ["write-kernel"]

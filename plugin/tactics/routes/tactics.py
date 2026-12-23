@@ -422,7 +422,7 @@ def session_of(
     session = SessionProcess(setup)
     for tool, arguments in journal:
         repeated = session.call(tool, arguments, gone, slot=slot, timed=False)
-        if not applied(repeated):
+        if not applied(tool, repeated):
             session.close()
             raise LookupError(f"repeating {tool} {arguments} failed: {repeated.error or repeated.result}")
     episode.sessions[kernel] = session
@@ -464,12 +464,12 @@ def run_call(
         # The call's change is not journaled, so the next session is the program before it.
         del episode.sessions[kernel]
         return crashed(call, reply)
-    requested = name == "request_transformation" and applied(reply)
+    requested = name == "request_transformation" and applied(name, reply)
     if requested:
         record_request(episode_id, kernel, arguments)
     changed = name in CHANGING and not reply.error
     # a recorded request is journaled whole too: a rebuilt session holds it, and round 2 reads it from the journal
-    journaled = (repeats_of(call, reply) if changed and applied(reply) else []) + ([call] if requested else [])
+    journaled = (repeats_of(call, reply) if changed and applied(name, reply) else []) + ([call] if requested else [])
     for repeat in journaled:
         try:
             record(episode_id, kernel, repeat)

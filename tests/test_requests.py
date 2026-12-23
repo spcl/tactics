@@ -247,6 +247,7 @@ def test_a_session_rebuilt_from_a_journaled_request_holds_it_and_passes_the_gate
     repeated = answer(rebuilt, "request_transformation", arguments, None, timed=False)
     moved = answer(rebuilt, "advance_phase", {}, None)
 
-    assert applied(asked) and applied(repeated), "a recorded request is a change the journal repeats"
+    kept = [applied("request_transformation", reply) for reply in (asked, repeated)]
+    assert kept == [True, True], "a recorded request is a change the journal repeats"
     assert rebuilt.requests == sut.requests
     assert (moved.error, rebuilt.phase) == ("", "kernels")

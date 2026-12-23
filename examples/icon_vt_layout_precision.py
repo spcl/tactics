@@ -20,8 +20,8 @@ import dace
 import icon_one_loop
 import numpy as np
 from dace import symbolic
-from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
 from dace.transformation.passes.canonicalize.pipeline import canonicalize
+from dace.transformation.passes.finalize.finalize import finalize_for_target, offload_to_gpu
 from relayout.ops import Permute, Requests
 from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.passes.sdfg.canonicalize_schedule import canonicalize_schedule

@@ -16,7 +16,7 @@ from dace.libraries.comm.nodes.node import CommNode
 from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.sdfg import nodes
 from dace.sdfg.state import SDFGState
-from dace.transformation.passes.canonicalize.finalize import (
+from dace.transformation.passes.finalize.finalize import (
     CPU_FAST_IMPLEMENTATIONS,
     canonicalize_fast_library_priority,
     choose_fast_implementation,

@@ -89,14 +89,14 @@ def test_applied_ignores_results_that_changed_nothing() -> None:
     assert not may_have_changed([applied_move()])
     assert may_have_changed(TuneResult(kind="tile-doall", labels=(), values=[]))
     assert may_have_changed(Restored(fastest_us=1.0, now_us=2.0, rolled_back=0))
-    assert applied(Reply(result=applied_move()))
-    assert not applied(Reply(result=applied_move(), error="ValueError: gone"))
-    assert not applied(Reply(result="a tree"))
-    assert applied(Reply(result=KernelFocus(kernel="kernel_0", files={}, read_only=())))
-    assert applied(Reply(result={"status": "applied"}))
-    assert applied(Reply(result={"status": "ok"}))
-    assert not applied(Reply(result={"status": "refused"}))
-    assert not applied(Reply(result={"library": "/shared/lib.so"}))
+    assert applied("view_tree", Reply(result=applied_move()))
+    assert not applied("view_tree", Reply(result=applied_move(), error="ValueError: gone"))
+    assert not applied("view_tree", Reply(result="a tree"))
+    assert applied("view_tree", Reply(result=KernelFocus(kernel="kernel_0", files={}, read_only=())))
+    assert applied("view_tree", Reply(result={"status": "applied"}))
+    assert applied("view_tree", Reply(result={"status": "ok"}))
+    assert not applied("view_tree", Reply(result={"status": "refused"}))
+    assert not applied("view_tree", Reply(result={"library": "/shared/lib.so"}))
 
 
 # Reproducer: a dozen one-line CALLS forwarders hid the session calls they wrap (tactics/server.py CALLS).

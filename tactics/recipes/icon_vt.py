@@ -17,8 +17,8 @@ from dace.sdfg.propagation import propagate_memlets_sdfg
 from dace.transformation.dataflow import MapCollapse, MapTiling
 from dace.transformation.interstate.sdfg_nesting import InlineSDFG
 from dace.transformation.pass_pipeline import Pipeline
-from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
 from dace.transformation.passes.config_propagation import specialize_variant
+from dace.transformation.passes.finalize.finalize import finalize_for_target, offload_to_gpu
 from dace.transformation.passes.full_map_fusion import FullMapFusion
 from dace.transformation.passes.lift_trivial_if import LiftTrivialIf
 from dace.transformation.passes.loop_invariant_code_motion import LoopInvariantCodeMotion

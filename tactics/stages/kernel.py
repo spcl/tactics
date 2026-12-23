@@ -25,7 +25,7 @@ from dace.libraries.sort.nodes.scatter_conflict_check import SCRATCH_CONNECTOR_N
 from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
-from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
+from dace.transformation.passes.finalize.finalize import finalize_for_target, offload_to_gpu
 from dace.transformation.passes.megakernel.megakernel import MegakernelLoops, MegaKernelOptimization
 
 from tactics.build.arena import (

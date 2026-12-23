@@ -327,7 +327,7 @@ def test_a_journal_of_storage_moves_replays_to_the_same_program(tmp_path: Path) 
     made = [answer(sut, "apply_move", call, NO_DATA, timed=False) for call in calls]
     again = [answer(replayed, "apply_move", call, NO_DATA, timed=False) for call in calls]
 
-    assert all(applied(reply) for reply in made + again), made + again
+    assert all(applied("apply_move", reply) for reply in made + again), made + again
     assert content_of(replayed.sdfg) == content_of(sut.sdfg)
     assert [m.kind for m in replayed.applied] == [call["kind"] for call in calls]
 

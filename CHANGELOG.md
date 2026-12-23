@@ -55,6 +55,15 @@
 - Dead abort/symbolic-guard compression path (`fold_index_accesses`, `append_abort_check`, `ensure_check_state`,
   `IndexConstraint`).
 
+### Fixed
+
+- A kernel setting (`set-fp-mode`, `persistent-kernel`, a pass pipeline) keeps the placement. It was forgotten, so
+  `finalize` placed every kernel by default and a kernel set on the CPU ran on the GPU.
+- Measuring and finalizing build the GPU schedules and staging moves the agent set before the copies were inserted.
+- A session rebuilt after a crash repeats `run_defaults` for moves and scopes.
+- A measurement at half the sizes times every kernel at those sizes.
+- An authored move inside a placed kernel changes that kernel.
+
 ## 0.2.4 (2026-12-16)
 
 ### Fixed

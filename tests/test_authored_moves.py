@@ -131,3 +131,21 @@ def test_broken_user_move_names_the_entry(tmp_path: Path) -> None:
 
     with pytest.raises(CatalogueError, match=r"half-written: move.py does not run: ImportError"):
         load_catalogue(folder)
+
+
+# Reproducer (never remove): on a placed program an authored move inside a kernel answered applied and changed nothing:
+# it rewrote the program kept from before the placement, which was then dropped (0.2.4).
+def test_an_authored_move_inside_a_placed_kernel_changes_that_kernel(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    (doall,) = sut.list_moves("expand-doall")
+    scope = sut.set_scope(list(doall.labels)).reason
+    sut.place({scope: "cpu"})
+    body = sut.kernel(scope).standalone_sdfg
+    before = sum(isinstance(n, dace.nodes.MapEntry) for n, _ in body.all_nodes_recursive())
+    (move,) = sut.list_moves("expand-doall", scope=scope)
+
+    done = sut.apply_move("expand-doall", move.labels, scope=scope)
+
+    assert done.status is MoveStatus.APPLIED, done
+    body = sut.kernel(scope).standalone_sdfg
+    assert sum(isinstance(n, dace.nodes.MapEntry) for n, _ in body.all_nodes_recursive()) == before + 1

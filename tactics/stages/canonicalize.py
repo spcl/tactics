@@ -242,7 +242,7 @@ def finish_with(sdfg: dace.SDFG, targets: Targets, stages: list[str], lifts: boo
     """The lifts (when ``lifts``) and cleanup closing each fusion round, then ``stages`` of canonicalization."""
     implicit_copies(sdfg)
     if lifts:
-        for unit in prepared(after_fusion_units(lift=True, lift_copy=True, target=targets.canon_target)):
+        for unit in prepared(after_fusion_units(lift=True, target=targets.canon_target)):
             unit.apply_pass(sdfg, {})
     dace_canonicalize(sdfg, target=targets.canon_target, stages=stages)
     explicit_copies(sdfg)

@@ -819,13 +819,16 @@ def move_text(arguments: dict[str, Any]) -> str:
     return f"{arguments['kind']} on {', '.join(arguments['labels'])}"
 
 
-def applied(reply: Reply) -> bool:
-    """Whether the change ``reply`` answers changed the program, or the session's requests: a refused move or kernel
-    is an answer and changes nothing. Any text (a tree, a listing) is not, and neither is any other shape but a
+def applied(tool: str, reply: Reply) -> bool:
+    """Whether the change of ``tool`` that ``reply`` answers changed the program, or the session's requests: a refused
+    move or kernel is an answer and changes nothing. Any text (a tree, a listing) is not, and neither is any other shape but a
     serialized record whose status says it changed. A recorded transformation request counts, since the requests
-    gate (:meth:`~tactics.session.Session.requests_refusal`) reads it and a rebuilt session must hold it."""
+    gate (:meth:`~tactics.session.Session.requests_refusal`) reads it and a rebuilt session must hold it. A default
+    stage that answers the tree or its new kernels counts too: repeating one that changed nothing changes nothing."""
     if reply.error:
         return False
+    if tool == "run_defaults" and not isinstance(reply.result, PlaceResult):
+        return True
     if isinstance(reply.result, RequestResult):
         return reply.result.status == "recorded"
     if may_have_changed(reply.result):
