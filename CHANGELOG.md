@@ -5,6 +5,11 @@
 
 ## Unreleased
 
+### Added
+
+- **`specialize-symbol`**: assumed move (`specialize` family) fixing one scalar argument or free symbol to a constant
+  value via DaCe's `specialize_variant` (requires `because`; refused for written containers or once kernels exist).
+
 ### Changed
 
 - **Plugin API 2**: `plugin.yaml` declares `api: 2`, which HPCAgent-Bench 1.2.1 requires.
@@ -13,39 +18,13 @@
 - **Every agent starts from the fused program**: stage 1 runs DaCe's canonicalization with its fusion stage and nothing
   after it, so nothing is finalized or specialized. It stopped before fusion.
 - **dace-extended v1.2.0**: Tactics builds on the v1.2.0 passes (guard hoisting, vectorization, megakernel, staging)
-  and its non-mutating legality checks (untile, config propagation, specialization).
+  and its non-mutating legality checks (untile, config propagation, specialization). It needs `dace-extended>=1.2.0`,
+  `hpcagent-bench>=1.2.1` and `hpcagent-agent>=1.2.1`.
 - **YAML manifests**: `plugin/tactics/plugin.toml` and the study `tools.toml` files are now `plugin.yaml` and
   `tools.yaml`, matching HPCAgent-Bench v1.2.0. `TACTICS_TOOL_TEXTS` names a YAML file.
 
 - **User moves in a judge**: a judge loads a packet's `TACTICS_CATALOGUE` only from below its own
   `TACTICS_CATALOGUE_ROOT`, since the files run in the judge.
-
-### Removed
-
-- **`mark-nowait`**: DaCe v1.2.0 derives `nowait` from the team's barriers, so a persistent CPU kernel with a team
-  barrier runs its worksharing loops without implicit barriers.
-
-### Added
-
-- **`specialize-symbol`**: assumed move (`specialize` family) fixing one scalar argument or free symbol to a constant
-  value via DaCe's `specialize_variant` (requires `because`; refused for written containers or once kernels exist).
-
-### Fixed
-
-- A GPU program that returns early copies what it wrote back to the caller's arrays.
-- `optimize_icon_vt_sdfg` maps and reduces only the loops DaCe proves independent.
-- **Toolchain probe caching**: cache failed compiler probes per `PATH` so broken compilers are not re-probed on every
-  kernel build.
-- **`compress-indices` nested-SDFG scoping**: rename cloned containers with DaCe's `replace_dict` instead of text
-  replacement so unrelated nested arrays sharing a name are not narrowed.
-- **`compress-indices` / `compress-indices-assumed` kernel guard**: refuse narrowing once kernels exist or on device
-  arrays, directing callers to `rewind`.
-- **No `copy-to-tma` on HIP**: mark `copy-to-tma` as CUDA-only (`CUDA_ONLY`) so HIP sessions and generated skill pages
-  omit it.
-- **Accumulation fallback**: match HPCAgent-Bench's `largest_input_extent` by excluding outputs and scratch arrays.
-
-### Changed
-
 - **Default scopes**: descend all conditionals and loops so every top-level parallel map becomes its own kernel; only
   loops with no parallel maps stay whole. Removed `OPEN_DEPTH` / `open_block` heuristics.
 - **Loop lifting**: use DaCe's `ParallelizeLoops` in the ICON VT recipe and blocked-FP preparation; emit `break`
@@ -62,11 +41,24 @@
 
 ### Removed
 
+- **`mark-nowait`**: DaCe v1.2.0 derives `nowait` from the team's barriers, so a persistent CPU kernel with a team
+  barrier runs its worksharing loops without implicit barriers.
 - Dead abort/symbolic-guard compression path (`fold_index_accesses`, `append_abort_check`, `ensure_check_state`,
   `IndexConstraint`).
 
 ### Fixed
 
+- A GPU program that returns early copies what it wrote back to the caller's arrays.
+- `optimize_icon_vt_sdfg` maps and reduces only the loops DaCe proves independent.
+- **Toolchain probe caching**: cache failed compiler probes per `PATH` so broken compilers are not re-probed on every
+  kernel build.
+- **`compress-indices` nested-SDFG scoping**: rename cloned containers with DaCe's `replace_dict` instead of text
+  replacement so unrelated nested arrays sharing a name are not narrowed.
+- **`compress-indices` / `compress-indices-assumed` kernel guard**: refuse narrowing once kernels exist or on device
+  arrays, directing callers to `rewind`.
+- **No `copy-to-tma` on HIP**: mark `copy-to-tma` as CUDA-only (`CUDA_ONLY`) so HIP sessions and generated skill pages
+  omit it.
+- **Accumulation fallback**: match HPCAgent-Bench's `largest_input_extent` by excluding outputs and scratch arrays.
 - A kernel setting (`set-fp-mode`, `persistent-kernel`, a pass pipeline) keeps the placement. It was forgotten, so
   `finalize` placed every kernel by default and a kernel set on the CPU ran on the GPU.
 - Measuring and finalizing build the GPU schedules and staging moves the agent set before the copies were inserted.
