@@ -70,12 +70,15 @@ def stage_labels_checked(target: str) -> list[str]:
 def canonicalize(sdfg: dace.SDFG, targets: Targets) -> dace.SDFG:
     """Canonicalize ``sdfg`` in place up to and including the fusion stage, then run DaCe's structural cleanup:
     the program every agent starts from. No later stage runs, so nothing is finalized or specialized."""
+    labels = stage_labels_checked(targets.canon_target)
+    return canonicalize_stages(sdfg, targets, labels[: labels.index(FUSE_STAGE) + 1])
+
+
+def canonicalize_stages(sdfg: dace.SDFG, targets: Targets, stages: list[str]) -> dace.SDFG:
+    """Run ``stages`` of DaCe's canonicalization, its first ones, on ``sdfg`` in place, then the structural cleanup."""
     # the frontend binds derived loop bounds to fresh interstate symbols that extraction cannot pass in
     SymbolPropagation().apply_pass(sdfg, {})
-    labels = stage_labels_checked(targets.canon_target)
-    dace_canonicalize(
-        sdfg, target=targets.canon_target, stages=labels[: labels.index(FUSE_STAGE) + 1], wavefront=targets.wavefront
-    )
+    dace_canonicalize(sdfg, target=targets.canon_target, stages=stages, wavefront=targets.wavefront)
     copy_maps_to_copies(sdfg)
     # the moves and the tree reach no nested SDFG at the top of a state: what canonicalization left there is inlined
     inline_top_level_nsdfgs(sdfg)

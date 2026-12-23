@@ -8,6 +8,7 @@ when the kernel has none, and scopes, placement and code generation run on the s
 A package of its own beside ``tactics``: it imports HPCAgent-Bench, which no ``tactics`` module may."""
 
 import hashlib
+import json
 import pathlib
 import random
 import re
@@ -25,6 +26,7 @@ from hpcagent_bench.harness.envelope import Submission
 from hpcagent_bench.harness.optimizers import FlavorOptimizer
 from hpcagent_bench.harness.sandbox import shared_dir
 from hpcagent_bench.harness.task import Task
+from hpcagent_bench.harness.tools import JudgeClient
 from hpcagent_bench.spec import resolve_preset
 
 import reference_solutions
@@ -147,9 +149,9 @@ STUB_MOVES = 3
 def tool(name: str, kernel: str, /, **args: object) -> dict[str, Any]:
     """One Tactics tool call as the agent's tool makes it (``POST /tactics/<name>`` under the episode's identity).
     Raises with the judge's error."""
-    answer: dict[str, Any] = http_json.post_judge(f"/tactics/{name}", {**args, "kernel": kernel})
-    if "error" in answer:
-        raise RuntimeError(f"{name}: {answer['error']}")
+    # the bench's own client: it proves this process to the judge, by the episode's token or the harness's key
+    client = JudgeClient(rank=http_json.judge_rank(), timeout=http_json.judge_timeout())
+    answer: dict[str, Any] = json.loads(client.post(f"/tactics/{name}", {**args, "kernel": kernel}))
     return answer
 
 

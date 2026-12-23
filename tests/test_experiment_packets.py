@@ -9,6 +9,7 @@ from pathlib import Path
 
 import dace
 import pytest
+from helpers import canonicalize_unfused
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import packets
 
@@ -105,7 +106,7 @@ def cpu_offload_session(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> t
         agent_phases=env["TACTICS_AGENT_PHASES"].split(","),
         disabled_families=env["TACTICS_DISABLED_FAMILIES"].split(","),
     )
-    sut.canonicalize()
+    canonicalize_unfused(sut)  # fusion would run both time loops inside one doall
     assert sut.next_phase().status == "moved"
     sut.describe()
     loops = [label for label in sut.row_index() if label.startswith("for")]

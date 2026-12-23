@@ -897,7 +897,8 @@ def test_only_the_finalize_of_a_submission_queues_as_the_submission_does(
     request = {"terminal": ["1"]}, {"kernel": KERNEL}, "episode-terminal"
     ROUTES["tactics"].handler(terminal, RouteRequest(HTTPMethod.POST, ["tactics", "finalize"], *request))
 
-    assert [calls[0], calls[2]] == ["/tactics/finalize?terminal=1", "/tactics/finalize"]
+    finalized = [route for route in calls if route.startswith("/tactics/")]
+    assert finalized == ["/tactics/finalize?terminal=1", "/tactics/finalize"], calls
     assert terminal.slots == 1 and terminal.terminal is True
     assert post("finalize", "episode-terminal").terminal is False
 

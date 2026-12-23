@@ -10,6 +10,7 @@ from pathlib import Path
 import dace
 import numpy as np
 from dace.libraries.standard.nodes.external_call import external_calls
+from helpers import canonicalize_unfused
 
 from tactics.records import MoveStatus, Refusal
 from tactics.session import Session
@@ -32,7 +33,7 @@ def staged(a: dace.float64[N], b: dace.float64[N]) -> None:
 
 def session(tmp_path: Path) -> Session:
     sut = Session(staged.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     return sut
 
 
@@ -136,7 +137,7 @@ def copied(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
 
 def test_an_array_copied_to_another_array_keeps_its_type(tmp_path: Path) -> None:
     sut = Session(copied.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     (name,) = [n for n, d in sut.sdfg.arrays.items() if d.transient and isinstance(d, dace.data.Array)]
 
     refused = sut.apply_move("change-precision", [], container=name, dtype="float32", because=ROUNDING)

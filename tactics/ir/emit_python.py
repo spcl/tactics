@@ -439,6 +439,11 @@ def bind_nested_data(sdfg: dace.SDFG) -> None:
         bound |= {e.src_conn: memlet_parts(e.data)[0] for e in state.out_edges(node) if e.src_conn and e.data.data}
         for conn, data in bound.items():
             check_binding(inner, outer, conn, data, bound)
+        named: OrderedSet[str] = OrderedSet([])
+        for conn, data in bound.items():
+            if data in named:  # an array read and written through two connectors is one array inside
+                inner.remove_data(conn, validate=False)
+            named.add(data)
         inner.replace_dict({conn: data for conn, data in bound.items() if conn != data})
         for data in bound.values():
             inner.arrays[data] = copy.deepcopy(outer.arrays[data])

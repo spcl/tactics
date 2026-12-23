@@ -8,6 +8,7 @@ the rows it cares about; a label no row has is refused by name, never answered w
 import dace
 import numpy as np
 import pytest
+from helpers import canonicalize_unfused
 
 from tactics.session import Session
 
@@ -26,7 +27,7 @@ def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) ->
 def canonical() -> tuple[Session, tuple[str, str]]:
     """The canonical session of two adjacent doalls, and their labels in program order."""
     sut = Session(vertical_pair.to_sdfg(simplify=True))
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     pair = sut.list_moves("doall-fusion")
     assert len(pair) == 1, "the fixture offers one fusion of its two doalls"
     first, second = pair[0].labels

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from dace.sdfg.state import LoopRegion
-from helpers import dace_gpu_backend
+from helpers import canonicalize_unfused, dace_gpu_backend
 
 from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.records import MoveStatus
@@ -25,8 +25,8 @@ def test_a_sequential_kernel_on_the_gpu_validates_and_renders(tmp_path: Path, na
     kernel = corpus_kernel(name)
     assert kernel is not None, f"{name} is in the corpus"
     session = Session(kernel.to_sdfg(), Targets(gpu=True), sizes=preset_sizes(kernel, "S"), work_dir=str(tmp_path))
-    session.canonicalize()
-    session.run_defaults("moves")
+    canonicalize_unfused(session)  # fusion moves a time loop into the doalls it holds
+    session.run_defaults("finish")
     # the default scopes make each parallel map a kernel, so the agent scopes the first loop whole
     loop = next((label for label, row in session.row_index().items() if isinstance(row[0], LoopRegion)), None)
     assert loop is not None, "the fixture must have a loop, else it tests nothing"

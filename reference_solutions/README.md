@@ -27,8 +27,8 @@ python -m tactics.replay reference_solutions/<kernel>.py
 | `hmm_forward` | `inline-library` on the matrix-vector product and sum inside the time loop, then defaults | replayed |
 | `pagerank` | `inline-library` on `trans @ rank` and `sum(rank)` inside the iteration loop, then defaults | replayed |
 | `tsvc_2_s231` | `interchange-for-doall` to push the sequential loop inside the parallel map | replayed |
-| `tsvc_2_s233` | `for-fission` into independent halves, then `interchange-for-doall` on each | replayed |
-| `permute_3d` | `inline-library` on the transpose, `flatten-doalls`, then 3D `tile-doall` for cache locality | replayed |
+| `tsvc_2_s233` | `doall-fission`, `for-fission` into independent halves, then `interchange-for-doall` on each | replayed |
+| `permute_3d` | `inline-library` on the transpose, then 3D `tile-doall` for cache locality | replayed |
 | `fuse_stencil_through_transient` | defaults, then `doall-fusion` of the stencil into the transient producer | replayed |
 | `floyd_warshall` | `snapshot-reads` on row/column `k` slices so default `doall-fusion` eliminates the 2D temporary | replayed |
 | `conv2d_gn_scale_maxpool_clamp` | defaults, then `inline-library` on per-tap `TensorDot` nodes to avoid TTGT transposes | replayed (needs HPTT) |

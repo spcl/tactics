@@ -31,6 +31,7 @@ from dace.frontend.python.parser import DaceProgram
 from helpers import (
     NOT_MOVE_ARGUMENTS,
     apply_listed,
+    canonicalize_unfused,
     chain,
     listed_move,
     make_session,
@@ -190,7 +191,7 @@ def differs_after_rollback(session: Session, apply: Callable[[], MoveResult]) ->
 def test_rollback_after_drop_implied_guard(tmp_path: Path) -> None:
     """The guard reads a count only the canonical form makes, so the sweep before canonicalization never lists it."""
     session = make_session(test_session_moves.clip, tmp_path)
-    session.canonicalize()
+    canonicalize_unfused(session)
     move = listed_move(session, "drop-implied-guard")
 
     assert differs_after_rollback(session, lambda: session.apply_move(move.kind, move.labels)) == ""
@@ -358,7 +359,7 @@ def test_rollback_after_split_doall(tmp_path: Path) -> None:
 
 def test_rollback_after_split_blocking(tmp_path: Path) -> None:
     session = Session(comm_rank_programs.ring.to_sdfg(simplify=True), work_dir=str(tmp_path))
-    session.canonicalize()
+    canonicalize_unfused(session)
     split = session.list_moves("split-blocking")
 
     assert len(split) == 2, split  # the ring's Send and Recv

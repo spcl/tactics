@@ -93,12 +93,13 @@ Changelog = "https://github.com/spcl/tactics/blob/main/CHANGELOG.md"
 # spcl's PyPI `dace` installs the same `dace` package as dace-extended: never install it.
 # The bench's v1.2.1 branch pins its own dace-extended candidate; the port's candidate wins.
 override-dependencies = ["dace ; sys_platform == 'never'",
-    "dace-extended @ git+https://github.com/spcl/dace@bf8aa1ed388c726c0c80f5f8d6858e415a118b72"]
+    "dace-extended @ git+https://github.com/spcl/dace@d2fcba59b13260ccf49d3c0c7a56c73a59c00f7c"]
 
 # The v1.2.0 port tests against the unreleased dace-extended v1.2.0 candidate and HPCAgent-Bench's v1.2.1 port of it; the
 # release replaces these with the PyPI floors.
 [tool.uv.sources]
-dace-extended = { git = "https://github.com/spcl/dace", rev = "bf8aa1ed388c726c0c80f5f8d6858e415a118b72" }
+fp-arena = { git = "https://github.com/spcl/FP-Arena", rev = "cca36c8c8e1cff144a122ddd0156fc680a24a07f" }
+dace-extended = { git = "https://github.com/spcl/dace", rev = "d2fcba59b13260ccf49d3c0c7a56c73a59c00f7c" }
 hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "5719859c4deb7e0af157ecef2cc81c23cac7b257" }
 hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "5719859c4deb7e0af157ecef2cc81c23cac7b257", subdirectory = "agent" }
 
@@ -197,6 +198,8 @@ filterwarnings = [
     "ignore:Loop without a static loop variable/bounds:UserWarning:dace\\.",
     # a corpus program (CG's convergence test) decides on a reassociated sum by design
     "ignore:.*reach a discrete value:UserWarning:dace\\.",
+    # canonicalization leaves a guard it cannot distribute where it is, and says so
+    "ignore:(?s).*MoveIfIntoLoop. refusing to distribute guard:UserWarning:dace\\.",
     # Tactics relays a compiler's own warnings (generated code, a missing device for -arch=native) to the user
     "ignore:[\\w+.-]+ warnings \\[:UserWarning:tactics\\.build\\.toolchain",
 ]

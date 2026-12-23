@@ -10,6 +10,7 @@ from pathlib import Path
 import dace
 import numpy as np
 from dace.frontend.python.parser import DaceProgram
+from helpers import canonicalize_unfused
 
 from tactics.records import MoveStatus
 from tactics.session import Session
@@ -41,7 +42,7 @@ def paired(a: dace.float64[N], b: dace.float64[N]) -> None:
 
 def session(program: DaceProgram, tmp_path: Path) -> Session:
     sut = Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     return sut
 
 

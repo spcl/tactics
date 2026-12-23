@@ -76,8 +76,8 @@ def test_rollback_is_always_a_listed_move_and_takes_the_last_change_back(tmp_pat
 
 
 def dangling_read(sdfg: dace.SDFG, normalize_bodies: bool = True) -> None:
-    """Leave an access node of an array the program does not have: a program DaCe's validation refuses."""
-    next(iter(sdfg.states())).add_access("no_such_array")
+    """Leave a tasklet whose input nothing feeds: a program DaCe's validation refuses."""
+    next(iter(sdfg.states())).add_tasklet("unfed", {"value"}, {}, "pass")
 
 
 def test_a_move_that_builds_an_invalid_program_is_refused_and_undone(

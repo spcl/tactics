@@ -23,6 +23,7 @@ import pytest
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg import nodes
+from helpers import canonicalize_unfused
 
 from tactics import session as session_module
 from tactics.build import arena
@@ -90,6 +91,12 @@ def two_loops(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N], d: dac
 def session_of(program: dace.frontend.python.parser.DaceProgram, tmp_path: Path, sizes: int = SIZE) -> Session:
     session = Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": sizes})
     session.canonicalize()
+    return session
+
+
+def unfused_session_of(program: dace.frontend.python.parser.DaceProgram, tmp_path: Path) -> Session:
+    session = Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
+    canonicalize_unfused(session)
     return session
 
 
@@ -504,7 +511,7 @@ def test_feedback_builds_each_kernel_once_and_a_move_rebuilds_only_the_kernels_i
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sut = Session(two_loops.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE}, codegen="sweep")
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     inputs = {name: np.random.default_rng(0).random(SIZE) for name in ("a", "b", "c", "d")}
     built: list[str] = []
     real = build_kernel_library
@@ -549,7 +556,7 @@ def states(session: Session) -> list[str]:
 
 
 def test_a_default_after_a_placement_is_not_undone_by_the_next_placement(tmp_path: Path) -> None:
-    sut = session_of(two_nests, tmp_path)
+    sut = unfused_session_of(two_nests, tmp_path)
     separate = sut.view(states(sut)).count("doall")
     sut.place()  # the placement itself: run_defaults would also make kernels, which default moves cannot fuse
     sut.run_defaults("moves")

@@ -49,7 +49,8 @@ def scoped_session(tmp_path: Path) -> Session:
 
 def iterator_of(session: Session) -> str:
     (kernel,) = session.list_kernels()
-    (iterator,) = [s for s in kernel.symbols if s.startswith("_loop_it")]
+    loops = {r.loop_variable for r in session.sdfg.all_control_flow_regions() if isinstance(r, LoopRegion)}
+    (iterator,) = [s for s in kernel.symbols if s in loops]
     return iterator
 
 

@@ -8,6 +8,7 @@ exchange in the kernel phase, where nothing checks what the ranks send."""
 from comm_programs import halo_exchange, residual_in_time_loop
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.comm.nodes.node import CommNode
+from helpers import canonicalize_unfused
 
 from tactics.ir.comm import comm_class
 from tactics.ir.names import top_level_doalls
@@ -20,6 +21,12 @@ from tactics.stages.scopes import node_boundary
 def canonical(program: DaceProgram) -> Session:
     session = Session(program.to_sdfg(simplify=True))
     session.canonicalize()
+    return session
+
+
+def unfused(program: DaceProgram) -> Session:
+    session = Session(program.to_sdfg(simplify=True))
+    canonicalize_unfused(session)
     return session
 
 
@@ -40,7 +47,7 @@ def test_set_scope_refuses_a_row_and_a_block_that_holds_one() -> None:
 
 def test_the_default_scopes_cut_at_the_row_so_the_compute_around_it_forms_kernels() -> None:
     """The time loop holds two doalls and an Allreduce: taken whole it would be one kernel holding the exchange."""
-    session = canonical(residual_in_time_loop)
+    session = unfused(residual_in_time_loop)
 
     session.default_scopes()
 

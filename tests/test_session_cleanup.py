@@ -11,6 +11,7 @@ from typing import Any, cast
 import dace
 import numpy as np
 import pytest
+from helpers import canonicalize_unfused
 
 from tactics.ir.introspect import C
 from tactics.records import MoveStatus, Refusal
@@ -49,7 +50,7 @@ def three_stages(A: dace.float64[N], C: dace.float64[N]) -> None:
 
 def session(tmp_path: Path) -> Session:
     sut = Session(three_stages.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     return sut
 
 

@@ -325,7 +325,7 @@ def test_the_tool_sequences_move_inside_kernels_and_meet_the_gates(tmp_path: Pat
 #: The calls of seed 11 through the tools, before the sequences drew no scope call on a placed program (the rollbacks
 #: take back the placement and the third ``run_defaults``, so the gate admits the ``set_scope``).
 SEED_11_CALLS: list[Call] = [
-    ("set_scope", (["state8"],)),
+    ("set_scope", (["state4"],)),
     ("apply_scope_move", ("run-on-gpu", ["extcall_0"])),
     ("run_defaults", ("scopes",)),
     ("run_defaults", ("scopes",)),

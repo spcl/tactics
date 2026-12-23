@@ -91,7 +91,7 @@ def test_cpu_quickstart_prints_and_saves_the_kernel_dependency_lines(quickstart_
     assert all(f"  {line}" in stdout.splitlines() for line in lines)
 
 
-def test_cpu_quickstart_shows_four_loop_nests_becoming_one_map_in_its_saved_trees(
+def test_cpu_quickstart_shows_four_loop_nests_canonicalized_and_fused_into_one_map_in_its_saved_trees(
     quickstart_run: tuple[Path, str],
 ) -> None:
     out, stdout = quickstart_run
@@ -99,7 +99,7 @@ def test_cpu_quickstart_shows_four_loop_nests_becoming_one_map_in_its_saved_tree
     trees = {label: (out / "trees" / f"{label}.txt").read_text() for label in ("0-input", "1-canonical", "2-moved")}
 
     assert nest_kinds(trees["0-input"]) == {"maps": 0, "loops": 4}
-    assert nest_kinds(trees["1-canonical"]) == {"maps": 4, "loops": 0}
+    assert nest_kinds(trees["1-canonical"]) == {"maps": 1, "loops": 0}
     assert nest_kinds(trees["2-moved"]) == {"maps": 1, "loops": 0}
     assert all(tree.rstrip("\n") in stdout for tree in trees.values())
 
@@ -134,9 +134,9 @@ def test_jacobi_dependency_lines_carry_a_across_the_time_loop(jacobi_run: tuple[
     lines = (out / "kernel_deps.txt").read_text().splitlines()
 
     assert lines == [
-        "extcall_doall6: A <- extcall_doall10.A | program [carried: for0], N <- program",
-        "extcall_doall10: B <- extcall_doall6.B, N <- program",
-        "exit: A <- extcall_doall10.A | program, B <- extcall_doall6.B | program",
+        "extcall_doall6: A <- extcall_doall7.A | program [carried: for0], N <- program",
+        "extcall_doall7: B <- extcall_doall6.B, N <- program",
+        "exit: A <- extcall_doall7.A | program, B <- extcall_doall6.B | program",
     ]
 
 
@@ -145,7 +145,7 @@ def test_jacobi_builds_and_sweeps_both_kernels(jacobi_run: tuple[Path, str]) -> 
 
     config = json.loads((out / "6-variants.json").read_text())
 
-    assert list(config) == ["extcall_doall6", "extcall_doall10"]
+    assert list(config) == ["extcall_doall6", "extcall_doall7"]
     assert all(
         sorted(p.name for p in (out / "kernels" / name).iterdir()) == [f"{name}.cpp", f"lib{name}.a"] for name in config
     )

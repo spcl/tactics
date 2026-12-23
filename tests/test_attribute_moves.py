@@ -17,8 +17,8 @@ pytestmark = pytest.mark.e2e
 #: Two moves of two families on jacobi_1d's canonical form as the route journals them, then a written kernel; each
 #: replayed call builds and times the program, so the journal stays short.
 JOURNAL = [
-    ["apply_move", {"kind": "doall-fusion", "labels": ["doall9", "doall10"]}],
-    ["apply_move", {"kind": "tile-doall", "labels": ["doall6"], "tile_sizes": [32]}],
+    ["apply_move", {"kind": "tile-for", "labels": ["for0"], "tile_sizes": [4]}],
+    ["apply_move", {"kind": "vectorize-doall", "labels": ["doall6"], "lanes": [8]}],
     ["write_kernel", {"files": {"kernel_0.cpp": "sha256:00"}}],
 ]
 
@@ -33,10 +33,10 @@ def test_each_replayed_call_is_timed_and_named_by_family_up_to_the_first_written
     )  # fmt: skip
 
     result = json.loads(out.read_text())
-    assert [(row["index"], row["family"]) for row in result["rows"]] == [(0, "fusion"), (1, "tiling")]
+    assert [(row["index"], row["family"]) for row in result["rows"]] == [(0, "tiling"), (1, "vectorize")]
     assert all(row["time_us"] > 0 and row["ratio"] > 0 for row in result["rows"])
     assert (result["replayed"], result["unreplayed"]) == (2, {"kernel code": 1})
-    assert set(result["log_share_per_family"]) == {"fusion", "tiling"}
+    assert set(result["log_share_per_family"]) == {"tiling", "vectorize"}
 
 
 def test_a_journal_from_before_the_renames_replays_under_the_current_names() -> None:

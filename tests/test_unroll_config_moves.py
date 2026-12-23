@@ -320,12 +320,12 @@ def test_specialize_symbol_refuses_a_missing_name_or_value_an_array_the_program_
 def test_propagate_config_keeps_the_signature_and_the_codegen_flags(tmp_path: Path) -> None:
     sut = session(repeat, tmp_path)
     sut.canonicalize()
-    names, reductions = list(sut.sdfg.arg_names), sut.sdfg.openmp_array_reductions
-    assert reductions, "canonicalization no longer sets openmp_array_reductions; this test pins nothing"
+    names, sections = list(sut.sdfg.arg_names), sut.sdfg.openmp_sections
+    assert sections is False, "canonicalization no longer switches openmp_sections off; this test pins nothing"
 
     sut.apply_move("propagate-config", [], config_values={"K": [3]})
 
-    assert (sut.sdfg.arg_names, sut.sdfg.openmp_array_reductions) == (names, reductions)
+    assert (sut.sdfg.arg_names, sut.sdfg.openmp_sections) == (names, sections)
 
 
 def test_propagate_config_without_values_with_unknown_names_or_values_dace_refuses_is_illegal(tmp_path: Path) -> None:

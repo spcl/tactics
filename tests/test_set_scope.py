@@ -16,7 +16,7 @@ import pytest
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion, SDFGState
-from helpers import content_of, session_and_reference
+from helpers import canonicalize_unfused, content_of, session_and_reference
 from test_fusion_fuzz import load_program
 from test_placement import chain
 
@@ -430,7 +430,7 @@ def test_unsetting_a_kernel_whose_body_stays_nested_leaves_a_valid_program(tmp_p
     inlined; the nested SDFG that stays keeps its arguments, named as the connectors (``_out_...``), non-transient."""
     program, _ = load_program(tmp_path, 1702)
     session = Session(program.to_sdfg(simplify=True), targets=Targets(gpu=False), work_dir=str(tmp_path / "work"))
-    session.canonicalize()
+    canonicalize_unfused(session)
     session.describe()
     doalls = [label for label, (obj, _) in session.row_index().items() if isinstance(obj, nodes.MapEntry)]
     kernel = session.set_scope(doalls[1:2]).reason
@@ -443,7 +443,7 @@ def test_naming_an_empty_state_is_refused_and_changes_nothing(tmp_path: Path) ->
     """Inlining a kernel leaves its state empty, and the tree still names it; scoping it crashed in DaCe's
     ``nest_state_subgraph`` with ``KeyError: -1`` (the placement sequence fuzz, seed 1)."""
     session = Session(chain.to_sdfg(simplify=True), targets=Targets(gpu=False), work_dir=str(tmp_path))
-    session.canonicalize()
+    canonicalize_unfused(session)
     for kernel in session.default_scopes():
         assert session.unset_scope(kernel.name).status is MoveStatus.APPLIED
     session.describe()
