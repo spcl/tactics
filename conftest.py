@@ -4,7 +4,9 @@
 the run."""
 
 import os
+import tempfile
 from collections.abc import Iterator
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import dace
@@ -13,8 +15,13 @@ from hpcagent_agent import judge_key
 
 from tactics.corpus.bench import materialize_dace_corpus
 
-# The suite grades on the bench's published development key, as the bench's own suite does; a deployment sets its own.
-os.environ.setdefault(judge_key.JUDGE_KEY_ENV, judge_key.PUBLIC_DEV_KEY)
+# The suite grades on the bench's published development key; a deployment sets its own. A judge refuses the key in its
+# environment, which a graded library can read, so it is a file here, for this process and every one it starts.
+SECRETS = tempfile.TemporaryDirectory(prefix="tactics-judge-key-")
+Path(SECRETS.name, judge_key.JUDGE_KEY_ENV.lower()).write_text(judge_key.PUBLIC_DEV_KEY)
+os.environ.pop(judge_key.JUDGE_KEY_ENV, None)
+os.environ[judge_key.SECRETS_DIR_ENV] = SECRETS.name
+judge_key.SECRETS_DIR = Path(SECRETS.name)
 
 if TYPE_CHECKING:
     import numpy as np

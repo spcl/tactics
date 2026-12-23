@@ -281,7 +281,7 @@ def cdll_key(so: str | Path) -> tuple[str, int]:
 
 #: The library paths this process has opened: ``dlopen`` answers a path it has open with the old code, also after a
 #: rebuild replaced the file.
-OPENED: OrderedSet[str] = OrderedSet()
+OPENED: OrderedSet[str] = OrderedSet([])
 
 
 @functools.lru_cache(maxsize=128)

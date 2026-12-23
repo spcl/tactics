@@ -14,6 +14,7 @@ from typing import Literal
 from dace import SDFG, dtypes
 from dace.sdfg import nodes
 from dace.sdfg.propagation import propagate_memlets_sdfg
+from dace.sdfg.state import SDFGState
 from dace.transformation.dataflow import MapCollapse, MapTiling
 from dace.transformation.interstate.sdfg_nesting import InlineSDFG
 from dace.transformation.pass_pipeline import Pipeline
@@ -33,7 +34,7 @@ from ordered_set import OrderedSet
 from tactics.ir.introspect import tree_rows
 from tactics.ir.loops import parallelize_loops
 from tactics.records import MoveStatus
-from tactics.session import Session
+from tactics.session import Move, Session
 from tactics.stages.moves import PROPAGATE_CONFIG, config_names
 from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
 
@@ -46,6 +47,9 @@ __all__ = [
     "optimize_icon_vt_sdfg",
     "run_storage_moves",
 ]
+
+#: The moves that turn a doall around doalls into one doall, the one that keeps the most together first.
+PERFECT_NEST_KINDS = ("flatten-doalls", "interchange-doall-for", "doall-fission")
 
 #: Always-fixed ICON velocity_tendencies namelist flags.
 ICON_VT_FIXED_CONFIG: dict[str, int] = {"lextra_diffu": 1, "ldeepatmo": 0}
@@ -253,6 +257,42 @@ def run_storage_moves(session: Session, persistent: bool) -> list[RecipeStep]:
     return steps
 
 
+def holds_a_doall(state: SDFGState, entry: nodes.MapEntry) -> bool:
+    """Whether the body of ``entry`` holds a doall, in its nests too."""
+    return any(
+        isinstance(inner, nodes.MapEntry)
+        for node in state.scope_children()[entry]
+        for inner in ([n for n, _ in node.sdfg.all_nodes_recursive()] if isinstance(node, nodes.NestedSDFG) else [node])
+    )
+
+
+def next_perfect_nest_move(session: Session, depth: int) -> Move | None:
+    """The next move that takes a top-level doall of fewer than ``depth`` dimensions around other doalls towards one
+    doall over all of them, or ``None`` when no such doall takes one."""
+    for label, (row, state) in session.row_index().items():
+        if not isinstance(row, nodes.MapEntry) or state is None or state.entry_node(row) is not None:
+            continue
+        if len(row.map.params) >= depth or not holds_a_doall(state, row):
+            continue
+        for kind in PERFECT_NEST_KINDS:
+            for move in session.list_moves(kind, labels=[label]):
+                if move.labels[0] == label:
+                    return move
+    return None
+
+
+def run_perfect_nests(session: Session, depth: int = 3) -> RecipeStep:
+    """Make each top-level doall around other doalls one doall over up to ``depth`` dimensions (levels, blocks and
+    cells, as OpenACC collapses them): a GPU kernel over the levels alone has a hundred threads."""
+    done: list[str] = []
+    while (move := next_perfect_nest_move(session, depth)) is not None:
+        res = session.apply_move(move.kind, move.labels)
+        if res.status is not MoveStatus.APPLIED:
+            raise RuntimeError(f"listed {move.kind} {move.labels} did not apply: {res.reason}")
+        done.append(f"{move.kind} {','.join(move.labels)}")
+    return RecipeStep("perfect-nests", "applied" if done else "skipped", "; ".join(done) or "none")
+
+
 def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -> RecipeReport:
     """Drive the ICON velocity_tendencies recipe through ``session``'s legal moves and scopes."""
     cfg = config or IconVtConfig(target="gpu" if session.targets.gpu else "cpu")
@@ -294,6 +334,9 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
 
     session.run_defaults("moves")
     steps.append(RecipeStep("default-moves", "applied", "ran Tactics default fusion and structured moves"))
+
+    if cfg.target == "gpu":
+        steps.append(run_perfect_nests(session))
 
     if cfg.target == "cpu" and cfg.tile_sizes:
         tiled_labels: list[str] = []

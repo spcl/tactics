@@ -6,7 +6,7 @@ description: "Whole-program DaCe optimization: legal moves, scoped kernels, plac
 # Every kernel links LLVM libomp; the bench starts the session process in libomp's OpenMP context.
 openmp: libomp
 # The routes import the benchmark through hpcagent_bench.plugin_api only; `plugins check` enforces it.
-api: 1
+api: 2
 # Beyond the folders every agent container binds (tools, prompt, agents): what the agent-side tools import.
 agent_paths: [answers.py]
 

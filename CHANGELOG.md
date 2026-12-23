@@ -7,6 +7,9 @@
 
 ### Changed
 
+- **Plugin API 2**: `plugin.yaml` declares `api: 2`, which HPCAgent-Bench 1.2.1 requires.
+- **ICON VT recipe**: on the GPU each doall over the levels around doalls over blocks or cells becomes one doall over all
+  of them, through `flatten-doalls`, `interchange-doall-for` and `doall-fission`.
 - **Every agent starts from the fused program**: stage 1 runs DaCe's canonicalization with its fusion stage and nothing
   after it, so nothing is finalized or specialized. It stopped before fusion.
 - **dace-extended v1.2.0**: Tactics builds on the v1.2.0 passes (guard hoisting, vectorization, megakernel, staging)

@@ -11,7 +11,7 @@ import dace
 import networkx as nx
 import numpy as np
 import pytest
-from dace.libraries.mpi.nodes.send import Send
+from dace.libraries.comm.nodes import Send
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.sdfg import nodes
 from helpers import two_kernels

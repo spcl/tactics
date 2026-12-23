@@ -14,7 +14,7 @@ from test_storage_moves import transient_in_a_doall_body
 
 from tactics import IconVtConfig, Session, apply_icon_vt_recipe, optimize_icon_vt_sdfg
 from tactics.corpus.bench import corpus_kernel, preset_sizes
-from tactics.recipes.icon_vt import ICON_VT_FIXED_CONFIG, run_storage_moves
+from tactics.recipes.icon_vt import ICON_VT_FIXED_CONFIG, run_perfect_nests, run_storage_moves
 from tactics.server import Setup, started_session
 from tactics.stages.compress_indices import compress_index_arrays
 from tactics.stages.moves import COMPRESS_INDICES, PROPAGATE_CONFIG, config_names
@@ -96,6 +96,33 @@ def test_the_recipe_lifts_a_body_temporary_and_keeps_it_across_calls_with_the_st
     assert [(step.name, step.status) for step in steps] == [("lift-transients", "applied"), ("set-lifetime", "applied")]
     assert [move.kind for move in session.applied] == [LIFT_TRANSIENT, SET_LIFETIME]
     assert session.sdfg.arrays["tmp"].lifetime is dace.AllocationLifetime.Persistent
+
+
+@dace.program
+def levels_around_cells(a: dace.float64[NLEV, NPROMA], b: dace.float64[NLEV, NPROMA], c: dace.float64[NLEV, N]) -> None:
+    for k in dace.map[0:NLEV]:
+        for e in dace.map[0:NPROMA]:
+            b[k, e] = a[k, e] * 0.5
+        for i in dace.map[0:N]:
+            c[k, i] = a[k, 0] + i
+
+
+# Reproducer (never remove): ICON VT kept GPU kernels over the levels alone, with the cells run in order inside each
+# thread (269 ms on a GH200 where the OpenACC version takes 2.4 ms).
+def test_a_doall_over_levels_around_doalls_over_cells_becomes_doalls_over_both() -> None:
+    session = Session(levels_around_cells.to_sdfg(simplify=True), sizes={"NLEV": 4, "NPROMA": 8, "N": 6})
+    a = np.random.default_rng(3).random((4, 8))
+    b, c = np.zeros((4, 8)), np.zeros((4, 6))
+
+    step = run_perfect_nests(session, depth=2)
+
+    doalls = [n for n, _ in session.sdfg.all_nodes_recursive() if isinstance(n, dace.nodes.MapEntry)]
+    assert step.status == "applied", step
+    assert sorted(len(entry.map.params) for entry in doalls) == [2, 2], session.describe()
+    session.sdfg(a=a, b=b, c=c, NLEV=4, NPROMA=8, N=6)
+    np.testing.assert_array_equal(b, a * 0.5)
+    np.testing.assert_array_equal(c, a[:, :1] + np.arange(6))
+    assert run_perfect_nests(session, depth=2).status == "skipped"
 
 
 # Reproducer (never remove): dace-extended 1.2.0 gives a program's temporaries the scope lifetime, and the recipe kept

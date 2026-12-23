@@ -287,7 +287,7 @@ def test_a_trial_that_fails_to_copy_is_the_variants_record() -> None:
         def __init__(self) -> None:
             pass
 
-        def trial(self) -> Session:
+        def trial(self, sizes: object = None) -> Session:
             raise RuntimeError("no copy")
 
     record = run_variant(

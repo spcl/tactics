@@ -268,7 +268,8 @@ def test_a_copy_never_moves_into_a_block(tmp_path: Path) -> None:
 def test_a_copy_under_a_condition_does_not_leave_its_branch(tmp_path: Path) -> None:
     sut = session(guarded_copy, tmp_path)
     # the read of the condition's element is a copy too, outside the branch
-    (row,) = [label for label in copy_rows(sut) if sut.row_index()[label][1].parent_graph is not sut.sdfg]
+    branch = [state.label for state in copy_states(sut.sdfg) if state.parent_graph is not sut.sdfg]
+    (row,) = [label for label in copy_rows(sut) if (st := sut.row_index()[label][1]) is not None and st.label in branch]
     outer = next(label for label, (obj, st) in sut.row_index().items() if st is None and obj.parent_graph is sut.sdfg)
 
     result = sut.apply_move("lib-before", [row, outer])
