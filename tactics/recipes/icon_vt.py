@@ -85,14 +85,17 @@ class RecipeReport:
 
 
 def program_lifetime_arrays(sdfg: SDFG) -> list[str]:
-    """The temporaries of ``sdfg`` (root and nested) allocated once per call outside registers, which the GPU recipe
-    keeps across calls."""
+    """The temporaries the GPU recipe keeps across calls: those of ``sdfg`` itself, and those of its nests allocated
+    once per call, registers left out."""
     names = OrderedSet(
         name
         for graph in sdfg.all_sdfgs_recursive()
         for name, desc in graph.arrays.items()
         if desc.transient
-        and desc.lifetime == dtypes.AllocationLifetime.SDFG
+        and (
+            desc.lifetime == dtypes.AllocationLifetime.SDFG
+            or (graph is sdfg and desc.lifetime == dtypes.AllocationLifetime.Scope)
+        )
         and desc.storage != dtypes.StorageType.Register
     )
     return sorted(names)

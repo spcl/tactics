@@ -98,6 +98,22 @@ def test_the_recipe_lifts_a_body_temporary_and_keeps_it_across_calls_with_the_st
     assert session.sdfg.arrays["tmp"].lifetime is dace.AllocationLifetime.Persistent
 
 
+# Reproducer (never remove): dace-extended 1.2.0 gives a program's temporaries the scope lifetime, and the recipe kept
+# only those of the program lifetime, so ICON VT allocated every GPU temporary on each call.
+@pytest.mark.parametrize("lifetime", ["Scope", "SDFG"])
+def test_the_recipe_keeps_a_temporary_of_the_program_itself_across_calls(lifetime: str) -> None:
+    sdfg = transient_in_a_doall_body()
+    size = dace.symbol("N", dtype=dace.int64)
+    sdfg.add_transient("between", [size], dace.float64, lifetime=dace.dtypes.AllocationLifetime[lifetime])
+    first = sdfg.add_state_before(sdfg.start_block, "fill", is_start_block=True)
+    first.add_mapped_tasklet("fill", {"i": "0:N"}, {}, "o = 1.0", {"o": dace.Memlet("between[i]")}, external_edges=True)
+    session = Session(sdfg, sizes={"N": 5, "K": 4})
+
+    run_storage_moves(session, persistent=True)
+
+    assert session.sdfg.arrays["between"].lifetime == dace.dtypes.AllocationLifetime.Persistent
+
+
 @pytest.mark.integration
 @pytest.mark.timeout(1800)
 def test_the_recipe_lifts_all_twelve_body_temporaries_of_the_bench_vt_kernel() -> None:
