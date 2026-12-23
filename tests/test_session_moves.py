@@ -739,6 +739,29 @@ def test_loop_map_interchange_with_a_map_outside_the_loop_is_illegal() -> None:
 # loop fission
 
 
+@dace.program
+def eight_siblings(a: dace.float64[N], b: dace.float64[8, N]) -> None:
+    b[0] = a + 1
+    b[1] = a + 2
+    b[2] = a + 3
+    b[3] = a + 4
+    b[4] = a + 5
+    b[5] = a + 6
+    b[6] = a + 7
+    b[7] = a + 8
+
+
+def test_listed_fusions_grow_with_the_maps_not_with_their_pairs() -> None:
+    sut = Session(eight_siblings.to_sdfg(simplify=True))
+    canonicalize_unfused(sut)
+    maps = len(top_level_maps(sut.sdfg))
+
+    listed = sut.list_moves("doall-fusion")
+
+    assert maps == 8
+    assert 0 < len(listed) <= 2 * maps < maps * (maps - 1) // 2
+
+
 def test_loop_fission_splits_independent_recurrences_into_one_loop_each() -> None:
     sut, reference = session_and_reference(two_recurrences)
 

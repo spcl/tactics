@@ -57,7 +57,8 @@ def test_listed_moves_grow_with_the_maps_not_with_their_pairs(cloudsc_monolith: 
     kinds = Counter(move.kind for move in listed)
 
     assert set(kinds) <= set(MOVE_SHAPES)
-    assert 0 < kinds["doall-fusion"] <= 2 * maps, kinds
+    # the program starts fused, so few pairs or none are left; test_session_moves lists many on an unfused one
+    assert kinds["doall-fusion"] <= 2 * maps, kinds
 
 
 def test_a_straight_run_of_blocks_becomes_one_kernel_and_unsetting_it_restores_a_correct_program(
