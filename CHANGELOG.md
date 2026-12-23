@@ -63,6 +63,15 @@
 - A session rebuilt after a crash repeats `run_defaults` for moves and scopes.
 - A measurement at half the sizes times every kernel at those sizes.
 - An authored move inside a placed kernel changes that kernel.
+- `lib-into` an earlier state runs the call after the loops that still read what it overwrites.
+- Communication motion counts an array a transition or condition reads as read whole.
+- `split-blocking` keeps the communicator of a `Send` or `Recv`.
+- `compress-indices` leaves an array already named like its narrow copy alone.
+- A GPU program keeps an argument that only a branch or loop condition reads in host memory.
+- A library rebuilt at the same path runs its new code.
+- A sweep builds in folders no stopped sweep still writes, and an output the kernel leaves undefined adds nothing to
+  `maxdiff`.
+- `tune_move` no longer offers `set-schedule-gpu`, which it always refused.
 
 ## 0.2.4 (2026-12-16)
 

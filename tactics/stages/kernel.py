@@ -301,7 +301,8 @@ def kernel_numbers(expected: Expected | None, outputs: dict[str, np.ndarray], ti
     if expected is None:
         return KernelNumbers(maxdiff=0.0, md_rel=0.0, within=True, time_us=time_us)
     grade = grade_kernel(expected, outputs)
-    maxdiff, scaled = diff_stats(expected.outputs, outputs)
+    # an output whose values the kernel leaves undefined is no difference; one it dropped is
+    maxdiff, _ = diff_stats(expected.outputs, {name: outputs[name] for name in expected.outputs if name in outputs})
     return KernelNumbers(
         maxdiff=maxdiff, md_rel=grade.error, within=grade.ok, time_us=time_us, ungradeable=grade.ungradeable
     )

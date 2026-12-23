@@ -304,8 +304,8 @@ def runs(state: SDFGState, end: nodes.Node) -> tuple[symbolic_facts.Relation, ..
 
 def block_extents(block: ControlFlowBlock, names: set[str], writes: bool) -> dict[str, list[Guarded] | None]:
     """The elements of each container of ``names`` that ``block`` writes (``writes``) or reads, from the memlets at
-    its access nodes, each with what holds whenever it is touched (:func:`runs`). A container touched elsewhere (a
-    transition), or through a subset naming a symbol a region assigns, counts whole."""
+    its access nodes, each with what holds whenever it is touched (:func:`runs`). A container a transition or a
+    condition reads too, or through a subset naming a symbol a region assigns, counts whole."""
     states = [block] if isinstance(block, SDFGState) else list(cast(ControlFlowRegion, block).states())
     changing = set() if isinstance(block, SDFGState) else assigned_symbols(block)
     extents: dict[str, list[Guarded] | None] = {}
@@ -326,7 +326,22 @@ def block_extents(block: ControlFlowBlock, names: set[str], writes: bool) -> dic
                 extents[name] = (
                     None if known is None or extent is None else [*known, *((part, guard) for part in extent)]
                 )
+    if not writes and not isinstance(block, SDFGState):
+        read = condition_reads(cast(ControlFlowRegion, block))
+        extents.update(dict.fromkeys(names & read))
     return {name: extents.get(name) for name in names}
+
+
+def condition_reads(region: ControlFlowRegion) -> set[str]:
+    """The names the transitions and the branch and loop conditions of ``region`` read, at any depth."""
+    edges = (name for edge in region.all_interstate_edges() for name in edge.data.free_symbols)
+    codes = (
+        name
+        for block in (region, *region.all_control_flow_blocks())
+        for code in block.get_meta_codeblocks()
+        for name in code.get_free_symbols()
+    )
+    return {*edges, *codes}
 
 
 def overlapping(
@@ -598,9 +613,21 @@ def join_refusal(target: SDFGState, clashing: list[nodes.AccessNode], effect: Ef
     return None
 
 
+def consumers(state: SDFGState, access: nodes.AccessNode) -> list[nodes.Node]:
+    """What has read ``access`` once it is done: the exit of each doall reading it, the readers of each view of it,
+    every other reader itself."""
+    found: list[nodes.Node] = []
+    for node in [edge.dst for edge in state.out_edges(access) if not edge.data.is_empty()]:
+        if isinstance(node, nodes.AccessNode) and isinstance(node.desc(state.sdfg), dace.data.View):
+            found += consumers(state, node) or [node]
+        else:
+            found.append(state.exit_node(node) if isinstance(node, nodes.EntryNode) else node)
+    return found
+
+
 def joint_for(target: SDFGState, clashing: list[nodes.AccessNode], effect: Effect, earlier: bool) -> Joint:
-    """The call joins ``target`` after every ``clashing`` access when from a later point (``earlier``), reading each
-    input from its last writer there, or before them when from an earlier one, writing into the access nodes there
+    """The call joins ``target`` after every ``clashing`` access when from a later point (``earlier``), and after the
+    readers of each one it writes, reading each input from its last writer there, or before them when from an earlier one, writing into the access nodes there
     that nothing writes yet."""
     if earlier:
         sources = {}
@@ -609,7 +636,10 @@ def joint_for(target: SDFGState, clashing: list[nodes.AccessNode], effect: Effec
             if isinstance(last, nodes.AccessNode):
                 sources[name] = last
         work = [target.exit_node(n) if isinstance(n, nodes.EntryNode) else n for n in device_work(target)]
-        before = [a for a in clashing if a not in sources.values()] + (work if effect.device else [])
+        before: list[nodes.Node] = list(work) if effect.device else []
+        for access in clashing:
+            read = consumers(target, access) if access.data in effect.writes else []
+            before += read or ([] if access in sources.values() else [access])
         return Joint(target, sources, {}, before, [])
     sinks = {}
     for name in effect.writes:
@@ -821,6 +851,9 @@ def started(state: SDFGState, node: nodes.Node) -> nodes.LibraryNode:
     assert isinstance(node, (Send, Recv)), "split_blocking_refusal let only these through"
     start: nodes.LibraryNode = (Isend if isinstance(node, Send) else Irecv)(node.label)
     start.implementation = node.implementation
+    for conn in node.in_connectors:  # a communicator or grid the call names
+        if conn not in start.in_connectors:
+            start.add_in_connector(conn)
     state.add_node(start)
     for edge in state.in_edges(node):
         state.add_edge(edge.src, edge.src_conn, start, edge.dst_conn, copy.deepcopy(edge.data))

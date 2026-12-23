@@ -11,7 +11,7 @@ accepted gap. ``compress-indices-assumed`` has one body, reading the narrowed ar
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 import dace
 import numpy as np
@@ -184,17 +184,15 @@ def rename_in_region(region: ControlFlowRegion, rename_map: dict[str, str], targ
 def prepend_convert_state(
     sdfg: SDFG,
     region: ControlFlowRegion,
-    original_names: Sequence[str],
-    suffix: str,
+    siblings: Mapping[str, str],
     target_dtype: dtypes.typeclass,
 ) -> None:
-    """Prepend a state to ``region`` casting each ``name`` into its narrow transient sibling ``<name>_<suffix>``."""
+    """Prepend a state to ``region`` casting each array of ``siblings`` into its narrow transient sibling."""
     prior_start = region.start_block
-    convert_state = SDFGState(unique_label(sdfg, f"_convert_to_{suffix}"), sdfg=sdfg)
+    convert_state = SDFGState(unique_label(sdfg, f"_convert_to_{target_dtype.to_string()}"), sdfg=sdfg)
     region.add_node(convert_state, is_start_block=True)
-    for name in original_names:
+    for name, sibling in siblings.items():
         desc = sdfg.arrays[name]
-        sibling = f"{name}_{suffix}"
         in_node = convert_state.add_read(name)
         out_node = convert_state.add_write(sibling)
         axis_vars = [f"_cvt_d{i}" for i in range(len(desc.shape))]
@@ -330,18 +328,17 @@ def replace_region_with_conditional(
     return cond_block
 
 
-def add_siblings(sdfg: SDFG, array_names: Iterable[str], target_dtype: dtypes.typeclass, suffix: str) -> list[str]:
-    """Declare the narrow transient ``<name>_<suffix>`` of every array in ``array_names``. Returns the arrays."""
-    targets = list(dict.fromkeys(array_names))
-    for name in targets:
-        sibling = f"{name}_{suffix}"
-        if sibling not in sdfg.arrays:
-            desc = copy.deepcopy(sdfg.arrays[name])
-            desc.dtype = target_dtype
-            desc.transient = True
-            desc.lifetime = dtypes.AllocationLifetime.SDFG
-            sdfg.add_datadesc(sibling, desc)
-    return targets
+def add_siblings(sdfg: SDFG, array_names: Iterable[str], target_dtype: dtypes.typeclass) -> dict[str, str]:
+    """Declare a narrow transient for every array in ``array_names``: array -> its new sibling, ``<name>_<dtype>``
+    where the program has no such array."""
+    siblings: dict[str, str] = {}
+    for name in dict.fromkeys(array_names):
+        desc = copy.deepcopy(sdfg.arrays[name])
+        desc.dtype = target_dtype
+        desc.transient = True
+        desc.lifetime = dtypes.AllocationLifetime.SDFG
+        siblings[name] = sdfg.add_datadesc(f"{name}_{target_dtype.to_string()}", desc, find_new_name=True)
+    return siblings
 
 
 def bounds_of_dtype(target_dtype: dtypes.typeclass) -> tuple[int, int]:
@@ -358,8 +355,7 @@ def compress_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: 
     """Keep the body of ``sdfg`` as it was and a clone reading ``array_names`` narrowed to ``target_dtype``. A range
     check on the first call (and when an array's extent changes) picks the clone when every element fits, else the
     original body. Returns the number of arrays narrowed."""
-    suffix = target_dtype.to_string()
-    targets = add_siblings(sdfg, array_names, target_dtype, suffix)
+    targets = add_siblings(sdfg, array_names, target_dtype)
     if not targets or not sdfg.nodes():
         return 0
     original = wrap_body_in_region(sdfg, unique_label(sdfg, "_body_original"))
@@ -371,9 +367,9 @@ def compress_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: 
     add_persistent(sdfg, extents_name, len(targets), dtypes.int64)
     lo, hi = bounds_of_dtype(target_dtype)
     dispatch = replace_region_with_conditional(sdfg, original, clone, f"{ok_name}[0] == 1")
-    rename_in_region(clone, {name: f"{name}_{suffix}" for name in targets}, target_dtype)
-    prepend_convert_state(sdfg, clone, targets, suffix, target_dtype)
-    insert_before(sdfg, dispatch, first_call_check(sdfg, targets, lo, hi, ok_name, extents_name))
+    rename_in_region(clone, targets, target_dtype)
+    prepend_convert_state(sdfg, clone, targets, target_dtype)
+    insert_before(sdfg, dispatch, first_call_check(sdfg, list(targets), lo, hi, ok_name, extents_name))
     set_nested_sdfg_parent_references(sdfg)
     sdfg.reset_cfg_list()
     return len(targets)
@@ -382,13 +378,12 @@ def compress_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: 
 def narrow_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: dtypes.typeclass) -> int:
     """Make the body of ``sdfg`` read ``array_names`` narrowed to ``target_dtype``, with no check and no other body:
     an element outside the narrow range wraps. Returns the number of arrays narrowed."""
-    suffix = target_dtype.to_string()
-    targets = add_siblings(sdfg, array_names, target_dtype, suffix)
+    targets = add_siblings(sdfg, array_names, target_dtype)
     if not targets or not sdfg.nodes():
         return 0
     region = wrap_body_in_region(sdfg, unique_label(sdfg, "_body_compressed"))
-    rename_in_region(region, {name: f"{name}_{suffix}" for name in targets}, target_dtype)
-    prepend_convert_state(sdfg, region, targets, suffix, target_dtype)
+    rename_in_region(region, targets, target_dtype)
+    prepend_convert_state(sdfg, region, targets, target_dtype)
     set_nested_sdfg_parent_references(sdfg)
     sdfg.reset_cfg_list()
     return len(targets)

@@ -231,7 +231,7 @@ def calls_doubled(a: dace.float64[N], b: dace.float64[N]) -> None:
 
 
 def test_gpu_offloading_places_a_nested_sdfg_at_the_top_level_of_a_state() -> None:
-    """DaCe places a host-level nested SDFG with a fresh ``type(self)(taskloop_overrides, host_maps)``, so
+    """DaCe places a host-level nested SDFG with a fresh ``type(self)()``, so
     ``OffloadKernels`` must build from DaCe's arguments alone (H1 `cloudsc_solver_carry`'s GPU reference raised
     a missing-argument ``TypeError`` there)."""
     sdfg = calls_doubled.to_sdfg(simplify=False)

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from ordered_set import OrderedSet
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -278,10 +279,25 @@ def cdll_key(so: str | Path) -> tuple[str, int]:
     return (str(resolved), resolved.stat().st_mtime_ns)
 
 
+#: The library paths this process has opened: ``dlopen`` answers a path it has open with the old code, also after a
+#: rebuild replaced the file.
+OPENED: OrderedSet[str] = OrderedSet()
+
+
 @functools.lru_cache(maxsize=128)
 def cached_cdll(key: tuple[str, int]) -> ctypes.CDLL:
-    """One ``CDLL`` per library file, so repeated measurements stop paying a ``dlopen`` per call."""
-    return ctypes.CDLL(key[0])
+    """One ``CDLL`` per library file, so repeated measurements stop paying a ``dlopen`` per call. A file rebuilt at a
+    path opened before is opened under a name of its own."""
+    path, built = key
+    if path not in OPENED:
+        OPENED.add(path)
+        return ctypes.CDLL(path)
+    alias = Path(f"{path}.{built}.{os.getpid()}")
+    alias.symlink_to(path)
+    try:
+        return ctypes.CDLL(str(alias))
+    finally:
+        alias.unlink()
 
 
 def entry(so: str | Path, symbol: str, argtypes: list[CType]) -> Any:

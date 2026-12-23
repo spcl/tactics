@@ -186,7 +186,12 @@ def select_variant(
         sweep goes on from there."""
     finished = done if done is not None else {}
     todo = [variant for variant in dict.fromkeys(variants) if variant not in finished]
-    dirs = [out_dir / f"v{len(finished) + i}" for i in range(len(todo))]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # past every folder there: the compilers of a stopped sweep may still write theirs
+    taken = len(list(out_dir.glob("v*")))
+    dirs = [out_dir / f"v{taken + i}" for i in range(len(todo))]
+    for folder in dirs:
+        folder.mkdir()
     pool = ThreadPoolExecutor(build_workers())
     try:
         builds = list(pool.map(build_variant, [src] * len(todo), todo, dirs))

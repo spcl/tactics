@@ -184,17 +184,15 @@ class Labeled(Args):
 
 
 class TuneMove(Labeled):
-    kind: Literal["tile-doall", "tile-for", "vectorize-doall", "set-schedule-gpu"] = pydantic.Field(
-        description="The move to try sizes of: tile sizes (tiling), lanes (vectorize-doall), block (set-schedule-gpu)."
+    kind: Literal["tile-doall", "tile-for", "vectorize-doall"] = pydantic.Field(
+        description="The move to try sizes of: tile sizes (tiling) or lanes (vectorize-doall)."
     )
     values: list[list[int]] = pydantic.Field(
         min_length=TUNE_SIZES_MIN,
         max_length=TUNE_SIZES_MAX,
         description="1 to 4 values of the kind's sizes, each as apply_move takes them, e.g. [[64], [128], [256]].",
     )
-    scope: str | None = pydantic.Field(
-        default=None, description="The kernel, as apply_move takes it. set-schedule-gpu needs one."
-    )
+    scope: str | None = pydantic.Field(default=None, description="The kernel, as apply_move takes it.")
 
 
 class ExamplePair(Args):

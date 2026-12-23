@@ -1572,7 +1572,7 @@ def plan_tile_for(row: Row, tile_sizes: Sequence[int] = ()) -> Rewrite | str:
 
 def plan_untile_for(row: Row) -> Rewrite | str:
     loop = cast(LoopRegion, row[0])
-    if not UntileLoops().can_untile(loop):
+    if UntileLoops().match_tile_pair(loop) is None:
         return Refused(
             f"{loop.label} is not a loop over tiles holding the loop over one tile's points.", Refusal.WRONG_ROW_KIND
         )

@@ -304,9 +304,12 @@ def cluster_requests(requests: Iterable[Asked], targets: Targets) -> list[Cluste
 
 
 def copied_lines(text: str, reference: str) -> bool:
-    """Whether ``text`` holds :data:`LEAK_LINES` consecutive non-blank lines of ``reference`` in order."""
-    ours = [line.strip() for line in text.splitlines() if line.strip()]
-    theirs = [line.strip() for line in reference.splitlines() if line.strip() and not line.strip().startswith("#")]
+    """Whether ``text`` holds :data:`LEAK_LINES` consecutive lines of ``reference`` in order, blank lines and comment
+    lines of either left out."""
+    ours, theirs = (
+        [line.strip() for line in source.splitlines() if line.strip() and not line.strip().startswith(("#", "//"))]
+        for source in (text, reference)
+    )
     windows = {tuple(theirs[i : i + LEAK_LINES]) for i in range(len(theirs) - LEAK_LINES + 1)}
     return any(tuple(ours[i : i + LEAK_LINES]) in windows for i in range(len(ours) - LEAK_LINES + 1))
 

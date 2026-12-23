@@ -49,7 +49,7 @@ Batching, tuning, and scoping tools
 - ``apply_moves``: applies a small sequence of moves atomically (all or nothing) and verifies the final result (or each
   prefix with ``verify=each``, or skips checking with ``verify=none``) against a cached check-size reference. Applied
   moves remain individually undoable via ``rollback``.
-- ``tune_move``: trials candidate parameter values (e.g., tile sizes, vector lanes, GPU block sizes) at full sizes and
+- ``tune_move``: trials candidate parameter values (e.g., tile sizes, vector lanes) at full sizes and
   keeps the fastest valid choice that beats the baseline beyond the regression guard margin, leaving rollback history
   and labels clean as if only the winning move ran.
 - ``apply_scope_move`` / ``finalize_scope``: in ``scopes``, places kernels (``run-on-cpu``, ``run-on-gpu``, persistent

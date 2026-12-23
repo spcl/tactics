@@ -335,6 +335,12 @@ class Stopper:
             self.armed_now = before and not self.asked
 
 
+def copied_unit(unit: Path, folder: Path) -> Path:
+    """``unit`` copied into ``folder``, which is made."""
+    folder.mkdir(parents=True, exist_ok=True)
+    return Path(shutil.copy(unit, folder))
+
+
 def computed_symbols(src: KernelSource, sizes: Mapping[str, SymbolValue]) -> list[str]:
     """The symbols kernel ``src`` takes that ``sizes`` has no value for: ones only the running program computes."""
     return [s for s in src.boundary.symbols if s not in sizes]
@@ -3824,17 +3830,22 @@ class Session:
             return parsed(self.pipeline[1])
         return PassProgram()
 
-    def pass_units(self) -> dict[str, Path]:
-        """Each CPU kernel's CPF unit, as the moves start from it: on a trial when the program has no kernels yet."""
+    def pass_units(self, folder: Path) -> dict[str, Path]:
+        """A copy in ``folder`` of each CPU kernel's CPF unit, as the moves start from it: made on a trial when the
+        program has no kernels yet."""
         session = self
         if not self.kernels():
             session = self.trial()
             session.default_scopes()
-        return {
-            name: session.default_kernel(name).unit
-            for name, ext in session.kernels().items()
-            if kernel_device(ext) == "cpu"
-        }
+        try:
+            return {
+                name: copied_unit(session.default_kernel(name).unit, folder / name)
+                for name, ext in session.kernels().items()
+                if kernel_device(ext) == "cpu"
+            }
+        finally:
+            if session is not self:
+                shutil.rmtree(session.work_dir, ignore_errors=True)
 
     def pass_ir(self, program: PassProgram, folder: Path) -> dict[str, str]:
         """Each CPU kernel's IR after ``program``'s moves, MLIR in the MLIR phase, LLVM after: built in ``folder``.
@@ -3842,10 +3853,7 @@ class Session:
         :raises PipelineError: A step failed, with its output."""
         compiler = shutil.which(PIPELINE_COMPILER) or PIPELINE_COMPILER
         out: dict[str, str] = {}
-        for name, unit in self.pass_units().items():
-            copy_of = folder / name / unit.name
-            copy_of.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(unit, copy_of)
+        for name, copy_of in self.pass_units(folder).items():
             if program.phase == "mlir":
                 out[name] = mlir_after(copy_of, compiler, program.of("mlir")).read_text()
             else:

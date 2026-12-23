@@ -257,6 +257,7 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
 
     if cfg.layout_permutations:
         applied_layouts: list[str] = []
+        refused: list[str] = []
         for name, order in cfg.layout_permutations.items():
             if name in session.sdfg.arrays:
                 res = session.apply_move(
@@ -264,11 +265,14 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
                 )
                 if res.status.name == "APPLIED":
                     applied_layouts.append(name)
+                else:
+                    refused.append(f"{name}: {res.reason}")
         steps.append(
             RecipeStep(
                 "relayout",
                 "applied" if applied_layouts else "skipped",
-                f"permuted {applied_layouts}" if applied_layouts else "no matching layout arrays",
+                "; ".join([f"permuted {applied_layouts}"] * bool(applied_layouts) + refused)
+                or "no matching layout arrays",
             )
         )
 

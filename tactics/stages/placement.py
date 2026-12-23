@@ -43,19 +43,18 @@ class OffloadKernels(OffloadToAccelerator):
     places their operands in host memory and copies around them.
 
     The positional parameters are DaCe's, because DaCe places each host-level nested SDFG with a fresh
-    ``type(self)(taskloop_overrides, host_maps)``. ``host_kernels`` defaults to none there: that body offloader only
+    ``type(self)()``. ``host_kernels`` defaults to none there: that body offloader only
     places copies. The schedules, the one place ``host_kernels`` is read, are assigned tree-wide by the outer pass."""
 
     __slots__ = ("host_kernels",)
 
     def __init__(
         self,
-        taskloop_overrides: dict[str, bool] | None = None,
         host_maps: HostMapSpec = None,
         *,
         host_kernels: list[str] | None = None,
     ) -> None:
-        super().__init__(taskloop_overrides, host_maps)
+        super().__init__(host_maps)
         self.host_kernels = list(host_kernels or ())
 
     def find_taskloops(self, sdfg: dace.SDFG) -> None:

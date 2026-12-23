@@ -47,9 +47,16 @@ class Final(Record):
 
 
 def host_touched(sdfg: dace.SDFG, name: str) -> bool:
-    """Whether code that runs on the host reads or writes argument ``name``: a transition, or a node other than a copy
-    to or from device memory (a CPU kernel, a host statement). An ordering-only empty memlet copies nothing."""
+    """Whether code that runs on the host reads or writes argument ``name``: a transition, the condition of a branch
+    or loop, or a node other than a copy to or from device memory (a CPU kernel, a host statement). An ordering-only
+    empty memlet copies nothing."""
     if any(name in edge.data.free_symbols for edge in sdfg.all_interstate_edges()):
+        return True
+    if any(
+        name in code.get_free_symbols()
+        for block in sdfg.all_control_flow_blocks()
+        for code in block.get_meta_codeblocks()
+    ):
         return True
     for state in sdfg.states():
         for node in state.data_nodes():
