@@ -58,6 +58,7 @@ from tactics.server import (
     session_preset,
 )
 from tactics.session import Restored, TuneResult
+from tactics.settings import TacticsSettings
 from tactics.stages.authored import load_catalogue
 from tactics.stages.families import checked_families, family_of
 from tactics.stages.moves import ROLLBACK, size_argument
@@ -251,12 +252,16 @@ def sent_setting(key: str, sent: object) -> str:
 
 
 def check_settings(settings: Mapping[str, str], manual: bool) -> None:
-    """Check an episode's packet settings once, at its first call: the catalogue folder loads, the phase is one of the
+    """Check an episode's packet settings once, at its first call: the catalogue folder is one the judge's own
+    ``TACTICS_CATALOGUE_ROOT`` holds (its files run in the judge) and loads, the phase is one of the
     synchronization mode's (``manual``: the mode has the ``schedule`` phase).
 
-    :raises ValueError: The catalogue is no folder or an entry does not load (``CatalogueError``, naming it), or
-        ``requests_at`` is no phase of the mode."""
+    :raises ValueError: The catalogue lies outside the judge's root, is no folder, or holds an entry that does not
+        load (``CatalogueError``, naming it), or ``requests_at`` is no phase of the mode."""
     catalogue, requests_at = settings["catalogue"], settings["requests_at"]
+    root = TacticsSettings().catalogue_root
+    if catalogue and (root is None or not Path(catalogue).resolve().is_relative_to(root.resolve())):
+        raise ValueError(f"the packet's catalogue {catalogue} is not below the judge's TACTICS_CATALOGUE_ROOT")
     if catalogue and not Path(catalogue).is_dir():
         raise ValueError(f"the packet's catalogue {catalogue} is no folder")
     if catalogue:

@@ -16,11 +16,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class TacticsSettings(BaseSettings):
-    """``TACTICS_*``: the commit a replay report names, the catalogue of authored moves, and the directory a sealed
+    """``TACTICS_*``: the commit a replay report names, the catalogue of authored moves, the folder a
+    judge takes other catalogues from, and the directory a sealed
     session keeps open to agent code."""
 
     model_config = SettingsConfigDict(env_prefix="TACTICS_", env_ignore_empty=True, extra="ignore", frozen=True)
 
     commit: str | None = None
     catalogue: Path | None = None
+    #: The folder a judge takes the catalogues of packets from. Unset, it refuses every catalogue a request names.
+    catalogue_root: Path | None = None
     seal_keep: str | None = None

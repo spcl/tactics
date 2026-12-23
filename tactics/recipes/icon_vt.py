@@ -158,12 +158,12 @@ def run_stage0_config_prop(sdfg: SDFG, config: IconVtConfig) -> RecipeStep:
 
 def run_stage1_parallelize_fuse(sdfg: SDFG) -> RecipeStep:
     """Stage 1: lift reductions, fission scalars, map loops, inline nested SDFGs, collapse and fuse maps."""
-    lifted = LoopToReduce(permissive=True).apply_pass(sdfg, {}) or 0
+    lifted = LoopToReduce().apply_pass(sdfg, {}) or 0
     ContinueToCondition().apply_pass(sdfg, {})
     Pipeline([ScalarFission()]).apply_pass(sdfg, {})
     sdfg.simplify(skip=["ArrayElimination"])
     propagate_memlets_sdfg(sdfg)
-    mapped, kept = parallelize_loops(sdfg, permissive=True)
+    mapped, kept = parallelize_loops(sdfg)
     sdfg.simplify(skip=["ArrayElimination"])
     inlined = sdfg.apply_transformations_repeated(InlineSDFG)
     sdfg.simplify(skip=["ArrayElimination"])

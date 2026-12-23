@@ -17,6 +17,9 @@
 - **YAML manifests**: `plugin/tactics/plugin.toml` and the study `tools.toml` files are now `plugin.yaml` and
   `tools.yaml`, matching HPCAgent-Bench v1.2.0. `TACTICS_TOOL_TEXTS` names a YAML file.
 
+- **User moves in a judge**: a judge loads a packet's `TACTICS_CATALOGUE` only from below its own
+  `TACTICS_CATALOGUE_ROOT`, since the files run in the judge.
+
 ### Removed
 
 - **`mark-nowait`**: DaCe v1.2.0 derives `nowait` from the team's barriers, so a persistent CPU kernel with a team
@@ -29,6 +32,8 @@
 
 ### Fixed
 
+- A GPU program that returns early copies what it wrote back to the caller's arrays.
+- `optimize_icon_vt_sdfg` maps and reduces only the loops DaCe proves independent.
 - **Toolchain probe caching**: cache failed compiler probes per `PATH` so broken compilers are not re-probed on every
   kernel build.
 - **`compress-indices` nested-SDFG scoping**: rename cloned containers with DaCe's `replace_dict` instead of text

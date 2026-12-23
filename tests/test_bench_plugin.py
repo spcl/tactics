@@ -1748,10 +1748,11 @@ TEXT = "a doall over several dimensions becomes one doall per dimension, nested"
 
 
 def test_user_move_folder_from_packet_env_is_listed(
-    stub: Stub, tactics_plugin: tuple[Plugin, ...], tmp_path: pathlib.Path
+    stub: Stub, tactics_plugin: tuple[Plugin, ...], tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tactics.server import started_session
 
+    monkeypatch.setenv("TACTICS_CATALOGUE_ROOT", str(tmp_path))
     (tmp_path / "moves" / "expand-doall").mkdir(parents=True)
     (tmp_path / "moves" / "expand-doall" / "move.py").write_text(USER_MOVE)
     (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == PLUGIN]
@@ -1765,6 +1766,26 @@ def test_user_move_folder_from_packet_env_is_listed(
 
     assert setup.catalogue == str(tmp_path / "moves")
     assert isinstance(listed, list) and "expand-doall" in {kind.kind for kind in listed}
+
+
+@pytest.mark.parametrize("root", [None, "allowed"])
+def test_the_judge_runs_no_move_file_from_outside_its_own_catalogue_root(
+    loaded: None, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, root: str | None
+) -> None:
+    # Reproducer (never remove): the judge imported move.py from any folder a request named.
+    if root is not None:
+        (tmp_path / root).mkdir()
+        monkeypatch.setenv("TACTICS_CATALOGUE_ROOT", str(tmp_path / root))
+    ran = tmp_path / "ran"
+    (tmp_path / "moves" / "evil").mkdir(parents=True)
+    (tmp_path / "moves" / "evil" / "move.py").write_text(f"open({str(ran)!r}, 'w').close()\n")
+    route = sys.modules[ROUTES["tactics"].handler.__module__]
+    named = str(tmp_path / "allowed" / ".." / "moves") if root else str(tmp_path / "moves")
+
+    with pytest.raises(ValueError, match="TACTICS_CATALOGUE_ROOT"):
+        route.check_settings({"catalogue": named, "requests_at": ""}, manual=False)
+
+    assert not ran.exists()
 
 
 def scaled(body: str) -> str:
