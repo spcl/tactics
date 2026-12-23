@@ -13,7 +13,9 @@ import numpy as np
 import pytest
 from dace.libraries.comm.nodes import Send
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
+from dace.properties import CodeBlock
 from dace.sdfg import nodes
+from dace.sdfg.state import ConditionalBlock, ControlFlowRegion, ReturnBlock
 from helpers import two_kernels
 
 from tactics.build.grading import Expected
@@ -22,7 +24,7 @@ from tactics.server import TOOL_PHASES, kind_phases
 from tactics.session import Session
 from tactics.stages import variants
 from tactics.stages.compress_indices import narrow_index_arrays
-from tactics.stages.finalize import host_touched
+from tactics.stages.finalize import device_arguments, host_touched
 from tactics.stages.kernel import kernel_numbers
 from tactics.stages.lib_motion import block_extents, started
 from tactics.stages.moves import Rewrite, plan_move
@@ -106,7 +108,7 @@ def test_an_argument_a_host_condition_reads_is_touched_by_the_host(where: str) -
         sdfg.add_node(block, is_start_block=True)
         body = dace.sdfg.state.ControlFlowRegion("then", sdfg=sdfg)
         body.add_state("work", is_start_block=True)
-        block.add_branch(dace.properties.CodeBlock("flag[0] > 0"), body)
+        block.add_branch(CodeBlock("flag[0] > 0"), body)
     else:
         loop = dace.sdfg.state.LoopRegion("until", condition_expr="flag[0] > 0")
         sdfg.add_node(loop, is_start_block=True)
@@ -226,3 +228,30 @@ def test_a_narrowed_index_array_leaves_an_array_of_the_same_name_alone() -> None
     accessed = {n.data for n, _ in sdfg.all_nodes_recursive() if isinstance(n, nodes.AccessNode)}
     assert "idx_int16" not in accessed
     assert not sdfg.arrays["idx_int16"].transient and sdfg.arrays["idx_int16"].shape == (2,)
+
+
+# Reproducer (never remove): the copies back to the caller's device arrays sat only after the last block, so a program
+# that returned early left the caller without what it had written.
+def test_an_early_return_copies_the_written_arguments_back_to_the_device() -> None:
+    sdfg = dace.SDFG("early_return")
+    sdfg.add_symbol("stop", dace.int32)
+    sdfg.add_array("a", [4], dace.float64)
+    written = sdfg.add_state("written", is_start_block=True)
+    task = written.add_tasklet("one", {}, {"out"}, "out = 1.0")
+    written.add_edge(task, "out", written.add_write("a"), None, dace.Memlet("a[0]"))
+    branch = ConditionalBlock("maybe_return")
+    body = ControlFlowRegion("leave", sdfg=sdfg)
+    leave = ReturnBlock("return")
+    body.add_node(leave, is_start_block=True)
+    branch.add_branch(CodeBlock("stop > 0"), body)
+    sdfg.add_node(branch)
+    sdfg.add_edge(written, branch, dace.InterstateEdge())
+    sdfg.add_edge(branch, sdfg.add_state("rest"), dace.InterstateEdge())
+
+    device_arguments(sdfg)
+    sdfg.validate()
+
+    (before,) = body.predecessors(leave)
+    ends = [before, *sdfg.sink_nodes()]
+    assert all([node.data for node in end.sink_nodes()] == ["a"] for end in ends), ends
+    assert body.start_block is before

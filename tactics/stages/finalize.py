@@ -14,7 +14,7 @@ from dace.codegen.common import get_gpu_backend
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
 from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.sdfg import nodes
-from dace.sdfg.state import SDFGState
+from dace.sdfg.state import ReturnBlock, SDFGState
 
 from tactics.records import Record
 from tactics.stages.canonicalize import carrying_edges
@@ -89,9 +89,20 @@ def host_twin(sdfg: dace.SDFG, name: str, first: SDFGState, lasts: list[SDFGStat
         last.add_nedge(last.add_read(twin), last.add_write(name), dace.Memlet.from_array(twin, sdfg.arrays[twin]))
 
 
+def exit_states(sdfg: dace.SDFG, label: str) -> list[SDFGState]:
+    """A new state at every exit of ``sdfg``: before each return, at any depth, and after each last block."""
+    returns = [block for block in sdfg.all_control_flow_blocks() if isinstance(block, ReturnBlock)]
+    ends = [sink for sink in sdfg.sink_nodes() if not isinstance(sink, ReturnBlock)]
+    before = [
+        block.parent_graph.add_state_before(block, label, is_start_block=block.parent_graph.start_block is block)
+        for block in returns
+    ]
+    return before + [sdfg.add_state_after(sink, label) for sink in ends]
+
+
 def device_arguments(sdfg: dace.SDFG) -> None:
     """The judge grades a GPU task with every argument in device memory: each array argument of ``sdfg`` becomes
-    device memory, and one the host touches is read through a host copy, copied in first and back last when written."""
+    device memory, and one the host touches is read through a host copy, copied in first and, when written, back at every exit."""
     names = [
         name
         for name, desc in sdfg.arrays.items()
@@ -108,7 +119,7 @@ def device_arguments(sdfg: dace.SDFG) -> None:
     calls = [node for node, _ in sdfg.all_nodes_recursive() if isinstance(node, ExternalCall)]
     abi = [list(call.abi_order) for call in calls]
     first = sdfg.add_state_before(sdfg.start_block, "device_arguments_in", is_start_block=True)
-    lasts = [sdfg.add_state_after(sink, f"device_arguments_out_{i}") for i, sink in enumerate(sdfg.sink_nodes())]
+    lasts = exit_states(sdfg, "device_arguments_out")
     for name in host:
         host_twin(sdfg, name, first, lasts)
     sdfg.arg_names = order
