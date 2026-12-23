@@ -5,6 +5,7 @@
 import ctypes
 import subprocess
 from pathlib import Path
+from typing import Any, cast
 
 import dace
 import networkx as nx
@@ -134,7 +135,7 @@ def test_a_sweep_builds_in_no_folder_an_earlier_one_made(tmp_path: Path, monkeyp
     monkeypatch.setattr(variants, "build_variant", stopped)
     for _ in range(2):
         with pytest.raises(KeyboardInterrupt):
-            variants.select_variant(None, None, 1, ["gcc"], tmp_path)
+            variants.select_variant(cast(Any, None), cast(Any, None), 1, [cast(Any, "gcc")], tmp_path)
 
     assert built == ["v0", "v1"]
 
