@@ -7,9 +7,12 @@ array: it lifts temporaries and sets their lifetime with the storage moves inste
 
 from __future__ import annotations
 
+from itertools import combinations
+
 import dace
 import numpy as np
 import pytest
+from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, SDFGState
 from test_storage_moves import transient_in_a_doall_body
 
 from tactics import IconVtConfig, Session, apply_icon_vt_recipe, optimize_icon_vt_sdfg
@@ -18,7 +21,7 @@ from tactics.recipes.icon_vt import ICON_VT_FIXED_CONFIG, run_perfect_nests, run
 from tactics.server import Setup, started_session
 from tactics.stages.compress_indices import compress_index_arrays
 from tactics.stages.moves import COMPRESS_INDICES, PROPAGATE_CONFIG, config_names
-from tactics.stages.placement import device_copies
+from tactics.stages.placement import device_copies, edge_copies, library_copies
 from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
 
 N = dace.symbol("N")
@@ -179,6 +182,33 @@ def test_optimize_icon_vt_sdfg_gpu_target_attaches_sdfg_before_convert_state() -
     optimized.validate()
 
 
+def exclusive(one: SDFGState, other: SDFGState) -> bool:
+    """Whether the states sit in different branches of one conditional, so a run reaches at most one of them."""
+
+    def branches(state: SDFGState) -> dict[ControlFlowBlock, ControlFlowRegion]:
+        inside, taken = state.parent_graph, {}
+        while not isinstance(inside, dace.SDFG):
+            if isinstance(inside.parent_graph, ConditionalBlock):
+                taken[inside.parent_graph] = inside
+            inside = inside.parent_graph
+        return taken
+
+    first, second = branches(one), branches(other)
+    return any(first[block] is not second[block] for block in first.keys() & second.keys())
+
+
+def sent_twice(sdfg: dace.SDFG) -> list[str]:
+    """The host arrays one run of ``sdfg`` may copy to the device more than once."""
+    sends = [
+        (src, state)
+        for nested in sdfg.all_sdfgs_recursive()
+        for state in nested.states()
+        for src, dst in edge_copies(state) + library_copies(state)
+        if nested.arrays[dst].storage == dace.StorageType.GPU_Global != nested.arrays[src].storage
+    ]
+    return [src for (src, at), (again, then) in combinations(sends, 2) if src == again and not exclusive(at, then)]
+
+
 def round_trips(copies: list[tuple[str, str]], storage: dict[str, dace.data.Data]) -> list[str]:
     """The host arrays ``copies`` (in program order) send to the device after a copy brought them back from it."""
     back: set[str] = set()
@@ -209,9 +239,8 @@ def test_the_bench_vt_kernel_runs_on_the_gpu_and_sends_only_a_one_element_array_
         rendered = [session.default_kernel(name) for name in session.devices()]
     copies = device_copies(session.sdfg)
     back = [dst for src, dst in copies if storage[src].storage == dace.StorageType.GPU_Global]
-    sent = [src for src, _ in copies if storage[src].storage != dace.StorageType.GPU_Global]
 
     assert set(session.devices().values()) == {"gpu"} and len(rendered) == len(session.devices())
     assert [name for name in back if storage[name].transient and storage[name].total_size != 1] == []
-    assert len(sent) == len(set(sent)), "each host array goes to the device once"
+    assert sent_twice(session.sdfg) == [], "a run sends each host array once: the specialized version or the fallback"
     assert round_trips(copies, storage) == []

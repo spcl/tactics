@@ -17,7 +17,7 @@ from test_kernel_stage import gpu_lowered_kernel, lowered_kernel, vadd
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
-from tactics.stages.kernel import kernel_text, launches, schedule_kernel, scheduled_kernel
+from tactics.stages.kernel import kernel_text, launches, schedule_kernel, scheduled_kernel, with_default_blocks
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -70,6 +70,33 @@ def test_every_gpu_kernel_states_its_thread_block_before_codegen() -> None:
         if isinstance(node, dace.nodes.MapEntry) and node.map.schedule == dace.ScheduleType.GPU_Device
     ]
     assert blocks == [[128]]
+
+
+# Reproducer (never remove): the expansion of a reduction launched kernels with no thread block (icon_velocity_tendencies)
+def test_a_reduction_states_the_thread_block_of_every_kernel_it_launches() -> None:
+    sut = dace.SDFG("level_maxima")
+    for name, shape in (("cells", [N, N, N]), ("maxima", [N])):
+        sut.add_array(name, shape, dace.float64, storage=dace.StorageType.GPU_Global)
+    state = sut.add_state()
+    reduce = state.add_reduce("lambda a, b: max(a, b)", (0, 2), 0.0, schedule=dace.ScheduleType.GPU_Device)
+    reduce.add_in_connector("_in")
+    reduce.add_out_connector("_out")
+    state.add_edge(state.add_read("cells"), None, reduce, "_in", dace.Memlet("cells[0:N, 0:N, 0:N]"))
+    state.add_edge(reduce, "_out", state.add_write("maxima"), None, dace.Memlet("maxima[0:N]"))
+
+    with dace_gpu_backend("cuda"):
+        with_default_blocks(sut)
+
+    kernels = [
+        (node, parent)
+        for node, parent in sut.all_nodes_recursive()
+        if isinstance(node, dace.nodes.MapEntry) and node.map.schedule == dace.ScheduleType.GPU_Device
+    ]
+    assert kernels
+    for kernel, parent in kernels:
+        inner = [node for node in parent.scope_subgraph(kernel).nodes() if isinstance(node, dace.nodes.MapEntry)]
+        blocks = [node for node in inner if node.map.schedule == dace.ScheduleType.GPU_ThreadBlock]
+        assert kernel.map.gpu_block_size or blocks, kernel
 
 
 def test_a_gpu_scope_of_a_branch_over_two_doalls_launches_one_megakernel(tmp_path: Path) -> None:
