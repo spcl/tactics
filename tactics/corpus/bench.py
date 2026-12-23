@@ -80,13 +80,12 @@ class CorpusKernel:
         return dict(vars(self.module()).get(RENAMES, {}))
 
     def to_sdfg(self, simplify: bool = True) -> dace.SDFG:
-        """The program's SDFG with the manifest's small and positive symbols declared, as the bench's CPF route
-        declares them: unless declared, a symbol is assumed big, and the defaults choose schedules by that."""
-        from hpcagent_bench.cpf.canonical import declare_symbols
-        from hpcagent_bench.premises import symbol_facts
+        """The program's SDFG with the premises of the manifest's symbols stated, as the bench's CPF route states
+        them: without one, a symbol is assumed big, and the defaults choose schedules by that."""
+        from hpcagent_bench import premises
 
         sdfg = self.program().to_sdfg(simplify=simplify)
-        declare_symbols(sdfg, symbol_facts(self.spec))
+        premises.declare_symbols(sdfg, premises.symbol_premises(self.spec))
         return sdfg
 
 
