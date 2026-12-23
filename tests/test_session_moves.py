@@ -740,7 +740,7 @@ def test_loop_map_interchange_with_a_map_outside_the_loop_is_illegal() -> None:
 
 
 @dace.program
-def eight_siblings(a: dace.float64[N], b: dace.float64[8, N]):
+def eight_siblings(a: dace.float64[N], b: dace.float64[8, N]) -> None:
     b[0] = a + 1
     b[1] = a + 2
     b[2] = a + 3
