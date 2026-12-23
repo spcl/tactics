@@ -168,7 +168,7 @@ def run_stage1_parallelize_fuse(sdfg: SDFG) -> RecipeStep:
     inlined = sdfg.apply_transformations_repeated(InlineSDFG)
     sdfg.simplify(skip=["ArrayElimination"])
     collapsed = sdfg.apply_transformations_repeated(MapCollapse)
-    fused = FullMapFusion().apply_pass(sdfg, {}) or 0
+    fused = sum(map(len, (FullMapFusion().apply_pass(sdfg, {}) or {}).values()))
     sdfg.simplify(skip=["ArrayElimination"])
     sdfg.validate()
     return RecipeStep(

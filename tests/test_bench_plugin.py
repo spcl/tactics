@@ -55,6 +55,7 @@ from hpcagent_bench.harness.service_server import make_server
 from hpcagent_bench.harness.task import Task
 from hpcagent_bench.skill_frontmatter import split_frontmatter
 from hpcagent_bench.vocabulary import PACKETS
+from judge_front import fronted
 from ordered_set import OrderedSet
 from stub_session import Stub, install
 
@@ -1517,7 +1518,6 @@ def scripted_episode(
     work.mkdir()
     packet = packets.resolve(packet_name, "cpp")
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("JUDGE_URL", judge)
     monkeypatch.setenv("JUDGE_RANK", "0")
     monkeypatch.setenv(agent_plugins.PACKET_AGENTS_ENV, ",".join(packet.agents))
     monkeypatch.setenv(registry.PACKET_TOOLS_ENV, ",".join(packet.tools))
@@ -1540,7 +1540,11 @@ def scripted_episode(
         compaction_trigger=None,
         resume_prompt="",
     )
-    reason, detail = asyncio.run(run_anthropic.run_episode_async(args, runner_common.UsageLog(work / "usage.jsonl")))
+    with fronted(judge) as url:
+        monkeypatch.setenv("JUDGE_URL", url)
+        reason, detail = asyncio.run(
+            run_anthropic.run_episode_async(args, runner_common.UsageLog(work / "usage.jsonl"))
+        )
     return model, reason, detail
 
 
