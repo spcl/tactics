@@ -1608,7 +1608,7 @@ class Session:
     # Stage 1: canonicalize
 
     def canonicalize(self) -> str:
-        """Canonicalize up to the fusion stage for the session's targets. Returns the new tree."""
+        """Canonicalize for the session's targets, fusion included and nothing after it. Returns the new tree."""
         canonicalize(self.sdfg, self.targets)
         self.finished = False
         self.bump()

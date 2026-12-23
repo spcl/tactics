@@ -7,6 +7,8 @@
 
 ### Changed
 
+- **Every agent starts from the fused program**: stage 1 runs DaCe's canonicalization with its fusion stage and nothing
+  after it, so nothing is finalized or specialized. It stopped before fusion.
 - **dace-extended v1.2.0**: Tactics builds on the v1.2.0 passes (guard hoisting, vectorization, megakernel, staging)
   and its non-mutating legality checks (untile, config propagation, specialization).
 - **YAML manifests**: `plugin/tactics/plugin.toml` and the study `tools.toml` files are now `plugin.yaml` and

@@ -51,7 +51,7 @@ fparena = ["fp-arena>=0.4.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench. tactics_bench imports
 # hpcagent_agent, the bench's agent package (the bench pins its exact version).
-bench = ["hpcagent-bench>=1.1.7", "hpcagent-agent>=1.1.7"]
+bench = ["hpcagent-bench>=1.2.0", "hpcagent-agent>=1.2.0"]
 
 [dependency-groups]
 dev = [
@@ -91,16 +91,16 @@ Changelog = "https://github.com/spcl/tactics/blob/main/CHANGELOG.md"
 
 [tool.uv]
 # spcl's PyPI `dace` installs the same `dace` package as dace-extended: never install it.
-# The bench's v1.2.0 branch pins its own dace-extended candidate; the port's candidate wins.
+# The bench's v1.2.1 branch pins its own dace-extended candidate; the port's candidate wins.
 override-dependencies = ["dace ; sys_platform == 'never'",
-    "dace-extended @ git+https://github.com/ThrudPrimrose/dace@986eb303ad8df8d22b492d94dffdef537c3446c5"]
+    "dace-extended @ git+https://github.com/spcl/dace@bf8aa1ed388c726c0c80f5f8d6858e415a118b72"]
 
-# The v1.2.0 port tests against the unreleased dace-extended v1.2.0 candidate and HPCAgent-Bench v1.2.0 branch; the
+# The v1.2.0 port tests against the unreleased dace-extended v1.2.0 candidate and HPCAgent-Bench's v1.2.1 port of it; the
 # release replaces these with the PyPI floors.
 [tool.uv.sources]
-dace-extended = { git = "https://github.com/ThrudPrimrose/dace", rev = "986eb303ad8df8d22b492d94dffdef537c3446c5" }
-hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "12d0d8d0a7814b7873f0254127df5366f80b73f7" }
-hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "12d0d8d0a7814b7873f0254127df5366f80b73f7", subdirectory = "agent" }
+dace-extended = { git = "https://github.com/spcl/dace", rev = "bf8aa1ed388c726c0c80f5f8d6858e415a118b72" }
+hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "5719859c4deb7e0af157ecef2cc81c23cac7b257" }
+hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "5719859c4deb7e0af157ecef2cc81c23cac7b257", subdirectory = "agent" }
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]

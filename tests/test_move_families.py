@@ -50,6 +50,11 @@ def canonical(disabled: tuple[str, ...] = ()) -> Session:
     return sut
 
 
+def unfused(disabled: tuple[str, ...] = ()) -> Session:
+    """The pair as the program has it: canonicalization fuses it."""
+    return Session(vertical_pair.to_sdfg(simplify=True), disabled_families=disabled)
+
+
 def doalls(sut: Session) -> int:
     assert sut.sdfg is not None, "a session holds its program"
     return sum(isinstance(node, nodes.MapEntry) for node, _ in sut.sdfg.all_nodes_recursive())
@@ -83,8 +88,8 @@ def test_all_stands_for_every_family_and_an_unknown_name_refuses_the_session() -
 
 
 def test_a_run_without_fusion_lists_none_refuses_one_by_name_and_fuses_nothing_by_default() -> None:
-    sut = canonical(("fusion",))
-    pair = canonical().list_moves("doall-fusion")
+    sut = unfused(("fusion",))
+    pair = unfused().list_moves("doall-fusion")
     assert pair, "the fixture offers a fusion with the family on"
 
     listed = sut.list_moves()
@@ -98,7 +103,7 @@ def test_a_run_without_fusion_lists_none_refuses_one_by_name_and_fuses_nothing_b
 
 
 def test_the_default_moves_fuse_the_pair_when_fusion_is_on() -> None:
-    sut = canonical()
+    sut = unfused()
 
     sut.run_defaults("moves")
 

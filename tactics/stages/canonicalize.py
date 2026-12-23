@@ -68,17 +68,18 @@ def stage_labels_checked(target: str) -> list[str]:
 
 
 def canonicalize(sdfg: dace.SDFG, targets: Targets) -> dace.SDFG:
-    """Canonicalize ``sdfg`` in place up to, excluding, the fusion stage, then run DaCe's structural cleanup."""
+    """Canonicalize ``sdfg`` in place up to and including the fusion stage, then run DaCe's structural cleanup:
+    the program every agent starts from. No later stage runs, so nothing is finalized or specialized."""
     # the frontend binds derived loop bounds to fresh interstate symbols that extraction cannot pass in
     SymbolPropagation().apply_pass(sdfg, {})
     labels = stage_labels_checked(targets.canon_target)
     dace_canonicalize(
-        sdfg, target=targets.canon_target, stages=labels[: labels.index(FUSE_STAGE)], wavefront=targets.wavefront
+        sdfg, target=targets.canon_target, stages=labels[: labels.index(FUSE_STAGE) + 1], wavefront=targets.wavefront
     )
     copy_maps_to_copies(sdfg)
     # the moves and the tree reach no nested SDFG at the top of a state: what canonicalization left there is inlined
     inline_top_level_nsdfgs(sdfg)
-    structural_cleanup(sdfg)  # no stage after fusion runs, so nothing specializes
+    structural_cleanup(sdfg)
     narrow_nested_memlets(sdfg)
     # after the cleanup, which folds the copies it can: the ones left are rows
     explicit_copies(sdfg)
@@ -91,7 +92,7 @@ def copy_maps_to_copies(sdfg: dace.SDFG) -> None:
     """Every top-level map whose body is one copy tasklet becomes a copy library node again (the lift admits a pure
     element-wise copy only). DaCe's canonicalization
     expands each copy of more than one element to a map before fusion (``ExpandFillCopy``), so fusion can join it.
-    Tactics stops before fusion, and a copy is a row the ``lib-*`` moves place. A map that also computes stays."""
+    One fusion left alone is a row the ``lib-*`` moves place. A map that also computes stays."""
     lift = AssignmentAndCopyKernelToMemsetAndMemcpy()
     for state in sdfg.states():
         copies = [

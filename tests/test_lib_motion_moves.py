@@ -24,6 +24,7 @@ from dace.sdfg.state import LoopRegion
 from tactics.ir.names import is_copy, is_copy_tasklet
 from tactics.records import MoveStatus
 from tactics.session import Session
+from tactics.stages.canonicalize import explicit_copies, structural_cleanup
 from tactics.stages.moves import plan_move
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -115,6 +116,14 @@ def session(program: DaceProgram, tmp_path: pathlib.Path) -> Session:
     return sut
 
 
+def unfused(program: DaceProgram, tmp_path: pathlib.Path) -> Session:
+    """A session on ``program`` before canonicalization, whose fusion joins a copy with the doall that reads it."""
+    sdfg = program.to_sdfg(simplify=True)
+    structural_cleanup(sdfg)
+    explicit_copies(sdfg)
+    return Session(sdfg, work_dir=str(tmp_path))
+
+
 def copy_rows(sut: Session) -> list[str]:
     return [label for label, (obj, _) in sut.row_index().items() if is_copy(obj)]
 
@@ -159,7 +168,7 @@ def test_a_copy_between_arrays_is_a_lib_copy_row_after_canonicalization(tmp_path
 
 
 def test_a_lib_copy_row_is_a_copy_edge_again_once_scopes_are_made_so_no_kernel_copies(tmp_path: Path) -> None:
-    sut = session(copied_chain, tmp_path)
+    sut = unfused(copied_chain, tmp_path)
     assert len(copy_rows(sut)) == 1
 
     sut.default_scopes()
@@ -170,7 +179,7 @@ def test_a_lib_copy_row_is_a_copy_edge_again_once_scopes_are_made_so_no_kernel_c
 
 
 def test_a_loop_invariant_copy_hoists_out_of_its_loop_and_runs_once(tmp_path: Path) -> None:
-    sut = session(snapshot_loop, tmp_path)
+    sut = unfused(snapshot_loop, tmp_path)
     expected = run(sut.sdfg, "abc", arrays(0, 3))
     copy, _ = copy_reading(sut.sdfg, "a")
     (loop,) = block_of(sut, LoopRegion)
@@ -184,7 +193,7 @@ def test_a_loop_invariant_copy_hoists_out_of_its_loop_and_runs_once(tmp_path: Pa
 
 
 def test_a_loop_whose_trip_count_is_not_proven_positive_keeps_its_copy(tmp_path: Path) -> None:
-    sut = session(snapshot_sized_loop, tmp_path)
+    sut = unfused(snapshot_sized_loop, tmp_path)
     (row,) = copy_rows(sut)
     (loop,) = block_of(sut, LoopRegion)
 
@@ -195,7 +204,7 @@ def test_a_loop_whose_trip_count_is_not_proven_positive_keeps_its_copy(tmp_path:
 
 
 def test_a_copy_of_an_array_the_loop_writes_is_not_hoisted(tmp_path: Path) -> None:
-    sut = session(snapshot_of_a_changing_array, tmp_path)
+    sut = unfused(snapshot_of_a_changing_array, tmp_path)
     (row,) = copy_rows(sut)
     (loop,) = block_of(sut, LoopRegion)
 
@@ -206,7 +215,7 @@ def test_a_copy_of_an_array_the_loop_writes_is_not_hoisted(tmp_path: Path) -> No
 
 
 def test_a_copy_read_in_its_loop_is_not_sunk_after_it(tmp_path: Path) -> None:
-    sut = session(snapshot_loop, tmp_path)
+    sut = unfused(snapshot_loop, tmp_path)
     (row,) = copy_rows(sut)
     (loop,) = block_of(sut, LoopRegion)
 

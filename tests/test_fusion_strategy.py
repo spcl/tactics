@@ -41,19 +41,17 @@ def map_count(sdfg: SDFG) -> int:
     )
 
 
-def test_fuse_and_finish_folds_the_vertical_pair_canonicalize_left_to_it() -> None:
-    """canonicalize stops before fusion, so a vertical producer/consumer pair stays two maps; fuse_and_finish folds it
-    to one map with no legal fuse move remaining."""
-    raw = producer_consumer_maps.to_sdfg(simplify=False)
-    assert map_count(raw) == 2, "fixture must start with two separate maps"
-
+def test_canonicalize_folds_the_vertical_pair_and_finishes_nothing() -> None:
+    """The program an agent starts from is canonicalized and fused: a vertical producer/consumer pair is one map with
+    no legal fuse move left. The stages after fusion have not run: the map's body is still one nested SDFG."""
     sdfg = producer_consumer_maps.to_sdfg(simplify=False)
-    targets = Targets()
-    canonicalize(sdfg, targets)
-    assert map_count(sdfg) == 2, "canonicalize leaves the fusion to stage 2"
-    fuse_and_finish(sdfg, targets)
+    assert map_count(sdfg) == 2, "fixture must start with two separate maps"
+
+    canonicalize(sdfg, Targets())
+
     assert map_count(sdfg) == 1
     assert fusion_moves(sdfg) == []
+    assert sum(isinstance(n, dace.nodes.NestedSDFG) for n, _ in sdfg.all_nodes_recursive()) == 1
 
 
 def test_fuse_and_finish_redrains_legal_fusions_after_fission() -> None:

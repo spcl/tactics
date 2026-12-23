@@ -10,8 +10,9 @@ Stage 1: Canonicalize
 ---------------------
 
 DaCe canonicalization rewrites the input program into the **canonical parallel form (CPF)**: parallel loops become maps,
-reductions and scans are lifted, and statements are distributed. Canonicalization stops before the ``fuse`` stage so
-Stage 2 owns all fusion decisions, then runs ``structural_cleanup`` (fusing states, dropping dead states/symbols,
+reductions and scans are lifted, statements are distributed, and maximal fusion joins what it may. Every agent starts
+from this program: no stage after ``fuse`` has run, so nothing is finalized or specialized for the target. It then runs
+``structural_cleanup`` (fusing states, dropping dead states/symbols,
 wrapping innermost map bodies into nested SDFGs, and hoisting write-conflict reductions). Wavefront skewing is left off
 by default (``canonicalize(wavefront=False)``) so Stage 2 (``skew-wavefront`` or ``default_moves``) controls it.
 
@@ -41,8 +42,8 @@ Stage 2 reshapes loop nests and dataflow through legal DaCe transformations. Age
   ``hoisting``, ``specialize``, ``library``, ``layout``, ``precision``, ``vectorize``, ``schedule``, ``wavefront``,
   ``authored``) that can be disabled per run (:doc:`move-families`).
 
-- **Default**: ``default_moves()`` (skews wavefronts, then runs canonicalization's ``fuse`` and post-fusion stages,
-  skipping any disabled family). After agent moves, ``finish_moves()`` runs only the post-fusion stages.
+- **Default**: ``default_moves()`` (skews wavefronts, fuses again what that opened, then runs canonicalization's
+  post-fusion stages, skipping any disabled family). After agent moves, ``finish_moves()`` runs only the post-fusion stages.
 
 - **Agent**: ``apply_move``, ``apply_moves``, ``tune_move``, ``list_moves``, ``list_move_kinds``
 

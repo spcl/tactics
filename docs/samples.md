@@ -35,8 +35,10 @@ print(session.canonicalize())  # stage 1: the canonical parallel form
 
 ```text
 SDFG 'scale_shift'
-`- state1  doalls=2  reads=['A'] writes=['B']
+`- state1  doalls=1  reads=['A'] writes=['B']
 ```
+
+The two loops are one doall: canonicalization fuses, and runs nothing after its fusion.
 
 ## 2. Read the tree and apply a move
 
@@ -44,25 +46,26 @@ Rows print collapsed. `expand` opens them, and `list_moves` names every legal mo
 
 ```python
 session.expand(["state1"])
-for move in session.list_moves("doall-fusion"):
+for move in session.list_moves("tile-doall"):
     print(move.kind, move.labels)
 
-result = session.apply_move("doall-fusion", ["doall2", "doall3"])
+result = session.apply_move("tile-doall", ["doall2"], tile_sizes=[64])
 print(result.status, result.reason)
 print(session.describe(bodies=True))
 ```
 
 ```text
-doall-fusion ('doall2', 'doall3')
-MoveStatus.APPLIED MapFusionVertical
+tile-doall ('doall2',)
+MoveStatus.APPLIED MapTiling
 SDFG 'scale_shift'
 `- state1  reads=['A'] writes=['B']
-   `- doall4  [_loop_it_0=0:N]  reads=['A'] writes=['B']  num_states=2
-      : tmp = A[_loop_it_0] * 2.0
-      : B[_loop_it_0] = tmp + 1.0
+   `- doall3  [tile_i=0:N:64]  reads=['A'] writes=['B']
+      `- doall4  [i=tile_i:Min(N - 1, tile_i + 63) + 1]  reads=['A'] writes=['B']  num_states=1
+         : tmp2 = A[i] * 2.0
+         : B[i] = tmp2 + 1.0
 ```
 
-The fused row gets the fresh label `doall4`, and `doall2` and `doall3` are retired. A move that does not apply
+The new rows get the fresh labels `doall3` and `doall4`, and `doall2` is retired. A move that does not apply
 returns its refusal and leaves the program unchanged. `session.undo()` takes back the last move. The
 [move kinds](moves.rst) page lists every kind and its arguments, and [the structure tree](ir.rst) defines the rows.
 
@@ -81,10 +84,10 @@ print(session.feedback())
 ```
 
 ```text
-['extcall_doall4']
-{'extcall_doall4': 'cpu'}
+['extcall_doall3']
+{'extcall_doall3': 'cpu'}
 21 g++:contract-fma:cheap
-kernel times: extcall_doall4 5.3 us
+kernel times: extcall_doall3 5.3 us
 no hints: every kernel is correct and nothing stands out.
 ```
 

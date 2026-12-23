@@ -19,9 +19,9 @@ Optimize a DaCe program in Python:
 from tactics.session import Session
 
 session = Session(program.to_sdfg(), sizes={"N": 1024})  # program: any @dace.program
-session.canonicalize()  # 1: canonical parallel form
+session.canonicalize()  # 1: canonical parallel form, loops fused
 session.expand(["state1"])  # open a row of the structure tree
-session.apply_move("doall-fusion", ["doall2", "doall3"])  # 2: a checked move on labeled rows
+session.apply_move("tile-doall", ["doall2"], tile_sizes=[64])  # 2: a checked move on a labeled row
 session.default_scopes()  # 3: kernels
 session.place()  # 4: a device per kernel
 for kernel in session.list_kernels():
@@ -43,8 +43,8 @@ reference solution replay.
 
 | Stage | Decides | Default | Agent tool |
 |---|---|---|---|
-| [1 Canonicalize](docs/stages.rst#stage-1-canonicalize) | canonical parallel form (CPF) | DaCe canonicalization up to fusion | |
-| [2 Moves](docs/stages.rst#stage-2-moves) | loop and dataflow rewrites | canonicalization's fusion stage | `apply_move` |
+| [1 Canonicalize](docs/stages.rst#stage-1-canonicalize) | canonical parallel form (CPF) | DaCe canonicalization with its fusion stage | |
+| [2 Moves](docs/stages.rst#stage-2-moves) | loop and dataflow rewrites | canonicalization's stages after fusion | `apply_move` |
 | [3 Scopes](docs/stages.rst#stage-3-scopes) | which regions become kernels | parallel maps; sequential/mixed loops whole | `set_scope`, `unset_scope` |
 | [4 Placement](docs/stages.rst#stage-4-placement) | CPU vs. GPU per kernel | parallel on GPU, sequential on CPU | `apply_scope_move`, `finalize_scope` |
 | [5 Kernels](docs/stages.rst#stage-5-kernels) | kernel source code | unspecialized CPF C++ / CUDA / HIP | `write_kernel` |
