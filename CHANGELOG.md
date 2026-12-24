@@ -55,6 +55,8 @@
 
 ### Fixed
 
+- GCC builds a kernel with `-fno-predictive-commoning`. With that optimization GCC 12 to 16 loses writes of correct
+  OpenMP loops in rare runs, so a correct kernel could give a wrong value.
 - A GPU program that returns early copies what it wrote back to the caller's arrays.
 - `optimize_icon_vt_sdfg` maps and reduces only the loops DaCe proves independent.
 - **Toolchain probe caching**: cache failed compiler probes per `PATH` so broken compilers are not re-probed on every

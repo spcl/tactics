@@ -33,6 +33,7 @@ from tactics.build.toolchain import (
     DEFAULT_COMPILER,
     DEFAULT_FLAGS,
     LIBOMP,
+    NO_LOST_WRITES_FLAG,
     Param,
     SymbolValue,
     archive_commands,
@@ -333,14 +334,14 @@ def build_commands(folder: Path | None, opts: BuildOptions) -> BuildCommands:
     omp = opts.openmp and lib_linkable(LIBOMP, compiler)
     if opts.openmp and not omp:
         raise RuntimeError(f"{Path(compiler).name} cannot link libomp: install it or build with openmp=False")
-    quiet = list(LLVM_QUIET_FLAGS) if compiler_family(compiler) == "llvm" else []
+    family_flags = LLVM_QUIET_FLAGS if compiler_family(compiler) == "llvm" else (NO_LOST_WRITES_FLAG,)
     omp_c = openmp_compile_flags(compiler) if omp else []
     omp_l = openmp_link_flags(compiler) if omp else []
     includes = [f"-I{folder / 'include'}", f"-I{dace_runtime_include()}"] if folder is not None else []
     return BuildCommands(
         compiler=compiler,
         cflags=[f for f in opts.resolved_flags() if f != "-shared"],
-        compile_extra=[*omp_c, *quiet, *includes],
+        compile_extra=[*omp_c, *family_flags, *includes],
         # icx links libsvml/libimf from off the loader path without a RUNPATH
         link_libs=[*opts.libraries, *omp_l, *support_rpath_flags(compiler)],
     )

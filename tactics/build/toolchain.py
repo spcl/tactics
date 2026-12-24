@@ -79,6 +79,10 @@ AS_NEEDED = "-Wl,--as-needed"
 
 CXX_STD = "c++20"
 
+#: GCC's predictive commoning loses writes of correct OpenMP loops in rare runs (GCC 12 to 16): it keeps elements the loop
+#: stores later in registers and writes them back behind the loop, another thread's among them.
+NO_LOST_WRITES_FLAG = "-fno-predictive-commoning"
+
 DEFAULT_FLAGS = ["-O3", "-march=native", f"-std={CXX_STD}", "-fPIC", "-shared"]
 
 #: The archiver. No build uses -flto, so no plugin-aware gcc-ar is needed. ``TOOLCHAIN_AR`` names another one.

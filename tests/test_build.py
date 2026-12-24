@@ -406,6 +406,18 @@ def test_an_openmp_build_without_a_linkable_libomp_refuses(monkeypatch: pytest.M
         build_mod.build_commands(None, BuildOptions())
 
 
+# Reproducer (never remove): with predictive commoning GCC lost writes of a correct OpenMP loop in rare runs, over
+# "A[i] = 1; A[n + i] = 2". The compiler is asked, so a later flag that turns the optimization on again is seen.
+def test_a_gcc_kernel_builds_without_the_optimization_that_loses_writes() -> None:
+    build = build_mod.build_commands(None, BuildOptions(compiler="g++"))
+
+    asked = ["g++", *build.cflags, *build.compile_extra, "-Q", "--help=optimizers"]
+    listed = subprocess.run(asked, capture_output=True, text=True, check=True).stdout
+
+    state = next(line.split() for line in listed.splitlines() if line.split()[:1] == ["-fpredictive-commoning"])
+    assert state[1] == "[disabled]"
+
+
 def test_the_runtime_is_named_never_a_bare_fopenmp() -> None:
     """A bare -fopenmp lets each family link its own default (gcc->libgomp, clang->libomp), so a sweep spanning
     compilers ends up with two thread pools in one process."""
