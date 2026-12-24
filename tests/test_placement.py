@@ -21,6 +21,7 @@ from tactics.ir.depends import KernelGraph, kernel_dependencies
 from tactics.records import MoveStatus
 from tactics.session import PlaceResult, Session
 from tactics.stages.canonicalize import Targets
+from tactics.stages.kernel import with_default_blocks
 from tactics.stages.placement import OffloadKernels, Transfer, device_copies, transfers
 from tactics.stages.scopes import lower_nests_to_external_call
 
@@ -207,6 +208,13 @@ def test_gpu_placement_transfers_name_the_containers_its_copies_move(tmp_path: P
     assert sorted(move.arg for move in result.transfers if move.direction == "to_host") == to_host
 
 
+def run_placed(session: Session, **arguments: object) -> None:
+    """Run the placed program as DaCe compiles it, each GPU body with the blocks a render gives it."""
+    for ext in external_calls(session.sdfg):
+        with_default_blocks(ext.standalone_sdfg)
+    session.sdfg(**arguments)
+
+
 @pytest.mark.gpu
 def test_placed_program_computes_on_the_gpu_what_numpy_computes(tmp_path: Path) -> None:
     session = kernel_session(True, tmp_path)
@@ -214,7 +222,7 @@ def test_placed_program_computes_on_the_gpu_what_numpy_computes(tmp_path: Path) 
     rng = np.random.default_rng(0)
     a, b, c = rng.random(256), rng.random(256), np.zeros(256)
 
-    session.sdfg(a=a, b=b, c=c, N=256)
+    run_placed(session, a=a, b=b, c=c, N=256)
 
     np.testing.assert_allclose(c, 2.0 * a + b, rtol=1e-15, atol=0)
 
@@ -369,7 +377,7 @@ def test_a_gpu_scope_with_a_device_temporary_computes_what_numpy_computes(tmp_pa
         session.insert_copies()
     a, b = np.random.default_rng(0).random(64), np.zeros(64)
 
-    session.sdfg(a=a, b=b, N=64)
+    run_placed(session, a=a, b=b, N=64)
 
     np.testing.assert_allclose(b, a[::-1] * 2.0 + 1.0, rtol=1e-15, atol=0)
 

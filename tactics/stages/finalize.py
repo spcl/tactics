@@ -14,7 +14,10 @@ from dace.codegen.common import get_gpu_backend
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
 from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.sdfg import nodes
-from dace.sdfg.state import ReturnBlock, SDFGState
+from dace.sdfg.graph import MultiConnectorEdge
+from dace.sdfg.state import ControlFlowBlock, ReturnBlock, SDFGState
+from dace.subsets import Range
+from dace.transformation.passes.analysis import StateReachability
 
 from tactics.records import Record
 from tactics.stages.canonicalize import carrying_edges
@@ -100,9 +103,87 @@ def exit_states(sdfg: dace.SDFG, label: str) -> list[SDFGState]:
     return before + [sdfg.add_state_after(sink, label) for sink in ends]
 
 
+def whole_copies(sdfg: dace.SDFG, name: str) -> list[tuple[SDFGState, MultiConnectorEdge[dace.Memlet]]] | None:
+    """Every edge at argument ``name``, each a copy of the whole array from or to one other container. ``None`` when
+    ``name`` is used in any other way."""
+    found: list[tuple[SDFGState, MultiConnectorEdge[dace.Memlet]]] = []
+    for state in sdfg.states():
+        for node in state.data_nodes():
+            if node.data != name:
+                continue
+            for edge in state.all_edges(node):
+                other = edge.dst if edge.src is node else edge.src
+                if not isinstance(other, nodes.AccessNode) or edge.data.is_empty() or edge.data.wcr is not None:
+                    return None
+                whole = Range.from_array(sdfg.arrays[name])
+                if any(subset is not None and subset != whole for subset in (edge.data.subset, edge.data.other_subset)):
+                    return None
+                found.append((state, edge))
+    return found
+
+
+def always_followed_by(block: ControlFlowBlock, ends: list[SDFGState]) -> bool:
+    """Whether one of the top-level states ``ends`` runs after ``block`` on every way on, in an SDFG with no return: it
+    is met on the straight way on from the top-level block that holds ``block``."""
+    here: ControlFlowBlock = block
+    while not isinstance(here.parent_graph, dace.SDFG):
+        here = here.parent_graph
+    while len(following := here.parent_graph.out_edges(here)) == 1 and following[0].data.is_unconditional():
+        here = following[0].dst
+        if here in ends:
+            return True
+    return False
+
+
+def use_arguments_in_place(sdfg: dace.SDFG) -> None:
+    """Placement gives each argument a buffer on the device, copied in and out. Once the argument is device memory
+    itself, the buffer is a second copy of it: the kernels work on the argument where that is the same, so where no copy
+    in can follow a write of the buffer, and a copy out follows every write."""
+    returns = any(isinstance(block, ReturnBlock) for block in sdfg.all_control_flow_blocks())
+    later = StateReachability().apply_pass(sdfg, {})[sdfg.cfg_id]
+    for name in [name for name, desc in sdfg.arrays.items() if not desc.transient]:
+        copies = whole_copies(sdfg, name)
+        if not copies:
+            continue
+        buffers = {end.data for _, edge in copies for end in (edge.src, edge.dst)} - {name}
+        (buffer, *others) = sorted(buffers)
+        argument, held = sdfg.arrays[name], sdfg.arrays[buffer]
+        if others or not held.transient or held.storage != argument.storage or held.dtype != argument.dtype:
+            continue
+        if (held.shape, held.strides, held.offset) != (argument.shape, argument.strides, argument.offset):
+            continue
+        copied_in = [state for state, edge in copies if edge.src.data == name]
+        copied_out = [state for state, edge in copies if edge.dst.data == name]
+        written = [
+            (state, node)
+            for state in sdfg.states()
+            for node in state.data_nodes()
+            if node.data == buffer
+            and any(not isinstance(e.src, nodes.AccessNode) or e.src.data != name for e in state.in_edges(node))
+        ]
+        if any(state is write or state in later[write] for write, _ in written for state in copied_in):
+            continue
+        ends = [state for state in copied_out if state.parent_graph is sdfg]
+        if any(
+            all(edge.src is not node for _, edge in copies) and (returns or not always_followed_by(state, ends))
+            for state, node in written
+        ):
+            continue
+        for state, edge in copies:
+            state.remove_edge(edge)
+            state.remove_nodes_from(
+                [end for end in (edge.src, edge.dst) if end in state.nodes() and state.degree(end) == 0]
+            )
+        del sdfg.arrays[name]
+        sdfg.replace(buffer, name)
+        sdfg.arrays[name].transient = False
+        sdfg.arrays[name].lifetime = argument.lifetime
+
+
 def device_arguments(sdfg: dace.SDFG) -> None:
     """The judge grades a GPU task with every argument in device memory: each array argument of ``sdfg`` becomes
-    device memory, and one the host touches is read through a host copy, copied in first and, when written, back at every exit."""
+    device memory the kernels work on (:func:`use_arguments_in_place`), and one the host touches is read through a host
+    copy, copied in first and, when written, back at every exit."""
     names = [
         name
         for name, desc in sdfg.arrays.items()
@@ -112,16 +193,16 @@ def device_arguments(sdfg: dace.SDFG) -> None:
     for name in names:
         if name not in host:
             sdfg.arrays[name].storage = dtypes.StorageType.GPU_Global
-    if not host:
-        return
     order = list(sdfg.arg_names)
     # abi_order names the nest's own data, which a rename of the outer data must not touch
     calls = [node for node, _ in sdfg.all_nodes_recursive() if isinstance(node, ExternalCall)]
     abi = [list(call.abi_order) for call in calls]
-    first = sdfg.add_state_before(sdfg.start_block, "device_arguments_in", is_start_block=True)
-    lasts = exit_states(sdfg, "device_arguments_out")
-    for name in host:
-        host_twin(sdfg, name, first, lasts)
+    use_arguments_in_place(sdfg)
+    if host:
+        first = sdfg.add_state_before(sdfg.start_block, "device_arguments_in", is_start_block=True)
+        lasts = exit_states(sdfg, "device_arguments_out")
+        for name in host:
+            host_twin(sdfg, name, first, lasts)
     sdfg.arg_names = order
     for call, names in zip(calls, abi, strict=True):
         call.abi_order = names
