@@ -48,8 +48,8 @@ def test_a_top_level_nest_is_inlined_and_the_body_of_a_doall_stays() -> None:
 
     sdfg.validate()
     assert top_level_nsdfgs(sdfg) == []
-    ((kernel, state),) = [(n, g) for n, g in sdfg.all_nodes_recursive() if isinstance(n, dace.nodes.NestedSDFG)]
-    assert [str(edge.data) for edge in state.all_edges(kernel)] == ["b[i]", "c[i]"]
+    kernels = [(n, state) for state in sdfg.states() for n in state.nodes() if isinstance(n, dace.nodes.NestedSDFG)]
+    assert [[str(edge.data) for edge in state.all_edges(n)] for n, state in kernels] == [["b[i]", "c[i]"]]
     a, b, c = np.arange(8.0), np.zeros(8), np.zeros(8)
     sdfg(a=a, b=b, c=c)
     np.testing.assert_array_equal(b, [0, 0, 0, 4, 0, 0, 0, 0])
