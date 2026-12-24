@@ -116,11 +116,14 @@ def top_level_nsdfgs(sdfg: dace.SDFG) -> list[tuple[SDFGState, nodes.NestedSDFG]
 
 def inline_top_level_nsdfgs(sdfg: dace.SDFG) -> int:
     """Widen and inline every top-level nested SDFG. Returns how many transformations applied."""
-    if not top_level_nsdfgs(sdfg):
+    nests = [node for _, node in top_level_nsdfgs(sdfg)]
+    if not nests:
         return 0
-    applied: int = sdfg.apply_transformations_repeated(
-        ExpandNestedSDFGInputs, options={"top_level_only": True}, validate=False
-    )
+    applied = 0
+    for node in nests:
+        if ExpandNestedSDFGInputs.can_be_applied_to(sdfg, nested_sdfg=node):
+            ExpandNestedSDFGInputs.apply_to(sdfg, nested_sdfg=node, verify=False)
+            applied += 1
     return applied + int(sdfg.apply_transformations_repeated(InlineMultistateSDFG, validate=False))
 
 

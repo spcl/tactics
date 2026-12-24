@@ -1831,7 +1831,8 @@ def plan_propagate_config(
     domains = {name: list(values) for name, values in config_values.items()}
     propagation = ConfigPropagation(domains=domains, output_dir=str(output_dir))
     try:
-        propagation.check_variants(program)
+        for combination in propagation.variant_values():
+            check_specializable(program, combination)
     except ValueError as err:
         return Refused(f"blocked by ConfigPropagation: {err}.", Refusal.DEPENDENCE)
     return Rewrite("ConfigPropagation", lambda: loaded(propagation.apply_pass(program, {})))
@@ -2097,7 +2098,7 @@ def plan_for_to_doall(row: Row, force: bool = False) -> Rewrite | str:
                 "waive that.",
                 Refusal.COMMUNICATION,
             )
-        if not lift.probe(permissive=True):
+        if not lift.can_lift(loop.parent_graph, loop.sdfg, permissive=True):
             refusal = lift.last_refusal
             why = "it gave no reason" if refusal is None else refusal.message
             return Refused(
