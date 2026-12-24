@@ -1,9 +1,13 @@
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The pass-move baseline: the agent applies named MLIR and LLVM passes one at a time, not Tactics' moves; this text
 # replaces Tactics'.
 agent:
   set:
     tactics: {text: "file:passes/moves.md"}
     end_to_end: {enabled: false}
+    keep_improving: {text: "file:agent/passes_keep_improving.md"}
+    failures: {text: "file:agent/passes_failures.md"}
 task:
   set:
     tactics: {text: "file:passes/moves.md"}

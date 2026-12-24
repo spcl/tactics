@@ -55,6 +55,9 @@
 
 ### Fixed
 
+- **Study prompts and answers**: `score`'s cell table keeps every field that differs between cells, packets sharing one
+  judge each list their own tool texts (read only from the plugin's folder), and a packet's prompt names only the tools
+  it serves.
 - GCC builds a kernel with `-fno-predictive-commoning`. With that optimization GCC 12 to 16 loses writes of correct
   OpenMP loops in rare runs, so a correct kernel could give a wrong value.
 - A GPU program that returns early copies what it wrote back to the caller's arrays.

@@ -4,6 +4,8 @@
 finalize's library, reads what Tactics does right after the intro, and the agent's prompt carries the guide of its
 first phase, the one ``TACTICS_AGENT_PHASES`` names first."""
 
+import re
+
 import pytest
 import yaml
 from helpers import load_script
@@ -18,6 +20,7 @@ from tactics.server import kinds_offered
 from tactics.stages.families import checked_families
 from tactics.stages.moves import MOVE_SHAPES
 from tactics.stages.phases import PhaseName, checked_phases
+from tactics.wire import TOOLS
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
 ABOUT = (PLUGIN / "prompt" / "about.md").read_text(encoding="utf-8")
@@ -212,3 +215,18 @@ def test_no_packet_without_write_kernel_is_told_to_edit_kernel_code(registered: 
     assert {"tactics-cpu-structured", "tactics-gpu", "tactics-cpu-offload"} <= set(without)
     assert told == []
     assert any("Prefer a move" in text for text in inserted_texts("tactics-gpu"))
+
+
+@pytest.mark.parametrize("packet", MANIFEST)
+def test_a_packets_agent_blocks_name_only_tools_it_serves(registered: None, packet: str) -> None:
+    """Reproducer (never remove): the pass baselines were told to use ``list_moves`` and the ``rollback`` move."""
+    blocks: dict[str, str] = {}
+    for overlay in prompt_build.overlays_for((), packet):
+        for name, edit in dict(overlay.agent.set).items():
+            blocks[name] = "" if edit.enabled is False else edit.text or blocks.get(name, "")
+        blocks |= {insert.block.id: insert.block.text for insert in overlay.agent.insert}
+    served = packets.resolve(packet, "cpp").tools
+    named = {word for text in blocks.values() for word in re.findall(r"`(\w+)", text)}
+
+    assert not named & set(TOOLS) - set(served)
+    assert "rollback" not in named or "apply_move" in served

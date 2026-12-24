@@ -148,12 +148,6 @@ class RouteAnswer(JudgeAnswer):  # type: ignore[misc]  # mypy sees hpcagent_benc
     result: dict[str, Any]
 
 
-#: The bench's ``tools/list``: no ``_meta``, so no packet setting (``hpcagent_agent.judge_mcp.listed``).
-LIST_TOOLS = RouteRequest(
-    HTTPMethod.POST, ["tactics", "mcp"], {}, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, "episode-study"
-)
-
-
 def packet_call(tactics_plugin: tuple[Plugin, ...], env: Mapping[str, str], name: str) -> RouteRequest:
     """``tools/call`` of ``name`` with the ``_meta`` the bench's agent side builds from a packet's ``env`` through
     the plugin's ``judge_mcp.meta`` map."""
@@ -161,6 +155,15 @@ def packet_call(tactics_plugin: tuple[Plugin, ...], env: Mapping[str, str], name
     assert block is not None
     meta = judge_mcp.call_meta(block, {"kernel": "jacobi_1d"}, env)
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {}, "_meta": meta}}
+    return RouteRequest(HTTPMethod.POST, ["tactics", "mcp"], {}, body, "episode-study")
+
+
+def listing_request(tactics_plugin: tuple[Plugin, ...], env: Mapping[str, str]) -> RouteRequest:
+    """The bench's ``tools/list`` for a packet with ``env`` (``hpcagent_agent.judge_mcp.listed``)."""
+    (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == STUDIES_DIR.parents[1]]
+    assert block is not None
+    params = {"_meta": judge_mcp.packet_settings(block, env)}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": params}
     return RouteRequest(HTTPMethod.POST, ["tactics", "mcp"], {}, body, "episode-study")
 
 
@@ -174,43 +177,47 @@ def answered_with(result: dict[str, Any], seen: list[Mapping[str, object]]) -> A
     return call
 
 
-def test_packet_env_reaches_the_judge_tool_texts(
+def test_packets_sharing_one_judge_each_list_and_call_with_their_own_tool_texts(
     tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
-
-    texts = str(STUDIES_DIR / "gpu" / "tools.yaml")
-    monkeypatch.setenv(wire.TOOL_TEXTS_ENV, texts)  # the judge's own environment, which tools/list reads
-    request = packet_call(tactics_plugin, {wire.TOOL_TEXTS_ENV: texts}, "list_kernels")
-    seen: list[Mapping[str, object]] = []
-
-    listing = mcp_answer(cast("Judge", None), LIST_TOOLS, answered_with({}, seen))
-    done = mcp_answer(cast("Judge", None), request, answered_with({"status": "ok"}, seen))
-
-    assert listing is not None and done is not None
-    tools = {tool["name"]: tool for tool in listing[1].to_json()["result"]["tools"]}
-    assert tools["get_performance"]["description"].startswith("[any] Check or time the GPU/CPU program")
-    assert done[1].to_json()["result"]["isError"] is False
-    assert seen and seen[0]["tool_texts"] == [texts]
-
-
-def test_a_call_whose_packet_tool_texts_the_judge_did_not_list_is_refused(
-    tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
-) -> None:
+    """Reproducer (never remove): the listing ignored the packet's settings, so every call of a packet whose texts the
+    judge's own environment did not name was refused."""
     from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
 
     monkeypatch.delenv(wire.TOOL_TEXTS_ENV, raising=False)
-    request = packet_call(
-        tactics_plugin, {wire.TOOL_TEXTS_ENV: str(STUDIES_DIR / "gpu" / "tools.yaml")}, "list_kernels"
-    )
-    seen: list[Mapping[str, object]] = []
+    described: dict[str, str] = {}
+    for setup in ("gpu", "structured"):
+        env = {wire.TOOL_TEXTS_ENV: str(STUDIES_DIR / setup / "tools.yaml")}
+        seen: list[Mapping[str, object]] = []
+        listing = mcp_answer(cast("Judge", None), listing_request(tactics_plugin, env), answered_with({}, seen))
+        request = packet_call(tactics_plugin, env, "list_kernels")
+        done = mcp_answer(cast("Judge", None), request, answered_with({"status": "ok"}, seen))
+        assert listing is not None and done is not None
+        tools = {tool["name"]: tool for tool in listing[1].to_json()["result"]["tools"]}
+        described[setup] = tools["get_performance"]["description"]
+        assert done[1].to_json()["result"]["isError"] is False and len(seen) == 1
 
-    done = mcp_answer(cast("Judge", None), request, answered_with({"status": "ok"}, seen))
+    assert described["gpu"].startswith("[any] Check or time the GPU/CPU program")
+    assert described["structured"] != described["gpu"]
 
-    assert done is not None
-    error = done[1].to_json()["error"]
-    assert error["code"] == -32602 and "TACTICS_TOOL_TEXTS" in error["message"]
-    assert not seen
+
+def test_the_judge_reads_no_tool_texts_from_outside_the_plugin(
+    tactics_plugin: tuple[Plugin, ...], tmp_path: Path
+) -> None:
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
+
+    secret = tmp_path / "secret_seeds.json"
+    secret.write_text('{"seed_of_a_kernel": 4711}', encoding="utf-8")
+    climbing = STUDIES_DIR / Path(*[".."] * len(STUDIES_DIR.parts)) / secret.relative_to("/")
+
+    for path in (secret, climbing):
+        request = listing_request(tactics_plugin, {wire.TOOL_TEXTS_ENV: str(path)})
+        listing = mcp_answer(cast("Judge", None), request, answered_with({}, []))
+
+        assert listing is not None
+        error = listing[1].to_json()["error"]
+        assert error["code"] == -32602 and "not below the plugin's folder" in error["message"]
+        assert "seed_of_a_kernel" not in error["message"] and "4711" not in error["message"]
 
 
 def test_study_guides_reach_advance_phase(tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch) -> None:

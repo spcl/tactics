@@ -7,13 +7,14 @@ import json
 from collections.abc import Callable, Mapping
 from http import HTTPStatus
 from importlib.metadata import version
+from pathlib import Path
 from typing import Any
 
 from hpcagent_bench.plugin_api import Judge, JudgeAnswer, RouteRequest
 from hpcagent_bench_plugins.tactics.answers import agent_answer
 
 from tactics.server import CALLS
-from tactics.wire import IDENTITY, MOVE_DEFAULTS, TOOL_TEXTS_ENV, mcp_tools, tool_texts_file
+from tactics.wire import IDENTITY, MOVE_DEFAULTS, TOOL_TEXTS_ENV, mcp_tools
 
 #: The MCP revision the endpoint speaks when the client names none.
 PROTOCOL = "2025-06-18"
@@ -23,6 +24,9 @@ JSONRPC_VERSION = "2.0"
 NO_METHOD = -32601
 #: JSON-RPC's code for a request whose params are not what the method takes.
 INVALID_PARAMS = -32602
+
+#: The plugin's own folder: the only place the judge reads a packet's tool texts from.
+PLUGIN_ROOT = Path(__file__).resolve().parent
 
 #: A route's answer: the HTTP status and the payload; ``None`` when the client left before it.
 Outcome = tuple[int, JudgeAnswer] | None
@@ -90,17 +94,17 @@ def asks_for_requests(meta: Mapping[str, object]) -> bool:
     return "request_transformation" in tools and not packet_setting(meta, "requests_at")
 
 
-def unlisted_texts(meta: Mapping[str, object]) -> str | None:
-    """Why a call's packet tool texts (``_meta.tool_texts``) are not the ones the judge listed its tools with (its own
-    :data:`~tactics.wire.TOOL_TEXTS_ENV`); ``None`` when they are."""
-    sent, listed = packet_setting(meta, "tool_texts"), tool_texts_file()
-    if sent == listed:
-        return None
-    return (
-        f"the packet's {TOOL_TEXTS_ENV} is {sent or '(unset)'}, but the judge listed the tools with "
-        f"{listed or '(unset)'}: the bench lists the tools without the packet's settings, so set {TOOL_TEXTS_ENV} in "
-        "the judge's environment too (a fused job shares one judge environment between its setups)"
-    )
+def listed_tools(meta: Mapping[str, object]) -> list[dict[str, Any]]:
+    """The tools with the texts of the packet that asks (``_meta.tool_texts``), so packets sharing one judge each read
+    their own.
+
+    :raises ValueError: The file is outside the plugin's folder: the path comes from the agent's side, and a file of
+        the judge must not be read, or quoted in an error, for it.
+    :raises FileNotFoundError: The file does not exist."""
+    texts = packet_setting(meta, "tool_texts")
+    if texts and not Path(texts).resolve().is_relative_to(PLUGIN_ROOT):
+        raise ValueError(f"the packet's {TOOL_TEXTS_ENV} {texts} is not below the plugin's folder")
+    return mcp_tools(CALLS, texts)
 
 
 def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
@@ -120,6 +124,10 @@ def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
     if "params" in body and not isinstance(raw_params, dict):
         return refused(body, answer_id, "params must be an object")
     params: Mapping[str, object] = raw_params if isinstance(raw_params, dict) else {}
+    raw_meta = params.get("_meta")
+    if "_meta" in params and not isinstance(raw_meta, dict):
+        return refused(body, answer_id, "_meta must be an object")
+    meta: Mapping[str, object] = raw_meta if isinstance(raw_meta, dict) else {}
     if method == "initialize":
         result: dict[str, Any] = {
             "protocolVersion": params.get("protocolVersion") or PROTOCOL,
@@ -129,23 +137,20 @@ def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": mcp_tools(CALLS)}
+        try:
+            result = {"tools": listed_tools(meta)}
+        except (ValueError, FileNotFoundError) as err:
+            return refused(body, answer_id, str(err))
     elif method == "tools/call":
         name = str(params.get("name") or "")
         raw_arguments = params.get("arguments")
         if "arguments" in params and not isinstance(raw_arguments, dict):
             return refused(body, answer_id, "arguments must be an object")
-        raw_meta = params.get("_meta")
-        if "_meta" in params and not isinstance(raw_meta, dict):
-            return refused(body, answer_id, "_meta must be an object")
         arguments: Mapping[str, object] = raw_arguments if isinstance(raw_arguments, dict) else {}
-        meta: Mapping[str, object] = raw_meta if isinstance(raw_meta, dict) else {}
         try:
-            unlisted, guides, asks = unlisted_texts(meta), packet_setting(meta, "phase_guides"), asks_for_requests(meta)
+            guides, asks = packet_setting(meta, "phase_guides"), asks_for_requests(meta)
         except ValueError as err:
             return refused(body, answer_id, str(err))
-        if unlisted is not None:
-            return refused(body, answer_id, unlisted)
         identity = {key: value for key, value in meta.items() if key in IDENTITY}
         # ``terminal`` only when the client sends it in ``_meta``: the packet's meta map does not, so the agent's
         # calls queue behind a grading submit and submit's own ``?terminal=1`` posts do not.

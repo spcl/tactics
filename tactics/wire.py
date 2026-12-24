@@ -828,9 +828,8 @@ def tool_texts_file() -> str:
     return os.environ.get(TOOL_TEXTS_ENV, "").strip()
 
 
-def tool_texts() -> dict[str, ToolText]:
-    """Tool description overrides named by :data:`TOOL_TEXTS_ENV`, or empty when unset."""
-    configured = tool_texts_file()
+def tool_texts(configured: str) -> dict[str, ToolText]:
+    """Tool description overrides of the file ``configured``, or empty when it is ``""``."""
     return load_tool_texts(Path(configured)) if configured else {}
 
 
@@ -865,10 +864,11 @@ def overridden_schema(name: str, tool: ToolDef, arg_texts: dict[str, str]) -> di
     return schema
 
 
-def mcp_tools(served: Collection[str]) -> list[dict[str, Any]]:
+def mcp_tools(served: Collection[str], texts: str | None = None) -> list[dict[str, Any]]:
     """The tools of ``served`` as MCP lists them: the input schema from the arguments' pydantic model, the hints from
-    the effect. Every call reaches only the caller's own session, so no tool is open-world."""
-    overrides = tool_texts()
+    the effect. Every call reaches only the caller's own session, so no tool is open-world. ``texts`` is the file of
+    description overrides (``""``: none), by default the one this process's :data:`TOOL_TEXTS_ENV` names."""
+    overrides = tool_texts(tool_texts_file() if texts is None else texts)
     listed: list[dict[str, Any]] = []
     for name, tool in TOOLS.items():
         if name not in served:

@@ -290,7 +290,7 @@ def score_answer(answer: dict[str, Any]) -> dict[str, Any]:
     cells = answer.get("cells") or []
     if cells:
         # what the grade's own fields already say is left out of each cell
-        same = {name for cell in cells for name, value in cell.items() if name in answer and answer[name] == value}
+        same = {name for name in answer if all(name in cell and cell[name] == answer[name] for cell in cells)}
         text += table("cells", cells, ("label",), same)
     return {
         **wrapper(answer, [name for name in answer if name not in score_skip(answer)]),

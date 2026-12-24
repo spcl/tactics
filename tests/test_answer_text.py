@@ -286,6 +286,19 @@ def test_the_cells_say_once_what_every_cell_shares(answers: ModuleType) -> None:
     )
 
 
+def test_the_cells_keep_a_field_that_differs_between_them(answers: ModuleType) -> None:
+    """Reproducer (never remove): a field was dropped from every cell once one cell agreed with the grade."""
+    cells = [
+        {"label": "cfg0:large0", "correct": True, "baseline": "numba"},
+        {"label": "cfg0:large3", "correct": False, "baseline": "numba"},
+    ]
+    text = answers.score_answer({"speedup": 0.0, "correct": False, "baseline": "numba", "cells": cells})["text"]
+    assert table_under(text, "cells") == (
+        {},
+        [{"label": "cfg0:large0", "correct": "true"}, {"label": "cfg0:large3", "correct": "false"}],
+    )
+
+
 def test_a_measurement_answer_has_no_quotes_and_a_value_with_spaces_gets_its_own_line(answers: ModuleType) -> None:
     grade = {"speedup": 1.0, "baselines": {"c": 10}, "shape": '{"N": 4}', "note": "two words"}
     text = answers.score_answer(grade)["text"]

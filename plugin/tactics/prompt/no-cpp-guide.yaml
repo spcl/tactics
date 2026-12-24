@@ -1,4 +1,11 @@
-# The agent of the tactics packet writes no C++ either: the task prompt's C++ guide is off.
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A packet without kernel tools: its agent writes no C++, so the task prompt's C++ guide is off and the text on sending
+# code names no write_kernel.
+agent:
+  set:
+    sending_code: {text: "file:agent/sending_code_no_kernels.md"}
 task:
   set:
     lang_cpp: {enabled: false}
+    delivery: {text: "file:agent/sending_code_no_kernels.md"}
