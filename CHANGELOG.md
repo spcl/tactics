@@ -39,6 +39,11 @@
   run the range check once per array extent on the first call (`guard` argument removed).
 - **`propagate-config`**: accept lists of values per symbol (`{name: [values]}`).
 
+- **`flatten-doalls`** also takes two doalls with an array handed on between their ends, and a doall whose body is one
+  nested program with one doall. **`doall-fission`** splits a doall over several nests, and **`sink-invariant-guard`**
+  takes a condition the doall's body computes first.
+- **GPU reductions** into few results (a size stated small) run one reduction on all threads per result.
+
 ### Removed
 
 - **`mark-nowait`**: DaCe v1.2.0 derives `nowait` from the team's barriers, so a persistent CPU kernel with a team

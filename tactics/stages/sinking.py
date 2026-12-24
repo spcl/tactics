@@ -76,7 +76,7 @@ def is_empty_state(block: ControlFlowBlock) -> bool:
 def condition_of_body(cond_block: ConditionalBlock) -> str:
     """The condition of ``cond_block``, in the values the body of its map starts with when the body only computes the
     condition and then tests it (:func:`assigned_on_the_way`)."""
-    condition, region = cond_block.branches[0][0].as_string, cond_block.parent_graph
+    condition, region = str(cond_block.branches[0][0].as_string), cond_block.parent_graph
     if not isinstance(region, sd.SDFG) or region.parent_nsdfg_node is None or region.out_edges(cond_block):
         return condition
     if re.fullmatch(r"\(*(not \(*)?\w+\)*", condition.strip()) is None:  # an ``or`` stands for a truth value only
