@@ -244,3 +244,31 @@ def test_the_bench_vt_kernel_runs_on_the_gpu_and_sends_only_a_one_element_array_
     assert [name for name in back if storage[name].transient and storage[name].total_size != 1] == []
     assert sent_twice(session.sdfg) == [], "a run sends each host array once: the specialized version or the fallback"
     assert round_trips(copies, storage) == []
+
+
+# Reproducer (never remove): nests stayed one doall over the levels around doalls over the cells, so a GPU kernel had a
+# thread per level, each running 94752 cells: 1332 ms at preset L against 0.7 ms at S.
+@pytest.mark.integration
+@pytest.mark.timeout(1800)
+def test_the_recipe_leaves_no_kernel_of_the_bench_vt_that_loops_over_the_cells_in_one_thread() -> None:
+    session = started_session(Setup("icon_velocity_tendencies", "S", "float64", gpu=True), codegen="first")
+
+    run_perfect_nests(session)
+
+    around_cells = [
+        label
+        for label, (row, state) in session.row_index().items()
+        if isinstance(row, dace.nodes.MapEntry)
+        and state is not None
+        and state.entry_node(row) is None
+        and "nproma" not in str(row.map.range)
+        and any(
+            isinstance(inner, dace.nodes.MapEntry) and "nproma" in str(inner.map.range)
+            for node in state.scope_children()[row]
+            for inner in (
+                [n for n, _ in node.sdfg.all_nodes_recursive()] if isinstance(node, dace.nodes.NestedSDFG) else [node]
+            )
+        )
+    ]
+    assert around_cells == []
+    session.sdfg.validate()

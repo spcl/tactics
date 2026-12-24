@@ -36,7 +36,7 @@ from dace.sdfg.state import (
     ReturnBlock,
     SDFGState,
 )
-from dace.sdfg.utils import set_nested_sdfg_parent_references, weakly_connected_component
+from dace.sdfg.utils import prune_stale_symbol_mappings, set_nested_sdfg_parent_references, weakly_connected_component
 from dace.subsets import Range
 from dace.transformation.dataflow import PruneConnectors
 from dace.transformation.dataflow.map_collapse import MapCollapse
@@ -1902,7 +1902,8 @@ def plan_map_if(row: Row) -> Rewrite | str:
 
     def hoist() -> None:
         hoist_map_invariant_guards(state.sdfg, target=entry)
-        # each arm's body still takes what only the other arm reads, and a nest with an unread input never inlines
+        # each arm's body still takes what only the condition or the other arm reads, and such a nest never inlines
+        prune_stale_symbol_mappings(state.sdfg)
         state.sdfg.apply_transformations_repeated(PruneConnectors)
 
     return region_rewrite("hoist_map_invariant_guards", state.sdfg, hoist)
