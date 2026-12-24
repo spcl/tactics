@@ -194,7 +194,9 @@ def copy_edge_again(state: SDFGState, node: nodes.Node) -> bool:
 
 
 def innermost_bodies(state: SDFGState) -> list[list[nodes.Node]]:
-    """The bodies of ``state``'s innermost maps that are not one nested SDFG alone."""
+    """The bodies of ``state``'s innermost maps that are not one nested SDFG alone. One nested SDFG and access nodes
+    beside it stay: they name arrays used outside the map, so nesting leaves them beside the new nest too, one level
+    deeper after every move."""
     bodies = []
     for entry, children in state.scope_children().items():
         if not isinstance(entry, nodes.MapEntry):
@@ -203,7 +205,7 @@ def innermost_bodies(state: SDFGState) -> list[list[nodes.Node]]:
         body = [n for n in children if n is not exit_node and not reduces_into(state, n, exit_node)]
         if not body or any(isinstance(n, nodes.EntryNode) for n in body):  # only the reduction's access node
             continue
-        if [type(n) for n in body] != [nodes.NestedSDFG]:
+        if [type(n) for n in body if not isinstance(n, nodes.AccessNode)] != [nodes.NestedSDFG]:
             bodies.append(body)
     return bodies
 
