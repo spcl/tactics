@@ -137,6 +137,32 @@ packets:
     agents: [kernel-optimizer]
     overlays: ["tactics:prompt/overlay.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/subagents.yaml", "tactics:prompt/prefer-moves.yaml", "tactics:prompt/skill-no-precision.yaml"]
 
+  # A packet above with a prompt that explains its phases up front, and its own tool texts and phase guides. The paths
+  # are below this folder.
+  tactics-phases-structured:
+    extends: tactics-cpu-structured
+    name: "Tactics, phases explained up front (CPU structured)"
+    overlays: ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/prefer-moves-no-kernels.yaml", "tactics:prompt/skill-no-precision-cpu-structured.yaml", "tactics:studies/tactics-phases/structured/prompt.yaml"]
+    env: {TACTICS_TOOL_TEXTS: studies/tactics-phases/structured/tools.yaml}
+
+  tactics-phases-cpu-offload:
+    extends: tactics-cpu-offload
+    name: "Tactics, phases explained up front (CPU structured and scopes)"
+    overlays: ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/prefer-moves-no-kernels.yaml", "tactics:prompt/skill-no-precision-cpu.yaml", "tactics:studies/tactics-phases/cpu-offload/prompt.yaml"]
+    env: {TACTICS_TOOL_TEXTS: studies/tactics-phases/cpu-offload/tools.yaml, TACTICS_PHASE_GUIDES: studies/tactics-phases/cpu-offload/phases}
+
+  tactics-phases-gpu:
+    extends: tactics-gpu
+    name: "Tactics, phases explained up front (GPU placement and scoped moves)"
+    overlays: ["tactics:prompt/overlay.yaml", "tactics:prompt/no-cpp-guide.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/prefer-moves-no-kernels.yaml", "tactics:prompt/skill-no-precision.yaml", "tactics:studies/tactics-phases/gpu/prompt.yaml"]
+    env: {TACTICS_TOOL_TEXTS: studies/tactics-phases/gpu/tools.yaml, TACTICS_PHASE_GUIDES: studies/tactics-phases/gpu/phases}
+
+  tactics-phases-full-gpu:
+    extends: tactics-full
+    name: "Tactics, phases explained up front (all phases)"
+    overlays: ["tactics:prompt/overlay.yaml", "tactics:prompt/phase-structured.yaml", "tactics:prompt/prefer-moves.yaml", "tactics:prompt/skill-no-precision.yaml", "tactics:studies/tactics-phases/full-gpu/prompt.yaml"]
+    env: {TACTICS_TOOL_TEXTS: studies/tactics-phases/full-gpu/tools.yaml, TACTICS_PHASE_GUIDES: studies/tactics-phases/full-gpu/phases}
+
 flavors:
   # The column an agent's Tactics run is compared against: reference moves, else the default moves, then the same
   # automatic scopes, placement and code generation. No LLM.

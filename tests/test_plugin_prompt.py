@@ -28,9 +28,9 @@ MANIFEST = yaml.safe_load((PLUGIN / "plugin.yaml").read_text(encoding="utf-8"))[
 
 
 def manifest_env(name: str) -> dict[str, str]:
-    """The ``env`` table packet ``name`` declares or inherits through ``extends``."""
+    """The ``env`` table of packet ``name``, laid over the one it ``extends``."""
     packet = MANIFEST[name]
-    return packet["env"] if "env" in packet else manifest_env(packet["extends"])
+    return (manifest_env(packet["extends"]) if "extends" in packet else {}) | packet.get("env", {})
 
 
 #: The plugin's packets whose prompt carries a skill page: every packet that leaves a move family on.
@@ -178,6 +178,10 @@ PACKET_TARGETS: dict[str, tuple[bool, ...]] = {
     "tactics-full": (True,),
     "tactics-full-manual-sync": (True,),
     "tactics-subagents": (True,),
+    "tactics-phases-structured": (False,),
+    "tactics-phases-cpu-offload": (False,),
+    "tactics-phases-gpu": (True,),
+    "tactics-phases-full-gpu": (True,),
 }
 
 

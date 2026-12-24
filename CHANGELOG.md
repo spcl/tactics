@@ -7,6 +7,8 @@
 
 ### Added
 
+- **`tactics-phases-*` packets**: each arm of the tactics-phases study is one packet with its prompt, tool texts and phase
+  guides, since HPCAgent-Bench 1.2.1 takes no `TACTICS_*` settings in a site file.
 - **`specialize-symbol`**: assumed move (`specialize` family) fixing one scalar argument or free symbol to a constant
   value via DaCe's `specialize_variant` (requires `because`; refused for written containers or once kernels exist).
 

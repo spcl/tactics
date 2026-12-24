@@ -435,8 +435,10 @@ RENDERED: dict[str, Callable[[dict[str, Any], Mapping[str, object]], dict[str, A
 }
 
 
+#: The plugin's own folder, which a packet's paths are relative to.
+PLUGIN_ROOT = Path(__file__).resolve().parent
 #: The guides of the phases, one file each; a phase tool's answer carries the guide of the phase it reached.
-PHASE_GUIDES = Path(__file__).resolve().parent / "prompt" / "phases"
+PHASE_GUIDES = PLUGIN_ROOT / "prompt" / "phases"
 #: The packet setting naming a study's folder of ``<phase>.md`` files, shown in place of :data:`PHASE_GUIDES`. It
 #: reaches the judge in every call's ``params._meta`` as ``phase_guides`` (plugin.yaml ``judge_mcp.meta``).
 PHASE_GUIDES_ENV = "TACTICS_PHASE_GUIDES"
@@ -445,11 +447,11 @@ PHASE_TOOLS = frozenset({"advance_phase", "undo_phase", "return_to_phase"})
 
 
 def phase_guides_dir(configured: str) -> Path:
-    """The phase-guide folder ``configured`` (a packet's :data:`PHASE_GUIDES_ENV`), or the shipped
-    :data:`PHASE_GUIDES` when it is empty."""
+    """The phase-guide folder ``configured`` (a packet's :data:`PHASE_GUIDES_ENV`, relative to the plugin's folder), or
+    the shipped :data:`PHASE_GUIDES` when it is empty."""
     if not configured:
         return PHASE_GUIDES
-    directory = Path(configured)
+    directory = PLUGIN_ROOT / configured
     if not directory.is_dir():
         raise FileNotFoundError(f"{PHASE_GUIDES_ENV}: {directory} is not a directory")
     return directory

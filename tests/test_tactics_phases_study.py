@@ -317,12 +317,12 @@ def test_no_study_text_names_one_gpu_backend_alone() -> None:
     ] == []
 
 
-#: The study setups with an agent packet: packet -> (its setup folder, the phases its agent runs).
+#: The study's agent packets: packet -> (its setup folder, the phases its agent runs).
 STUDY_ARMS = {
-    "tactics-cpu-structured": ("structured", ("structured",)),
-    "tactics-cpu-offload": ("cpu-offload", ("structured", "scopes")),
-    "tactics-gpu": ("gpu", ("structured", "scopes", "scoped")),
-    "tactics-full": ("full-gpu", ("structured", "scopes", "scoped", "kernels")),
+    "tactics-phases-structured": ("structured", ("structured",)),
+    "tactics-phases-cpu-offload": ("cpu-offload", ("structured", "scopes")),
+    "tactics-phases-gpu": ("gpu", ("structured", "scopes", "scoped")),
+    "tactics-phases-full-gpu": ("full-gpu", ("structured", "scopes", "scoped", "kernels")),
 }
 KERNEL_TOOLS = ("list_kernels", "focus_kernel", "write_kernel", "time_kernel", "done_kernel")
 
@@ -330,9 +330,8 @@ KERNEL_TOOLS = ("list_kernels", "focus_kernel", "write_kernel", "time_kernel", "
 def arm_texts(tactics_plugin: tuple[Plugin, ...], packet: str) -> tuple[str, str]:
     """What the agent of study arm ``packet`` reads: its rendered agent prompt, and the texts its overlays give the
     task prompt."""
-    study = f"tactics:studies/tactics-phases/{STUDY_ARMS[packet][0]}/prompt.yaml"
-    prompt = prompt_build.resolve_layers((), packet, user=[study])
-    overlays = prompt_build.overlays_for((), packet, user=[study])
+    prompt = prompt_build.resolve_layers((), packet)
+    overlays = prompt_build.overlays_for((), packet)
     task: dict[str, str] = {}  # a later overlay's text of a block replaces an earlier one's
     for overlay in overlays:
         task.update({block: edit.text for block, edit in overlay.task.set if edit.text})
@@ -385,7 +384,7 @@ def test_a_study_arm_prompt_explains_every_phase_of_the_arm_and_no_other(
 def test_the_cpu_structured_arm_prompt_names_no_gpu_only_kind_and_no_kernels_phase(
     tactics_plugin: tuple[Plugin, ...],
 ) -> None:
-    texts = arm_texts(tactics_plugin, "tactics-cpu-structured")
+    texts = arm_texts(tactics_plugin, "tactics-phases-structured")
 
     assert [kind for kind in sorted(GPU_ONLY) for text in texts if named(kind, text)] == []
     assert [tool for tool in KERNEL_TOOLS for text in texts if named(tool, text)] == []
@@ -395,7 +394,7 @@ def test_the_cpu_structured_arm_prompt_names_no_gpu_only_kind_and_no_kernels_pha
 # Reproducer (never remove): sending_code.md told arm 3 that write_kernel replaces a kernel's source in a kernels
 # phase its packet never serves.
 def test_the_gpu_arm_prompt_names_no_kernel_tool_and_no_kernels_phase(tactics_plugin: tuple[Plugin, ...]) -> None:
-    texts = arm_texts(tactics_plugin, "tactics-gpu")
+    texts = arm_texts(tactics_plugin, "tactics-phases-gpu")
 
     assert [tool for tool in KERNEL_TOOLS for text in texts if named(tool, text)] == []
     assert not any("`kernels`" in text for text in texts)
@@ -403,7 +402,7 @@ def test_the_gpu_arm_prompt_names_no_kernel_tool_and_no_kernels_phase(tactics_pl
 
 # Reproducer (never remove): the bench's experiments.toml set TACTICS_DISABLED_FAMILIES for arm 4 because the
 # tactics-full packet did not, and dropped the line once the packet did, so a packet that loses it runs precision moves.
-@pytest.mark.parametrize("packet", ["tactics-cpu-structured", "tactics-gpu", "tactics-cpu-offload", "tactics-full"])
+@pytest.mark.parametrize("packet", sorted(STUDY_ARMS))
 def test_every_tactics_study_packet_disables_precision_moves(tactics_plugin: tuple[Plugin, ...], packet: str) -> None:
     assert dict(packets.resolve(packet, "cpp").env)["TACTICS_DISABLED_FAMILIES"] == "precision"
 
@@ -416,7 +415,7 @@ def kinds_named(text: str) -> set[str]:
 # Reproducer (never remove): the arm 2 and arm 3 pages and list_move_kinds offered the kinds of phases the arm does
 # not run (run-on-cpu, set-schedule-cpu and the others of scopes and scoped for arm 2), as the page was one list per
 # family set and the tool filtered by family and GPU target only.
-@pytest.mark.parametrize(("packet", "gpu"), [("tactics-cpu-structured", False), ("tactics-gpu", True)])
+@pytest.mark.parametrize(("packet", "gpu"), [("tactics-phases-structured", False), ("tactics-phases-gpu", True)])
 def test_a_study_arm_prompt_names_the_kinds_its_session_lists_and_no_other(
     tactics_plugin: tuple[Plugin, ...], packet: str, gpu: bool
 ) -> None:
@@ -431,3 +430,25 @@ def test_a_study_arm_prompt_names_the_kinds_its_session_lists_and_no_other(
     assert kinds_named(agent) == offered
     assert kinds_named(task) <= offered
     assert all(set(phases) & kind_phases(kind) for kind in offered)
+
+
+# Reproducer (never remove): the study's tool texts and guides were set as TACTICS_* variables of the bench's site
+# file, which HPCAgent-Bench 1.2.1 refuses, so no arm could have run with them.
+@pytest.mark.parametrize("packet", sorted(STUDY_ARMS))
+def test_a_study_packet_alone_brings_the_arms_tool_texts_and_guides(
+    tactics_plugin: tuple[Plugin, ...], packet: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
+
+    monkeypatch.chdir(tmp_path)
+    folder, phases = STUDY_ARMS[packet]
+    env = packet_env(packet)
+    listing = mcp_answer(cast("Judge", None), listing_request(tactics_plugin, env), answered_with({}, []))
+    assert listing is not None
+    tools = {tool["name"]: tool for tool in listing[1].to_json()["result"]["tools"]}
+    texts = wire.load_tool_texts(STUDIES_DIR / folder / "tools.yaml")
+
+    assert tools["get_performance"]["description"] == f"[any] {texts['get_performance'].description}"
+    for phase in phases[1:]:
+        guide = (STUDIES_DIR / folder / "phases" / f"{phase}.md").read_text(encoding="utf-8")
+        assert guide in advance_answer(tactics_plugin, env, phase)
