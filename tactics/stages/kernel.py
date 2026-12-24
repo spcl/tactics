@@ -25,9 +25,12 @@ from dace.libraries.sort.nodes.scatter_conflict_check import SCRATCH_CONNECTOR_N
 from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.libraries.standard.nodes.reduce import Reduce
 from dace.sdfg import infer_types, nodes
-from dace.sdfg.state import LoopRegion
+from dace.sdfg.state import LoopRegion, SymbolResolver
+from dace.transformation.dataflow.map_for_loop import MapToForLoop
+from dace.transformation.helpers import small_map_axes
 from dace.transformation.passes.finalize.finalize import finalize_for_target, offload_to_gpu
 from dace.transformation.passes.megakernel.megakernel import MegakernelLoops, MegaKernelOptimization
+from ordered_set import OrderedSet
 
 from tactics.build.arena import (
     TIMED_REPS,
@@ -445,18 +448,36 @@ def thread_block_maps(sdfg: dace.SDFG) -> bool:
     )
 
 
-def with_default_blocks(sdfg: dace.SDFG) -> None:
-    """Give every GPU kernel of ``sdfg`` that sets no thread block and holds no thread-block doall DaCe's default
-    block as a 1-D block, so the size is part of the program instead of DaCe's warned codegen fallback. A reduction that
-    is a kernel of its own is expanded first, as CPF would (``pure``), for the kernels it launches."""
+def expand_device_reductions(sdfg: dace.SDFG) -> bool:
+    """Expand each reduction that is a GPU kernel of its own as CPF would (``pure``: a kernel over the results, each
+    thread reducing one). Few results (a size declared small, as a block count) leave the device idle, so a loop runs
+    over them instead and one kernel reduces each on all threads. Whether there was one."""
     reductions = [
         (node, state)
         for node, state in sdfg.all_nodes_recursive()
         if isinstance(node, Reduce) and node.schedule == dtypes.ScheduleType.GPU_Device
     ]
+    known = OrderedSet(node for node, _ in sdfg.all_nodes_recursive())
     for node, state in reductions:
         node.expand(state, "pure")
-    if reductions:
+    made = [
+        (node, state)
+        for node, state in sdfg.all_nodes_recursive()
+        if isinstance(node, nodes.MapEntry) and node not in known and state.entry_node(node) is None
+    ]
+    for results, state in made:
+        values = [node for node in state.scope_children()[results] if isinstance(node, nodes.MapEntry)]
+        if len(values) == 1 and len(results.map.params) == 1 and all(small_map_axes(state, results, SymbolResolver())):
+            values[0].map.schedule = dtypes.ScheduleType.GPU_Device
+            MapToForLoop.apply_to(state.sdfg, map_entry=results, save=False)
+    return bool(reductions)
+
+
+def with_default_blocks(sdfg: dace.SDFG) -> None:
+    """Give every GPU kernel of ``sdfg`` that sets no thread block and holds no thread-block doall DaCe's default
+    block as a 1-D block, so the size is part of the program instead of DaCe's warned codegen fallback. A reduction that
+    is a kernel of its own is expanded first, as CPF would (``pure``), for the kernels it launches."""
+    if expand_device_reductions(sdfg):
         infer_types.set_default_schedule_and_storage_types(sdfg, None)
     threads = math.prod(int(size) for size in str(dace.Config.get("compiler", "cuda", "default_block_size")).split(","))
     for node, state in sdfg.all_nodes_recursive():

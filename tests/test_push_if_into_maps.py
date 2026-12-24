@@ -180,3 +180,69 @@ def test_a_map_whose_body_also_reads_the_guard_data_computes_the_same(flag: int)
     expected = run(reference, flag=flags, a=a, b=b, N=SIZE)
     actual = run(sut, flag=flags, a=a, b=b, N=SIZE)
     np.testing.assert_array_equal(actual["b"], expected["b"])
+
+
+def computed_guard() -> dace.SDFG:
+    """``doall i: x = marked[i - 1]; if not x: x = marked[i]; if x: doall j: b[i, j] = 2 * a[i, j]``: how the ``or``
+    reaches icon_velocity_tendencies."""
+    sdfg = dace.SDFG("computed_guard")
+    sdfg.add_symbol("N", N.dtype)
+    body = dace.SDFG("body")
+    for name in ("N", "i"):
+        body.add_symbol(name, dace.int64)
+    for name in ("first", "second", "near"):
+        body.add_symbol(name, dace.bool_)
+    for graph in (sdfg, body):
+        graph.add_array("marked", [N], dace.bool_)
+        graph.add_array("a", [N, N], dace.float64)
+        graph.add_array("b", [N, N], dace.float64)
+    start, loaded = body.add_state("start", is_start_block=True), body.add_state("loaded")
+    otherwise, guard = ConditionalBlock("otherwise"), ConditionalBlock("guard")
+    body.add_nodes_from([otherwise, guard])
+    body.add_edge(start, loaded, dace.InterstateEdge(assignments={"first": "marked[i - 1]"}))
+    body.add_edge(loaded, otherwise, dace.InterstateEdge(assignments={"near": "first"}))
+    body.add_edge(otherwise, guard, dace.InterstateEdge())
+    branch = ControlFlowRegion("load_second", sdfg=body)
+    otherwise.add_branch(CodeBlock("not first"), branch)
+    states = [branch.add_state(f"load_{k}", is_start_block=k == 0) for k in range(3)]
+    branch.add_edge(states[0], states[1], dace.InterstateEdge(assignments={"second": "marked[i]"}))
+    branch.add_edge(states[1], states[2], dace.InterstateEdge(assignments={"near": "second"}))
+    work = ControlFlowRegion("work", sdfg=body)
+    guard.add_branch(CodeBlock("near"), work)
+    work.add_state("double", is_start_block=True).add_mapped_tasklet(
+        "double",
+        {"j": "0:N"},
+        {"x": dace.Memlet("a[i, j]")},
+        "y = x * 2.0",
+        {"y": dace.Memlet("b[i, j]")},
+        external_edges=True,
+    )
+    state = sdfg.add_state()
+    entry, exit_node = state.add_map("rows", {"i": "1:N"})
+    nest = state.add_nested_sdfg(body, {"marked", "a"}, {"b"}, {"N": "N", "i": "i"})
+    for name in ("marked", "a"):
+        whole = dace.Memlet.from_array(name, sdfg.arrays[name])
+        state.add_memlet_path(state.add_read(name), entry, nest, dst_conn=name, memlet=whole)
+    state.add_memlet_path(
+        nest, exit_node, state.add_write("b"), src_conn="b", memlet=dace.Memlet.from_array("b", sdfg.arrays["b"])
+    )
+    sdfg.validate()
+    return sdfg
+
+
+# Reproducer (never remove): the guard moved in as a symbol the level's body still computed, so the nest never became
+# one doall and the kernel ran one GPU thread per level (icon_velocity_tendencies, 50 ms of preset L).
+def test_a_guard_the_body_computes_first_moves_with_its_computation() -> None:
+    sut = computed_guard()
+    guard = next(cond for cond in conditionals(sut) if cond.label == "guard")
+    rng = np.random.default_rng(0)
+    marked, a = rng.random(SIZE) > 0.6, rng.random((SIZE, SIZE))
+
+    assert push_if_into_maps(guard)
+
+    sut.validate()
+    (body,) = [n for state in sut.states() for n in state.nodes() if isinstance(n, nodes.NestedSDFG)]
+    assert [type(block) for block in body.sdfg.nodes()] == [dace.SDFGState]
+    near = np.concatenate([[False], marked[:-1] | marked[1:]])
+    actual = run(sut, marked=marked, a=a, b=np.zeros((SIZE, SIZE)), N=SIZE)
+    np.testing.assert_array_equal(actual["b"], np.where(near[:, None], 2.0 * a, 0.0))

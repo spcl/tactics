@@ -10,7 +10,7 @@ from pathlib import Path
 
 import dace
 import pytest
-from dace.sdfg.state import ConditionalBlock
+from dace.sdfg.state import ConditionalBlock, LoopRegion
 from helpers import dace_gpu_backend
 from test_kernel_stage import gpu_lowered_kernel, lowered_kernel, vadd
 
@@ -72,31 +72,53 @@ def test_every_gpu_kernel_states_its_thread_block_before_codegen() -> None:
     assert blocks == [[128]]
 
 
-# Reproducer (never remove): the expansion of a reduction launched kernels with no thread block (icon_velocity_tendencies)
-def test_a_reduction_states_the_thread_block_of_every_kernel_it_launches() -> None:
-    sut = dace.SDFG("level_maxima")
-    for name, shape in (("cells", [N, N, N]), ("maxima", [N])):
-        sut.add_array(name, shape, dace.float64, storage=dace.StorageType.GPU_Global)
-    state = sut.add_state()
-    reduce = state.add_reduce("lambda a, b: max(a, b)", (0, 2), 0.0, schedule=dace.ScheduleType.GPU_Device)
+def level_maxima() -> dace.SDFG:
+    """``maxima[k] = max of cells[k, :, :]``, one GPU reduction in device memory."""
+    sdfg = dace.SDFG("level_maxima")
+    for name in ("K", "N"):
+        sdfg.add_symbol(name, dace.int64)
+    for name, shape in (("cells", ["K", "N", "N"]), ("maxima", ["K"])):
+        sdfg.add_array(name, shape, dace.float64, storage=dace.StorageType.GPU_Global)
+    state = sdfg.add_state()
+    reduce = state.add_reduce("lambda a, b: max(a, b)", (1, 2), 0.0, schedule=dace.ScheduleType.GPU_Device)
     reduce.add_in_connector("_in")
     reduce.add_out_connector("_out")
-    state.add_edge(state.add_read("cells"), None, reduce, "_in", dace.Memlet("cells[0:N, 0:N, 0:N]"))
-    state.add_edge(reduce, "_out", state.add_write("maxima"), None, dace.Memlet("maxima[0:N]"))
+    state.add_edge(state.add_read("cells"), None, reduce, "_in", dace.Memlet("cells[0:K, 0:N, 0:N]"))
+    state.add_edge(reduce, "_out", state.add_write("maxima"), None, dace.Memlet("maxima[0:K]"))
+    return sdfg
+
+
+def kernels_of(sdfg: dace.SDFG) -> list[dace.nodes.MapEntry]:
+    return [
+        node
+        for node, _ in sdfg.all_nodes_recursive()
+        if isinstance(node, dace.nodes.MapEntry) and node.map.schedule == dace.ScheduleType.GPU_Device
+    ]
+
+
+# Reproducer (never remove): the expansion of a reduction launched kernels with no thread block (icon_velocity_tendencies)
+def test_a_reduction_states_the_thread_block_of_every_kernel_it_launches() -> None:
+    sut = level_maxima()
 
     with dace_gpu_backend("cuda"):
         with_default_blocks(sut)
 
-    kernels = [
-        (node, parent)
-        for node, parent in sut.all_nodes_recursive()
-        if isinstance(node, dace.nodes.MapEntry) and node.map.schedule == dace.ScheduleType.GPU_Device
-    ]
-    assert kernels
-    for kernel, parent in kernels:
-        inner = [node for node in parent.scope_subgraph(kernel).nodes() if isinstance(node, dace.nodes.MapEntry)]
-        blocks = [node for node in inner if node.map.schedule == dace.ScheduleType.GPU_ThreadBlock]
-        assert kernel.map.gpu_block_size or blocks, kernel
+    assert kernels_of(sut)
+    assert all(kernel.map.gpu_block_size for kernel in kernels_of(sut))
+
+
+# Reproducer (never remove): the kernel ran one GPU thread per block of cells, so one thread reduced 8.5 million values
+# of icon_velocity_tendencies (375 ms of preset L).
+def test_a_reduction_into_few_results_reduces_each_on_all_threads() -> None:
+    sut = level_maxima()
+    sut.set_symbol_scale("K", dace.symbolic.Scale.SMALL)
+
+    with dace_gpu_backend("cuda"):
+        with_default_blocks(sut)
+
+    sut.validate()
+    assert any(isinstance(region, LoopRegion) for region in sut.all_control_flow_regions(recursive=True))
+    assert ["N", "N"] in [[str(size) for size in kernel.map.range.size()] for kernel in kernels_of(sut)]
 
 
 def test_a_gpu_scope_of_a_branch_over_two_doalls_launches_one_megakernel(tmp_path: Path) -> None:
