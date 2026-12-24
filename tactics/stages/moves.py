@@ -38,6 +38,7 @@ from dace.sdfg.state import (
 )
 from dace.sdfg.utils import set_nested_sdfg_parent_references, weakly_connected_component
 from dace.subsets import Range
+from dace.transformation.dataflow import PruneConnectors
 from dace.transformation.dataflow.map_collapse import MapCollapse
 from dace.transformation.dataflow.map_expansion import MapExpansion
 from dace.transformation.dataflow.map_fission import MapFission
@@ -811,10 +812,24 @@ def copies_own_constant(body: dace.SDFG) -> bool:
     )
 
 
+def is_run_of_nests(state: SDFGState, entry: nodes.MapEntry) -> bool:
+    """Whether the flat body of ``entry`` is two or more nests and no statement of its own."""
+    nests = [node for node in state.scope_children()[entry] if isinstance(node, (nodes.CodeNode, nodes.MapEntry))]
+    return len(nests) > 1 and all(
+        isinstance(node, nodes.MapEntry)
+        or (
+            isinstance(node, nodes.NestedSDFG)
+            and any(isinstance(inner, nodes.MapEntry) for inner, _ in node.sdfg.all_nodes_recursive())
+        )
+        for node in nests
+    )
+
+
 def plan_map_fission(row: Row) -> Rewrite | str:
     """Split a map by its independent output groups: a nested-SDFG body by ``MapFission``'s nested pattern, a flat
     body writing two or more outputs by its component pattern (not per tasklet, which would turn locals into
-    arrays)."""
+    arrays). A flat body of several nests splits per nest: a temporary one nest hands the next gets an element per
+    iteration."""
     state, entry = node_state(row), row[0]
     body = map_body(state, entry)
     if body is not None and computations(body.sdfg) < 2:
@@ -839,6 +854,8 @@ def plan_map_fission(row: Row) -> Rewrite | str:
             nested.commit()
 
         return Rewrite(nested.name, split)
+    if is_run_of_nests(state, entry):
+        return pattern(MapFission, state.sdfg, {"map_entry": entry}, expr_index=0) or MAP_FISSION_REFUSED
     outputs = OrderedSet(e.data.data for e in state.in_edges(state.exit_node(entry)) if not e.data.is_empty())
     if len(outputs) < 2:
         return MAP_FISSION_REFUSED
@@ -1467,14 +1484,110 @@ def plan_untile_doall(outer_row: Row, inner_row: Row) -> Rewrite | str:
     return Rewrite("untile_map_pair", commit)
 
 
+def forwarded_outputs(state: SDFGState, outer: nodes.MapEntry, inner: nodes.MapEntry) -> list[nodes.AccessNode]:
+    """The access nodes between the exits of two nested doalls that only hand on what the inner one wrote, each with one
+    edge to the outer exit, then the nodes of the same arrays with none: a zero fill beside the sum it starts."""
+    inner_exit, outer_exit = state.exit_node(inner), state.exit_node(outer)
+    written = [
+        node
+        for node in OrderedSet(edge.dst for edge in state.out_edges(inner_exit))
+        if isinstance(node, nodes.AccessNode)
+        and all(edge.src is inner_exit for edge in state.in_edges(node))
+        and all(edge.data.data == node.data and edge.data.other_subset is None for edge in state.all_edges(node))
+    ]
+    handing = [n for n in written if [edge.dst for edge in state.out_edges(n)] == [outer_exit]]
+    arrays = {node.data for node in handing}
+    return handing + [n for n in written if state.out_degree(n) == 0 and n.data in arrays]
+
+
+def bypass_outputs(state: SDFGState, between: list[nodes.AccessNode], outer_exit: nodes.MapExit) -> None:
+    """Hand each write of the inner doall into the nodes ``between`` (:func:`forwarded_outputs`) straight to
+    ``outer_exit``. The iterations write what they wrote, so no new pair of them conflicts."""
+    handed_on = {node.data: edge for node in between for edge in state.out_edges(node)}
+    outside = {
+        name: list(state.out_edges_by_connector(outer_exit, edge.dst_conn.replace("IN_", "OUT_", 1)))
+        for name, edge in handed_on.items()
+    }
+    for node in between:
+        for write in state.in_edges(node):
+            name = outer_exit.next_connector()
+            outer_exit.add_in_connector(f"IN_{name}")
+            outer_exit.add_out_connector(f"OUT_{name}")
+            state.add_edge(write.src, write.src_conn, outer_exit, f"IN_{name}", write.data)
+            for edge in outside[node.data]:
+                memlet = copy.deepcopy(edge.data)
+                memlet.wcr = write.data.wcr
+                state.add_edge(outer_exit, f"OUT_{name}", edge.dst, edge.dst_conn, memlet)
+    for edge in [*handed_on.values(), *chain.from_iterable(outside.values())]:
+        state.remove_edge_and_connectors(edge)
+    state.remove_nodes_from(between)
+
+
+def is_perfect_but_for(state: SDFGState, outer: nodes.MapEntry, inner: nodes.MapEntry, between: list[Any]) -> bool:
+    """Whether MapCollapse takes the pair once the nodes ``between`` their exits are bypassed."""
+    inner_exit, outer_exit = state.exit_node(inner), state.exit_node(outer)
+    ranges_read = {str(symbol) for symbol in inner.map.range.free_symbols}
+    return (
+        inner.map.schedule == outer.map.schedule
+        and not ranges_read & set(outer.map.params)
+        and all(conn.startswith("IN_") for conn in inner.in_connectors)
+        and all(edge.dst is inner for edge in state.out_edges(outer))
+        and all(edge.src is outer for edge in state.in_edges(inner))
+        and all(edge.dst is outer_exit or edge.dst in between for edge in state.out_edges(inner_exit))
+        and all(edge.src is inner_exit or edge.src in between for edge in state.in_edges(outer_exit))
+    )
+
+
+def plan_flatten_body(state: SDFGState, outer: nodes.MapEntry) -> Rewrite | str:
+    """``doall i: {nested SDFG: doall j: B}`` becomes ``doall (i, j): B``: the body is inlined first. Legality is read
+    on a copy."""
+
+    def flattened(state: SDFGState, entry: nodes.MapEntry) -> Rewrite | str:
+        """Inline the body of ``entry`` in ``state`` and plan the two doalls, now directly nested."""
+        body = map_body(state, entry)
+        if body is None or not InlineSDFG.can_be_applied_to(state.sdfg, nested_sdfg=body):
+            return Refused(
+                f"blocked by InlineSDFG: the body of {entry.map.label} cannot be inlined.", Refusal.DEPENDENCE
+            )
+        inside = flatten_map_body(state, entry)
+        if len(inside) != 1:
+            return Refused(f"the body of {entry.map.label} is not one doall.", Refusal.WRONG_ROW_KIND)
+        return plan_flatten_doalls((entry, state), (inside[0], state))
+
+    _, twin_state, twin_entry = detached_twin(state.sdfg, state, outer)
+    tried = flattened(twin_state, twin_entry)
+    if not isinstance(tried, Rewrite):
+        return tried
+
+    def commit() -> None:
+        planned = flattened(state, outer)
+        if not isinstance(planned, Rewrite):
+            raise RuntimeError(f"{outer.map.label} did not flatten, which its copy did: {planned}")
+        planned.commit()
+
+    return Rewrite("InlineSDFG, MapCollapse", commit)
+
+
 def plan_flatten_doalls(outer_row: Row, inner_row: Row) -> Rewrite | str:
     outer, inner, state = outer_row[0], inner_row[0], node_state(outer_row)
-    if node_state(inner_row) is not state or state.entry_node(inner) is not outer:
+    body, inner_state = map_body(state, outer), node_state(inner_row)
+    if body is not None and inner_state.sdfg is body.sdfg and body.sdfg.nodes() == [inner_state]:
+        return plan_flatten_body(state, outer)
+    if inner_state is not state or state.entry_node(inner) is not outer:
         return Refused(
             f"{inner.map.label} is not directly inside {outer.map.label}; name a doall, then the one inside it.",
             Refusal.WRONG_ROW_KIND,
         )
     where = {"outer_map_entry": outer, "inner_map_entry": inner}
+    between = forwarded_outputs(state, outer, inner)
+    if between and is_perfect_but_for(state, outer, inner, between):
+
+        def commit() -> None:
+            bypass_outputs(state, between, state.exit_node(outer))
+            MapCollapse.apply_to(state.sdfg, annotate=False, save=False, **where)
+            propagate_memlets_sdfg(state.sdfg.root_sdfg)
+
+        return Rewrite("MapCollapse", commit)
     return pattern(MapCollapse, state.sdfg, where) or (
         "blocked by MapCollapse: the outer doall holds more than the inner one, or the inner range reads the outer "
         "parameter."
@@ -1777,9 +1890,13 @@ def plan_map_if(row: Row) -> Rewrite | str:
     trial_state, trial_entry = map_if_trial(entry, state)
     if not hoist_map_invariant_guards(trial_state.sdfg, target=trial_entry):
         return Refused(MAP_IF_REFUSED.format(map=entry.map.label), Refusal.DEPENDENCE)
-    return region_rewrite(
-        "hoist_map_invariant_guards", state.sdfg, lambda: hoist_map_invariant_guards(state.sdfg, target=entry)
-    )
+
+    def hoist() -> None:
+        hoist_map_invariant_guards(state.sdfg, target=entry)
+        # each arm's body still takes what only the other arm reads, and a nest with an unread input never inlines
+        state.sdfg.apply_transformations_repeated(PruneConnectors)
+
+    return region_rewrite("hoist_map_invariant_guards", state.sdfg, hoist)
 
 
 def plan_lib_move(row: Row, target: Row, place: str) -> Rewrite | str:
@@ -2989,7 +3106,7 @@ CANDIDATES: dict[str, Callable[[dace.SDFG], Iterator[tuple[Row, ...]]]] = {
     SET_IMPLEMENTATION: library_rows,
     "tile-doall": doall_rows,
     "untile-doall": tile_pair_rows,
-    "flatten-doalls": nested_map_pairs,
+    "flatten-doalls": interchange_map_pairs,
     "unflatten-doall": lambda sdfg: top_doalls_where(sdfg, has_many_params),
     "doall-to-for": lambda sdfg: top_doalls_where(sdfg, has_one_param),
     "snapshot-reads": lambda sdfg: top_doalls_where(sdfg, reads_another_doalls_write),

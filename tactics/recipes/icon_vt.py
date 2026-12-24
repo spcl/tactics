@@ -35,7 +35,7 @@ from tactics.ir.introspect import tree_rows
 from tactics.ir.loops import parallelize_loops
 from tactics.records import MoveStatus
 from tactics.session import Move, Session
-from tactics.stages.moves import PROPAGATE_CONFIG, config_names
+from tactics.stages.moves import PROPAGATE_CONFIG, SINK_INVARIANT_GUARD, config_names
 from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
 
 __all__ = [
@@ -49,7 +49,7 @@ __all__ = [
 ]
 
 #: The moves that turn a doall around doalls into one doall, the one that keeps the most together first.
-PERFECT_NEST_KINDS = ("flatten-doalls", "interchange-doall-for", "doall-fission")
+PERFECT_NEST_KINDS = ("flatten-doalls", "interchange-doall-for", "doall-fission", "hoist-invariant-guard")
 
 #: Always-fixed ICON velocity_tendencies namelist flags.
 ICON_VT_FIXED_CONFIG: dict[str, int] = {"lextra_diffu": 1, "ldeepatmo": 0}
@@ -278,6 +278,13 @@ def next_perfect_nest_move(session: Session, depth: int) -> Move | None:
             for move in session.list_moves(kind, labels=[label]):
                 if move.labels[0] == label:
                     return move
+        # a condition per level around the doalls over cells moves into them, and the nest is perfect
+        bodies = [node.sdfg for node in state.scope_children()[row] if isinstance(node, nodes.NestedSDFG)]
+        inside = {id(block) for body in bodies for block in body.all_control_flow_blocks(recursive=True)}
+        guards = [name for name, (block, _) in session.row_index().items() if id(block) in inside]
+        for guard in guards:
+            for move in session.list_moves(SINK_INVARIANT_GUARD, labels=[guard]):
+                return move
     return None
 
 

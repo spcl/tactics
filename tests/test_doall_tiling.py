@@ -5,11 +5,13 @@
 """Doall tiling moves: tile a doall at the agent's sizes and untile it back, collapse nested doalls into one
 parallel space and expand it again; each leaves a program that computes the same."""
 
+import copy
 import re
 from pathlib import Path
 
 import dace
 import numpy as np
+import pytest
 from dace.sdfg import nodes
 
 from tactics.records import MoveStatus
@@ -118,3 +120,48 @@ def test_an_expanded_doall_collapses_back_into_one_parallel_space(tmp_path: Path
     assert collapsed.status is MoveStatus.APPLIED, collapsed
     assert [len(params) for params in maps(sut)] == [2]
     computes_scale_add(sut)
+
+
+def filled_then_summed(filled_apart: bool) -> dace.SDFG:
+    """``out[i, j] = sum of a[i, j, :]`` over a doall in a doall, as fusing the zero fill into the sum leaves it: both
+    writes pass an access node between the exits, one node for both or one each (``filled_apart``)."""
+    sdfg = dace.SDFG("filled_then_summed")
+    sdfg.add_symbol("N", dace.int64)
+    sdfg.add_array("a", [N, N, 3], dace.float64)
+    sdfg.add_array("out", [N, N], dace.float64)
+    state = sdfg.add_state()
+    outer, outer_exit = state.add_map("rows", {"i": "0:N"})
+    inner, inner_exit = state.add_map("cells", {"j": "0:N"})
+    terms, terms_exit = state.add_map("terms", {"n": "0:3"})
+    fill = state.add_tasklet("fill", {}, {"o"}, "o = 0.0")
+    term = state.add_tasklet("term", {"x"}, {"o"}, "o = x")
+    state.add_nedge(inner, fill, dace.Memlet())
+    state.add_nedge(fill, terms, dace.Memlet())
+    state.add_memlet_path(
+        state.add_read("a"), outer, inner, terms, term, dst_conn="x", memlet=dace.Memlet("a[i, j, n]")
+    )
+    summed = state.add_access("out")
+    filled = state.add_access("out") if filled_apart else summed
+    state.add_memlet_path(fill, inner_exit, filled, src_conn="o", memlet=dace.Memlet("out[i, j]"))
+    plus = "lambda x, y: x + y"
+    state.add_memlet_path(term, terms_exit, inner_exit, summed, src_conn="o", memlet=dace.Memlet("out[i, j]", wcr=plus))
+    state.add_memlet_path(summed, outer_exit, state.add_write("out"), memlet=dace.Memlet("out[i, 0:N]"))
+    sdfg.validate()
+    return sdfg
+
+
+# Reproducer (never remove): MapCollapse refuses an access node between the exits, so 12 GPU kernels of
+# icon_velocity_tendencies ran one thread per level, each over 94752 cells (1332 ms at preset L).
+@pytest.mark.parametrize("filled_apart", [False, True])
+def test_a_nest_that_hands_its_output_on_through_an_access_node_flattens(filled_apart: bool) -> None:
+    sut = Session(filled_then_summed(filled_apart), sizes={"N": 6})
+    (pair,) = sut.list_moves("flatten-doalls")
+    a = np.random.default_rng(0).random((6, 6, 3))
+
+    result = sut.apply_move("flatten-doalls", list(pair.labels))
+
+    assert result.status is MoveStatus.APPLIED, result
+    assert sorted(len(params) for params in maps(sut)) == [1, 2]
+    out = np.full((6, 6), 7.0)
+    copy.deepcopy(sut.sdfg)(a=a, out=out, N=6)
+    np.testing.assert_allclose(out, a.sum(axis=2))
