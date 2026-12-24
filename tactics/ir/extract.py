@@ -179,7 +179,7 @@ def inherit_symbol_predicates(standalone: dace.SDFG, nsdfg_node: nodes.NestedSDF
             inherited = frozenset(outer.symbol_repo.params.predicates.get(name, ()))
             if inherited:
                 declared = frozenset(standalone.symbol_repo.params.predicates.get(name, ()))
-                standalone.set_symbol_assumptions(name, declared | inherited)
+                standalone.set_symbol_predicates(name, declared | inherited)
         enclosing = outer.parent_nsdfg_node
         if enclosing is None or outer.parent_sdfg is None:
             return
