@@ -93,13 +93,13 @@ Changelog = "https://github.com/spcl/tactics/blob/main/CHANGELOG.md"
 # spcl's PyPI `dace` installs the same `dace` package as dace-extended: never install it.
 # The bench's v1.2.1 branch pins its own dace-extended candidate; the port's candidate wins.
 override-dependencies = ["dace ; sys_platform == 'never'",
-    "dace-extended @ git+https://github.com/spcl/dace@3c4e39702bb0b848841d2c8c3d663e979e269a9e"]
+    "dace-extended @ git+https://github.com/spcl/dace@730a84f3b15c0a47aadf5747f1231d55d6479f95"]
 
 # The v1.2.0 port tests against the unreleased dace-extended v1.2.0 candidate and HPCAgent-Bench's v1.2.1 port of it; the
 # release replaces these with the PyPI floors.
 [tool.uv.sources]
 fp-arena = { git = "https://github.com/spcl/FP-Arena", rev = "5960d8700b3f54f75cd8abca18fadb37771101ce" }
-dace-extended = { git = "https://github.com/spcl/dace", rev = "3c4e39702bb0b848841d2c8c3d663e979e269a9e" }
+dace-extended = { git = "https://github.com/spcl/dace", rev = "730a84f3b15c0a47aadf5747f1231d55d6479f95" }
 hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "b5d8622f275b737e188e23d81b8b9dbd1b5cd6f3" }
 hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "b5d8622f275b737e188e23d81b8b9dbd1b5cd6f3", subdirectory = "agent" }
 
