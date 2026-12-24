@@ -122,9 +122,10 @@ def test_an_expanded_doall_collapses_back_into_one_parallel_space(tmp_path: Path
     computes_scale_add(sut)
 
 
-def filled_then_summed(filled_apart: bool) -> dace.SDFG:
+def filled_then_summed(filled: str) -> dace.SDFG:
     """``out[i, j] = sum of a[i, j, :]`` over a doall in a doall, as fusing the zero fill into the sum leaves it: both
-    writes pass an access node between the exits, one node for both or one each (``filled_apart``)."""
+    writes pass an access node between the exits, one node for both (``together``) or one each
+    (``apart``), the fill's also ordered before the exit by an empty memlet (``ordered``)."""
     sdfg = dace.SDFG("filled_then_summed")
     sdfg.add_symbol("N", dace.int64)
     sdfg.add_array("a", [N, N, 3], dace.float64)
@@ -141,8 +142,10 @@ def filled_then_summed(filled_apart: bool) -> dace.SDFG:
         state.add_read("a"), outer, inner, terms, term, dst_conn="x", memlet=dace.Memlet("a[i, j, n]")
     )
     summed = state.add_access("out")
-    filled = state.add_access("out") if filled_apart else summed
-    state.add_memlet_path(fill, inner_exit, filled, src_conn="o", memlet=dace.Memlet("out[i, j]"))
+    zeros = summed if filled == "together" else state.add_access("out")
+    if filled == "ordered":
+        state.add_nedge(zeros, outer_exit, dace.Memlet())
+    state.add_memlet_path(fill, inner_exit, zeros, src_conn="o", memlet=dace.Memlet("out[i, j]"))
     plus = "lambda x, y: x + y"
     state.add_memlet_path(term, terms_exit, inner_exit, summed, src_conn="o", memlet=dace.Memlet("out[i, j]", wcr=plus))
     state.add_memlet_path(summed, outer_exit, state.add_write("out"), memlet=dace.Memlet("out[i, 0:N]"))
@@ -152,9 +155,9 @@ def filled_then_summed(filled_apart: bool) -> dace.SDFG:
 
 # Reproducer (never remove): MapCollapse refuses an access node between the exits, so 12 GPU kernels of
 # icon_velocity_tendencies ran one thread per level, each over 94752 cells (1332 ms at preset L).
-@pytest.mark.parametrize("filled_apart", [False, True])
-def test_a_nest_that_hands_its_output_on_through_an_access_node_flattens(filled_apart: bool) -> None:
-    sut = Session(filled_then_summed(filled_apart), sizes={"N": 6})
+@pytest.mark.parametrize("filled", ["together", "apart", "ordered"])
+def test_a_nest_that_hands_its_output_on_through_an_access_node_flattens(filled: str) -> None:
+    sut = Session(filled_then_summed(filled), sizes={"N": 6})
     (pair,) = sut.list_moves("flatten-doalls")
     a = np.random.default_rng(0).random((6, 6, 3))
 

@@ -22,7 +22,7 @@ from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.libraries.standard.nodes.copy.common import memory_engine_bulk_reason
 from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg import nodes
-from dace.sdfg.graph import SubgraphView
+from dace.sdfg.graph import MultiConnectorEdge, SubgraphView
 from dace.sdfg.performance_evaluation import work_depth
 from dace.sdfg.propagation import propagate_memlets_sdfg, propagate_memlets_state
 from dace.sdfg.scope import is_devicelevel_gpu
@@ -1484,6 +1484,11 @@ def plan_untile_doall(outer_row: Row, inner_row: Row) -> Rewrite | str:
     return Rewrite("untile_map_pair", commit)
 
 
+def handed_out(state: SDFGState, node: nodes.Node) -> list[MultiConnectorEdge[dace.Memlet]]:
+    """The edges out of ``node`` that carry data: an empty memlet only orders."""
+    return [edge for edge in state.out_edges(node) if not edge.data.is_empty()]
+
+
 def forwarded_outputs(state: SDFGState, outer: nodes.MapEntry, inner: nodes.MapEntry) -> list[nodes.AccessNode]:
     """The access nodes between the exits of two nested doalls that only hand on what the inner one wrote, each with one
     edge to the outer exit, then the nodes of the same arrays with none: a zero fill beside the sum it starts."""
@@ -1493,17 +1498,21 @@ def forwarded_outputs(state: SDFGState, outer: nodes.MapEntry, inner: nodes.MapE
         for node in OrderedSet(edge.dst for edge in state.out_edges(inner_exit))
         if isinstance(node, nodes.AccessNode)
         and all(edge.src is inner_exit for edge in state.in_edges(node))
-        and all(edge.data.data == node.data and edge.data.other_subset is None for edge in state.all_edges(node))
+        and all(edge.dst is outer_exit for edge in state.out_edges(node))
+        and all(
+            edge.data.data == node.data and edge.data.other_subset is None
+            for edge in [*state.in_edges(node), *handed_out(state, node)]
+        )
     ]
-    handing = [n for n in written if [edge.dst for edge in state.out_edges(n)] == [outer_exit]]
+    handing = [node for node in written if len(handed_out(state, node)) == 1]
     arrays = {node.data for node in handing}
-    return handing + [n for n in written if state.out_degree(n) == 0 and n.data in arrays]
+    return handing + [node for node in written if not handed_out(state, node) and node.data in arrays]
 
 
 def bypass_outputs(state: SDFGState, between: list[nodes.AccessNode], outer_exit: nodes.MapExit) -> None:
     """Hand each write of the inner doall into the nodes ``between`` (:func:`forwarded_outputs`) straight to
     ``outer_exit``. The iterations write what they wrote, so no new pair of them conflicts."""
-    handed_on = {node.data: edge for node in between for edge in state.out_edges(node)}
+    handed_on = {node.data: edge for node in between for edge in handed_out(state, node)}
     outside = {
         name: list(state.out_edges_by_connector(outer_exit, edge.dst_conn.replace("IN_", "OUT_", 1)))
         for name, edge in handed_on.items()
