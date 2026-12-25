@@ -15,11 +15,13 @@ from helpers import dace_gpu_backend
 from test_kernel_stage import gpu_lowered_kernel, lowered_kernel, vadd
 
 from tactics.records import MoveStatus
-from tactics.session import Session, Stage
+from tactics.session import Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.kernel import kernel_text, launches, schedule_kernel, scheduled_kernel, with_default_blocks
+from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
+T = dace.symbol("T", dtype=dace.int64)
 
 
 @dace.program
@@ -144,26 +146,29 @@ def test_a_gpu_scope_of_a_branch_over_two_doalls_launches_one_megakernel(tmp_pat
 
 @dace.program
 def running_total(a: dace.float64[N], total: dace.float64[1]) -> None:
-    for _ in range(4):
+    for _ in range(T):
         for i in dace.map[0:N]:
             a[i] = a[i] * 0.5
         for i in dace.map[0:N]:
             total[0] += a[i]
 
 
-def test_a_kernel_that_adds_into_an_argument_defaults_to_the_gpu_and_renders(tmp_path: Path) -> None:
+def test_a_kernel_that_adds_into_an_argument_defaults_to_the_gpu_and_renders_after_a_round_trip(tmp_path: Path) -> None:
     # Reproducer (never remove): the tasklet that starts the reduction counted as work outside a map, which put the
-    # kernel on the CPU, and on the GPU DaCe's megakernel pass left an isolated access node, so it did not render.
+    # kernel on the CPU. Moved to the GPU from there, DaCe's megakernel pass left an isolated access node in it.
     with dace_gpu_backend("cuda"):
         sut = Session(running_total.to_sdfg(simplify=True), targets=Targets(gpu=True), work_dir=str(tmp_path))
         sut.canonicalize()
         sut.run_defaults(Stage.SCOPES)
         sut.run_defaults(Stage.PLACEMENT)
-        devices = sut.devices()
-        sources = [sut.kernel_source(name) for name in devices]
+        ((name, device),) = sut.devices().items()
+        by_default = sut.kernel_source(name)
+        moved = [sut.apply_move(kind, [name]).status for kind in ("run-on-cpu", "run-on-gpu")]
+        after_round_trip = sut.kernel_source(name)
 
-    assert set(devices.values()) == {"gpu"}, devices
-    assert all("__global__" in source for source in sources)
+    assert device == "gpu"
+    assert moved == [MoveStatus.APPLIED, MoveStatus.APPLIED]
+    assert "__global__" in by_default and "__global__" in after_round_trip
 
 
 def test_a_cpu_kernel_renders_no_device_code(tmp_path: Path) -> None:
