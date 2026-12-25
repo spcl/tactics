@@ -5,6 +5,7 @@ library submission (``source_mode any``) hands the judge. Each kernel keeps the 
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,7 +22,7 @@ from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import ControlFlowBlock, ReturnBlock, SDFGState
 from dace.subsets import Range
 from dace.transformation.passes.analysis import StateReachability
-from relayout.ops import Requests
+from relayout.ops import Requests, Unzip
 from relayout.requests import requests_json
 
 from tactics.records import Record
@@ -221,6 +222,73 @@ def device_arguments(sdfg: dace.SDFG) -> None:
         call.abi_order = names
 
 
+@dataclass(frozen=True, slots=True)
+class Units:
+    """What assembly builds of a rendered program: the host unit, the device unit, the link flags and the scratch
+    bytes."""
+
+    code: str
+    device_code: str
+    link: tuple[str, ...]
+    workspace_bytes: str
+
+
+def render(sdfg: dace.SDFG, bench: BenchTarget, dialect: str, requests: Requests) -> Units:
+    """``sdfg`` by CPF in the C ABI the judge calls with ``requests``: the bench's ``render_canonical``, and for an
+    argument an ``unzip`` splits, its steps over the binding the judge calls a regrouped kernel through (the bench
+    renders its own binding only)."""
+    from hpcagent_bench.cpf import bridge
+    from hpcagent_bench.cpf.cache import DEFAULT_HINTS, Target
+    from hpcagent_bench.spec import BenchSpec
+
+    spec = BenchSpec.load(bench.kernel)
+    target = Target.GPU if bench.gpu else Target.CPU
+    if not any(isinstance(op, Unzip) for op in requests.operations):
+        form = bridge.render_canonical(spec, spec.short_name, sdfg, dialect, bench.datatype, target, DEFAULT_HINTS)
+        return Units(form.code, form.device_code, form.link, form.workspace_bytes)
+
+    from dace.codegen import cpf
+    from hpcagent_bench.harness import native_marshal
+    from hpcagent_bench.harness.mpi_descriptor import binding_ndims
+    from hpcagent_bench.harness.requests_api import Requests as BenchRequests
+    from hpcagent_bench.harness.requests_api import kernel_arrays, kernel_dtypes
+    from hpcagent_bench.support.bindings.contract import WORKSPACE_NAME, WORKSPACE_SIZE_NAME, binding_from_spec
+
+    binding = binding_from_spec(spec)
+    problem = kernel_dtypes(spec, binding, bench.datatype)
+    regroups, _ = BenchRequests.validate(requests).single_node(kernel_arrays(binding, binding_ndims(binding), problem))
+    native = native_marshal.kernel_binding(binding, regroups)
+    program = copy.deepcopy(sdfg)
+    impl = spec.folder / f"{spec.module_name}_dace.py"
+    renames = bridge.generated_renames(impl)
+    emitted_args = [renames.get(arg.name, arg.name) for arg in native.args]
+    abi_args = [*emitted_args, WORKSPACE_NAME, WORKSPACE_SIZE_NAME]
+    bridge.bind_derived_symbols(program, bridge.generated_symbol_defs(impl), abi_args)
+    bridge.bind_pinned_config(program, spec.pinned_config)
+    outputs = [arg.name for arg in native.args if arg.role == "output"]
+    bridge.drop_returned_arguments(program, abi_args, outputs, bridge.returned_slots(impl, spec.func_name))
+    by_value = [renames.get(arg.name, arg.name) for arg in native.args if arg.kind == "scalar"]
+    bridge.privatize_rebound_arguments(program, [name for name in by_value if name not in outputs])
+    forced = bridge.force_abi_symbols(program, emitted_args)
+    program.name = native.symbol  # pyright: ignore[reportAttributeAccessIssue] -- dace's SDFG.name is a Property
+    emitted = bridge.cpf_cache.served_dialect(target, dialect)
+    signature = cpf.EntrySignature(abi_args, workspace=WORKSPACE_NAME, workspace_size=WORKSPACE_SIZE_NAME)
+    with bridge.gpu_codegen_pinned(target):
+        rendering = cpf.render(
+            program, language=emitted, signature=signature, check_compiles=False, llm_friendly=target is Target.CPU
+        )
+    code = bridge.exact_abi_signature(
+        rendering.code, native.symbol, bridge.abi_parameters(native, emitted), {v: k for k, v in renames.items()}
+    )
+    code = bridge.insert_before_entry(code, native.symbol, bridge.native_storage_typedefs(native, emitted))
+    return Units(
+        bridge.clean_form(code, forced),
+        bridge.clean_form(rendering.device_code, forced) if rendering.device_code else "",
+        rendering.link,
+        bridge.binding_workspace_bytes(rendering.workspace_bytes, native, renames),
+    )
+
+
 def assemble(
     sdfg: dace.SDFG,
     bench: BenchTarget,
@@ -228,15 +296,13 @@ def assemble(
     out_dir: Path,
     requests: Requests | None = None,
 ) -> Final:
-    """Render ``sdfg`` (every kernel already bound to its archive) by CPF in the bench C ABI and build it into
+    """Render ``sdfg`` (every kernel already bound to its archive) by CPF in the bench C ABI (:func:`render`) and build it into
     ``out_dir``. On a GPU target with device code the form is a C++ host unit and a device unit in the GPU backend's
     language (CUDA or HIP), built into one library as the judge builds a two-unit GPU submission. Without device code it
     is the CPU form. ``kernels`` maps each kernel to the variant that built it, for the answer only. ``requests`` lays
     out the arguments the program works on laid out."""
     from hpcagent_bench import languages_build as languages
     from hpcagent_bench.categories import Language
-    from hpcagent_bench.cpf.bridge import render_canonical
-    from hpcagent_bench.cpf.cache import DEFAULT_HINTS, Target
     from hpcagent_bench.spec import BenchSpec
 
     spec = BenchSpec.load(bench.kernel)
@@ -244,15 +310,7 @@ def assemble(
         device_arguments(sdfg)
     # a GPU form is asked for in DaCe's backend, the kernels' one; the bench would pick its own
     dialect = Language[get_gpu_backend().upper()] if bench.gpu else Language.CPP
-    form = render_canonical(
-        spec,
-        spec.short_name,
-        sdfg,
-        dialect.text,
-        bench.datatype,
-        Target.GPU if bench.gpu else Target.CPU,
-        DEFAULT_HINTS,
-    )
+    form = render(sdfg, bench, dialect.text, requests or Requests())
     out_dir.mkdir(parents=True, exist_ok=True)
     host = out_dir / f"{spec.module_name}.{languages.LANG_EXT[Language.CPP]}"
     host.write_text(form.code)

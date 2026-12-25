@@ -95,7 +95,7 @@ def kept_buffers(keep: Path, run: int) -> dict[str, np.ndarray]:
 
 def serial_reference(reference: Reference, buffers: Mapping[str, np.ndarray]) -> Reference:
     """``reference`` with the outputs ``buffers`` (a serial run's flat program buffers) hold, at its tolerance."""
-    logical = logical_outputs(buffers, reference.layouts, reference.sizes)
+    logical = logical_outputs(buffers, reference.layouts, reference.sizes, reference.parts)
     outputs = {name: logical[name].reshape(np.shape(want)).copy() for name, want in reference.outputs.items()}
     return dataclasses.replace(reference, outputs=outputs)
 

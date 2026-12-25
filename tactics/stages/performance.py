@@ -104,6 +104,9 @@ class Reference:
     #: their logical shape at ``sizes`` before the comparison, as the harness reads them.
     layouts: Mapping[str, tuple[IndexMap, np.dtype]] = field(default_factory=dict)
     sizes: Mapping[str, int] = field(default_factory=dict)
+    #: The complex arguments the program takes as real parts (:func:`~tactics.stages.layout.unzipped`), joined before
+    #: the comparison.
+    parts: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     #: How the bench grades this kernel's program. ``None`` for a reference no bench kernel stands behind.
     rule: ProgramRule | None = None
 
@@ -114,7 +117,7 @@ class Reference:
     def graded(self, buffers: dict[str, np.ndarray]) -> tuple[list[str], str]:
         """The outputs ``buffers`` gets wrong, and the bench's detail of each (empty without a rule): by the bench's
         rule when there is one, else exactly where both sides are integer and ``allclose`` otherwise."""
-        buffers = logical_outputs(buffers, self.layouts, self.sizes)
+        buffers = logical_outputs(buffers, self.layouts, self.sizes, self.parts)
         actual = {name: buffers[name].reshape(np.shape(want)) for name, want in self.outputs.items()}
         if self.rule is not None:
             return grade_program(self.rule, self.outputs, actual, self.rtol, self.atol)

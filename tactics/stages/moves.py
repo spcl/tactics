@@ -100,7 +100,7 @@ from tactics.ir.names import in_order, inside_map, is_call, top_level_map_entrie
 from tactics.records import CRASHES, Record, Refusal, Refused
 from tactics.stages.categories import INVERSE, MOVES, Device, Legality, MoveName, Reach, category_of
 from tactics.stages.expand import expand_library, expansion, set_implementation
-from tactics.stages.layout import RELAYOUT
+from tactics.stages.layout import COMPLEX_TO_REAL, RELAYOUT
 from tactics.stages.lib_motion import (
     LIB_AFTER,
     LIB_BEFORE,
@@ -293,6 +293,7 @@ MOVE_SHAPES: dict[str, tuple[type | tuple[type, ...], ...]] = {
     RUN_ON_CPU_PERSISTENT: (),
     RUN_ON_GPU_PERSISTENT: (),
     RELAYOUT: (),
+    COMPLEX_TO_REAL: (),
     LIFT_TRANSIENT: (nodes.MapEntry,),
     PRIVATIZE_TRANSIENT: (),
     SET_LIFETIME: (),
@@ -2723,6 +2724,10 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     SET_LIFETIME: (
         "set_lifetime (container; lifetime: scope, program or persistent)",
         "the temporary is allocated per scope, once per call, or once across calls.",
+    ),
+    COMPLEX_TO_REAL: (
+        "relayout's split_complex, on every complex array",
+        "complex data is stored as real and imaginary arrays; a complex product runs as real products.",
     ),
     RELAYOUT: (
         "relayout's apply_requests (operation: one operation of the bench's requests on an array argument)",
