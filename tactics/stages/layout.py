@@ -232,8 +232,8 @@ def requests_of(operations: Sequence[Operation], names: Mapping[str, str] = Mapp
 def judge_refusal(bench: BenchTarget, operations: Sequence[Operation]) -> str | None:
     """Why the judge of this setup would refuse a submission with ``operations``, or None: the setup allows no layout
     requests, or the bench passes that argument as it is (an index array)."""
+    from hpcagent_bench.categories import Language
     from hpcagent_bench.harness.service_refusals import requests_check
-    from hpcagent_bench.languages import Language
 
     language = Language[get_gpu_backend().upper()] if bench.gpu else Language.CPP
     return requests_check(bench.kernel, language, requests_of(operations, bench.names), bench.datatype).refusal
