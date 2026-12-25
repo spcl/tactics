@@ -30,12 +30,12 @@ from hpcagent_bench.harness.judge_wire import JudgeAnswer
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from tokenizers import Tokenizer
 
+from tactics.answer_models import Performance
 from tactics.build.grading import DEFAULT_DATATYPE
 from tactics.paths import REPO_ROOT
 from tactics.plugin_record import JOURNAL_LINE
 from tactics.server import CALLS, TIMED, Reply, Setup, answer, session_data, started_session
 from tactics.session import Codegen
-from tactics.stages.performance import Performance
 from tactics.wire import MOVE_DEFAULTS, TOOLS
 
 

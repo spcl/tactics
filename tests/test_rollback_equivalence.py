@@ -40,8 +40,9 @@ from helpers import (
     two_kernels,
 )
 
+from tactics.answer_models import Move, MoveResult
 from tactics.records import MoveStatus
-from tactics.session import Move, MoveResult, Session
+from tactics.session import Session
 from tactics.stages.categories import INVERSE
 from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, SIZED, config_names
 from tactics.stages.vectorize import VECTORIZE_DOALL

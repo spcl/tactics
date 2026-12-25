@@ -62,21 +62,12 @@ from stub_session import Stub, install
 
 import tactics_bench
 from tactics import plugin_record
+from tactics.answer_models import Move, MoveResult, Restored, TunedValue, TunedValueStatus, TuneResult
 from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal, Refused
 from tactics.run_settings import RunSettings
 from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply, Setup, size_rung
-from tactics.session import (
-    Codegen,
-    KernelOutcome,
-    Move,
-    MoveResult,
-    Restored,
-    Session,
-    TunedValue,
-    TunedValueStatus,
-    TuneResult,
-)
+from tactics.session import Codegen, KernelOutcome, Session
 from tactics.stages.categories import GROUPS
 from tactics_bench import DefaultOptimizer, NoWaveOptimizer, ReferenceOptimizer
 
@@ -270,7 +261,9 @@ def plugin_modules_imported(path: pathlib.Path) -> OrderedSet[str]:
     package = "hpcagent_bench_plugins.tactics"
     found: OrderedSet[str] = OrderedSet([])
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.ImportFrom) and node.module == package:
+        if isinstance(node, ast.ImportFrom) and node.level == 1:
+            found.update([f"{node.module}.py"] if node.module else [f"{alias.name}.py" for alias in node.names])
+        elif isinstance(node, ast.ImportFrom) and node.module == package:
             found.update([f"{alias.name}.py" for alias in node.names])
         elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith(f"{package}."):
             found.add(f"{(node.module or '').split('.')[2]}.py")
@@ -299,10 +292,12 @@ def test_plugin_modules_imported_sees_lazy_and_package_imports() -> None:
             "def f():\n"
             "    from hpcagent_bench_plugins.tactics.routes import x\n"
             "    from hpcagent_bench_plugins.tactics import answers\n"
-            "    import hpcagent_bench_plugins.tactics.mcp_endpoint\n",
+            "    import hpcagent_bench_plugins.tactics.mcp_endpoint\n"
+            "    from .records import Record\n",
             encoding="utf-8",
         )
-        assert list(plugin_modules_imported(source)) == ["routes.py", "answers.py", "mcp_endpoint.py"]
+        found = list(plugin_modules_imported(source))
+        assert found == ["routes.py", "answers.py", "mcp_endpoint.py", "records.py"]
 
 
 def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: None) -> None:
@@ -1035,7 +1030,9 @@ def test_a_retry_reads_the_answer_of_a_change_whose_client_left_instead_of_apply
     judge.gone.set()
     route = sys.modules[ROUTES["tactics"].handler.__module__]
     request = RouteRequest(HTTPMethod.POST, [], {}, {}, "episode-retry")
-    reply = route.run_call(route.episode_of("episode-retry"), judge, request, KERNEL, ("apply_move", move), judge.gone)
+    episode = route.episode_of("episode-retry")
+    assert route.fix_first_call(episode, {}) is None
+    reply = route.run_call(episode, judge, request, KERNEL, ("apply_move", move), judge.gone)
 
     retried = post("apply_move", "episode-retry", **move)
 
@@ -1303,6 +1300,7 @@ def spawned_judge(
     run_config: SetConfig,
     packet: str = "",
     allow: Sequence[str] = ("load",),
+    precisions: Sequence[str] = (),
 ) -> Iterator[str]:
     """A judge in a spawned process, grading at S as the bench's own suite does. Not a thread of this one: a GPU
     grade initializes the device runtime in the judge's process, and a later test forking this one dies with it."""
@@ -1310,7 +1308,13 @@ def spawned_judge(
     monkeypatch.setenv("HPCAGENT_BENCH_SHARED_DIR", str(tmp_path))
     # The session writes its library into the shared root itself: no per-agent folder.
     run_config(
-        {**SMALL_GRADES, "record.packet": packet, "grading.require_agent_folders": False, "requests.allow": [*allow]}
+        {
+            **SMALL_GRADES,
+            "record.packet": packet,
+            "grading.require_agent_folders": False,
+            "requests.allow": [*allow],
+            "requests.precisions": [*precisions],
+        }
     )
     spawn = multiprocessing.get_context("spawn")
     ports: multiprocessing.Queue[int] = spawn.Queue()
@@ -1332,6 +1336,12 @@ def judge_url(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_confi
 def layout_judge(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig) -> Iterator[str]:
     """A judge of a setup that allows layout requests."""
     yield from spawned_judge(monkeypatch, tmp_path, run_config, allow=["layout"])
+
+
+@pytest.fixture
+def cast_judge(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig) -> Iterator[str]:
+    """A judge of a setup that allows layout requests and casts to fp32."""
+    yield from spawned_judge(monkeypatch, tmp_path, run_config, allow=["layout", "cast"], precisions=["fp32"])
 
 
 @pytest.fixture
@@ -1717,6 +1727,71 @@ def test_the_judge_lays_the_arguments_out_as_the_program_s_requests_say(loaded: 
     assert without.correct is not True, "the grade does not depend on the requests"
 
 
+def cast(episode: str, kernel: str, array: str) -> None:
+    """``array`` of ``kernel`` cast to float32 in ``episode``."""
+    moved = post(
+        "apply_move",
+        episode,
+        kernel,
+        kind="change-precision",
+        labels=[],
+        container=array,
+        dtype="float32",
+        because="the grade says",
+    ).answer["result"]
+    assert moved["status"] == "applied", moved
+
+
+# Reproducer (never remove): finalize refused every cast, as its entry declared the argument at the kernel's precision.
+# viterbi answers a path of state indices, which rounding its log probabilities to float32 leaves as it is.
+@pytest.mark.judge
+def test_the_judge_passes_a_cast_library_the_narrow_type_its_requests_say(loaded: None, cast_judge: str) -> None:
+    episode, kernel = "episode-cast", "viterbi"
+    permute = {"action": "permute", "array": "log_trans", "order": ["i1", "i0"]}
+    cast(episode, kernel, "log_trans")
+    moved = post("apply_move", episode, kernel, kind="relayout", labels=[], operation=permute).answer["result"]
+    assert moved["status"] == "applied", moved
+
+    final = post("finalize", episode, kernel).answer["result"]
+    grade = graded(cast_judge, kernel, final)
+    without = graded(cast_judge, kernel, {**final, "requests": {}})
+
+    assert final["requests"] == {"operations": [{"action": "cast", "array": "log_trans", "to": "fp32"}, permute]}
+    assert "const float *__restrict__ log_trans" in final["source"], final["source"]
+    assert grade.build_ok is True and grade.correct is True, grade.detail
+    assert without.correct is not True, "the grade does not depend on the requests"
+
+
+# jacobi_2d updates A in place: rounded to float32 it misses the float64 band, and the agent reads that before it
+# submits.
+@pytest.mark.judge
+def test_a_cast_too_coarse_for_the_band_is_wrong_before_the_judge_says_so(loaded: None, cast_judge: str) -> None:
+    episode, kernel = "episode-too-coarse", "jacobi_2d"
+    cast(episode, kernel, "A")
+
+    measured = post("get_performance", episode, kernel).answer["performance"]
+    final = post("finalize", episode, kernel).answer["result"]
+    grade = graded(cast_judge, kernel, final)
+
+    assert measured["structured"]["correct"] is False, measured
+    assert "float *__restrict__ A" in final["source"], final["source"]
+    assert grade.build_ok is True and grade.correct is False, grade.detail
+
+
+@pytest.mark.gpu
+def test_the_entry_of_a_gpu_unit_takes_a_cast_argument_at_its_narrow_type(
+    loaded: None, monkeypatch: pytest.MonkeyPatch, run_config: SetConfig
+) -> None:
+    monkeypatch.setenv("LANGUAGE", get_gpu_backend())
+    run_config({"requests.allow": ["cast"], "requests.precisions": ["fp32"]})
+    cast("episode-cast-gpu", "jacobi_2d", "A")
+
+    final = post("finalize", "episode-cast-gpu", "jacobi_2d").answer["result"]
+
+    assert "float *__restrict__ A" in final["source"], final["source"]
+    assert "double *__restrict__ A" not in final["source"], final["source"]
+
+
 @pytest.mark.judge
 def test_a_program_finalized_after_the_structured_phase_gets_the_default_kernels(loaded: None, judge_url: str) -> None:
     episode = "episode-structured"
@@ -1795,7 +1870,7 @@ def test_a_finalized_gpu_program_is_a_two_unit_library_the_judge_grades_correct(
 
 
 def test_no_requests_reason_is_journaled(stub: Stub) -> None:
-    from tactics.session import PhaseStep
+    from tactics.answer_models import PhaseStep
 
     stub.replies["advance_phase"] = Reply(result=PhaseStep(status="moved", phase="kernels"))
     route = sys.modules[ROUTES["tactics"].handler.__module__]
@@ -1899,3 +1974,22 @@ def test_a_request_made_in_scoped_survives_a_rebuild_from_the_journal(loaded: No
     requests = [arguments for tool, arguments in journal if tool == "request_transformation"]
     assert [(request["name"], request["rows"]) for request in requests] == [("reciprocal-division", rows[:1])]
     assert moved.code == HTTPStatus.OK and moved.answer["result"]["phase"] == "kernels", moved.answer
+
+
+# Reproducer (never remove): a split argument is called through a binding the bench's renderer does not make.
+@pytest.mark.judge
+def test_the_judge_calls_a_complex_to_real_program_through_the_two_arrays_of_each_argument(
+    loaded: None, layout_judge: str
+) -> None:
+    episode, kernel = "episode-real-parts", "omen_batched_gemm"
+    moved = post("apply_move", episode, kernel, kind="complex-to-real", labels=[]).answer["result"]
+    assert moved["status"] == "applied", moved
+
+    final = post("finalize", episode, kernel).answer["result"]
+    grade = graded(layout_judge, kernel, final)
+
+    assert [op["action"] for op in final["requests"]["operations"]] == ["unzip"] * 3, final["requests"]
+    entry = re.search(r"void omen_batched_gemm_fp64\(([^)]*)\)", str(final["source"]))
+    assert entry is not None and "*__restrict__ Gb_re" in entry[1] and "*__restrict__ Gb_im" in entry[1], entry
+    assert "cblas_dgemm" in str(final["source"]) and "zgemm" not in str(final["source"])
+    assert grade.build_ok is True and grade.correct is True, grade.detail

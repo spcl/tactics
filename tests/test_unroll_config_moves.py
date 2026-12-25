@@ -16,10 +16,11 @@ from dace.frontend.python.parser import DaceProgram
 from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, LoopRegion
 
+from tactics.answer_models import Move
 from tactics.ir.names import is_copy
 from tactics.records import MoveStatus
 from tactics.replay import Script
-from tactics.session import Move, Session
+from tactics.session import Session
 from tactics.stages.moves import config_names
 from tactics.wire import Stage
 

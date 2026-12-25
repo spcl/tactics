@@ -4,10 +4,10 @@
 
 from helpers import s231_session
 
+from tactics.answer_models import Move, MoveResult
 from tactics.records import MoveStatus
 from tactics.replay import AppliedMove, Script
 from tactics.server import CALLS, needs_data
-from tactics.session import Move, MoveResult
 
 
 # Reproducer: Script.apply dropped Move.lanes (with block, depth, at, fp_mode, dtype), so replaying a listed

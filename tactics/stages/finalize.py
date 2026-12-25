@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import dace
 import pydantic
@@ -27,6 +27,9 @@ from relayout.requests import requests_json
 
 from tactics.records import Record
 from tactics.stages.canonicalize import carrying_edges
+
+if TYPE_CHECKING:
+    from hpcagent_bench.spec import BenchSpec
 
 __all__ = ["BenchTarget", "Final", "assemble"]
 
@@ -59,7 +62,7 @@ class Final(Record):
     device_source: str = ""
     link: tuple[str, ...]
     kernels: dict[str, str]
-    #: The submission's ``requests``: the argument layouts the program works on (``{}``: none).
+    #: The submission's ``requests``: the argument layouts and casts the program works on (``{}``: none).
     requests: SubmittedRequests = Requests()
 
 
@@ -233,15 +236,13 @@ class Units:
     workspace_bytes: str
 
 
-def render(sdfg: dace.SDFG, bench: BenchTarget, dialect: str, requests: Requests) -> Units:
+def render(sdfg: dace.SDFG, spec: BenchSpec, bench: BenchTarget, dialect: str, requests: Requests) -> Units:
     """``sdfg`` by CPF in the C ABI the judge calls with ``requests``: the bench's ``render_canonical``, and for an
     argument an ``unzip`` splits, its steps over the binding the judge calls a regrouped kernel through (the bench
     renders its own binding only)."""
     from hpcagent_bench.cpf import bridge
     from hpcagent_bench.cpf.cache import DEFAULT_HINTS, Target
-    from hpcagent_bench.spec import BenchSpec
 
-    spec = BenchSpec.load(bench.kernel)
     target = Target.GPU if bench.gpu else Target.CPU
     if not any(isinstance(op, Unzip) for op in requests.operations):
         form = bridge.render_canonical(spec, spec.short_name, sdfg, dialect, bench.datatype, target, DEFAULT_HINTS)
@@ -289,6 +290,16 @@ def render(sdfg: dace.SDFG, bench: BenchTarget, dialect: str, requests: Requests
     )
 
 
+def cast_spec(spec: BenchSpec, requests: Requests) -> BenchSpec:
+    """``spec`` declaring every array ``requests`` casts at the cast's element type, so the bench renders the entry
+    with the pointer types its judge passes."""
+    casts = {name: precision.element for name, precision in requests.precisions().items()}
+    if not casts:
+        return spec
+    assert spec.init is not None, "a kernel with a floating array declares how its arrays are drawn"
+    return spec.model_copy(update={"init": replace(spec.init, dtypes={**spec.init.dtypes, **casts})})
+
+
 def assemble(
     sdfg: dace.SDFG,
     bench: BenchTarget,
@@ -300,17 +311,18 @@ def assemble(
     ``out_dir``. On a GPU target with device code the form is a C++ host unit and a device unit in the GPU backend's
     language (CUDA or HIP), built into one library as the judge builds a two-unit GPU submission. Without device code it
     is the CPU form. ``kernels`` maps each kernel to the variant that built it, for the answer only. ``requests`` lays
-    out the arguments the program works on laid out."""
+    out and casts the arguments the program takes so, and the entry declares each cast argument at its new type."""
     from hpcagent_bench import languages_build as languages
     from hpcagent_bench.categories import Language
     from hpcagent_bench.spec import BenchSpec
 
-    spec = BenchSpec.load(bench.kernel)
+    requests = requests or Requests()
+    spec = cast_spec(BenchSpec.load(bench.kernel), requests)
     if bench.gpu:
         device_arguments(sdfg)
     # a GPU form is asked for in DaCe's backend, the kernels' one; the bench would pick its own
     dialect = Language[get_gpu_backend().upper()] if bench.gpu else Language.CPP
-    form = render(sdfg, bench, dialect.text, requests or Requests())
+    form = render(sdfg, spec, bench, dialect.text, requests)
     out_dir.mkdir(parents=True, exist_ok=True)
     host = out_dir / f"{spec.module_name}.{languages.LANG_EXT[Language.CPP]}"
     host.write_text(form.code)
@@ -335,5 +347,5 @@ def assemble(
         device_source=form.device_code,
         link=tuple(form.link),
         kernels=kernels,
-        requests=requests or Requests(),
+        requests=requests,
     )

@@ -16,9 +16,10 @@ import pytest
 from dace.sdfg import nodes
 from helpers import canonicalize_unfused
 
+from tactics.answer_models import ProgramReport
 from tactics.records import Refusal
 from tactics.session import UNDO_DEPTH, CheckData, Session
-from tactics.stages.performance import ProgramReport, Reference
+from tactics.stages.performance import Reference
 from tactics.wire import ROLLBACK_WINDOW, ApplyMoves, VerifyMode
 
 N = dace.symbol("N", dtype=dace.int64)
