@@ -60,14 +60,20 @@ def parallel_top_level_maps(sdfg: dace.SDFG) -> list[tuple[dace.SDFG, nodes.MapE
 
 
 def is_parallel_kernel(ext: ExternalCall) -> bool:
-    """Whether the kernel's body is only parallel maps: no control flow and no work outside a map."""
+    """Whether the kernel's body is only parallel maps: no control flow and no work outside a map. A tasklet without
+    inputs, such as the start of a reduction, sets a constant and is no work."""
     body = ext.standalone_sdfg
     if body is None:
         return False
     for block in body.nodes():
         if not isinstance(block, SDFGState):
             return False
-        work = [node for node in block.scope_children()[None] if not isinstance(node, nodes.AccessNode)]
+        work = [
+            node
+            for node in block.scope_children()[None]
+            if not isinstance(node, nodes.AccessNode)
+            and not (isinstance(node, nodes.Tasklet) and block.in_degree(node) == 0)
+        ]
         if not all(is_parallel_nest(node) for node in work):
             return False
     return True

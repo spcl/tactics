@@ -82,6 +82,8 @@
 
 ### Fixed
 
+- **GPU reductions**: a kernel that reduces into a scalar runs on the GPU by default. It ran on the CPU, with its
+  arrays copied to the host.
 - **`lib-before`, `lib-after`**: a call that shares its state with the target doall moves. It raised a `KeyError`.
 - **`list_moves` in the phase `scoped`** takes the `scope` its guide names, and without one lists the moves of every
   kernel. It refused both, so an agent could list no move inside a kernel.
