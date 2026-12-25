@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""The packets of the tactics-phases experiment, pinned: each arm's tools, agent phases and switched-off move
-families, so no arm offers more than its design (docs/phases.rst). Arm 1 is the bench's packet ``none``."""
+"""The packets of the tactics-phases experiment, pinned: each arm's tools, agent phases and switched-off
+moves, so no arm offers more than its design (docs/phases.rst). Arm 1 is the bench's packet ``none``."""
 
 from pathlib import Path
 
@@ -35,21 +35,21 @@ KERNELS = ("list_kernels", "focus_kernel", "write_kernel", "time_kernel", "done_
 #: moves ends the answer of the step into kernels (design 12), as no packet of the study gates a phase.
 REQUESTS = ("request_transformation",)
 
-#: Packet -> (its launch language, its tools, its agent phases, its switched-off move families, its requests phase).
+#: Packet -> (its launch language, its tools, its agent phases, what it switches off, its requests phase).
 ARMS = {
     "tactics-cpu-offload": (
         "cpp",
         {*COMMON, *MOVES, *PHASES, *SCOPES, *REQUESTS},
         "structured,scopes",
-        "precision",
+        "numerics",
         "",
     ),
-    "tactics-gpu": ("hip", {*COMMON, *MOVES, *PHASES, *SCOPES, *REQUESTS}, "structured,scopes,scoped", "precision", ""),
+    "tactics-gpu": ("hip", {*COMMON, *MOVES, *PHASES, *SCOPES, *REQUESTS}, "structured,scopes,scoped", "numerics", ""),
     "tactics-full": (
         "hip",
         {*COMMON, *MOVES, *PHASES, *SCOPES, *KERNELS, *REQUESTS},
         "",
-        "precision",
+        "numerics",
         "",
     ),
 }
@@ -57,14 +57,14 @@ ARMS = {
 
 @pytest.mark.parametrize("packet", sorted(ARMS))
 def test_packet_tools_and_phases(tactics_plugin: tuple[Plugin, ...], packet: str) -> None:
-    language, tools, phases, families, requests_at = ARMS[packet]
+    language, tools, phases, disabled, requests_at = ARMS[packet]
 
     resolved = packets.resolve(packet, language)
 
     env = dict(resolved.env)
     assert set(resolved.tools) == tools
     assert env["TACTICS_AGENT_PHASES"] == phases
-    assert env["TACTICS_DISABLED_FAMILIES"] == families
+    assert env["TACTICS_DISABLED_MOVES"] == disabled
     assert env.get("TACTICS_REQUESTS_AT", "") == requests_at
 
 
@@ -95,7 +95,7 @@ def two_time_loops(A: dace.float64[N], B: dace.float64[N]) -> None:
 
 
 def cpu_offload_session(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> tuple[Session, list[str]]:
-    """A CPU session with ``tactics-cpu-offload``'s phases and families, moved to the scopes phase with each time loop
+    """A CPU session with ``tactics-cpu-offload``'s phases and disabled moves, moved to the scopes phase with each time loop
     its own kernel; the kernels' names in program order."""
     env = dict(packets.resolve("tactics-cpu-offload", "cpp").env)
     sut = Session(
@@ -104,7 +104,7 @@ def cpu_offload_session(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> t
         work_dir=str(tmp_path),
         sizes={"N": 32},
         agent_phases=env["TACTICS_AGENT_PHASES"].split(","),
-        disabled_families=env["TACTICS_DISABLED_FAMILIES"].split(","),
+        disabled_moves=env["TACTICS_DISABLED_MOVES"].split(","),
     )
     canonicalize_unfused(sut)  # fusion would run both time loops inside one doall
     assert sut.next_phase().status == "moved"

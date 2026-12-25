@@ -46,7 +46,6 @@ from tactics.session import (
     MEASURE_FULL,
     MEASURE_HALF,
     MEASURE_MODES,
-    PROGRAM_ONLY,
     BatchResult,
     CheckData,
     Codegen,
@@ -64,9 +63,17 @@ from tactics.session import (
     TuneResult,
     VerifyMode,
 )
-from tactics.stages.authored import AUTHORED_FAMILY, load_catalogue
+from tactics.stages.authored import load_catalogue
 from tactics.stages.canonicalize import Targets
-from tactics.stages.families import CUDA_ONLY, GPU_ONLY, Legality, switched_off
+from tactics.stages.categories import (
+    AUTHORED,
+    MOVES,
+    Category,
+    Device,
+    Legality,
+    Reach,
+    switched_off,
+)
 from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.moves import (
     DEVICE_KINDS,
@@ -148,8 +155,8 @@ def until(closed: Callable[[Session], bool], why: str, call: Callable[..., objec
 
 
 def authored_kinds(session: Session) -> list[MoveKind]:
-    """The catalogue's moves as ``list_move_kinds`` names them. None when the family ``authored`` is off."""
-    if AUTHORED_FAMILY in session.disabled_families:
+    """The catalogue's moves as ``list_move_kinds`` names them. None when ``authored`` is off."""
+    if AUTHORED in session.disabled_moves:
         return []
     return [
         MoveKind(
@@ -157,7 +164,9 @@ def authored_kinds(session: Session) -> list[MoveKind]:
             rows=m.row_kinds(),
             runs=m.transformation.__name__,
             does=m.text,
-            family=AUTHORED_FAMILY,
+            category=AUTHORED,
+            device=Device.BOTH,
+            reach=Reach.BOTH,
             legality=Legality.ASSUMED,
         )
         for m in session.authored.values()
@@ -165,22 +174,22 @@ def authored_kinds(session: Session) -> list[MoveKind]:
 
 
 def kinds_offered(disabled: frozenset[str], gpu: bool, phases: Collection[PhaseName], backend: str) -> list[MoveKind]:
-    """The move kinds a session can run: none of a switched-off family, none that needs a GPU kernel without a GPU
-    target, none of the CUDA-only kinds on a ``backend`` other than ``cuda``, and none of a phase the agent does not
-    run. The skill pages (``scripts/gen_moves_doc.py``) list the same."""
+    """The move kinds a session can run: none that is switched off, none that acts on a GPU without a GPU target, none
+    whose hardware ``backend`` lacks, and none of a phase the agent does not run. The skill pages
+    (``scripts/gen_moves_doc.py``) list the same."""
     return [
         kind
         for kind in move_kinds()
         if switched_off(kind.kind, disabled) is None
-        and (gpu or kind.kind not in GPU_ONLY)
-        and (backend == "cuda" or kind.kind not in CUDA_ONLY)
+        and (gpu or kind.device is not Device.GPU)
+        and MOVES[kind.kind].backend in (None, backend)
         and not kind_phases(kind.kind).isdisjoint(phases)
     ]
 
 
 def offered_kinds(session: Session) -> list[MoveKind]:
     """The move kinds ``session`` can run (:func:`kinds_offered`)."""
-    return kinds_offered(session.disabled_families, session.targets.gpu, session.agent_phases, get_gpu_backend())
+    return kinds_offered(session.disabled_moves, session.targets.gpu, session.agent_phases, get_gpu_backend())
 
 
 #: Statuses of serialized records that changed the program. Live results go through :func:`may_have_changed`. Dicts
@@ -239,7 +248,7 @@ def run_defaults(session: Session, stage: Stage) -> object:
 
 
 def listed_kinds(session: Session) -> list[MoveKind]:
-    """Every move kind ``list_move_kinds`` lists: the catalogue's and the authored family's."""
+    """Every move kind ``list_move_kinds`` lists: the built-in ones and the user catalogue's."""
     return offered_kinds(session) + authored_kinds(session)
 
 
@@ -477,8 +486,8 @@ class Setup:
     gpu: bool
     #: The episode\'s folder, where finalize builds. The shared folder when empty.
     shared_root: str = ""
-    #: The move families the run switches off (:mod:`tactics.stages.families`), sorted.
-    disabled_families: tuple[str, ...] = ()
+    #: What the run switches off (:func:`tactics.stages.categories.checked_moves`), sorted.
+    disabled_moves: tuple[str, ...] = ()
     #: The phases the agent runs (:mod:`tactics.stages.phases`). Empty: every phase.
     agent_phases: tuple[str, ...] = ()
     #: The folder of user moves (``TACTICS_CATALOGUE``). Empty: the judge's own (``catalogue_dir``).
@@ -586,18 +595,20 @@ def start(setup: Setup, codegen: Codegen = "sweep") -> tuple[Session, dict[str, 
 
 def started_session(setup: Setup, codegen: Codegen = "sweep") -> Session:
     """The canonicalized session of ``setup``'s kernel, before any data. The agent chooses the moves. Scopes, placement
-    and code generation (``codegen``, the stage 6 sweep by default) run on their defaults."""
+    and code generation (``codegen``, the stage 6 sweep by default) run on their defaults. Communication moves are
+    off unless the bench grades distributed."""
     from hpcagent_bench import config
 
     kernel = corpus_kernel(setup.kernel)
     if kernel is None:
         raise LookupError(f"{setup.kernel!r} has no DaCe program Tactics can start from")
+    distributed = config.current().mpi.grade_distributed
     session = Session(
         kernel.to_sdfg(),
         Targets(gpu=setup.gpu),
         sizes=preset_sizes(kernel, size_rung(setup.preset)),
         codegen=codegen,
-        disabled_families=setup.disabled_families,
+        disabled_moves=setup.disabled_moves if distributed else (*setup.disabled_moves, Category.COMMUNICATION),
         agent_phases=setup.agent_phases,
         catalogue=load_catalogue(Path(setup.catalogue)) if setup.catalogue else None,
         requests_at=setup.requests_at,
@@ -606,7 +617,7 @@ def started_session(setup: Setup, codegen: Codegen = "sweep") -> Session:
     session.bench = BenchTarget(
         kernel.short_name, setup.datatype, setup.gpu, {ours: bench for bench, ours in kernel.renames().items()}
     )
-    if config.current().mpi.grade_distributed:
+    if distributed:
         session.distributed = distributed_arguments(kernel.short_name)
     session.shared_root = setup.shared_root
     session.canonicalize()
@@ -937,14 +948,15 @@ SCOPES_PHASE_KINDS = frozenset({SET_SCHEDULE_CPU, SET_SCHEDULE_GPU, PERSISTENT_K
 
 def kind_phases(kind: str) -> frozenset[PhaseName]:
     """The phases whose tools apply ``kind``: the scopes phase's (:data:`SCOPES_PHASE_KINDS`), the scoped phase's
-    (device moves and ``set-fp-mode``), the structured phase's (:data:`PROGRAM_ONLY`), ``rollback`` in all three, and
+    (device moves and ``set-fp-mode``), the structured phase's (whole-program reach), ``rollback`` in all three, and
     every other kind in structured and scoped. A user (authored) kind is no catalogue kind and works in both of
     those."""
     if kind in SCOPES_PHASE_KINDS:
         return frozenset({PhaseName.SCOPES})
     if kind in DEVICE_KINDS or kind == SET_FP_MODE:
         return frozenset({PhaseName.SCOPED})
-    if kind in PROGRAM_ONLY:
+    # a user kind has no row of the table
+    if kind in MOVES and MOVES[kind].reach is Reach.PROGRAM:
         return frozenset({PhaseName.STRUCTURED})
     if kind == ROLLBACK:
         return frozenset({PhaseName.STRUCTURED, PhaseName.SCOPES, PhaseName.SCOPED})

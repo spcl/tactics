@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""The ``precision`` family: ``set-fp-mode`` fixes the floating-point flags of one kernel's build, and
+"""The ``numerics`` moves: ``set-fp-mode`` fixes the floating-point flags of one kernel's build, and
 ``change-precision`` stores an internal array in another floating-point type. Both are undone by ``rollback``."""
 
 from pathlib import Path

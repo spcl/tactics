@@ -17,7 +17,7 @@ from hpcagent_bench.harness.task import Task
 
 from tactics.paths import REPO_ROOT
 from tactics.server import kinds_offered
-from tactics.stages.families import checked_families
+from tactics.stages.categories import checked_moves
 from tactics.stages.moves import MOVE_SHAPES
 from tactics.stages.phases import PhaseName, checked_phases
 from tactics.wire import TOOLS
@@ -34,8 +34,8 @@ def manifest_env(name: str) -> dict[str, str]:
     return manifest_env(packet["extends"]) | own if "extends" in packet else own
 
 
-#: The plugin's packets whose prompt carries a skill page: every packet that leaves a move family on.
-SKILLED = [name for name in MANIFEST if manifest_env(name).get("TACTICS_DISABLED_FAMILIES") != "all"]
+#: The plugin's packets whose prompt carries a skill page: every packet that leaves a move on.
+SKILLED = [name for name in MANIFEST if manifest_env(name).get("TACTICS_DISABLED_MOVES") != "all"]
 TASK = Task("jacobi_1d", SourceMode.ANY, Language.CPP)
 
 
@@ -109,16 +109,16 @@ def inserted_texts(packet: str) -> list[str]:
     return [i.block.text for overlay in prompt_build.overlays_for((), packet) for i in overlay.agent.insert]
 
 
-def disabled_families(packet: str) -> frozenset[str]:
-    """The move families ``packet`` switches off."""
-    spelled = dict(packets.resolve(packet, "cpp").env).get("TACTICS_DISABLED_FAMILIES", "")
-    return checked_families(name for name in spelled.split(",") if name)
+def disabled_moves(packet: str) -> frozenset[str]:
+    """What a session of ``packet`` on a one-node bench switches off: its own setting and communication."""
+    spelled = dict(packets.resolve(packet, "cpp").env).get("TACTICS_DISABLED_MOVES", "")
+    return checked_moves(name for name in spelled.split(",") if name) | {"communication"}
 
 
 def test_packets_with_kernel_tools_and_moves_prefer_moves(registered: None) -> None:
     own = yaml.safe_load((PLUGIN / "plugin.yaml").read_text(encoding="utf-8"))["packets"]
     with_kernels = [name for name in own if "write_kernel" in packets.resolve(name, "cpp").tools]
-    with_moves = [name for name in with_kernels if disabled_families(name) != checked_families(["all"])]
+    with_moves = [name for name in with_kernels if disabled_moves(name) != checked_moves(["all"])]
 
     told = {name: PREFER_MOVES in inserted_texts(name) for name in with_kernels}
 
@@ -127,13 +127,13 @@ def test_packets_with_kernel_tools_and_moves_prefer_moves(registered: None) -> N
 
 
 @pytest.mark.parametrize("packet", SKILLED)
-def test_every_packet_with_moves_carries_the_page_of_its_families_in_both_prompts_and_no_skill_file(
+def test_every_packet_with_moves_carries_the_page_of_its_moves_in_both_prompts_and_no_skill_file(
     registered: None, packet: str
 ) -> None:
-    """The overlay inserts the generated page of the packet's switched-off families, without frontmatter, so the agent
+    """The overlay inserts the generated page of what the packet switches off, without frontmatter, so the agent
     cannot skip it, and no skill file offers an untailored copy."""
     pages = load_script("gen_moves_doc")
-    names = [name for name, (disabled, _, _) in pages.PAGES.items() if disabled == disabled_families(packet)]
+    names = [name for name, (disabled, _, _) in pages.PAGES.items() if disabled == disabled_moves(packet)]
     texts = [pages.page_path(name).read_text(encoding="utf-8") for name in names]
     (page,) = [text for text in inserted_texts(packet) if text in texts]
 
@@ -204,7 +204,7 @@ def test_the_skill_page_of_every_packet_names_the_kinds_its_session_offers_and_n
 
     for gpu in PACKET_TARGETS[packet]:
         offered = {
-            kind.kind for kind in kinds_offered(disabled_families(packet), gpu, phases_of(packet), pages.PAGE_BACKEND)
+            kind.kind for kind in kinds_offered(disabled_moves(packet), gpu, phases_of(packet), pages.PAGE_BACKEND)
         }
         assert named == offered, f"{packet} on {'GPU' if gpu else 'CPU'}"
 

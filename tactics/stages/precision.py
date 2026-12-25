@@ -1,6 +1,6 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The ``precision`` family: ``set-fp-mode`` fixes the floating-point flags every kernel is built with, and
+"""The ``numerics`` moves: ``set-fp-mode`` fixes the floating-point flags every kernel is built with, and
 ``change-precision`` stores one internal array in another floating-point type. Both change results within rounding,
 so neither is proven: the reference checks the program at ``get_performance``, as it checks a written kernel."""
 

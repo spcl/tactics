@@ -28,9 +28,10 @@ class NoArgs(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
 
-#: The packet setting naming the move families a run switches off, comma-separated (``all``: every family). A
+#: The packet setting naming what a run switches off, comma-separated: move categories, move kinds, ``authored`` or
+#: ``all``. A
 #: packet's ``env`` reaches only this side, so every call carries it to the judge, which fixes it at the first.
-DISABLED_FAMILIES_ENV = "TACTICS_DISABLED_FAMILIES"
+DISABLED_MOVES_ENV = "TACTICS_DISABLED_MOVES"
 #: The packet settings every call carries the same way: the folder of user moves, and the phase entered only after a
 #: transformation request (``tactics.stages.authored.CATALOGUE_ENV``, ``tactics.session.Session.requests_at``).
 CATALOGUE_ENV = "TACTICS_CATALOGUE"
@@ -44,12 +45,12 @@ def csv_env(var: str) -> list[str]:
     return [name.strip() for name in os.environ.get(var, "").split(",") if name.strip()]
 
 
-def disabled_families() -> list[str]:
-    return csv_env(DISABLED_FAMILIES_ENV)
+def disabled_moves() -> list[str]:
+    return csv_env(DISABLED_MOVES_ENV)
 
 
 def agent_phases() -> list[str]:
-    """The packet's phases for the agent (``TACTICS_AGENT_PHASES``), which every call carries like the families."""
+    """The packet's phases for the agent (``TACTICS_AGENT_PHASES``), which every call carries like the disabled moves."""
     return csv_env(AGENT_PHASES_ENV)
 
 
@@ -69,7 +70,7 @@ def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, A
             {
                 **payload,
                 "kernel": kernel,
-                "disabled_families": disabled_families(),
+                "disabled_moves": disabled_moves(),
                 "agent_phases": agent_phases(),
                 "catalogue": csv_env(CATALOGUE_ENV),
                 "requests_at": csv_env(REQUESTS_AT_ENV),

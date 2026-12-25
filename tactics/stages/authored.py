@@ -26,8 +26,6 @@ from dace.transformation.passes.pattern_matching import match_patterns
 from tactics.paths import REPO_ROOT
 from tactics.settings import TacticsSettings
 
-#: The family every authored move belongs to. A run switches them off together.
-AUTHORED_FAMILY = "authored"
 #: The environment variable naming the catalogue folder. Unset, the repository's ``catalogue``.
 CATALOGUE_ENV = "TACTICS_CATALOGUE"
 #: The row keyword of each pattern node type, as the tree and ``list_move_kinds`` name rows.

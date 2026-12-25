@@ -29,7 +29,7 @@ Stage 2 reshapes loop nests and dataflow through legal DaCe transformations. Age
 (:doc:`ir`) and invoke moves by row label; every move is checked before committing and followed by
 ``structural_cleanup``. A move retires the labels of consumed rows and assigns fresh labels to newly created rows.
 
-- **Discovery**: ``list_move_kinds()`` lists every move kind, its row signature, arguments, family, legality
+- **Discovery**: ``list_move_kinds()`` lists every move kind, its row signature, arguments, category, device, reach, legality
   (``checked`` or ``assumed``), and inverse; see the auto-generated reference in :doc:`moves`.
   ``list_moves()`` lists legal candidates for the current program (filtering map-fusion pairs to data-linked and
   adjacent pairs to avoid quadratic blowup; ``apply_move`` still accepts any valid pair).
@@ -38,12 +38,11 @@ Stage 2 reshapes loop nests and dataflow through legal DaCe transformations. Age
   ``assumed`` moves (``specialize-symbol``, ``compress-indices-assumed``, ``set-fp-mode``, ``change-precision``, manual
   sync moves) require a ``because`` rationale from the agent and are validated numerically at runtime.
 
-- **Move families**: moves are grouped into families (``fusion``, ``fission``, ``interchange``, ``shape``, ``tiling``,
-  ``hoisting``, ``specialize``, ``library``, ``layout``, ``precision``, ``vectorize``, ``schedule``, ``wavefront``,
-  ``authored``) that can be disabled per run (:doc:`move-families`).
+- **Move categories**: every move has a category. A run switches off categories or single kinds
+  (:doc:`move-categories`).
 
 - **Default**: ``default_moves()`` (skews wavefronts, fuses again what that opened, then runs canonicalization's
-  post-fusion stages, skipping any disabled family). After agent moves, ``finish_moves()`` runs only the post-fusion stages.
+  post-fusion stages, skipping what is switched off). After agent moves, ``finish_moves()`` runs only the post-fusion stages.
 
 - **Agent**: ``apply_move``, ``apply_moves``, ``tune_move``, ``list_moves``, ``list_move_kinds``
 

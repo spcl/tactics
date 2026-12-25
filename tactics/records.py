@@ -42,8 +42,8 @@ class Refusal(enum.Enum):
     UNKNOWN_LABEL = enum.auto()
     #: The rows are not of the kinds, or not in the places, the move takes.
     WRONG_ROW_KIND = enum.auto()
-    #: The packet switched the move's family off.
-    FAMILY_OFF = enum.auto()
+    #: The run switched the move or its category off.
+    CATEGORY_OFF = enum.auto()
     #: DaCe's legality check, or its dependence analysis, said no.
     DEPENDENCE = enum.auto()
     #: A crossed block touches what the row reads or writes.

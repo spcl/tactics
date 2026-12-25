@@ -16,16 +16,18 @@ write the same schema via ``FlavorOptimizer.keep_record``). Records exceeding th
 set ``"truncated": true``; the journal is never truncated.
 
 Schema v2 preserves monotonic labels across ``rewind``; ``scripts/attribute_moves.py`` still replays legacy v1 journals
-via ``Session.reissue_dropped_labels`` (``--schema 1``).
+via ``Session.reissue_dropped_labels`` (``--schema 1``). Schema v3 renames ``disabled_families`` to ``disabled_moves``,
+a call's ``family`` to ``category`` and the class ``family-off`` to ``category-off``. ``scripts/run_statistics.py`` reads
+v3 records only.
 
 .. code-block:: json
 
    {
      "kernel": "jacobi_2d",
-     "disabled_families": [],
+     "disabled_moves": [],
      "reference": null,
      "calls": [
-       {"index": 0, "tool": "apply_move", "kind": "doall-fusion", "family": null, "status": "illegal",
+       {"index": 0, "tool": "apply_move", "kind": "doall-fusion", "category": "locality", "status": "illegal",
         "refusal": "dependence", "forced": false, "phase": "moves", "tokens": 41210}
      ],
      "journal": [["apply_move", {"kind": "doall-fusion", "labels": ["doall2", "doall4"]}]],
@@ -39,9 +41,9 @@ via ``Session.reissue_dropped_labels`` (``--schema 1``).
    * - Field
      - Meaning
    * - ``calls``
-     - Ordered call log (tool, kind, family, status, refusal class, forced flag, phase, cumulative tokens)
-   * - ``disabled_families``
-     - Move families disabled for the episode (:doc:`move-families`)
+     - Ordered call log (tool, kind, category, status, refusal class, forced flag, phase, cumulative tokens)
+   * - ``disabled_moves``
+     - What the episode switched off (:doc:`move-categories`)
    * - ``reference``
      - For ``tactics_reference``: whether a reference script ran (``false`` = default fallback); ``null`` otherwise
    * - ``journal``
@@ -66,8 +68,8 @@ Every refused labeled call carries a ``Refusal`` enum class (``tactics/records.p
      - Missing or retired row label
    * - ``wrong-row-kind``
      - Wrong row types or invalid structural location
-   * - ``family-off``
-     - Move belongs to a disabled family
+   * - ``category-off``
+     - The move or its category is switched off
    * - ``dependence``
      - Rejected by DaCe legality or dependence analysis
    * - ``effects``

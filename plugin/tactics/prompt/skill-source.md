@@ -96,5 +96,6 @@ Every move keeps the program's results: it changes only how loops run.
 ## Moves
 
 `list_move_kinds` answers every kind this setup offers in one line,
-`kind(rows) arguments [family] checked|assumed inverse=<kind>: what it does` (`?`: may be left out), user moves
-(family `authored`) included. `list_moves labels=[...]` lists only the moves on those rows.
+`kind(rows) arguments [category] device=cpu|gpu reach=program|kernel checked|assumed inverse=<kind>: what it does`
+(`?`: may be left out, no `device` or `reach`: both), user moves (`[authored]`) included. `list_moves labels=[...]`
+lists only the moves on those rows.

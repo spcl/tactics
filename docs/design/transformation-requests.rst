@@ -9,7 +9,7 @@ Overview
 
 When no existing move expresses a desired rewrite, an agent (on packets offering ``request_transformation``) can log a
 structured transformation request without mutating the program. Requests are then clustered offline, authored into
-``authored``-family user moves, gated for soundness, and loaded into future runs via ``TACTICS_CATALOGUE``.
+``authored`` user moves, gated for soundness, and loaded into future runs via ``TACTICS_CATALOGUE``.
 
 **Status:** Request validation and logging (``tactics/stages/requests.py``), structural clustering
 (``scripts/cluster_requests.py``), catalogue loading (``tactics/stages/authored.py``), and move gating

@@ -53,7 +53,7 @@ IDENTITY = frozenset(
         "episode_id",
         "optimizer",
         "tokens",
-        "disabled_families",
+        "disabled_moves",
         "agent_phases",
         "tool_texts",
         "phase_guides",
@@ -76,7 +76,7 @@ CALL_REPORT = frozenset(
         "start_source_hash",
     }
 )
-#: The packet setting naming the phases its agent runs, comma-separated. Unset, every phase. Like the families, a
+#: The packet setting naming the phases its agent runs, comma-separated. Unset, every phase. Like the disabled moves, a
 #: packet's ``env`` reaches only the agent's side, so every call carries it to the judge, which fixes it at the first.
 AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
 #: The packet setting choosing how streams and synchronization are made: ``auto`` (unset: DaCe's scheduler) or
@@ -576,8 +576,8 @@ TOOLS: dict[str, ToolDef] = {
     "list_move_kinds": ToolDef(
         phases(Phase.ANY),
         NoArgs,
-        "Every move kind, user moves (family authored) included, one line each: the tree rows it takes, its arguments, "
-        "family, checked or assumed, inverse, and what it does.",
+        "Every move kind, user moves (authored) included, one line each: the tree rows it takes, its arguments, "
+        "category, device, reach, checked or assumed, inverse, and what it does.",
         Effect.READ,
     ),
     "list_moves": ToolDef(

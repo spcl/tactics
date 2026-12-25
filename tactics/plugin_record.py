@@ -11,8 +11,9 @@ import pydantic
 
 #: The record's file name in the episode's ``plugin_records`` folder, and the schema version of its shape.
 PLUGIN = "tactics"
-#: Schema v2 preserves monotonic labels across ``rewind`` (v1 reissued dropped labels on replay).
-SCHEMA = 2
+#: Schema v2 preserves monotonic labels across ``rewind`` (v1 reissued dropped labels on replay). Schema v3 records
+#: move categories.
+SCHEMA = 3
 #: The versions whose journals name labels as a rollback left them reissued.
 REISSUING_SCHEMAS = frozenset({1})
 
@@ -31,7 +32,7 @@ class CallEntry(pydantic.BaseModel):
 
     tool: str
     kind: str | None = None
-    family: str | None = None
+    category: str | None = None
     status: str
     refusal: str = ""
     forced: bool = False
@@ -55,13 +56,13 @@ class Final(pydantic.BaseModel):
 
 class EpisodeRecord(pydantic.BaseModel):
     """The record of an episode so far (``docs/plugin-record.rst``). ``reference`` says whether the reference column
-    replayed reference moves, ``None`` for every other column. ``disabled_families`` are the move families the run
-    switched off. ``truncated`` is written only when true."""
+    replayed reference moves, ``None`` for every other column. ``disabled_moves`` is what the run switched
+    off. ``truncated`` is written only when true."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
     kernel: str
-    disabled_families: list[str]
+    disabled_moves: list[str]
     reference: bool | None
     calls: list[LoggedCall]
     journal: list[JournalCall]
@@ -92,12 +93,12 @@ def episode_record(
     journal: Sequence[JournalCall],
     kernels: int,
     reference: bool | None = None,
-    families: Sequence[str] = (),
+    disabled_moves: Sequence[str] = (),
 ) -> EpisodeRecord:
     """The record of an episode so far."""
     return EpisodeRecord(
         kernel=kernel,
-        disabled_families=sorted(families),
+        disabled_moves=sorted(disabled_moves),
         reference=reference,
         calls=list(calls),
         journal=list(journal),

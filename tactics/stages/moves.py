@@ -98,8 +98,8 @@ from tactics.ir.extract import detach, detached_twin, extract_cfg_nest, extract_
 from tactics.ir.introspect import Row
 from tactics.ir.names import in_order, inside_map, is_call, top_level_map_entries
 from tactics.records import CRASHES, Record, Refusal, Refused
+from tactics.stages.categories import INVERSE, MOVES, Device, Legality, Reach
 from tactics.stages.expand import expand_library, expansion, set_implementation
-from tactics.stages.families import INVERSE, LEGALITY, Legality, family_of
 from tactics.stages.layout import RELAYOUT
 from tactics.stages.lib_motion import (
     LIB_AFTER,
@@ -2491,15 +2491,17 @@ PLANNERS: dict[str, Callable[..., Rewrite | str]] = {
 
 
 class MoveKind(Record):
-    """One move kind as the agent is told it: the tree rows it takes in order, its arguments, its family, legality and
-    inverse, the DaCe transformation it runs and what it does."""
+    """One move kind as the agent is told it: the tree rows it takes in order, its arguments, its category, device,
+    reach, legality and inverse, the DaCe transformation it runs and what it does."""
 
     kind: str
     rows: tuple[str, ...]
     runs: str
     does: str
+    device: Device
+    reach: Reach
     args: tuple[str, ...] = ()
-    family: str | None = None
+    category: str | None = None
     legality: Legality = Legality.CHECKED
     inverse: str | None = None
 
@@ -2745,8 +2747,10 @@ def move_kinds() -> list[MoveKind]:
             runs=MOVE_TEXT[kind][0],
             does=MOVE_TEXT[kind][1],
             args=MOVE_ARGS[kind],
-            family=family_of(kind),
-            legality=LEGALITY[kind],
+            category=MOVES[kind].category,
+            device=MOVES[kind].device,
+            reach=MOVES[kind].reach,
+            legality=MOVES[kind].legality,
             inverse=INVERSE.get(kind),
         )
         for kind, shape in MOVE_SHAPES.items()

@@ -394,12 +394,12 @@ def test_an_unserved_wire_tool_answers_not_implemented(
     assert payload.to_json()["cause"] == "not-implemented"
 
 
-# Reproducer: family_of coerced a non-string kind before classifying it
+# Reproducer: category_of (then family_of) coerced a non-string kind before classifying it
 # (plugin/tactics/routes/tactics.py call_entry).
-def test_a_non_string_kind_has_no_family(tactics_plugin: tuple[Plugin, ...]) -> None:
+def test_a_non_string_kind_has_no_category(tactics_plugin: tuple[Plugin, ...]) -> None:
     routes = load_routes(tactics_plugin)
     entry = routes.call_entry("apply_move", {"kind": 5}, Reply(error="ValueError: no"), None)
-    assert entry.family is None
+    assert entry.category is None
     assert entry.status == "failed"
 
 

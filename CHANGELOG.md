@@ -9,11 +9,14 @@
 
 - **`tactics-phases-*` packets**: each arm of the tactics-phases study is one packet with its prompt, tool texts and phase
   guides, since HPCAgent-Bench 1.2.1 takes no `TACTICS_*` settings in a site file.
-- **`specialize-symbol`**: assumed move (`specialize` family) fixing one scalar argument or free symbol to a constant
+- **`specialize-symbol`**: assumed move (`algorithmic`) fixing one scalar argument or free symbol to a constant
   value via DaCe's `specialize_variant` (requires `because`; refused for written containers or once kernels exist).
 
 ### Changed
 
+- **Move categories** *(breaking)*: eight categories with a device and reach per move replace the move families. Rename
+  `disabled_families` to `disabled_moves` and `TACTICS_DISABLED_FAMILIES` to `TACTICS_DISABLED_MOVES`. One-node bench
+  sessions offer no communication move, and plugin records use schema 3.
 - **Install** *(breaking)*: `pip install "dace-tactics[dace-extended]"` is the one supported way. Without the extra, or
   with spcl's `dace`, `import tactics` raises an error that names it.
 - **Plugin API 2**: `plugin.yaml` declares `api: 2`, which HPCAgent-Bench 1.2.1 requires.

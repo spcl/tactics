@@ -4,8 +4,8 @@
 User moves
 ==========
 
-A user move packages a DaCe ``PatternTransformation`` in a catalogue directory. Tactics exposes it under the
-``authored`` family: ``list_moves`` matches it via DaCe's pattern matcher, ``apply_move`` runs ``can_be_applied`` and
+A user move packages a DaCe ``PatternTransformation`` in a catalogue directory. Tactics exposes it as
+``authored``: ``list_moves`` matches it via DaCe's pattern matcher, ``apply_move`` runs ``can_be_applied`` and
 applies it, and the oracle verifies the result.
 
 Catalogue entry

@@ -35,7 +35,7 @@ the judge route do.
      - ``tactics/stages/``
      - Stage modules (``canonicalize``, ``moves``, ``scopes``, ``placement``, ``kernel``, ``variants``, ``feedback``,
        ``finalize``, ``performance``) plus move helpers (``expand``, ``layout``, ``lib_motion``, ``precision``,
-       ``sinking``, ``snapshot``, ``storage``, ``vectorize``, ``authored``, ``families``, ``phases``).
+       ``sinking``, ``snapshot``, ``storage``, ``vectorize``, ``authored``, ``categories``, ``phases``).
    * - IR helpers
      - ``tactics/ir/``
      - Tree rendering (``introspect``, ``names``), Python/C body emitters, kernel extraction, dependency DAG, subtree
@@ -66,8 +66,8 @@ Extending Tactics
 -----------------
 
 - **Add a move**: in ``tactics/stages/moves.py``, register the kind in ``MOVE_SHAPES``, ``PLANNERS`` (pure planning;
-  only ``Rewrite.commit`` mutates), ``CANDIDATES``, ``MOVE_ARGS``, and ``move_kinds``. Add its family, legality, and
-  inverse in ``tactics/stages/families.py``. Regenerate docs and prompt pages with ``python scripts/gen_moves_doc.py``.
+  only ``Rewrite.commit`` mutates), ``CANDIDATES``, ``MOVE_ARGS``, and ``move_kinds``. Add its row (category, device,
+  reach, legality) and inverse in ``tactics/stages/categories.py``. Regenerate docs and prompt pages with ``python scripts/gen_moves_doc.py``.
 - **Add a tool**: declare a ``ToolDef`` in ``tactics/wire.py`` (``TOOLS``), map it in ``tactics/server.py`` (``CALLS``,
   plus ``TIMED`` if it reports performance), and expose it in ``plugin/tactics/plugin.yaml``.
   ``tests/test_bench_plugin.py`` checks consistency across all three.

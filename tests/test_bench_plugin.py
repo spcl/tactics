@@ -66,7 +66,7 @@ from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal, Refused
 from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply, Setup, size_rung
 from tactics.session import KernelOutcome, Move, MoveResult, Restored, Session, TunedValue, TunedValueStatus, TuneResult
-from tactics.stages.families import FAMILIES
+from tactics.stages.categories import GROUPS
 from tactics_bench import DefaultOptimizer, NoWaveOptimizer, ReferenceOptimizer
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
@@ -779,33 +779,33 @@ def test_finalize_keeps_a_record_of_every_call_with_its_outcome_refusal_class_an
     assert hashed == {"kernel_0.cpp": f"sha256:{hashlib.sha256(b'x').hexdigest()}"}, "each written file is hashed"
 
 
-def test_an_episode_switches_families_off_at_its_first_call_for_its_whole_length(stub: Stub) -> None:
+def test_an_episode_switches_moves_off_at_its_first_call_for_its_whole_length(stub: Stub) -> None:
     route = sys.modules[ROUTES["tactics"].handler.__module__]
     episode = "episode-ablation"
 
-    first = post("apply_move", episode, disabled_families=["all"], **MOVE)
-    changed = post("view_tree", episode, disabled_families=[])
-    post("finalize", episode, disabled_families=["all"])
+    first = post("apply_move", episode, disabled_moves=["all"], **MOVE)
+    changed = post("view_tree", episode, disabled_moves=[])
+    post("finalize", episode, disabled_moves=["all"])
 
-    assert first.code == HTTPStatus.OK and stub.started[-1].disabled_families == tuple(sorted(FAMILIES))
+    assert first.code == HTTPStatus.OK and stub.started[-1].disabled_moves == tuple(sorted(GROUPS))
     assert changed.code == HTTPStatus.BAD_REQUEST and "at its first call" in changed.answer["error"]
     data = json.loads((route.agent_root(episode) / RECORDS_FOLDER / RECORD).read_text())["data"]
-    assert data["disabled_families"] == sorted(FAMILIES)
-    assert [(c["tool"], c["family"], c["status"]) for c in data["calls"]] == [
-        ("apply_move", None, "applied"),  # MOVE's kind "fuse" is the stub's, in no family
+    assert data["disabled_moves"] == sorted(GROUPS)
+    assert [(c["tool"], c["category"], c["status"]) for c in data["calls"]] == [
+        ("apply_move", None, "applied"),  # MOVE's kind "fuse" is the stub's, in no category
         ("view_tree", None, "failed"),
         ("finalize", None, "ok"),
     ]
 
 
-def test_an_unknown_family_is_refused_at_the_first_call(stub: Stub) -> None:
-    judge = post("view_tree", "episode-unknown-family", disabled_families=["fusions"])
+def test_an_unknown_move_name_is_refused_at_the_first_call(stub: Stub) -> None:
+    judge = post("view_tree", "episode-unknown-move", disabled_moves=["fusions"])
 
-    assert judge.code == HTTPStatus.BAD_REQUEST and "no move family" in judge.answer["error"]
-    assert not stub.started, "no session starts for a run that names no family"
+    assert judge.code == HTTPStatus.BAD_REQUEST and "no move category or kind" in judge.answer["error"]
+    assert not stub.started, "no session starts for a run that names no move"
 
 
-def test_every_call_over_mcp_carries_the_packets_switched_off_families(
+def test_every_call_over_mcp_carries_the_packets_switched_off_moves(
     over_mcp: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sent: list[dict[str, Any]] = []
@@ -817,12 +817,12 @@ def test_every_call_over_mcp_carries_the_packets_switched_off_families(
     # a tools/call waits its route's timeout, so it posts through post_judge_waiting
     monkeypatch.setattr(http_json, "post_judge_waiting", post_judge_waiting)
     monkeypatch.setattr(http_json, "assigned_kernel", lambda payload: KERNEL)
-    monkeypatch.setenv("TACTICS_DISABLED_FAMILIES", "fusion, tiling")
+    monkeypatch.setenv("TACTICS_DISABLED_MOVES", "locality, tile-doall")
 
     setup = registry.Setup.read({"LANGUAGE": "cpp", registry.PACKET_TOOLS_ENV: "view_tree"})
     registry.served(setup)["view_tree"].run({})
 
-    assert sent[-1]["params"]["_meta"]["disabled_families"] == ["fusion", "tiling"]
+    assert sent[-1]["params"]["_meta"]["disabled_moves"] == ["locality", "tile-doall"]
 
 
 def test_a_kernel_written_without_a_check_is_journaled_as_the_change_it_is(stub: Stub) -> None:
@@ -1432,7 +1432,7 @@ def test_the_reference_column_records_the_solutions_moves_and_the_default_column
     assert reference["final"] == default["final"] == {"kernels": 1} and reference["calls"] == []
 
 
-def test_the_column_without_wavefronts_starts_its_session_with_every_move_family_off(
+def test_the_column_without_wavefronts_starts_its_session_with_every_move_off(
     loaded: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     started: list[Setup] = []
@@ -1448,8 +1448,8 @@ def test_the_column_without_wavefronts_starts_its_session_with_every_move_family
     monkeypatch.setattr(tactics_bench, "start", start)
     sut.tune(Task(KERNEL, SourceMode.ANY, Language.CPP), "canon_cpu")
 
-    assert started[-1].disabled_families == ("all",)
-    assert (record["reference"], record["disabled_families"]) == (None, sorted(FAMILIES))
+    assert started[-1].disabled_moves == ("all",)
+    assert (record["reference"], record["disabled_moves"]) == (None, sorted(GROUPS))
 
 
 def test_the_reference_column_says_when_a_kernel_had_no_solution_and_it_ran_the_defaults(

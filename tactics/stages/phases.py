@@ -6,7 +6,7 @@
 import enum
 from collections.abc import Iterable
 
-from tactics.stages.families import partition_known
+from tactics.stages.categories import partition_known
 
 
 class PhaseName(enum.StrEnum):

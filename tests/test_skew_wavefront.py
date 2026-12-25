@@ -207,8 +207,9 @@ def test_the_default_moves_skew_as_canonicalization_with_wavefronts_does() -> No
     assert program(sut) == program(today), "the defaults reach the program canonicalization with wavefronts reaches"
 
 
-def test_with_the_wavefront_family_off_the_defaults_leave_the_nest_sequential() -> None:
-    sut = Session(wavefront_2d.to_sdfg(simplify=True), disabled_families=["wavefront"])
+@pytest.mark.parametrize("name", ["skew-wavefront", "schedule"])
+def test_with_the_wavefront_skew_off_the_defaults_leave_the_nest_sequential(name: str) -> None:
+    sut = Session(wavefront_2d.to_sdfg(simplify=True), disabled_moves=[name])
     sut.canonicalize()
 
     sut.run_defaults("moves")

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""Authored moves: a catalogue folder of DaCe pattern transformations that sessions load as the family ``authored``.
+"""Authored moves: a catalogue folder of DaCe pattern transformations that sessions load as ``authored``.
 A session offers an authored move where DaCe's matcher finds it, applies it, and rolls it back like any move."""
 
 from pathlib import Path
@@ -51,7 +51,7 @@ def session(tmp_path: Path, disabled: tuple[str, ...] = ()) -> Session:
         work_dir=str(tmp_path),
         sizes={"N": SIZE},
         catalogue=moves,
-        disabled_families=disabled,
+        disabled_moves=disabled,
     )
     sut.canonicalize()
     return sut
@@ -84,7 +84,7 @@ def test_the_kinds_listing_names_an_authored_move_and_its_row(tmp_path: Path) ->
     assert kinds["expand-doall"].rows == ("doall",) and kinds["expand-doall"].runs == "MapExpansion"
 
 
-def test_a_row_the_transformation_rejects_and_a_switched_off_family_are_refused(tmp_path: Path) -> None:
+def test_a_row_the_transformation_rejects_and_switched_off_authored_moves_are_refused(tmp_path: Path) -> None:
     sut = session(tmp_path)
     (offered,) = sut.list_moves("expand-doall")
     one_dimensional = next(
@@ -98,7 +98,7 @@ def test_a_row_the_transformation_rejects_and_a_switched_off_family_are_refused(
     switched = off.apply_move("expand-doall", list(offered.labels))
 
     assert (rejected.status, rejected.refusal) == (MoveStatus.ILLEGAL, Refusal.WRONG_ROW_KIND)
-    assert (switched.status, switched.refusal) == (MoveStatus.ILLEGAL, Refusal.FAMILY_OFF)
+    assert (switched.status, switched.refusal) == (MoveStatus.ILLEGAL, Refusal.CATEGORY_OFF)
     assert off.list_moves("expand-doall") == []
 
 

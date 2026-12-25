@@ -105,7 +105,6 @@ from tactics.records import (
 )
 from tactics.stages import feedback
 from tactics.stages.authored import (
-    AUTHORED_FAMILY,
     AuthoredMove,
     apply_authored,
     catalogue_dir,
@@ -123,6 +122,15 @@ from tactics.stages.canonicalize import (
     narrow_nested_memlets,
     skew_wavefronts,
 )
+from tactics.stages.categories import (
+    AUTHORED,
+    INVERSE,
+    MOVES,
+    Legality,
+    Reach,
+    checked_moves,
+    switched_off,
+)
 from tactics.stages.compress_indices import (
     NARROW_DTYPES,
     compress_index_arrays,
@@ -131,16 +139,6 @@ from tactics.stages.compress_indices import (
     narrow_index_arrays,
 )
 from tactics.stages.expand import implementations, in_doall, set_default_implementations, settle
-from tactics.stages.families import (
-    CUDA_ONLY,
-    DEFAULT_MOVES_FAMILY,
-    INVERSE,
-    LEGALITY,
-    WAVEFRONT_FAMILY,
-    Legality,
-    checked_families,
-    switched_off,
-)
 from tactics.stages.feedback import Evidence, Origin
 from tactics.stages.finalize import BenchTarget, Final, assemble
 from tactics.stages.kernel import (
@@ -479,16 +477,6 @@ PIPELINE_FP_MODE = "strict-ieee"
 #: How the reason of a relayout of internal arrays ends, which :meth:`~tactics.session.Session.relayout_refusal` reads.
 LOCAL_MARK = "(internal)"
 
-#: The kinds that change the whole program, never a kernel's body, and what each changes.
-PROGRAM_ONLY = {
-    CHANGE_PRECISION: "changes the whole program, not a kernel's body",
-    COMPRESS_INDICES: "compresses index arrays across the whole program, not a kernel's body",
-    COMPRESS_INDICES_ASSUMED: "compresses index arrays across the whole program, not a kernel's body",
-    RELAYOUT: "lays out the program's arguments, not a kernel's body",
-    PROPAGATE_CONFIG: "specializes the whole program, not a kernel's body",
-    SPECIALIZE_SYMBOL: "specializes the whole program, not a kernel's body",
-}
-
 #: What a forced move tells the agent.
 FORCED_WARNING = (
     "forced: the compiler did not prove this move legal. If the iterations depend on each other, the program is "
@@ -632,7 +620,7 @@ def illegal(kind: str, labels: tuple[str, ...], reason: str, status: MoveStatus 
 
 
 def stated_assumption[F: Callable[..., "MoveResult"]](apply: F) -> F:
-    """``apply`` (:meth:`~tactics.session.Session.apply_move`) for a kind :data:`~tactics.stages.families.LEGALITY`
+    """``apply`` (:meth:`~tactics.session.Session.apply_move`) for a kind :data:`~tactics.stages.categories.MOVES`
     marks assumed: refused before anything changes when ``because`` is empty, and an applied one answers ``assumes:
     <because>``."""
 
@@ -640,7 +628,7 @@ def stated_assumption[F: Callable[..., "MoveResult"]](apply: F) -> F:
     def run(
         session: Session, kind: str, labels: Sequence[str], *args: Any, because: str = "", **kwargs: Any
     ) -> MoveResult:
-        if LEGALITY.get(kind) is not Legality.ASSUMED:
+        if kind not in MOVES or MOVES[kind].legality is not Legality.ASSUMED:
             return apply(session, kind, labels, *args, because=because, **kwargs)
         stated = because.strip()
         if not stated:
@@ -1142,7 +1130,7 @@ class Session:
         "focus",
         "kernels_done",
         "kernel_times",
-        "disabled_families",
+        "disabled_moves",
         "authored",
         "agent_phases",
         "sync_mode",
@@ -1167,7 +1155,7 @@ class Session:
         sizes: Mapping[str, SymbolValue] | None = None,
         codegen: Codegen = "first",
         namer: Namer | None = None,
-        disabled_families: Iterable[str] = (),
+        disabled_moves: Iterable[str] = (),
         catalogue: Mapping[str, AuthoredMove] | None = None,
         agent_phases: Iterable[str] = (),
         requests_at: str = "",
@@ -1179,8 +1167,9 @@ class Session:
         :param codegen: How a kernel without a build of its own is built when the program is timed or finalized:
             ``first``, stage 5's first configuration. ``sweep``, the fastest correct one of stage 6's sweep.
         :param namer: The row names ``sdfg`` already carries (a copy of another session's). Fresh by default.
-        :param disabled_families: Move families (:data:`~tactics.stages.families.FAMILIES`, or ``all``) this run
-            switches off: no listing offers their kinds, no call applies one, and no default runs one.
+        :param disabled_moves: Move categories, move kinds, ``authored`` or ``all``
+            (:func:`~tactics.stages.categories.checked_moves`) this run switches off: no listing offers them, no call
+            applies one, and no default runs one.
         :param catalogue: The authored moves by kind (:mod:`~tactics.stages.authored`). The catalogue folder's by
             default.
         :param agent_phases: The phases the agent runs (:mod:`~tactics.stages.phases`). None named: every phase.
@@ -1189,7 +1178,7 @@ class Session:
             for none, in the phase before it (``TACTICS_REQUESTS_AT``). Empty: never asked.
         :param sync_mode: ``auto`` (empty: the same) or ``manual`` (:mod:`~tactics.stages.schedule`): only the manual
             mode has the ``schedule`` phase.
-        :raises ValueError: A name in ``disabled_families`` is no family or in ``agent_phases`` no phase, ``sync_mode``
+        :raises ValueError: A name in ``disabled_moves`` cannot be switched off or one in ``agent_phases`` is no phase, ``sync_mode``
             no mode, or a catalogue entry does not load."""
         #: How streams and synchronization are made. ``manual`` adds the ``schedule`` phase.
         self.sync_mode = checked_sync_mode(sync_mode)
@@ -1206,9 +1195,9 @@ class Session:
         self.phase_exits: dict[PhaseName, Checkpoint] = {}
         #: Where each phase the agent entered starts in :attr:`applied`, for the summary of the phase it leaves.
         self.phase_starts: dict[PhaseName, int] = {}
-        #: The move families switched off for the whole run.
-        self.disabled_families = checked_families(disabled_families)
-        #: The authored moves this session offers, by kind (family ``authored``).
+        #: What is switched off for the whole run.
+        self.disabled_moves = checked_moves(disabled_moves)
+        #: The authored moves this session offers, by kind (``authored``).
         # a copy: the caller may drop entries from its own catalogue, and the session's listing must not change with it
         self.authored: Mapping[str, AuthoredMove] = (
             dict(catalogue) if catalogue is not None else load_catalogue(catalogue_dir())
@@ -2087,10 +2076,14 @@ class Session:
         return [
             move
             for move in moves
-            if switched_off(move.kind, self.disabled_families) is None
-            and (move.kind not in CUDA_ONLY or get_gpu_backend() == "cuda")
-            and wanted <= OrderedSet(move.labels)
+            # an authored kind has no row of the table: authored_moves already left it out when switched off
+            if (move.kind not in MOVES or self.runs_here(move.kind)) and wanted <= OrderedSet(move.labels)
         ]
+
+    def runs_here(self, kind: str) -> bool:
+        """Whether the built-in ``kind`` is switched on and this machine's GPU backend has its hardware."""
+        backend = MOVES[kind].backend
+        return switched_off(kind, self.disabled_moves) is None and (backend is None or backend == get_gpu_backend())
 
     def unstaged(self, moves: list[Move], scope: str | None) -> list[Move]:
         """``moves`` without the device moves that would clash with what the GPU kernel ``scope`` holds: staging sets
@@ -2113,8 +2106,8 @@ class Session:
 
     def authored_moves(self, kind: str | None, structured: dace.SDFG, scope: str | None) -> list[Move]:
         """The authored moves of ``kind`` (every kind when ``None``) that match rows of ``structured``. None while
-        their family is off."""
-        if AUTHORED_FAMILY in self.disabled_families:
+        they are switched off."""
+        if AUTHORED in self.disabled_moves:
             return []
         # set only inside a kernel: an answer carries the fields set, and apply_move takes no scope
         scoped: dict[str, str] = {} if scope is None else {"scope": scope}
@@ -2322,11 +2315,10 @@ class Session:
 
     def apply_authored_move(self, move: AuthoredMove, names: tuple[str, ...], scope: str | None) -> MoveResult:
         """Apply the authored ``move`` on the rows ``names`` (of kernel ``scope``'s body, or the program). Refused,
-        with nothing changed, when its family is off, a label is unknown, or the transformation does not apply."""
-        if AUTHORED_FAMILY in self.disabled_families:
+        with nothing changed, when authored moves are off, a label is unknown, or the transformation does not apply."""
+        if AUTHORED in self.disabled_moves:
             reason = Refused(
-                f"{move.kind} belongs to the family {AUTHORED_FAMILY}, which this run has switched off.",
-                Refusal.FAMILY_OFF,
+                f"{move.kind} belongs to {AUTHORED}, which this run has switched off.", Refusal.CATEGORY_OFF
             )
             return illegal(move.kind, names, reason)
         if len(names) != len(move.rows):
@@ -2742,9 +2734,9 @@ class Session:
             if missing is not None:
                 return missing
             return self.apply_authored_move(self.authored[kind], names, scope)
-        family_off = self.call_refusal(kind, names)
-        if family_off is not None:
-            return illegal(kind, names, family_off)
+        off = self.call_refusal(kind, names)
+        if off is not None:
+            return illegal(kind, names, off)
         missing = self.unknown_scope(kind, names, scope)
         if missing is not None:
             return missing
@@ -2960,7 +2952,7 @@ class Session:
         return None
 
     def call_refusal(self, kind: str, names: tuple[str, ...]) -> str | None:
-        """Why a call of the built-in ``kind`` changes nothing: its family is off. ``None`` when it may go on.
+        """Why a call of the built-in ``kind`` changes nothing: it is switched off. ``None`` when it may go on.
 
         :raises ValueError: ``kind`` is unknown or ``names`` has the wrong count."""
         shape = MOVE_SHAPES[check_kind(kind)]
@@ -2968,16 +2960,19 @@ class Session:
             raise ValueError(f"{kind} takes one label or more; got none")
         if kind not in VARIADIC and len(names) != len(shape):
             raise ValueError(f"{kind} takes {len(shape)} label(s); got {len(names)}")
-        family = switched_off(kind, self.disabled_families)
-        if family is None:
+        off = switched_off(kind, self.disabled_moves)
+        if off is None:
             return None
-        return Refused(f"{kind} belongs to the family {family}, which this run has switched off.", Refusal.FAMILY_OFF)
+        what = (
+            f"{kind} is switched off" if off == kind else f"{kind} belongs to the category {off}, which is switched off"
+        )
+        return Refused(f"{what} for this run.", Refusal.CATEGORY_OFF)
 
     def where_refusal(self, kind: str, scope: str | None) -> str | None:
         """Why ``kind`` does not apply where the call names (kernel ``scope``'s body, or the program): a move of the
         whole program inside a kernel, a schedule on the wrong device, or one that clashes with staging."""
-        if scope is not None and kind in PROGRAM_ONLY:
-            return Refused(f"{kind} {PROGRAM_ONLY[kind]}: name no scope.", Refusal.ARGUMENT)
+        if scope is not None and MOVES[kind].reach is Reach.PROGRAM:
+            return Refused(f"{kind} acts on the whole program, not a kernel's body: name no scope.", Refusal.ARGUMENT)
         refusal = self.scope_refusal(kind, scope)
         if refusal is not None or scope is None or (kind != SET_SCHEDULE_GPU and kind not in DEVICE_KINDS):
             return refusal
@@ -3100,7 +3095,7 @@ class Session:
 
     def inverse_of_last(self, kind: str, names: tuple[str, ...], scope: str | None, force: bool) -> MoveResult | None:
         """``kind`` on ``names`` answered by :meth:`undo`, when it exactly takes back the last change: the inverse
-        (:data:`~tactics.stages.families.INVERSE`) of the last applied move, in its scope, on rows that move made, and
+        (:data:`~tactics.stages.categories.INVERSE`) of the last applied move, in its scope, on rows that move made, and
         on all the rows the inverse takes (a part of a listed inverse's rows is not the inverse), else ``None``. A sized
         inverse (a tile after an untile) is never one: its size makes another program."""
         index, made = self.made_by_last
@@ -3138,10 +3133,10 @@ class Session:
     @undone_on_failure
     def default_moves(self) -> str:
         """Stage 2 default: the wavefronts canonicalization left to the moves, then canonicalization's fusion stage and
-        the stages after it, each unless its family is switched off."""
-        if not self.targets.wavefront and WAVEFRONT_FAMILY not in self.disabled_families:
+        the stages after it, each unless its move (``skew-wavefront``, ``doall-fusion``) is switched off."""
+        if not self.targets.wavefront and switched_off("skew-wavefront", self.disabled_moves) is None:
             skew_wavefronts(self.sdfg, self.targets)
-        if DEFAULT_MOVES_FAMILY in self.disabled_families:
+        if switched_off("doall-fusion", self.disabled_moves) is not None:
             return self.finish_moves()
         fuse_and_finish(self.sdfg, self.targets)
         self.unplaced, self.finished = None, True
@@ -4176,7 +4171,7 @@ class Session:
             self.persistent,
             self.applied,
             self.authored,
-            self.disabled_families,
+            self.disabled_moves,
         )
 
     def feedback(self, reps: int = TIMED_REPS) -> str:
@@ -4268,7 +4263,7 @@ class Session:
             namer=copy.deepcopy(self.namer),
             catalogue=self.authored,
             agent_phases=self.agent_phases,
-            disabled_families=self.disabled_families,
+            disabled_moves=self.disabled_moves,
             requests_at=self.requests_at or "",
             sync_mode=self.sync_mode,
         )

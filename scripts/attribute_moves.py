@@ -1,6 +1,6 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Attribute episode speedup across moves and families by replaying a journal step by step (stopping at ``write_kernel``)::
+"""Attribute episode speedup across moves and move categories by replaying a journal step by step (stopping at ``write_kernel``)::
 
 python scripts/attribute_moves.py --journal journal.jsonl --kernel jacobi_2d --preset S --out attribution.json
 python scripts/attribute_moves.py --db results.db --setup <setup> --episode <id> --kernel jacobi_2d --out out.json
@@ -15,17 +15,26 @@ from typing import Any
 import pydantic
 
 from tactics.build.grading import DEFAULT_DATATYPE
-from tactics.plugin_record import JOURNAL_LINE, REISSUING_SCHEMAS, SCHEMA, EpisodeRecord, JournalCall
+from tactics.plugin_record import JOURNAL_LINE, REISSUING_SCHEMAS, SCHEMA, JournalCall
 from tactics.server import FEEDBACK_CODEGEN, Setup, answer, applied, start
 from tactics.session import Session
-from tactics.stages.families import family_of
+from tactics.stages.categories import category_of
 from tactics.stages.moves import journaled_arguments
 from tactics.stages.performance import Reference
 
 #: What the calls from the first ``write_kernel`` on are summed as.
 KERNEL_CODE = "kernel code"
-#: The share of a call in no family (``run_defaults``, ``set_scope``, ``rollback``).
-NO_FAMILY = "other"
+#: The share of a call in no category (``run_defaults``, ``set_scope``, ``rollback``).
+NO_CATEGORY = "other"
+
+
+class Journaled(pydantic.BaseModel):
+    """What a replay reads of a plugin record, of any schema version."""
+
+    model_config = pydantic.ConfigDict(extra="ignore", frozen=True)
+
+    kernel: str
+    journal: list[JournalCall]
 
 
 class AttributedCall(pydantic.BaseModel):
@@ -36,20 +45,20 @@ class AttributedCall(pydantic.BaseModel):
     index: int
     tool: str
     kind: str | None
-    family: str
+    category: str
     time_us: float
     ratio: float
 
 
 class Attribution(pydantic.BaseModel):
-    """The replayed calls and the log-share per family; ``unreplayed`` counts the calls no source replays."""
+    """The replayed calls and the log-share per category; ``unreplayed`` counts the calls no source replays."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
     kernel: str
     preset: str
     rows: list[AttributedCall]
-    log_share_per_family: dict[str, float]
+    log_share_per_category: dict[str, float]
     replayed: int
     unreplayed: dict[str, int]
 
@@ -67,7 +76,7 @@ def journal_from_db(db: pathlib.Path, setup: str, episode: str, kernel: str) -> 
     kept = plugin_records.load(db, setup=setup, episode=episode, plugin="tactics")
     if not kept:
         raise SystemExit(f"no tactics record of {episode} in {db}")
-    record = EpisodeRecord.model_validate(kept[-1].record.data)
+    record = Journaled.model_validate(kept[-1].record.data)
     if record.kernel != kernel:
         raise SystemExit(f"the record of {episode} is not of kernel {kernel}")
     return record.journal, kept[-1].record.schema_version
@@ -93,7 +102,7 @@ def attribute(
     kernel: str,
     preset: str,
 ) -> Attribution:
-    """One row per replayed call and the log-share per family; the baseline is the program before the first call."""
+    """One row per replayed call and the log-share per category; the baseline is the program before the first call."""
     before, spread_before = measured(session, data, repeats)
     rows: list[AttributedCall] = []
     shares: dict[str, float] = defaultdict(float)
@@ -109,15 +118,15 @@ def attribute(
         ratio = before / after
         noise = max(spread_before, spread_after)
         kind = arguments.get("kind")
-        family = (family_of(kind) if isinstance(kind, str) else None) or NO_FAMILY
+        category = (category_of(kind) if isinstance(kind, str) else None) or NO_CATEGORY
         counted = 1.0 if 1 / noise <= ratio <= noise else ratio
-        shares[family] += math.log(counted)
+        shares[category] += math.log(counted)
         rows.append(
             AttributedCall(
                 index=index,
                 tool=tool,
                 kind=kind if isinstance(kind, str) else None,
-                family=family,
+                category=category,
                 time_us=after,
                 ratio=counted,
             )
@@ -130,7 +139,7 @@ def attribute(
         kernel=kernel,
         preset=preset,
         rows=rows,
-        log_share_per_family=dict(shares),
+        log_share_per_category=dict(shares),
         replayed=replayed,
         unreplayed=unreplayed,
     )

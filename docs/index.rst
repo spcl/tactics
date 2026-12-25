@@ -21,7 +21,7 @@ program, and the ordered moves of an episode form a replayable recipe.
    stages
    phases
    moves
-   move-families
+   move-categories
    user-moves
    ir
    subtree-answers

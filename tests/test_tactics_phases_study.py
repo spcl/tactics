@@ -20,7 +20,7 @@ from hpcagent_bench.plugin_api import Judge, JudgeAnswer
 from tactics import wire
 from tactics.paths import REPO_ROOT
 from tactics.server import kind_phases, kinds_offered
-from tactics.stages.families import GPU_ONLY, checked_families
+from tactics.stages.categories import MOVES, Device, checked_moves
 from tactics.stages.moves import MOVE_SHAPES
 from tactics.stages.phases import AUTO_PHASE_ORDER, PhaseName
 
@@ -40,14 +40,14 @@ def test_the_cpu_structured_packet_runs_structured_moves_only(
     cpu = packets.resolve("tactics-cpu-structured", "cpp")
     cpu_env = dict(cpu.env)
     assert cpu_env["TACTICS_AGENT_PHASES"] == "structured"
-    assert cpu_env["TACTICS_DISABLED_FAMILIES"] == "precision"
+    assert cpu_env["TACTICS_DISABLED_MOVES"] == "numerics"
     assert "advance_phase" not in cpu.tools
     assert "write_kernel" not in cpu.tools
 
     gpu = packets.resolve("tactics-gpu", "hip")
     gpu_env = dict(gpu.env)
     assert gpu_env["TACTICS_AGENT_PHASES"] == "structured,scopes,scoped"
-    assert gpu_env["TACTICS_DISABLED_FAMILIES"] == "precision"
+    assert gpu_env["TACTICS_DISABLED_MOVES"] == "numerics"
     assert {"advance_phase", "set_scope", "apply_scope_move", "finalize_scope"} <= set(gpu.tools)
     assert not ({"list_kernels", "focus_kernel", "write_kernel", "time_kernel", "done_kernel"} & set(gpu.tools))
 
@@ -380,13 +380,15 @@ def test_a_study_arm_prompt_explains_every_phase_of_the_arm_and_no_other(
 
 # Reproducer (never remove): the CPU arm's prompt listed run-on-gpu, set-schedule-gpu, stage-loads-shared,
 # copy-to-tma and set-pipeline-depth (static skill page) and sending_code.md named the kernels phase and
-# write_kernel, though a CPU session hides GPU_ONLY and the arm has no kernels phase.
+# write_kernel, though a CPU session hides the GPU moves and the arm has no kernels phase.
 def test_the_cpu_structured_arm_prompt_names_no_gpu_only_kind_and_no_kernels_phase(
     tactics_plugin: tuple[Plugin, ...],
 ) -> None:
     texts = arm_texts(tactics_plugin, "tactics-phases-structured")
 
-    assert [kind for kind in sorted(GPU_ONLY) for text in texts if named(kind, text)] == []
+    gpu_moves = sorted(kind for kind, row in MOVES.items() if row.device is Device.GPU)
+
+    assert [kind for kind in gpu_moves for text in texts if named(kind, text)] == []
     assert [tool for tool in KERNEL_TOOLS for text in texts if named(tool, text)] == []
     assert not any("`kernels`" in text for text in texts)
 
@@ -400,11 +402,14 @@ def test_the_gpu_arm_prompt_names_no_kernel_tool_and_no_kernels_phase(tactics_pl
     assert not any("`kernels`" in text for text in texts)
 
 
-# Reproducer (never remove): the bench's experiments.toml set TACTICS_DISABLED_FAMILIES for arm 4 because the
+# Reproducer (never remove): the bench's experiments.toml set TACTICS_DISABLED_FAMILIES (now TACTICS_DISABLED_MOVES)
+# for arm 4 because the
 # tactics-full packet did not, and dropped the line once the packet did, so a packet that loses it runs precision moves.
 @pytest.mark.parametrize("packet", sorted(STUDY_ARMS))
-def test_every_tactics_study_packet_disables_precision_moves(tactics_plugin: tuple[Plugin, ...], packet: str) -> None:
-    assert dict(packets.resolve(packet, "cpp").env)["TACTICS_DISABLED_FAMILIES"] == "precision"
+def test_every_tactics_study_packet_disables_numerics_and_communication_moves(
+    tactics_plugin: tuple[Plugin, ...], packet: str
+) -> None:
+    assert dict(packets.resolve(packet, "cpp").env)["TACTICS_DISABLED_MOVES"] == "numerics,communication"
 
 
 def kinds_named(text: str) -> set[str]:
@@ -422,8 +427,7 @@ def test_a_study_arm_prompt_names_the_kinds_its_session_lists_and_no_other(
     env = dict(packets.resolve(packet, "cpp").env)
     phases = [PhaseName(name) for name in env["TACTICS_AGENT_PHASES"].split(",")]
     offered = {
-        kind.kind
-        for kind in kinds_offered(checked_families(env["TACTICS_DISABLED_FAMILIES"].split(",")), gpu, phases, "hip")
+        kind.kind for kind in kinds_offered(checked_moves(env["TACTICS_DISABLED_MOVES"].split(",")), gpu, phases, "hip")
     }
     agent, task = arm_texts(tactics_plugin, packet)
 

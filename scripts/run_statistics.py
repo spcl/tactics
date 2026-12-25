@@ -20,13 +20,13 @@ from tactics.plugin_record import EpisodeRecord, LoggedCall
 
 #: The plugin whose records this script reads, and the record schema it understands.
 PLUGIN = "tactics"
-#: The record versions this script reads; version 2 changed what labels a journal names, not the shape.
-SCHEMAS = frozenset({1, 2})
+#: The record versions this script reads: the earlier ones name move families.
+SCHEMAS = frozenset({3})
 #: Every refusal class (``tactics.records.Refusal``), spelled as the record stores it.
 REFUSALS = (
     "unknown-label",
     "wrong-row-kind",
-    "family-off",
+    "category-off",
     "dependence",
     "effects",
     "communication",

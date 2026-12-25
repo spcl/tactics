@@ -115,7 +115,7 @@ docs/                 Sphinx site: concept pages, samples, and the API reference
 ## Documentation
 
 - [Samples](docs/samples.md) · [Code map](docs/code-map.rst) · [Packages](docs/packages.rst)
-- [Stages](docs/stages.rst) · [Phases](docs/phases.rst) · [Move kinds](docs/moves.rst) · [Move families](docs/move-families.rst) · [User moves](docs/user-moves.rst)
+- [Stages](docs/stages.rst) · [Phases](docs/phases.rst) · [Move kinds](docs/moves.rst) · [Move categories](docs/move-categories.rst) · [User moves](docs/user-moves.rst)
 - [Structure tree (IR)](docs/ir.rst) · [Subtree answers](docs/subtree-answers.rst) · [Python oracle](docs/oracle.rst) · [Kernel DAG](docs/depends.rst)
 - [Build and runtime linking](docs/build.rst) · [FP modes and vectorization](docs/fp-and-vectorization.rst) · [Plugin record](docs/plugin-record.rst)
 - [Reference solutions](reference_solutions/README.md) · [Contributor guidelines](AGENTS.md)

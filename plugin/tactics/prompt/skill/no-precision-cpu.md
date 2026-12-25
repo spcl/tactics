@@ -88,56 +88,56 @@ Every move keeps the program's results: it changes only how loops run.
 ## Moves
 
 `list_move_kinds` answers every kind this setup offers in one line,
-`kind(rows) arguments [family] checked|assumed inverse=<kind>: what it does` (`?`: may be left out), user moves
-(family `authored`) included. `list_moves labels=[...]` lists only the moves on those rows.
+`kind(rows) arguments [category] device=cpu|gpu reach=program|kernel checked|assumed inverse=<kind>: what it does`
+(`?`: may be left out, no `device` or `reach`: both), user moves (`[authored]`) included. `list_moves labels=[...]`
+lists only the moves on those rows.
 
 The kinds of this setup:
 
 ```text
-for-fusion(for,for) [fusion] checked
-for-fission(for) [fission] checked
-doall-fusion(doall,doall) [fusion] checked
-doall-fission(doall) [fission] checked
-split-doall(doall) at [fission] checked
-subgraph-fission(doall,state) [fission] checked
-interchange-for-doall(for,doall) [interchange] checked inverse=interchange-doall-for
-interchange-doall-for(doall,for) [interchange] checked inverse=interchange-for-doall
-interchange-doall-doall(doall,doall) [interchange] checked inverse=interchange-doall-doall
-inline-library(lib_<family>) [library] checked
-set-library-implementation(lib_<family>) implementation [library] checked
-tile-doall(doall) tile_sizes [tiling] checked inverse=untile-doall
-untile-doall(doall,doall) [tiling] checked inverse=tile-doall
-flatten-doalls(doall,doall) [shape] checked inverse=unflatten-doall
-unflatten-doall(doall) [shape] checked inverse=flatten-doalls
-doall-to-for(doall) [shape] checked inverse=for-to-doall
-snapshot-reads(doall) [fusion] checked
-tile-for(for) tile_sizes [tiling] checked inverse=untile-for
-untile-for(for) [tiling] checked inverse=tile-for
-unroll-for(for) max_iterations? [specialize] checked
-unroll-doall(doall) max_iterations? [specialize] checked
-hoist-invariant-code(for|doall) [hoisting] checked
-sink-invariant-code(for|doall) container [hoisting] checked
-hoist-invariant-guard(for|doall) [hoisting] checked inverse=sink-invariant-guard
-drop-implied-guard(doall) [hoisting] checked
-sink-invariant-guard(if) [hoisting] checked inverse=hoist-invariant-guard
-vectorize-doall(doall) lanes isa? [vectorize] checked
-lib-before(lib_<family>,state|doall) [library] checked
-lib-after(lib_<family>,state|doall) [library] checked
-lib-into(lib_<family>,state) [library] checked
-split-blocking(lib_<family>) [library] checked
-propagate-config() config_values [specialize] checked
-specialize-symbol() symbol value [specialize] assumed
-compress-indices() containers dtype [specialize] checked
-compress-indices-assumed() containers dtype [specialize] assumed
-persistent-kernel(for|state|doall,...) scope [schedule] checked
-run-on-cpu(...) checked
-run-on-cpu-persistent(...) checked
-relayout() operation [layout] checked
+for-fusion(for,for) [locality] checked
+for-fission(for) [locality] checked
+doall-fusion(doall,doall) [locality] checked
+doall-fission(doall) [locality] checked
+split-doall(doall) at [schedule] checked
+subgraph-fission(doall,state) [locality] checked
+interchange-for-doall(for,doall) [schedule] checked inverse=interchange-doall-for
+interchange-doall-for(doall,for) [schedule] checked inverse=interchange-for-doall
+interchange-doall-doall(doall,doall) [schedule] checked inverse=interchange-doall-doall
+inline-library(lib_<family>) [algorithmic] checked
+set-library-implementation(lib_<family>) implementation [algorithmic] checked
+tile-doall(doall) tile_sizes [locality] checked inverse=untile-doall
+untile-doall(doall,doall) [locality] checked inverse=tile-doall
+flatten-doalls(doall,doall) [mapping] checked inverse=unflatten-doall
+unflatten-doall(doall) [mapping] checked inverse=flatten-doalls
+doall-to-for(doall) [schedule] checked inverse=for-to-doall
+snapshot-reads(doall) [locality] checked
+tile-for(for) tile_sizes [locality] checked inverse=untile-for
+untile-for(for) [locality] checked inverse=tile-for
+unroll-for(for) max_iterations? [isa] checked
+unroll-doall(doall) max_iterations? [isa] checked
+hoist-invariant-code(for|doall) [algorithmic] checked
+sink-invariant-code(for|doall) container [algorithmic] checked
+hoist-invariant-guard(for|doall) [algorithmic] checked inverse=sink-invariant-guard
+drop-implied-guard(doall) [algorithmic] checked
+sink-invariant-guard(if) [algorithmic] checked inverse=hoist-invariant-guard
+vectorize-doall(doall) lanes isa? [isa] device=cpu checked
+lib-before(lib_<family>,state|doall) [schedule] checked
+lib-after(lib_<family>,state|doall) [schedule] checked
+lib-into(lib_<family>,state) [schedule] checked
+propagate-config() config_values [algorithmic] reach=program checked
+specialize-symbol() symbol value [algorithmic] reach=program assumed
+compress-indices() containers dtype [layout] reach=program checked
+compress-indices-assumed() containers dtype [layout] reach=program assumed
+persistent-kernel(for|state|doall,...) scope [mapping] reach=kernel checked
+run-on-cpu(...) [mapping] device=cpu reach=kernel checked
+run-on-cpu-persistent(...) [mapping] device=cpu reach=kernel checked
+relayout() operation [layout] reach=program checked
 lift-transient(doall) container [layout] checked inverse=privatize-transient
 privatize-transient() container [layout] checked inverse=lift-transient
 set-lifetime() container lifetime [layout] checked
 rollback() checked
-skew-wavefront(for) tile_sizes [wavefront] checked
-for-to-doall(for) force? [shape] checked inverse=doall-to-for
-set-schedule-cpu(doall) scope schedule chunk? threads? [schedule] checked
+skew-wavefront(for) tile_sizes [schedule] checked
+for-to-doall(for) force? [schedule] checked inverse=doall-to-for
+set-schedule-cpu(doall) scope schedule chunk? threads? [mapping] device=cpu reach=kernel checked
 ```

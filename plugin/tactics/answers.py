@@ -129,11 +129,13 @@ def result_line(result: Mapping[str, Any]) -> str:
 
 
 def kind_line(kind: Mapping[str, Any]) -> str:
-    """A move kind in one line, ``kind(rows) args [family] checked|assumed inverse=<kind>: does``; a part the kind
-    has none of (or a record without ``does``) is left out."""
+    """A move kind in one line, ``kind(rows) args [category] device=<cpu|gpu> reach=<program|kernel> checked|assumed
+    inverse=<kind>: does``; a part the kind has none of (or a record without ``does``) is left out, and so is a device
+    or reach of ``both``."""
     parts = [f"{kind['kind']}({','.join(kind['rows'])})", *kind.get("args", ())]
-    if kind.get("family"):
-        parts.append(f"[{kind['family']}]")
+    if kind.get("category"):
+        parts.append(f"[{kind['category']}]")
+    parts.extend(f"{name}={kind[name]}" for name in ("device", "reach") if kind[name] != "both")
     parts.append(str(kind["legality"]))
     if kind.get("inverse"):
         parts.append(f"inverse={kind['inverse']}")
