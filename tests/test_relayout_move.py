@@ -12,6 +12,7 @@ import dace
 import numpy as np
 import pytest
 from bench_run import SetConfig
+from helpers import canonical_session
 from relayout.ops import Permute, Requests
 from relayout.requests import requests_json
 
@@ -29,6 +30,7 @@ from tactics.stages.layout import (
     requests_of,
 )
 from tactics.stages.performance import Reference
+from tactics.stages.precision import mixed_products
 
 N = dace.symbol("N", dace.int64, positive=True)
 M = dace.symbol("M", dace.int64, positive=True)
@@ -275,6 +277,17 @@ def test_a_cast_the_judge_would_refuse_is_neither_applied_nor_listed(
 
     assert refused.status is MoveStatus.ILLEGAL and refusal in refused.reason, refused
     assert sut.layout == () and sut.list_moves("change-precision") == []
+
+
+# Reproducer (never remove): a cast of atax's matrix left a product of two types, which get_performance failed to build.
+def test_a_cast_that_mixes_the_types_of_a_product_says_which_call_to_inline() -> None:
+    sut = canonical_session("atax", "S")
+
+    result = cast_argument(sut, "A")
+
+    assert result.status is MoveStatus.APPLIED and result.warning is not None, result
+    assert "does not build before inline-library" in result.warning
+    assert all(label in result.warning for label in mixed_products(sut.sdfg))
 
 
 # Reproducer (never remove): relayout applied where the setup allows no layout request, so the agent learned it at

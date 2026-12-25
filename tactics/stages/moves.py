@@ -2703,7 +2703,7 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
             "tolerance)"
         ),
         (
-            "for i: B becomes for i: B; if condition: break. A reduction the condition needs (nothing changed) must "
+            "for i: B becomes for i: B, if condition: break. A reduction the condition needs (nothing changed) must "
             "already be a scalar of the program: the move builds none."
         ),
     ),
@@ -2768,7 +2768,7 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     COMPLEX_TO_REAL: (
         "relayout's split_complex, on every complex array",
-        "complex data is stored as real and imaginary arrays; a complex product runs as real products.",
+        "complex data is stored as real and imaginary arrays, and a complex product runs as real products.",
     ),
     RELAYOUT: (
         "relayout's apply_requests (operation: one layout operation of the bench's requests on an array argument)",

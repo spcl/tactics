@@ -28,12 +28,12 @@ SIZES = {"M": 3, "K": 4, "N": 5}
 @dace.program
 def products(  # noqa: N803
     A: dace.complex128[M, K],
-    B: dace.complex128[N, K],
+    B: dace.complex128[K, N],
     R: dace.float64[K, N],
     C: dace.complex128[M, N],
     D: dace.complex128[M, N],
 ) -> None:
-    C[:] = A @ np.transpose(np.conj(B))
+    C[:] = A @ np.conj(B)
     D[:] = A @ R
 
 
@@ -68,9 +68,9 @@ def draw(shape: tuple[int, ...], seed: int) -> np.ndarray:
 
 
 def product_data() -> tuple[dict[str, np.ndarray], Reference]:
-    a, b, r = draw((3, 4), 1), draw((5, 4), 2), np.real(draw((4, 5), 3)).copy()
+    a, b, r = draw((3, 4), 1), draw((4, 5), 2), np.real(draw((4, 5), 3)).copy()
     inputs = {"A": a, "B": b, "R": r, "C": np.zeros((3, 5), complex), "D": np.zeros((3, 5), complex)}
-    return inputs, Reference({"C": a @ b.conj().T, "D": a @ r}, 1e-12, 1e-12)
+    return inputs, Reference({"C": a @ b.conj(), "D": a @ r}, 1e-12, 1e-12)
 
 
 def elementwise_data() -> tuple[dict[str, np.ndarray], Reference]:
@@ -86,6 +86,10 @@ def elementwise_data() -> tuple[dict[str, np.ndarray], Reference]:
 
 
 def assert_correct(sut: Session, inputs: dict[str, np.ndarray], reference: Reference) -> None:
+    # the products as DaCe's own loops: OpenBLAS brings a thread pool, which every later test of the process would meet
+    while calls := sut.list_moves("inline-library"):
+        inlined = sut.apply_move("inline-library", calls[0].labels)
+        assert inlined.status is MoveStatus.APPLIED, inlined
     report = sut.performance(inputs, reference, codegen=Codegen.FIRST)
     assert report.structured.error == "" and report.structured.correct is True, report.structured
 

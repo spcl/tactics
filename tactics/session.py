@@ -254,6 +254,7 @@ from tactics.stages.precision import (
     DTYPES,
     PRECISION_WARNING,
     fp_modes,
+    mixed_products,
     precision_candidates,
     precision_refusal,
     set_precision,
@@ -2403,17 +2404,23 @@ class Session:
         stored = f"{container} stored as {dtype}"
         if not self.sdfg.arrays[container].transient:
             cast_to = Cast(array=container, to=DTYPES[dtype])
-            return self.request(
+            done = self.request(
                 CHANGE_PRECISION,
                 stored,
                 lambda unlaid: argument_operation(cast_to, unlaid, self.distributed),
                 PRECISION_WARNING,
             )
+        else:
 
-        def rewrite() -> None:
-            set_precision(self.sdfg, container, dtype)
+            def rewrite() -> None:
+                set_precision(self.sdfg, container, dtype)
 
-        return self.program_rewrite(CHANGE_PRECISION, stored, rewrite, PRECISION_WARNING)
+            done = self.program_rewrite(CHANGE_PRECISION, stored, rewrite, PRECISION_WARNING)
+        mixed = mixed_products(self.sdfg) if done.status is MoveStatus.APPLIED else []
+        if not mixed:
+            return done
+        build = f"arrays of two types now meet in {', '.join(mixed)}, which does not build before {INLINE_LIBRARY}"
+        return done.model_copy(update={"warning": f"{done.warning}; {build}"})
 
     def castable(self, name: str, dtype: str) -> bool:
         """Whether a cast of argument ``name`` to ``dtype`` is taken now, for ``list_moves``."""

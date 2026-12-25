@@ -259,7 +259,7 @@ def test_the_phase_helpers_refuse_batches_stages_and_scopes() -> None:
 # Reproducer: REPLAYED hand-mirrored AppliedMove and drifted (tactics/replay.py REPLAYED).
 def test_replayed_fields_are_move_fields_without_current() -> None:
     assert REPLAYED == set(Move.model_fields) - {"current"}
-    assert set(AppliedMove.model_fields) - {"reason"} == set(Move.model_fields) - {"current"}
+    assert set(AppliedMove.model_fields) - {"reason"} == set(Move.model_fields)
 
 
 # Reproducer: int() escaped Context.parse with the literal's message (tactics/replay.py Context.parse).

@@ -192,8 +192,8 @@ def profile_run(payload: dict[str, Any]) -> dict[str, Any]:
     if payload.get("requests"):
         return {
             "ok": False,
-            "error": "profile runs on the arguments as the kernel declares them, and this program's requests change "
-            "them; get_performance times this program",
+            "error": "profile runs on the arguments as the kernel declares them, and this program's requests (relayout, "
+            "change-precision, complex-to-real) change them; get_performance times this program",
         }
     body = profile_tool.profile_body(payload)
     if payload.get("ranks"):

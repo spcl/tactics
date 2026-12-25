@@ -1036,7 +1036,7 @@ def test_a_retry_reads_the_answer_of_a_change_whose_client_left_instead_of_apply
 
     retried = post("apply_move", "episode-retry", **move)
 
-    assert reply.result == {"status": "applied", "reason": ""}
+    assert reply.result == {"status": "applied", "kind": "fuse", "labels": ["map_0", "map_1"], "reason": ""}
     assert retried.code == HTTPStatus.OK and retried.answer["result"] == reply.result
     assert [tool for tool, _ in stub.calls].count("apply_move") == 1, "the retry did not move the program again"
 

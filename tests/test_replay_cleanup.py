@@ -23,8 +23,8 @@ def test_apply_replays_a_vectorize_move_with_its_lanes() -> None:
     assert script.applied == [done]
 
 
-def test_every_move_field_but_current_replays() -> None:
-    assert set(Move.model_fields) - {"current"} == set(AppliedMove.model_fields) - {"reason"}
+def test_every_move_field_replays() -> None:
+    assert set(Move.model_fields) == set(AppliedMove.model_fields) - {"reason"}
 
 
 # Reproducer: finalize loaded the bench data it never reads, and apply_moves with verify=none loaded it before

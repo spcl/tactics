@@ -25,6 +25,18 @@ PRECISION_WARNING = (
 )
 
 
+def mixed_products(sdfg: dace.SDFG) -> list[str]:
+    """The BLAS nodes of ``sdfg``, at any depth, whose arrays hold different element types: DaCe renders a call of one
+    type for them, which does not compile."""
+    found = []
+    for node, state in sdfg.all_nodes_recursive():
+        if isinstance(node, nodes.LibraryNode) and type(node).__module__.startswith("dace.libraries.blas"):
+            arrays = state.sdfg.arrays
+            if len({arrays[e.data.data].dtype for e in state.all_edges(node) if not e.data.is_empty()}) > 1:
+                found.append(node.label)
+    return found
+
+
 def fp_modes(gpu: bool) -> tuple[str, ...]:
     """The modes ``set-fp-mode`` offers: those every device of the target builds (nvcc and hipcc have no fast-math
     mode matching the CPU's)."""
