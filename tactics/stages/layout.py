@@ -6,11 +6,14 @@ converting nothing), and the operations go to the bench as the submission's ``re
 argument out before the call and reads the outputs back after it, as Tactics does when it times the program."""
 
 import copy
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from types import MappingProxyType
+from typing import Any
 
 import dace
 import numpy as np
 from dace import data
+from dace.codegen.common import get_gpu_backend
 from relayout.convert import from_layout, to_layout
 from relayout.expr import eval_index
 from relayout.layout import IndexMap
@@ -19,6 +22,7 @@ from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.passes.single_node import unapplied
 from relayout.requests import parse_operation, requests_json
 
+from tactics.stages.finalize import BenchTarget
 from tactics.stages.fp_arena import cast_array
 
 __all__ = [
@@ -26,16 +30,17 @@ __all__ = [
     "LOCAL_ACTIONS",
     "RELAYOUT",
     "argument_layouts",
+    "judge_refusal",
     "laid_out",
     "layout_operation",
     "layout_refusal",
-    "listed_operation",
     "local_operation",
     "locally_laid_out",
     "names_locals",
     "logical_outputs",
     "physical_inputs",
     "requests_of",
+    "transposes",
 ]
 
 #: The move kind, on no row, that lays an argument out. It takes ``operation``.
@@ -151,17 +156,16 @@ def layout_operation(
     return op
 
 
-def listed_operation(program: dace.SDFG, distributed: frozenset[str] = frozenset()) -> dict[str, object] | None:
-    """The operation ``relayout`` is listed with, on ``program`` before its first layout: the first array argument of
-    two or more dimensions with its two innermost digits swapped (a transpose, what a strided read wants), or None
-    when no argument has two. Any other operation is the agent's to pass."""
+def transposes(program: dace.SDFG, distributed: frozenset[str] = frozenset()) -> Iterator[dict[str, object]]:
+    """The operations ``relayout`` may be listed with, on ``program`` before its first layout: each array argument of
+    two or more dimensions with its two innermost digits swapped (what a strided read wants). Any other operation is
+    the agent's to pass."""
     for name, desc in arguments(program).items():
         rank = len(desc.shape)
         if rank >= 2 and name not in distributed:
             order = [f"i{digit}" for digit in range(rank)]
             order[-2], order[-1] = order[-1], order[-2]
-            return {"action": Action.PERMUTE.value, "array": name, "order": order}
-    return None
+            yield {"action": Action.PERMUTE.value, "array": name, "order": order}
 
 
 def laid_out(program: dace.SDFG, operations: Sequence[Operation]) -> dace.SDFG:
@@ -211,12 +215,25 @@ def layout_refusal(operations: Sequence[Operation]) -> str | None:
     if cast:
         return (
             f"a cast ({cast}) changes an argument's element type, which the bench's entry for this program still "
-            "declares at the kernel's precision; roll the cast back to finalize."
+            "declares at the kernel's precision."
         )
     return None
 
 
-def requests_of(operations: Sequence[Operation]) -> dict[str, object]:
-    """The submission's ``requests`` for ``operations`` (``{}``: none)."""
-    requests: dict[str, object] = requests_json(Requests(operations=tuple(operations)))
-    return requests
+def requests_of(operations: Sequence[Operation], names: Mapping[str, str] = MappingProxyType({})) -> dict[str, object]:
+    """The submission's ``requests`` for ``operations`` (``{}``: none), each argument by its name in ``names`` (the
+    program's -> the bench's) where it has one."""
+    requests: dict[str, Any] = requests_json(Requests(operations=tuple(operations)))
+    # every operation an argument takes names one array (LAYOUT_ACTIONS)
+    named = [{**op, "array": names.get(op["array"], op["array"])} for op in requests.get("operations", ())]
+    return {**requests, "operations": named} if named else requests
+
+
+def judge_refusal(bench: BenchTarget, operations: Sequence[Operation]) -> str | None:
+    """Why the judge of this setup would refuse a submission with ``operations``, or None: the setup allows no layout
+    requests, or the bench passes that argument as it is (an index array)."""
+    from hpcagent_bench.harness.service_refusals import requests_check
+    from hpcagent_bench.languages import Language
+
+    language = Language[get_gpu_backend().upper()] if bench.gpu else Language.CPP
+    return requests_check(bench.kernel, language, requests_of(operations, bench.names), bench.datatype).refusal

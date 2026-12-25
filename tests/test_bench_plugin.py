@@ -49,6 +49,7 @@ from hpcagent_bench.harness.envelope import Submission
 from hpcagent_bench.harness.judge_scheduler import DeviceSlot
 from hpcagent_bench.harness.judge_wire import GradeAnswer, JudgeAnswer
 from hpcagent_bench.harness.plugin_records import FOLDER as RECORDS_FOLDER
+from hpcagent_bench.harness.requests_api import Requests
 from hpcagent_bench.harness.routes import ROUTES, RouteRequest
 from hpcagent_bench.harness.service import JUDGE_FAULT_CAUSE, JudgeHandler, ServiceConfig
 from hpcagent_bench.harness.service_server import make_server
@@ -1283,14 +1284,14 @@ def serve_judge(ports: "multiprocessing.Queue[int]") -> None:
 
 
 def spawned_judge(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig, packet: str = ""
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig, packet: str = "", **settings: object
 ) -> Iterator[str]:
     """A judge in a spawned process, grading at S as the bench's own suite does. Not a thread of this one: a GPU
     grade initializes the device runtime in the judge's process, and a later test forking this one dies with it."""
     # The judge's shared folder, and the one the session process a test starts writes its library into.
     monkeypatch.setenv("HPCAGENT_BENCH_SHARED_DIR", str(tmp_path))
     # The session writes its library into the shared root itself: no per-agent folder.
-    run_config({**SMALL_GRADES, "record.packet": packet, "grading.require_agent_folders": False})
+    run_config({**SMALL_GRADES, "record.packet": packet, "grading.require_agent_folders": False, **settings})
     spawn = multiprocessing.get_context("spawn")
     ports: multiprocessing.Queue[int] = spawn.Queue()
     judge = spawn.Process(target=serve_judge, args=(ports,))  # not daemonic: the judge forks its grades
@@ -1308,6 +1309,12 @@ def judge_url(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_confi
 
 
 @pytest.fixture
+def layout_judge(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig) -> Iterator[str]:
+    """A judge of a setup that allows layout requests."""
+    yield from spawned_judge(monkeypatch, tmp_path, run_config, **{"requests.allow": ["layout"]})
+
+
+@pytest.fixture
 def packet_judge(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig
 ) -> Iterator[str]:
@@ -1320,7 +1327,10 @@ def packet_judge(
 def graded(judge_url: str, kernel: str, final: dict[str, object], language: Language = Language.CPP) -> GradeAnswer:
     """``final``'s library as a ``language`` submission, graded by the judge at ``judge_url``."""
     submission = Submission(
-        language=language, library=str(final["library"]), workspace_bytes=str(final["workspace_bytes"])
+        language=language,
+        library=str(final["library"]),
+        workspace_bytes=str(final["workspace_bytes"]),
+        requests=Requests.validate(final.get("requests")),
     )
     grade = tools.JudgeClient(judge_url).submit(submission, kernel)
     assert isinstance(grade, GradeAnswer), grade
@@ -1349,6 +1359,9 @@ def test_the_reference_column_starts_on_the_preset_the_token_resolves_to(monkeyp
     assert [size_rung(preset) for preset in presets] == ["XL", "L"]
 
 
+PERMUTED = {"operations": [{"action": "permute", "array": "A", "order": ["i1", "i0"]}]}
+
+
 class FinalizedSession:
     """What a tuner column reads of a session: the moves applied, and the library finalize builds."""
 
@@ -1358,7 +1371,7 @@ class FinalizedSession:
     def finalize(self, out: pathlib.Path) -> SimpleNamespace:
         library = out / "libkernel.so"
         library.touch()
-        return SimpleNamespace(library=library, workspace_bytes="0", kernels={"kernel_0": "gcc-O3"})
+        return SimpleNamespace(library=library, workspace_bytes="0", kernels={"kernel_0": "gcc-O3"}, requests=PERMUTED)
 
 
 def applied(kind: str, *labels: str) -> MoveResult:
@@ -1377,6 +1390,19 @@ def column_record(
     sut.tune(Task(KERNEL, SourceMode.ANY, Language.CPP), "canon_cpu")
     record: dict[str, Any] = json.loads((tmp_path / RECORDS_FOLDER / RECORD).read_text())["data"]
     return record
+
+
+# Reproducer (never remove): the column submitted a library for laid-out arguments without its requests, so the judge
+# would have passed them as the kernel declares them.
+def test_a_column_submits_the_requests_of_its_program(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    monkeypatch.setattr(tactics_bench, "start", lambda setup: (FinalizedSession(), None, None))
+    monkeypatch.setattr(tactics_bench, "Script", lambda live: live)
+    monkeypatch.setattr(tactics_bench, "reference_solution", lambda kernel: FUSING)
+    sut = ReferenceOptimizer("dace_cpu_canon_tactics_reference", workdir=tmp_path)
+
+    submission = sut.tune(Task(KERNEL, SourceMode.ANY, Language.CPP), "canon_cpu")
+
+    assert submission.requests == Requests.validate(PERMUTED)
 
 
 FUSING = SimpleNamespace(solve=lambda live, ctx: live.applied.append(applied("doall-fusion", "doall2", "doall4")))
@@ -1649,6 +1675,26 @@ def test_a_finalized_program_is_a_library_the_judge_grades_correct(
     assert f"{name}(" in final["source"] and final["kernels"], final
     grade = graded(judge_url, kernel, final)
     assert grade.build_ok is True and grade.correct is True, grade.detail
+
+
+# Reproducer (never remove): no test gave the judge a library that works on laid-out arguments with its requests. On
+# jacobi_2d relayout was refused as well, as if a one-node grade split A over the ranks.
+@pytest.mark.judge
+def test_the_judge_lays_the_arguments_out_as_the_program_s_requests_say(loaded: None, layout_judge: str) -> None:
+    episode, kernel = "episode-laid-out", "jacobi_2d"
+    permute = {"action": "permute", "array": "A", "order": ["i1", "i0"]}
+    block = {"action": "block", "array": "A", "digit": "i0", "factor": 7, "into": ["ib", "ii"]}
+    for operation in (permute, block):
+        moved = post("apply_move", episode, kernel, kind="relayout", labels=[], operation=operation).answer["result"]
+        assert moved["status"] == "applied", moved
+
+    final = post("finalize", episode, kernel).answer["result"]
+    grade = graded(layout_judge, kernel, final)
+    without = graded(layout_judge, kernel, {**final, "requests": {}})
+
+    assert final["requests"] == {"operations": [permute, block]}
+    assert grade.build_ok is True and grade.correct is True, grade.detail
+    assert without.correct is not True, "the grade does not depend on the requests"
 
 
 @pytest.mark.judge

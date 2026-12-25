@@ -58,6 +58,10 @@
 
 ### Fixed
 
+- **Argument layouts**: `relayout` asks the judge's own check first, so a layout the setup does not allow, a cast or an
+  index array is refused at the move. It applied before and failed at `score`. Requests name renamed arguments as the bench
+  does, one-node tasks take layouts on arguments that only a distributed grade splits, the reference column submits its
+  requests, and `profile` says why a laid-out program has none.
 - **ICON VT recipe**: `lextra_diffu` is no longer fixed to 1, which the bench never passes, so the tuned version runs there.
 - **Study prompts and answers**: `score`'s cell table keeps every field that differs between cells, packets sharing one
   judge each list their own tool texts (read only from the plugin's folder), and a packet's prompt names only the tools

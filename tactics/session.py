@@ -167,15 +167,16 @@ from tactics.stages.kernel import (
 from tactics.stages.layout import (
     RELAYOUT,
     argument_layouts,
+    judge_refusal,
     laid_out,
     layout_operation,
     layout_refusal,
-    listed_operation,
     local_operation,
     locally_laid_out,
     names_locals,
     physical_inputs,
     requests_of,
+    transposes,
 )
 from tactics.stages.lib_motion import in_flight_refusal
 from tactics.stages.moves import (
@@ -706,7 +707,7 @@ class Move(Record):
     #: passes them.
     symbol: str | None = None
     value: int | float | None = None
-    #: For ``relayout``, the operation it applies. Listed with :func:`~tactics.stages.layout.listed_operation`.
+    #: For ``relayout``, the operation it applies. Listed with :func:`~tactics.stages.layout.transposes`.
     operation: dict[str, object] = {}
     #: For ``split-doall``, the parameter it cuts and where (``{"i": "N - 1"}``). Listed without one, the agent passes it.
     at: dict[str, str] = {}
@@ -2204,9 +2205,11 @@ class Session:
                 for name, lifetime in lifetime_options(self.sdfg)
             ]
         if kind in (None, RELAYOUT) and program_wide and self.relayout_refusal() is None:
-            listed = listed_operation(self.unlaid if self.unlaid is not None else self.sdfg, self.distributed)
-            if listed is not None:
-                moves.append(Move(kind=RELAYOUT, labels=(), operation=listed))
+            unlaid = self.unlaid if self.unlaid is not None else self.sdfg
+            for listed in transposes(unlaid, self.distributed):
+                if self.undeliverable((*self.layout, layout_operation(listed, unlaid, self.distributed))) is None:
+                    moves.append(Move(kind=RELAYOUT, labels=(), operation=listed))
+                    break
         if kind in (None, ROLLBACK) and not external_calls(self.sdfg):  # moves close at the first kernel
             moves.append(Move(kind=ROLLBACK, labels=()))
         return moves
@@ -2621,6 +2624,12 @@ class Session:
             )
         return None
 
+    def undeliverable(self, operations: Sequence[Operation]) -> str | None:
+        """Why no submission of a bench kernel can carry the argument layouts ``operations``, or None."""
+        if self.bench is None:
+            return None
+        return layout_refusal(operations) or judge_refusal(self.bench, operations)
+
     def relayout_local(self, operation: Mapping[str, object]) -> MoveResult:
         """Lay out arrays the program makes itself by ``operation``, in place: no caller sees them, so nothing is
         converted, the bench gets no request, and the move may come after any other."""
@@ -2648,6 +2657,9 @@ class Session:
         unlaid = self.unlaid if self.unlaid is not None else self.sdfg
         try:
             op = layout_operation(operation, unlaid, self.distributed)
+            undeliverable = self.undeliverable((*self.layout, op))
+            if undeliverable is not None:
+                raise ValueError(undeliverable)
             laid = laid_out(unlaid, (*self.layout, op))
         except ValueError as err:  # relayout's refusal, naming what it cannot lay out
             return illegal(RELAYOUT, (), Refused(str(err), Refusal.ARGUMENT))
@@ -4236,7 +4248,7 @@ class Session:
                 trial.default_builds(ext.name for ext in external_calls(trial.sdfg))
                 variants = {name: build.variant.label for name, build in trial.builds.items()}
                 final_dir = out_dir or self.work_dir / "final"
-                return assemble(trial.sdfg, self.bench, variants, final_dir, requests_of(self.layout))
+                return assemble(trial.sdfg, self.bench, variants, final_dir, requests_of(self.layout, self.bench.names))
             finally:
                 # the library holds the kernels' archives; a long session would otherwise keep every trial until it exits
                 shutil.rmtree(trial.work_dir, ignore_errors=True)

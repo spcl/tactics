@@ -24,6 +24,7 @@ from hpcagent_bench import config
 from hpcagent_bench.flags import ncores
 from hpcagent_bench.harness.envelope import Submission
 from hpcagent_bench.harness.optimizers import FlavorOptimizer
+from hpcagent_bench.harness.requests_api import Requests
 from hpcagent_bench.harness.sandbox import shared_dir
 from hpcagent_bench.harness.task import Task
 from hpcagent_bench.harness.tools import JudgeClient
@@ -104,7 +105,10 @@ class ReferenceOptimizer(FlavorOptimizer):
             task.kernel, applied_journal(session.applied), len(final.kernels), solution is not None
         )
         submission = Submission(
-            language=task.language, library=str(final.library), workspace_bytes=final.workspace_bytes
+            language=task.language,
+            library=str(final.library),
+            workspace_bytes=final.workspace_bytes,
+            requests=Requests.validate(final.requests),
         )
         # an episode's folder outlives this process: a deferred /submit grades the library after the run
         if self._workdir is None:
@@ -184,7 +188,10 @@ def finalized(task: Task) -> Submission:
     final = tool("finalize", task.kernel)["result"]
     assert isinstance(final, dict), final
     return Submission(
-        language=task.language, library=str(final["library"]), workspace_bytes=str(final["workspace_bytes"])
+        language=task.language,
+        library=str(final["library"]),
+        workspace_bytes=str(final["workspace_bytes"]),
+        requests=Requests.validate(final.get("requests") or {}),
     )
 
 

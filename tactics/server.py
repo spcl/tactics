@@ -587,6 +587,8 @@ def start(setup: Setup, codegen: Codegen = "sweep") -> tuple[Session, dict[str, 
 def started_session(setup: Setup, codegen: Codegen = "sweep") -> Session:
     """The canonicalized session of ``setup``'s kernel, before any data. The agent chooses the moves. Scopes, placement
     and code generation (``codegen``, the stage 6 sweep by default) run on their defaults."""
+    from hpcagent_bench import config
+
     kernel = corpus_kernel(setup.kernel)
     if kernel is None:
         raise LookupError(f"{setup.kernel!r} has no DaCe program Tactics can start from")
@@ -601,8 +603,11 @@ def started_session(setup: Setup, codegen: Codegen = "sweep") -> Session:
         requests_at=setup.requests_at,
         sync_mode=setup.sync_mode,
     )
-    session.bench = BenchTarget(kernel.short_name, setup.datatype, setup.gpu)
-    session.distributed = distributed_arguments(kernel.short_name)
+    session.bench = BenchTarget(
+        kernel.short_name, setup.datatype, setup.gpu, {ours: bench for bench, ours in kernel.renames().items()}
+    )
+    if config.current().mpi.grade_distributed:
+        session.distributed = distributed_arguments(kernel.short_name)
     session.shared_root = setup.shared_root
     session.canonicalize()
     session.enter_first_phase()

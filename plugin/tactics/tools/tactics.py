@@ -165,7 +165,14 @@ def profile_spec(setup: Setup) -> Spec:
 
 
 def profile_run(payload: dict[str, Any]) -> dict[str, Any]:
-    """The bench's ``/profile`` body, with ``ranks`` when the agent sent it."""
+    """The bench's ``/profile`` body, with ``ranks`` when the agent sent it. The judge profiles on the kernel's arrays
+    as they are, so a program that works on laid-out arguments has no profile."""
+    if payload.get("requests"):
+        return {
+            "ok": False,
+            "error": "profile runs on the arguments as the kernel declares them, and relayout changed them here; "
+            "get_performance times this program",
+        }
     body = profile_tool.profile_body(payload)
     if payload.get("ranks"):
         body["ranks"] = payload["ranks"]

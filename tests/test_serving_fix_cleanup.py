@@ -557,6 +557,29 @@ def test_a_failed_finalize_keeps_its_cause_for_deliver(
     assert run({"kernel": "k0"}) == {"ok": False, "error": "the session died", "cause": "judge-fault"}
 
 
+# Reproducer (never remove): /profile takes no layout, so its refusal told the agent to drop operations it never sent.
+def test_the_requests_of_a_program_reach_the_judge_and_a_profile_says_why_it_has_none(
+    tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hpcagent_agent.tools import http_json
+    from hpcagent_bench_plugins.tactics.tools import tactics as agent_tools
+
+    requests = {"operations": [{"action": "permute", "array": "A", "order": ["i1", "i0"]}]}
+    posted: list[str] = []
+
+    def fake_post_judge(route: str, body: dict[str, Any]) -> dict[str, Any]:
+        posted.append(route)
+        return {"result": {"library": "/shared/lib.so", "workspace_bytes": "0", "requests": requests}}
+
+    monkeypatch.setattr(http_json, "post_judge", fake_post_judge)
+    delivered = agent_tools.delivering(http_json.submission_body)({"kernel": "k0"})
+    profiled = agent_tools.delivering(agent_tools.profile_run)({"kernel": "k0"})
+
+    assert delivered["requests"] == requests
+    assert profiled["ok"] is False and "relayout" in profiled["error"]
+    assert posted == ["/tactics/finalize", "/tactics/finalize"], "no /profile call"
+
+
 # Reproducer: score_answer dropped the wrapper identity its siblings keep (plugin/tactics/answers.py score_answer).
 def test_a_score_keeps_its_wrapper_fields_beside_the_text(tactics_plugin: tuple[Plugin, ...]) -> None:
     from hpcagent_bench_plugins.tactics import answers

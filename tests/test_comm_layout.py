@@ -11,7 +11,7 @@ import dace
 import pytest
 
 from tactics.server import distributed_arguments
-from tactics.stages.layout import layout_operation, listed_operation
+from tactics.stages.layout import layout_operation, transposes
 
 N = dace.symbol("N")
 
@@ -31,8 +31,7 @@ def test_a_distributed_argument_is_refused_and_not_listed() -> None:
     with pytest.raises(ValueError, match="the bench splits a over the ranks"):
         layout_operation(TRANSPOSE, sdfg, frozenset({"a"}))
     assert layout_operation(TRANSPOSE, sdfg).action.value == "permute", "an argument no rank splits is laid out"
-    listed = listed_operation(sdfg, frozenset({"a"}))
-    assert listed is not None and listed["array"] == "b"
+    assert [listed["array"] for listed in transposes(sdfg, frozenset({"a"}))] == ["b"]
 
 
 def test_the_distributed_arguments_come_from_the_bench_spec() -> None:

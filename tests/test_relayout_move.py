@@ -9,10 +9,13 @@ from pathlib import Path
 
 import dace
 import numpy as np
+import pytest
+from bench_run import SetConfig
 
 from tactics.records import MoveStatus
 from tactics.session import Session
-from tactics.stages.layout import RELAYOUT, layout_refusal, requests_of
+from tactics.stages.finalize import BenchTarget
+from tactics.stages.layout import RELAYOUT, judge_refusal, layout_operation, layout_refusal, requests_of
 from tactics.stages.performance import Reference
 
 N = dace.symbol("N", dace.int64, positive=True)
@@ -147,3 +150,45 @@ def test_the_listed_relayout_applies_as_listed_and_none_is_listed_without_a_two_
 
     assert result.status is MoveStatus.APPLIED, result
     assert flat.list_moves(RELAYOUT) == []
+
+
+# Reproducer (never remove): relayout applied where the setup allows no layout request, so the agent learned it at
+# score, and after a phase change no rollback was left: that episode could not submit any more.
+def test_a_layout_the_judge_would_refuse_is_neither_applied_nor_listed(tmp_path: Path, run_config: SetConfig) -> None:
+    sut = session(tmp_path)
+    sut.bench = BenchTarget("gemm", "float64", gpu=False)
+
+    run_config({"requests.allow": []})
+    refused = sut.apply_move(RELAYOUT, [], operation=PERMUTE_A)
+    listed = sut.list_moves(RELAYOUT)
+    run_config({"requests.allow": ["layout", "cast"], "requests.precisions": ["fp32"]})
+    cast = sut.apply_move(RELAYOUT, [], operation={"action": "cast", "array": "A", "to": "fp32"})
+    allowed = sut.apply_move(RELAYOUT, [], operation=PERMUTE_A)
+
+    assert refused.status is MoveStatus.ILLEGAL and "does not allow layout requests" in refused.reason, refused
+    assert listed == []
+    assert cast.status is MoveStatus.ILLEGAL and "element type" in cast.reason, cast
+    assert allowed.status is MoveStatus.APPLIED and len(sut.layout) == 1, allowed
+
+
+# Reproducer (never remove): the request named the program's argument, and the judge knows only the bench's name.
+@pytest.mark.parametrize(
+    ("kernel", "array", "names", "refusal"),
+    [
+        ("mlp", "__input", {"__input": "input"}, None),
+        ("mlp", "__input", {}, "no array '__input'"),
+        ("indirect_gather_3nbr", "idx", {}, "index array"),
+    ],
+)
+def test_the_judge_s_own_check_reads_the_request_by_the_bench_s_names(
+    run_config: SetConfig, kernel: str, array: str, names: dict[str, str], refusal: str | None
+) -> None:
+    run_config({"requests.allow": ["layout"]})
+    sdfg = dace.SDFG("arguments")
+    sdfg.add_array(array, [N, M], dace.float64)
+    operation = layout_operation({**PERMUTE_A, "array": array}, sdfg)
+
+    found = judge_refusal(BenchTarget(kernel, "float64", gpu=False, names=names), (operation,))
+
+    assert found is None if refusal is None else found is not None and refusal in found, found
+    assert requests_of((operation,), names) == {"operations": [{**PERMUTE_A, "array": names.get(array, array)}]}
