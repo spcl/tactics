@@ -33,10 +33,11 @@ from ordered_set import OrderedSet
 
 from tactics.ir.introspect import tree_rows
 from tactics.ir.loops import parallelize_loops
-from tactics.records import MoveStatus
+from tactics.records import MoveStatus, Name
 from tactics.session import Move, Session
 from tactics.stages.moves import PROPAGATE_CONFIG, SINK_INVARIANT_GUARD, config_names
 from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
+from tactics.wire import Stage
 
 __all__ = [
     "ICON_VT_FIXED_CONFIG",
@@ -56,11 +57,18 @@ PERFECT_NEST_KINDS = ("flatten-doalls", "interchange-doall-for", "doall-fission"
 ICON_VT_FIXED_CONFIG: dict[str, int] = {"ldeepatmo": 0}
 
 
+class IconTarget(Name):
+    """The device the recipe optimizes for."""
+
+    CPU = "cpu"
+    GPU = "gpu"
+
+
 @dataclass(frozen=True)
 class IconVtConfig:
     """Parameters governing the ICON velocity_tendencies optimization recipe."""
 
-    target: Literal["cpu", "gpu"] = "gpu"
+    target: IconTarget = IconTarget.GPU
     config_values: Mapping[str, int | float] = field(default_factory=lambda: dict(ICON_VT_FIXED_CONFIG))
     tile_sizes: tuple[int, ...] = (64,)
     gpu_block: tuple[int, ...] = ()
@@ -212,10 +220,10 @@ def optimize_icon_vt_sdfg(sdfg: SDFG, config: IconVtConfig | None = None) -> tup
     steps.append(run_stage1_parallelize_fuse(out))
     steps.append(run_stage2_cleanup(out, cfg.offset_fortran_loops))
     steps.append(run_stage3_hoist_and_reduce(out))
-    if cfg.target == "cpu" and cfg.tile_sizes:
+    if cfg.target == IconTarget.CPU and cfg.tile_sizes:
         tiled = apply_cpu_tiling(out, cfg.tile_sizes)
         steps.append(RecipeStep("tile", "applied" if tiled else "skipped", f"tiled {tiled} map(s) by {cfg.tile_sizes}"))
-    if cfg.target == "gpu":
+    if cfg.target == IconTarget.GPU:
         offload_to_gpu(out)
         finalize_for_target(out, "gpu", validate=True)
         steps.append(RecipeStep("gpu-offload", "applied", "offloaded to GPU"))
@@ -300,7 +308,7 @@ def run_perfect_nests(session: Session, depth: int = 3) -> RecipeStep:
 
 def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -> RecipeReport:
     """Drive the ICON velocity_tendencies recipe through ``session``'s legal moves and scopes."""
-    cfg = config or IconVtConfig(target="gpu" if session.targets.gpu else "cpu")
+    cfg = config or IconVtConfig(target=IconTarget.GPU if session.targets.gpu else IconTarget.CPU)
     steps: list[RecipeStep] = []
 
     if cfg.layout_permutations:
@@ -337,13 +345,13 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
     else:
         steps.append(RecipeStep("config-prop", "skipped", "no configured symbols present in session"))
 
-    session.run_defaults("moves")
+    session.run_defaults(Stage.MOVES)
     steps.append(RecipeStep("default-moves", "applied", "ran Tactics default fusion and structured moves"))
 
-    if cfg.target == "gpu":
+    if cfg.target == IconTarget.GPU:
         steps.append(run_perfect_nests(session))
 
-    if cfg.target == "cpu" and cfg.tile_sizes:
+    if cfg.target == IconTarget.CPU and cfg.tile_sizes:
         tiled_labels: list[str] = []
         for label, (obj, state) in list(tree_rows(session.sdfg).items()):
             if isinstance(obj, nodes.MapEntry) and state is not None and state.entry_node(obj) is None:
@@ -361,7 +369,7 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
             )
         )
 
-    steps += run_storage_moves(session, cfg.target == "gpu" and cfg.persistent_transients)
+    steps += run_storage_moves(session, cfg.target == IconTarget.GPU and cfg.persistent_transients)
 
     session.default_scopes()
     placed = session.place()

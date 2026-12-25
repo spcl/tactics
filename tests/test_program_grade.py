@@ -104,7 +104,7 @@ def test_a_reference_with_a_rule_pickles_into_a_spawned_child() -> None:
 def test_the_verdict_is_the_bench_verdict_on_a_real_kernel() -> None:
     """jacobi_2d at S through bench_data: the reference itself passes, a perturbed output fails, as one call of the
     bench's grade_outputs over every output says."""
-    _, reference = bench_data(Setup("jacobi_2d", "S", "float64", False))
+    _, reference = bench_data(Setup(kernel="jacobi_2d", preset="S", datatype="float64", gpu=False))
     assert reference is not None and reference.rule is not None
     rule = reference.rule
     name = next(iter(reference.outputs))

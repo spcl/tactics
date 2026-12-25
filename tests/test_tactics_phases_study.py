@@ -20,8 +20,9 @@ from hpcagent_bench.vocabulary import PACKETS
 
 from tactics import wire
 from tactics.paths import REPO_ROOT
+from tactics.run_settings import RunSettings
 from tactics.server import kind_phases, kinds_offered
-from tactics.stages.categories import MOVES, Device, checked_moves
+from tactics.stages.categories import MOVES, Device
 from tactics.stages.moves import MOVE_SHAPES
 from tactics.stages.phases import AUTO_PHASE_ORDER, PhaseName
 
@@ -450,7 +451,13 @@ def test_a_study_arm_prompt_names_the_kinds_its_session_lists_and_no_other(
     env = dict(packets.resolve(packet, "cpp").env)
     phases = [PhaseName(name) for name in env["TACTICS_AGENT_PHASES"].split(",")]
     offered = {
-        kind.kind for kind in kinds_offered(checked_moves(env["TACTICS_DISABLED_MOVES"].split(",")), gpu, phases, "hip")
+        kind.kind
+        for kind in kinds_offered(
+            RunSettings.model_validate({"disabled": env["TACTICS_DISABLED_MOVES"].split(",")}).disabled,
+            gpu,
+            phases,
+            "hip",
+        )
     }
     agent, task = arm_texts(tactics_plugin, packet)
 

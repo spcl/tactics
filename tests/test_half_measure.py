@@ -26,6 +26,7 @@ from tactics.session import (
     MEASURE_HALF,
     MEASURE_MODES,
     CheckData,
+    Codegen,
     Session,
     Sweep,
 )
@@ -121,7 +122,13 @@ def test_a_default_call_checks_the_small_sizes_without_time_or_guard(monkeypatch
     check = CheckData(inputs, None, {"N": 4})
     monkeypatch.setattr(server, "check_data", lambda setup, session: check)
 
-    reply = timed_call(recording_stub(calls), "get_performance", {}, None, setup=Setup("k", "S", "float64", False))
+    reply = timed_call(
+        recording_stub(calls),
+        "get_performance",
+        {},
+        None,
+        setup=Setup(kernel="k", preset="S", datatype="float64", gpu=False),
+    )
 
     assert calls["correctness"] == ((inputs, None, {"N": 4}), {})
     assert "keep_fastest" not in calls, "a correctness measure carries no time and keeps nothing"
@@ -137,7 +144,11 @@ def test_a_half_call_times_once_at_half_the_sizes_with_its_own_guard(monkeypatch
     monkeypatch.setattr(server, "half_data", lambda setup, session: (inputs, None, half))
 
     reply = timed_call(
-        recording_stub(calls), "get_performance", {"measure": "half"}, None, setup=Setup("k", "L", "float64", False)
+        recording_stub(calls),
+        "get_performance",
+        {"measure": "half"},
+        None,
+        setup=Setup(kernel="k", preset="L", datatype="float64", gpu=False),
     )
 
     assert calls["performance"] == ((inputs, None, HALF_REPS, FEEDBACK_CODEGEN), {"sizes": half})
@@ -160,7 +171,7 @@ def test_a_half_call_reuses_its_bundle_instead_of_reloading(monkeypatch: pytest.
         "get_performance",
         {"measure": "half"},
         None,
-        setup=Setup("k", "L", "float64", False),
+        setup=Setup(kernel="k", preset="L", datatype="float64", gpu=False),
         half=bundle,
     )
 
@@ -253,7 +264,7 @@ def test_correctness_reports_right_or_wrong_without_a_time(tmp_path: Path) -> No
 def test_correctness_builds_the_first_config_even_under_sweep_codegen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sut = Session(doubled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": 8}, codegen="sweep")
+    sut = Session(doubled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": 8}, codegen=Codegen.SWEEP)
     sut.canonicalize()
 
     def no_sweep(self: Session, name: str) -> Sweep:
@@ -278,7 +289,7 @@ def test_half_sizes_are_the_benchs_scaled_sizes_and_keep_a_trip_count_at_its_val
 
     kernel = corpus_kernel(JACOBI)
     assert kernel is not None
-    half = server.half_sizes(Setup(JACOBI, "L", "float64", False))
+    half = server.half_sizes(Setup(kernel=JACOBI, preset="L", datatype="float64", gpu=False))
 
     assert half == scaled_sizes(kernel.spec, "L", server.HALF_FACTOR).sizes
     assert "TSTEPS" not in half, "a declared trip count stays at the rung's value, which the bench guarantees"
@@ -288,30 +299,40 @@ def test_half_sizes_are_the_benchs_scaled_sizes_and_keep_a_trip_count_at_its_val
 # Reproducer: halving scaled a kernel the bench never scales (tactics/server.py halving_refusal, spcl/tactics#131).
 def test_half_sizes_refuse_with_the_benchs_reason_not_a_fallback() -> None:
     with pytest.raises(ValueError, match=r"seissol_batched_gemm is in NO_SCALE.*measure correctness only"):
-        server.half_sizes(Setup(NO_SCALE_KERNEL, "L", "float64", False))
+        server.half_sizes(Setup(kernel=NO_SCALE_KERNEL, preset="L", datatype="float64", gpu=False))
 
 
 # Reproducer: the prompts open with measure=half, which 47 kernels refuse, and nothing said so before the call
 # (tactics/server.py half_availability, spcl/tactics#135 review).
 def test_half_availability_says_available_or_why_refused() -> None:
-    assert server.half_availability(Setup(JACOBI, "L", "float64", False)) == (
+    assert server.half_availability(Setup(kernel=JACOBI, preset="L", datatype="float64", gpu=False)) == (
         "measure=half: available for this kernel, at half this run's sizes"
     )
-    assert server.half_availability(Setup(NO_SCALE_KERNEL, "L", "float64", False)).startswith(
-        "measure=half: refused for this kernel (seissol_batched_gemm is in NO_SCALE"
-    )
+    assert server.half_availability(
+        Setup(kernel=NO_SCALE_KERNEL, preset="L", datatype="float64", gpu=False)
+    ).startswith("measure=half: refused for this kernel (seissol_batched_gemm is in NO_SCALE")
 
 
 # Reproducer: the first answer of a session never said whether measure=half would be refused for its kernel
 # (tactics/server.py timed_call get_cpf, spcl/tactics#135 review).
 def test_the_first_answer_states_half_availability(tmp_path: Path) -> None:
-    reply = timed_call(doubled_session(tmp_path), "get_cpf", {}, None, setup=Setup(JACOBI, "L", "float64", False))
+    reply = timed_call(
+        doubled_session(tmp_path),
+        "get_cpf",
+        {},
+        None,
+        setup=Setup(kernel=JACOBI, preset="L", datatype="float64", gpu=False),
+    )
 
     assert isinstance(reply.result, str) and reply.result.endswith(
         "measure=half: available for this kernel, at half this run's sizes"
     )
     refused = timed_call(
-        doubled_session(tmp_path), "get_cpf", {}, None, setup=Setup(NO_SCALE_KERNEL, "L", "float64", False)
+        doubled_session(tmp_path),
+        "get_cpf",
+        {},
+        None,
+        setup=Setup(kernel=NO_SCALE_KERNEL, preset="L", datatype="float64", gpu=False),
     )
 
     assert isinstance(refused.result, str) and "measure=half: refused for this kernel (seissol" in refused.result
@@ -360,7 +381,9 @@ def stubbed_half_data(monkeypatch: pytest.MonkeyPatch, check_sizes: dict[str, in
 def test_a_half_bundle_gives_a_session_without_its_data_its_check_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
     session, _ = stubbed_half_data(monkeypatch, None)
 
-    _, _, sizes = server.half_data(Setup("k", "L", "float64", False), cast("Session", session))
+    _, _, sizes = server.half_data(
+        Setup(kernel="k", preset="L", datatype="float64", gpu=False), cast("Session", session)
+    )
 
     assert sizes == {"N": 50}
     assert session.check_sizes == {"N": 4}, "the first half measure probes its kernels at the check sizes"
@@ -370,7 +393,7 @@ def test_a_half_bundle_keeps_check_sizes_the_session_data_set(monkeypatch: pytes
     session, _ = stubbed_half_data(monkeypatch, {"N": 4})
     monkeypatch.setattr(server, "check_rung_sizes", lambda setup, session: {"N": 1})
 
-    server.half_data(Setup("k", "L", "float64", False), cast("Session", session))
+    server.half_data(Setup(kernel="k", preset="L", datatype="float64", gpu=False), cast("Session", session))
 
     assert session.check_sizes == {"N": 4}
 
@@ -379,7 +402,7 @@ def test_a_half_bundle_keeps_check_sizes_the_session_data_set(monkeypatch: pytes
 # draws once per session (tactics/server.py half_data, roadmap W1).
 def test_a_half_bundle_draws_the_bench_data_once_per_session(monkeypatch: pytest.MonkeyPatch) -> None:
     session, draws = stubbed_half_data(monkeypatch, {"N": 4})
-    setup = Setup("k", "L", "float64", False)
+    setup = Setup(kernel="k", preset="L", datatype="float64", gpu=False)
 
     server.half_data(setup, cast("Session", session))
     server.half_data(setup, cast("Session", session))

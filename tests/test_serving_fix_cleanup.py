@@ -62,8 +62,9 @@ from tactics.session import (
     TuneResult,
 )
 from tactics.stages.phases import PhaseName
+from tactics.stages.schedule import SyncMode
 from tactics.wire import TOOLS as wire_tools
-from tactics.wire import GotoPhase, WriteKernel
+from tactics.wire import GotoPhase, VerifyMode, WriteKernel
 
 
 def applied_move() -> MoveResult:
@@ -437,8 +438,8 @@ def test_a_forced_move_in_a_batch_is_recorded_forced(tactics_plugin: tuple[Plugi
     sut = Session(scatter.to_sdfg(simplify=True), work_dir=str(tmp_path))
     (loop,) = (row for row, (obj, _) in sut.row_index().items() if isinstance(obj, LoopRegion))
     move = {"kind": "for-to-doall", "labels": [loop]}
-    refused = sut.apply_moves([move], verify="none")
-    forced = sut.apply_moves([{**move, "force": True}], verify="none")
+    refused = sut.apply_moves([move], verify=VerifyMode.NONE)
+    forced = sut.apply_moves([{**move, "force": True}], verify=VerifyMode.NONE)
 
     refused_entry = routes.call_entry("apply_moves", {"moves": [move]}, Reply(result=refused), None)
     forced_entry = routes.call_entry("apply_moves", {"moves": [move]}, Reply(result=forced), None)
@@ -611,7 +612,7 @@ def test_a_manual_packet_may_ask_for_requests_at_schedule(tactics_plugin: tuple[
     refused = routes.fix_first_call(episode, {"sync_mode": ["manual"], "requests_at": ["schedule"]})
 
     assert refused is None
-    assert (episode.sync_mode, episode.settings["requests_at"]) == ("manual", "schedule")
+    assert (episode.settings.sync_mode, episode.settings.requests_at) == (SyncMode.MANUAL, PhaseName.SCHEDULE)
 
 
 # Reproducer (never remove): fix_sync_mode pinned the episode's mode before the other first-call checks, so a refused
@@ -624,4 +625,4 @@ def test_a_refused_first_call_fixes_no_setting(tactics_plugin: tuple[Plugin, ...
     later = routes.fix_first_call(episode, {"sync_mode": ["auto"]})
 
     assert refused is not None and "no phase" in refused
-    assert later is None and episode.sync_mode == "auto"
+    assert later is None and episode.settings.sync_mode is SyncMode.AUTO

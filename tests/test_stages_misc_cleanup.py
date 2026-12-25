@@ -23,6 +23,7 @@ from tactics.build.grading import Expected
 from tactics.build.isolation import Failure
 from tactics.corpus.translate import Prepared
 from tactics.ir.extract import Boundary
+from tactics.run_settings import RunSettings
 from tactics.stages import canonicalize as canonicalize_module
 from tactics.stages import expand as expand_module
 from tactics.stages import kernel as kernel_module
@@ -32,7 +33,7 @@ from tactics.stages import scopes as scopes_module
 from tactics.stages import vectorize as vectorize_module
 from tactics.stages.authored import AuthoredMove, apply_authored, load_move, matches
 from tactics.stages.canonicalize import Targets, after_fusion
-from tactics.stages.categories import ALL, GROUPS, checked_moves
+from tactics.stages.categories import GROUPS, Group
 from tactics.stages.expand import (
     DEVICE_TARGET,
     HOST_TARGET,
@@ -282,10 +283,10 @@ def test_move_cleanup_is_structural_cleanup_without_copy_forwarding(monkeypatch:
 # Reproducer: checked-name validation was duplicated (stages review, categories.py and phases.py).
 def test_checked_names_refuse_unknown_names() -> None:
     with pytest.raises(ValueError, match="no move category"):
-        checked_moves(["nope"])
+        RunSettings.model_validate({"disabled": ["nope"]})
     with pytest.raises(ValueError, match="no phase"):
         checked_phases(["nope"])
-    assert checked_moves([ALL]) == frozenset(GROUPS)
+    assert RunSettings.model_validate({"disabled": [Group.ALL]}).disabled == frozenset(GROUPS)
     assert checked_phases([]) == AUTO_PHASE_ORDER
     assert checked_phases([], manual=True) == PHASE_ORDER
     assert [p.value for p in checked_phases(["scopes", "structured"])] == ["structured", "scopes"]

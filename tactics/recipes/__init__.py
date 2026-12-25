@@ -4,6 +4,7 @@
 
 # Public re-exports use the ``as`` form, so Sphinx documents each name once, where it is defined.
 from tactics.recipes.icon_vt import ICON_VT_FIXED_CONFIG as ICON_VT_FIXED_CONFIG
+from tactics.recipes.icon_vt import IconTarget as IconTarget
 from tactics.recipes.icon_vt import IconVtConfig as IconVtConfig
 from tactics.recipes.icon_vt import RecipeReport as RecipeReport
 from tactics.recipes.icon_vt import RecipeStep as RecipeStep

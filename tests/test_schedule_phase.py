@@ -22,6 +22,7 @@ from helpers import canonicalize_unfused
 from tactics import schedule_phase
 from tactics.build.toolchain import SymbolValue
 from tactics.records import MoveStatus, Refusal
+from tactics.run_settings import RunSettings
 from tactics.schedule_phase import (
     Runs,
     apply_schedule_move,
@@ -34,17 +35,19 @@ from tactics.server import TOOL_PHASES, answer, phase_refusal
 from tactics.session import CheckData, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.performance import Reference, program_buffers
-from tactics.stages.phases import PhaseName, checked_phases
+from tactics.stages.phases import PhaseName
 from tactics.stages.schedule import (
     ASSUMED_KINDS,
     Doall,
     ScheduleEdit,
+    SyncMode,
     apply_edit,
     check_happens_before,
     item_text,
     schedule_items,
 )
 from tactics.stages.stress import digest, keep_run
+from tactics.wire import StressMode
 
 N = dace.symbol("N", dtype=dace.int64)
 T = dace.symbol("T", dtype=dace.int64)
@@ -85,7 +88,7 @@ def persistent_jacobi(tmp_path: Path, gpu: bool = False) -> tuple[Session, str]:
         targets=Targets(gpu=gpu),
         work_dir=str(tmp_path),
         sizes={"N": SIZE, "T": STEPS},
-        sync_mode=MANUAL,
+        settings=RunSettings(sync_mode=SyncMode.MANUAL),
     )
     canonicalize_unfused(sut)
     sut.enter_first_phase()
@@ -192,7 +195,7 @@ def test_schedule_phase_closed_in_auto_mode(tmp_path: Path) -> None:
     assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
     assert "TACTICS_SYNC_MODE=manual" in refused.reason
     with pytest.raises(ValueError, match="TACTICS_SYNC_MODE=manual"):
-        checked_phases(["schedule"])
+        RunSettings.model_validate({"phases": ["schedule"]})
 
 
 def test_wire_tables_list_schedule_moves_only_in_phase(tmp_path: Path) -> None:
@@ -212,8 +215,9 @@ def test_skipped_schedule_phase_runs_auto_defaults(tmp_path: Path) -> None:
     sut = Session(
         jacobi2d.to_sdfg(simplify=True),
         work_dir=str(tmp_path),
-        sync_mode=MANUAL,
-        agent_phases=("structured", "scopes", "scoped"),
+        settings=RunSettings.model_validate(
+            {"sync_mode": SyncMode.MANUAL, "phases": ("structured", "scopes", "scoped")}
+        ),
     )
     canonicalize_unfused(sut)
     sut.enter_first_phase()
@@ -230,9 +234,11 @@ def test_schedule_move_without_because_is_refused(tmp_path: Path) -> None:
     sut, kernel = persistent_jacobi(tmp_path)
     (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
 
-    unsaid = apply_schedule_move(sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none")
+    unsaid = apply_schedule_move(
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify=StressMode.NONE
+    )
     said = apply_schedule_move(
-        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none", because=BECAUSE
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify=StressMode.NONE, because=BECAUSE
     )
 
     assert (unsaid.status, unsaid.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
@@ -455,7 +461,7 @@ def test_persistent_jacobi2d_needs_two_syncs_per_timestep_cpu(tmp_path: Path) ->
     labels = [m.labels[0] for m in list_schedule_moves(sut, "remove-sync", scope=kernel)]
 
     refusals = [
-        apply_schedule_move(sut, "remove-sync", [label], scope=kernel, verify="none", because=BECAUSE)
+        apply_schedule_move(sut, "remove-sync", [label], scope=kernel, verify=StressMode.NONE, because=BECAUSE)
         for label in labels
     ]
 
@@ -527,7 +533,7 @@ def test_move_that_breaks_a_schedule_edit_is_refused_on_that_move(tmp_path: Path
     sut, kernel = persistent_jacobi(tmp_path)
     (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
     apply_schedule_move(
-        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none", because=BECAUSE
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify=StressMode.NONE, because=BECAUSE
     )
     schedule = sut.schedule
 
@@ -636,7 +642,7 @@ def test_undo_phase_restores_streams_and_syncs(tmp_path: Path) -> None:
     sut, kernel = persistent_jacobi(tmp_path)
     (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
     applied = apply_schedule_move(
-        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none", because=BECAUSE
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify=StressMode.NONE, because=BECAUSE
     )
     barriers = sum(isinstance(n, Sync) for n, _ in scheduled_body(sut, kernel).all_nodes_recursive())
 
@@ -652,7 +658,7 @@ def test_rollback_of_schedule_moves(tmp_path: Path) -> None:
     sut, kernel = persistent_jacobi(tmp_path)
     (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
     apply_schedule_move(
-        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none", because=BECAUSE
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify=StressMode.NONE, because=BECAUSE
     )
 
     undone = apply_schedule_move(sut, "rollback", [])
@@ -692,7 +698,7 @@ def test_persistent_jacobi2d_needs_two_syncs_per_timestep_gpu(tmp_path: Path) ->
     labels = [m.labels[0] for m in list_schedule_moves(sut, "remove-sync", scope=kernel)]
 
     refusals = [
-        apply_schedule_move(sut, "remove-sync", [label], scope=kernel, verify="none", because=BECAUSE)
+        apply_schedule_move(sut, "remove-sync", [label], scope=kernel, verify=StressMode.NONE, because=BECAUSE)
         for label in labels
     ]
 

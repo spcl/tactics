@@ -4,13 +4,14 @@
 fusion. On the CPU the default leaves no move, so the reference is the default there."""
 
 from tactics.replay import Context, Script
+from tactics.wire import Stage
 
 KERNEL = "bellman_ford"
 CONFIGS = (Context("gpu", 1, "M"),)
 
 
 def solve(s: Script, ctx: Context) -> None:
-    s.session.run_defaults("moves")
+    s.session.run_defaults(Stage.MOVES)
     if ctx.device == "gpu":
         s.apply(s.pick("doall-fission"))
     s.finish()

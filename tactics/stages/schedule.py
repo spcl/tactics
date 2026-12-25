@@ -49,17 +49,6 @@ class SyncMode(enum.StrEnum):
     MANUAL = "manual"
 
 
-def checked_sync_mode(name: str) -> SyncMode:
-    """``name`` as a mode. Empty: ``auto``.
-
-    :raises ValueError: ``name`` is no mode."""
-    if not name:
-        return SyncMode.AUTO
-    if name not in tuple(SyncMode):
-        raise ValueError(f"TACTICS_SYNC_MODE is {name!r}; it takes {', '.join(SyncMode)}")
-    return SyncMode(name)
-
-
 ASSIGN_STREAM = MoveName.ASSIGN_STREAM
 INSERT_SYNC = MoveName.INSERT_SYNC
 REMOVE_SYNC = MoveName.REMOVE_SYNC

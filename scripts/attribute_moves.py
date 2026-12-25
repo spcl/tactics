@@ -17,7 +17,7 @@ import pydantic
 from tactics.build.grading import DEFAULT_DATATYPE
 from tactics.plugin_record import JOURNAL_LINE, REISSUING_SCHEMAS, SCHEMA, JournalCall
 from tactics.server import FEEDBACK_CODEGEN, Setup, answer, applied, start
-from tactics.session import Session
+from tactics.session import Codegen, Session
 from tactics.stages.categories import category_of
 from tactics.stages.moves import journaled_arguments
 from tactics.stages.performance import Reference
@@ -169,7 +169,9 @@ def main() -> None:
         journal, schema = journal_from_file(args.journal), args.schema
     else:
         journal, schema = journal_from_db(args.db, args.setup, args.episode, args.kernel)
-    session, inputs, reference = start(Setup(args.kernel, args.preset, args.datatype, args.gpu), codegen="first")
+    session, inputs, reference = start(
+        Setup(kernel=args.kernel, preset=args.preset, datatype=args.datatype, gpu=args.gpu), codegen=Codegen.FIRST
+    )
     # a version-1 journal names the labels rewind handed out again
     session.reissue_dropped_labels = schema in REISSUING_SCHEMAS
     result = attribute(session, (inputs, reference), journal, args.repeats, args.kernel, args.preset)

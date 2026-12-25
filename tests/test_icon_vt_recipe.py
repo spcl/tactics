@@ -16,14 +16,16 @@ import pytest
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, SDFGState
 from test_storage_moves import transient_in_a_doall_body
 
-from tactics import IconVtConfig, Session, apply_icon_vt_recipe, optimize_icon_vt_sdfg
+from tactics import IconTarget, IconVtConfig, Session, apply_icon_vt_recipe, optimize_icon_vt_sdfg
 from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.recipes.icon_vt import ICON_VT_FIXED_CONFIG, run_perfect_nests, run_storage_moves
 from tactics.server import Setup, bench_draw, started_session
+from tactics.session import Codegen
 from tactics.stages.compress_indices import compress_index_arrays
 from tactics.stages.moves import COMPRESS_INDICES, PROPAGATE_CONFIG, config_names
 from tactics.stages.placement import device_copies, edge_copies, library_copies
 from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
+from tactics.wire import Stage
 
 N = dace.symbol("N")
 NLEV = dace.symbol("NLEV")
@@ -55,7 +57,7 @@ def icon_vt_mini(
 def test_optimize_icon_vt_sdfg_runs_config_prop_and_tiling_end_to_end_and_casts_no_array() -> None:
     sdfg = icon_vt_mini.to_sdfg(simplify=True)
     dtypes_before = {name: desc.dtype for name, desc in sdfg.arrays.items() if not desc.transient}
-    cfg = IconVtConfig(target="cpu", config_values={"lvn_only": 0}, tile_sizes=(16,))
+    cfg = IconVtConfig(target=IconTarget.CPU, config_values={"lvn_only": 0}, tile_sizes=(16,))
 
     optimized, report = optimize_icon_vt_sdfg(sdfg, cfg)
 
@@ -79,7 +81,7 @@ def test_optimize_icon_vt_sdfg_runs_config_prop_and_tiling_end_to_end_and_casts_
 def test_apply_icon_vt_recipe_drives_session_moves_and_compresses_no_index() -> None:
     sdfg = icon_vt_mini.to_sdfg(simplify=True)
     session = Session(sdfg, sizes={"NLEV": 8, "NPROMA": 64})
-    cfg = IconVtConfig(target="cpu", config_values={"lvn_only": 0}, tile_sizes=(16,))
+    cfg = IconVtConfig(target=IconTarget.CPU, config_values={"lvn_only": 0}, tile_sizes=(16,))
 
     report = apply_icon_vt_recipe(session, cfg)
 
@@ -156,7 +158,7 @@ def test_the_recipe_lifts_all_twelve_body_temporaries_of_the_bench_vt_kernel() -
     names = config_names(session.sdfg)
     config = {name: [value] for name, value in {"istep": 1, "lvn_only": 0, "ldeepatmo": 0}.items() if name in names}
     session.apply_move(PROPAGATE_CONFIG, (), config_values=config)
-    session.run_defaults("moves")
+    session.run_defaults(Stage.MOVES)
     listed = session.list_moves(LIFT_TRANSIENT)
 
     run_storage_moves(session, persistent=False)
@@ -170,7 +172,7 @@ def test_the_recipe_lifts_all_twelve_body_temporaries_of_the_bench_vt_kernel() -
 # Reproducer (never remove): prepend_convert_state passed region.sdfg=None after deepcopy on GPU-offloaded SDFGs (ault job 937207).
 def test_optimize_icon_vt_sdfg_gpu_target_attaches_sdfg_before_convert_state() -> None:
     sdfg = icon_vt_mini.to_sdfg(simplify=True)
-    cfg = IconVtConfig(target="gpu", config_values={"lvn_only": 0})
+    cfg = IconVtConfig(target=IconTarget.GPU, config_values={"lvn_only": 0})
     optimized, report = optimize_icon_vt_sdfg(sdfg, cfg)
     assert {"config-prop", "gpu-offload"} <= set(report.applied())
     # the recipe casts no array: the compress-indices move on the offloaded copy is what reached prepend_convert_state
@@ -227,11 +229,13 @@ def round_trips(copies: list[tuple[str, str]], storage: dict[str, dace.data.Data
 def test_the_bench_vt_kernel_runs_on_the_gpu_and_sends_only_a_one_element_array_back_mid_program() -> None:
     # Owner ruling (2026-12-16): ICON VT runs fully on the GPU, as its OpenACC version does; only a length-1 array is
     # copied back to the host. Static: every kernel is rendered for the GPU, nothing is compiled or run.
-    session = started_session(Setup("icon_velocity_tendencies", "S", "float64", gpu=True), codegen="first")
+    session = started_session(
+        Setup(kernel="icon_velocity_tendencies", preset="S", datatype="float64", gpu=True), codegen=Codegen.FIRST
+    )
     names = config_names(session.sdfg)
     fixed = {**ICON_VT_FIXED_CONFIG, "istep": 1, "lvn_only": 0}
     session.apply_move(PROPAGATE_CONFIG, (), config_values={n: [v] for n, v in fixed.items() if n in names})
-    session.run_defaults("moves")
+    session.run_defaults(Stage.MOVES)
     session.default_scopes()
     session.finalize_scope()
     storage = {name: desc for sd in session.sdfg.all_sdfgs_recursive() for name, desc in sd.arrays.items()}
@@ -252,7 +256,9 @@ def test_the_bench_vt_kernel_runs_on_the_gpu_and_sends_only_a_one_element_array_
 @pytest.mark.integration
 @pytest.mark.timeout(1800)
 def test_the_recipe_leaves_no_kernel_of_the_bench_vt_that_loops_over_the_cells_in_one_thread() -> None:
-    session = started_session(Setup("icon_velocity_tendencies", "S", "float64", gpu=True), codegen="first")
+    session = started_session(
+        Setup(kernel="icon_velocity_tendencies", preset="S", datatype="float64", gpu=True), codegen=Codegen.FIRST
+    )
 
     run_perfect_nests(session)
 
@@ -303,11 +309,13 @@ def fills_not_before_their_reduction(sdfg: dace.SDFG) -> list[str]:
 @pytest.mark.integration
 @pytest.mark.timeout(1800)
 def test_the_recipe_keeps_every_fill_of_the_bench_vt_before_the_reduction_into_it() -> None:
-    session = started_session(Setup("icon_velocity_tendencies", "S", "float64", gpu=True), codegen="first")
+    session = started_session(
+        Setup(kernel="icon_velocity_tendencies", preset="S", datatype="float64", gpu=True), codegen=Codegen.FIRST
+    )
     assert fills_not_before_their_reduction(session.sdfg) == []
 
     apply_icon_vt_recipe(
-        session, IconVtConfig(target="gpu", config_values={**ICON_VT_FIXED_CONFIG, "istep": 1, "lvn_only": 0})
+        session, IconVtConfig(target=IconTarget.GPU, config_values={**ICON_VT_FIXED_CONFIG, "istep": 1, "lvn_only": 0})
     )
 
     assert any(e.data.wcr is not None for state in session.sdfg.states() for e in state.edges())
@@ -317,7 +325,7 @@ def test_the_recipe_keeps_every_fill_of_the_bench_vt_before_the_reduction_into_i
 # Reproducer (never remove): the recipe fixed lextra_diffu to 1 and the bench passes 0, so the bench never entered the
 # version the recipe tunes and every time measured was the general one's.
 def test_the_values_the_recipe_fixes_are_the_ones_the_bench_passes() -> None:
-    _, data, _ = bench_draw(Setup("icon_velocity_tendencies", "S", "float64", gpu=False))
+    _, data, _ = bench_draw(Setup(kernel="icon_velocity_tendencies", preset="S", datatype="float64", gpu=False))
 
     fixed = {**ICON_VT_FIXED_CONFIG, "istep": 1, "lvn_only": 0}
 

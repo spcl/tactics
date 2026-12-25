@@ -12,6 +12,8 @@ from typing import Any, Literal, NamedTuple
 import pydantic
 import yaml
 
+from tactics.records import Name
+
 __all__ = [
     "AGENT_PHASES_ENV",
     "CALL_REPORT",
@@ -118,6 +120,31 @@ class Phase(enum.StrEnum):
     SCOPED = "scoped"
     KERNELS = "kernels"
     ANY = "any"
+
+
+class VerifyMode(Name):
+    """When ``apply_moves`` checks: after the last move, after every move, or not at all."""
+
+    BATCH = "batch"
+    EACH = "each"
+    NONE = "none"
+
+
+class Stage(Name):
+    """The default a ``run_defaults`` runs. ``round`` is the rounds' own, no argument of the tool."""
+
+    MOVES = "moves"
+    FINISH = "finish"
+    SCOPES = "scopes"
+    PLACEMENT = "placement"
+    ROUND = "round"
+
+
+class StressMode(Name):
+    """Whether a schedule move is stress-run besides the static check."""
+
+    STRESS = "stress"
+    NONE = "none"
 
 
 class Args(pydantic.BaseModel):
@@ -255,8 +282,8 @@ class ApplyMoves(Args):
         description=f"1 to {ROLLBACK_WINDOW} moves in order, each as apply_move takes it (labels as the tree has them "
         "then), so rollback reaches every one.",
     )
-    verify: Literal["batch", "each", "none"] = pydantic.Field(
-        default="batch",
+    verify: Literal[VerifyMode.BATCH, VerifyMode.EACH, VerifyMode.NONE] = pydantic.Field(
+        default=VerifyMode.BATCH,
         description=(
             "How often the program is built and run against the reference at the small check sizes: batch (once, "
             "after the last move, and only if that is wrong, checks from the first prefix find the first wrong "
@@ -411,7 +438,7 @@ MOVE_DEFAULTS: dict[str, object] = {
 
 
 class RunDefaults(Args):
-    stage: Literal["moves", "finish", "scopes", "placement"] = pydantic.Field(
+    stage: Literal[Stage.MOVES, Stage.FINISH, Stage.SCOPES, Stage.PLACEMENT] = pydantic.Field(
         description="moves: default fusion and the stages after it. finish: the stages after your own moves. "
         "scopes: the default kernels (parallel maps, sequential and mixed loops whole). placement: fixes the kernels "
         "(what no scope covers gets its default scope) and puts parallel kernels on the GPU when it is a target."
@@ -505,8 +532,8 @@ class ApplyScheduleMove(Args):
         description="Required for every move but rollback: why the ordering stays correct, which you assert (the "
         "static check refuses only what it proves wrong). The answer repeats it as assumes: <because>.",
     )
-    verify: Literal["stress", "none"] = pydantic.Field(
-        default="stress",
+    verify: Literal[StressMode.STRESS, StressMode.NONE] = pydantic.Field(
+        default=StressMode.STRESS,
         description=f"stress (default): besides the static happens-before check, build the program, run it {STRESS_RUNS} "
         "times at the small check sizes and compare every output with the serial schedule, which runs twice: bit for bit "
         "when its two runs agree bit for bit, else within the task's oracle tolerance. The answer names the comparison. "

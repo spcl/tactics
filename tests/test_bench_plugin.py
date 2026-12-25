@@ -64,8 +64,19 @@ import tactics_bench
 from tactics import plugin_record
 from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal, Refused
+from tactics.run_settings import RunSettings
 from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply, Setup, size_rung
-from tactics.session import KernelOutcome, Move, MoveResult, Restored, Session, TunedValue, TunedValueStatus, TuneResult
+from tactics.session import (
+    Codegen,
+    KernelOutcome,
+    Move,
+    MoveResult,
+    Restored,
+    Session,
+    TunedValue,
+    TunedValueStatus,
+    TuneResult,
+)
 from tactics.stages.categories import GROUPS
 from tactics_bench import DefaultOptimizer, NoWaveOptimizer, ReferenceOptimizer
 
@@ -787,7 +798,7 @@ def test_an_episode_switches_moves_off_at_its_first_call_for_its_whole_length(st
     changed = post("view_tree", episode, disabled_moves=[])
     post("finalize", episode, disabled_moves=["all"])
 
-    assert first.code == HTTPStatus.OK and stub.started[-1].disabled_moves == tuple(sorted(GROUPS))
+    assert first.code == HTTPStatus.OK and stub.started[-1].settings.disabled == frozenset(GROUPS)
     assert changed.code == HTTPStatus.BAD_REQUEST and "at its first call" in changed.answer["error"]
     data = json.loads((route.agent_root(episode) / RECORDS_FOLDER / RECORD).read_text())["data"]
     assert data["disabled_moves"] == sorted(GROUPS)
@@ -1457,7 +1468,7 @@ def test_the_column_without_wavefronts_starts_its_session_with_every_move_off(
     monkeypatch.setattr(tactics_bench, "start", start)
     sut.tune(Task(KERNEL, SourceMode.ANY, Language.CPP), "canon_cpu")
 
-    assert started[-1].disabled_moves == ("all",)
+    assert started[-1].settings.disabled == frozenset(GROUPS)
     assert (record["reference"], record["disabled_moves"]) == (None, sorted(GROUPS))
 
 
@@ -1821,9 +1832,9 @@ def test_user_move_folder_from_packet_env_is_listed(
     ROUTES["tactics"].handler(FakeJudge(), RouteRequest(HTTPMethod.POST, ["tactics", "mcp"], {}, call, "episode-user"))
     (setup,) = stub.started
 
-    listed = CALLS["list_move_kinds"](started_session(setup, codegen="first"))
+    listed = CALLS["list_move_kinds"](started_session(setup, codegen=Codegen.FIRST))
 
-    assert setup.catalogue == str(tmp_path / "moves")
+    assert setup.settings.catalogue == tmp_path / "moves"
     assert isinstance(listed, list) and "expand-doall" in {kind.kind for kind in listed}
 
 
@@ -1842,7 +1853,7 @@ def test_the_judge_runs_no_move_file_from_outside_its_own_catalogue_root(
     named = str(tmp_path / "allowed" / ".." / "moves") if root else str(tmp_path / "moves")
 
     with pytest.raises(ValueError, match="TACTICS_CATALOGUE_ROOT"):
-        route.check_settings({"catalogue": named, "requests_at": ""}, manual=False)
+        route.check_settings(RunSettings(catalogue=pathlib.Path(named)))
 
     assert not ran.exists()
 

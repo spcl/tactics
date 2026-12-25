@@ -22,7 +22,7 @@ from hpcagent_bench import flags as bench_flags
 from tactics import session as session_module
 from tactics.build import flags
 from tactics.records import KernelStatus
-from tactics.session import Session
+from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.finalize import BenchTarget
 from tactics.stages.scopes import kernel_arguments, node_boundary
@@ -170,7 +170,9 @@ def test_a_sweeping_session_relinks_the_winner_its_trial_swept_after_the_trial_i
     """Under ``codegen="sweep"`` an unbuilt kernel gets the sweep's winner; the session relinks the winner a trial
     swept (as :meth:`Session.performance` does, which removes the trial's folder after measuring) instead of sweeping
     again, and the program still computes 2a + b."""
-    session = Session(scaled_sum.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": 256}, codegen="sweep")
+    session = Session(
+        scaled_sum.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": 256}, codegen=Codegen.SWEEP
+    )
     (kernel,) = session.default_scopes()
     trial = session.trial()
     trial.default_build(kernel.name)
@@ -210,7 +212,7 @@ def test_a_sweeping_session_builds_a_kernel_taking_a_computed_symbol_with_stage_
 ) -> None:
     """The sweep's oracle has no value for a symbol the program computes (CloudSC's ``jmelt``), so such a kernel
     gets the first configuration instead of a sweep."""
-    session = Session(computed_bound_sdfg(), work_dir=str(tmp_path), sizes={"N": 64}, codegen="sweep")
+    session = Session(computed_bound_sdfg(), work_dir=str(tmp_path), sizes={"N": 64}, codegen=Codegen.SWEEP)
     (kernel,) = session.default_scopes()
 
     session.default_build(kernel.name)

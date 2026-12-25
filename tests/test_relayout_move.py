@@ -13,7 +13,7 @@ import pytest
 from bench_run import SetConfig
 
 from tactics.records import MoveStatus
-from tactics.session import Session
+from tactics.session import Codegen, Session
 from tactics.stages.finalize import BenchTarget
 from tactics.stages.layout import RELAYOUT, judge_refusal, layout_operation, layout_refusal, requests_of
 from tactics.stages.performance import Reference
@@ -43,7 +43,9 @@ def extents(sut: Session, name: str) -> list[int]:
 def correct(sut: Session) -> bool:
     """Whether the program, fed and read back as the harness does, computes ``B = 2 A^T``."""
     a = np.arange(30.0).reshape(6, 5)
-    report = sut.performance({"A": a, "B": np.zeros((5, 6))}, Reference({"B": 2.0 * a.T}, 0.0, 0.0), codegen="first")
+    report = sut.performance(
+        {"A": a, "B": np.zeros((5, 6))}, Reference({"B": 2.0 * a.T}, 0.0, 0.0), codegen=Codegen.FIRST
+    )
     assert report.structured.error == "", report.structured
     return report.structured.correct is True
 
@@ -93,7 +95,9 @@ def test_a_cast_argument_is_taken_at_its_new_precision_and_refused_at_finalize(t
     assert result.status is MoveStatus.APPLIED, result
     assert sut.sdfg.arrays["A"].dtype == dace.float32
     a = np.arange(30.0).reshape(6, 5)
-    report = sut.performance({"A": a, "B": np.zeros((5, 6))}, Reference({"B": 2.0 * a.T}, 1e-6, 0.0), codegen="first")
+    report = sut.performance(
+        {"A": a, "B": np.zeros((5, 6))}, Reference({"B": 2.0 * a.T}, 1e-6, 0.0), codegen=Codegen.FIRST
+    )
     assert report.structured.error == "" and report.structured.correct is True, report.structured
     refusal = layout_refusal(sut.layout)
     assert refusal is not None and "cast" in refusal

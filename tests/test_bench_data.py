@@ -18,13 +18,16 @@ from tactics.server import (
     size_rung,
     started_session,
 )
+from tactics.session import Codegen
 
 
 def test_a_renamed_argument_reaches_the_program_by_its_new_name() -> None:
     """graupel_substep_sedimentation's generator renames ``frac`` to ``__frac``; under the old name the program ran
     on zeros."""
     assert corpus_kernel("graupel_substep_sedimentation").renames() == {"frac": "__frac"}
-    inputs, reference = bench_data(Setup("graupel_substep_sedimentation", "S", "float64", False))
+    inputs, reference = bench_data(
+        Setup(kernel="graupel_substep_sedimentation", preset="S", datatype="float64", gpu=False)
+    )
     assert "__frac" in inputs and "frac" not in inputs
     assert inputs["__frac"].any(), "the bench's fractions, not zeros"
     assert reference is not None and set(reference.outputs) == {"G", "fl", "prec", "q"}
@@ -32,7 +35,7 @@ def test_a_renamed_argument_reaches_the_program_by_its_new_name() -> None:
 
 def test_the_reference_carries_the_bench_rule_for_every_output() -> None:
     """The program is graded as the judge grades it: every output has an accumulation length under its bench name."""
-    _, reference = bench_data(Setup("graupel_substep_sedimentation", "S", "float64", False))
+    _, reference = bench_data(Setup(kernel="graupel_substep_sedimentation", preset="S", datatype="float64", gpu=False))
     assert reference is not None and reference.rule is not None
     rule = reference.rule
     assert set(rule.bench_names) == set(reference.outputs)
@@ -55,7 +58,7 @@ def test_a_missing_kernelbench_reference_raises_and_names_the_setting_that_point
     monkeypatch.setattr(oracle_mod, "compiled_reference", no_submodule)
 
     with pytest.raises(ReferenceUnavailable, match=KERNELBENCH_DIR_KEY):
-        bench_data(Setup("conv3d_gn_mean", "S", "float64", False))
+        bench_data(Setup(kernel="conv3d_gn_mean", preset="S", datatype="float64", gpu=False))
 
 
 # Reproducer (never remove): every apply_moves batch ran the bench's reference again at the check rung, because its
@@ -68,8 +71,8 @@ def test_the_check_reference_is_computed_once_per_session(monkeypatch: pytest.Mo
         return {}
 
     monkeypatch.setattr(oracle_mod, "compiled_reference", counted)
-    setup = Setup("tsvc_2_s000", "S", "float64", False)
-    session = started_session(setup, codegen="first")
+    setup = Setup(kernel="tsvc_2_s000", preset="S", datatype="float64", gpu=False)
+    session = started_session(setup, codegen=Codegen.FIRST)
     first = check_data(setup, session)
     session.program_version += 1  # what an applied batch does
 

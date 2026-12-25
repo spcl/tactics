@@ -19,6 +19,7 @@ from dace.sdfg.state import ControlFlowBlock
 from tactics.ir.names import in_order
 from tactics.recipes.icon_vt import apply_icon_vt_recipe
 from tactics.replay import Context, ReplayError, Script
+from tactics.wire import Stage
 
 KERNEL = "icon_velocity_tendencies"
 CI_SKIP = "a full application: its replay takes 7 to 17 minutes on a CI runner; the replay job covers the moves on smaller kernels"
@@ -392,7 +393,7 @@ def solve(script: Script, ctx: Context) -> None:
             raise ReplayError(f"{placement.name}: {placement.detail}")
         script.finished = True
         return
-    session.run_defaults("moves")
+    session.run_defaults(Stage.MOVES)
     refusals: list[str] = []
     tried = 0
     # an unset kernel comes back under new labels, so the pieces are read again after each refusal, in the same order

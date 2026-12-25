@@ -13,6 +13,7 @@ from hpcagent_bench.categories import Language
 from hpcagent_bench.harness.agent import starting_source
 
 from tactics.records import Refusal
+from tactics.run_settings import RunSettings
 from tactics.server import answer, applied, request_named_transformation
 from tactics.session import REQUESTS_QUESTION, Session
 from tactics.stages.finalize import BenchTarget
@@ -179,8 +180,7 @@ def before_kernels(tmp_path: Path, requests_at: str = "kernels") -> Session:
         doubled.to_sdfg(simplify=True),
         work_dir=str(tmp_path),
         sizes={"N": 64},
-        agent_phases=("scoped", "kernels"),
-        requests_at=requests_at,
+        settings=RunSettings.model_validate({"phases": ("scoped", "kernels"), "requests_at": requests_at}),
     )
     sut.canonicalize()
     sut.enter_first_phase()

@@ -12,6 +12,7 @@ from helpers import corpus_kernel
 
 from tactics.corpus.bench import preset_sizes
 from tactics.server import Setup, session_data, started_session, symbol_inputs
+from tactics.session import Codegen
 
 
 def test_a_fixed_loop_bound_is_a_size() -> None:
@@ -44,8 +45,8 @@ def test_an_integer_the_initializer_returns_binds_a_symbol_of_the_program() -> N
 def test_the_datas_count_wins_over_the_presets(tmp_path: Path) -> None:
     """bicgstab's preset names a nominal ``nnz``; the matrix the data holds has another, and the arrays are that size.
     With the preset's count a GPU program copied part of ``A_data`` to the device and solved for a wrong ``x`` (#94)."""
-    setup = Setup("bicgstab", "S", "float64", False, str(tmp_path))
-    session = started_session(setup, codegen="first")
+    setup = Setup(kernel="bicgstab", preset="S", datatype="float64", gpu=False, shared_root=str(tmp_path))
+    session = started_session(setup, codegen=Codegen.FIRST)
     nominal = session.sizes["nnz"]
 
     inputs, _ = session_data(setup, session)

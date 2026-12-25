@@ -17,6 +17,9 @@
 - **Move categories** *(breaking)*: eight categories with a device and reach per move replace the move families. Rename
   `disabled_families` to `disabled_moves` and `TACTICS_DISABLED_FAMILIES` to `TACTICS_DISABLED_MOVES`. One-node bench
   sessions offer no communication move, and plugin records use schema 3.
+- **Typed settings** *(breaking)*: `Session` and `Setup` take one `RunSettings` model in place of `disabled_moves`,
+  `agent_phases`, `requests_at`, `sync_mode` and the catalogue folder. `Setup` takes keywords only. Stages, codegen,
+  verify modes and the ICON VT target are string enums. A `requests_at` of `schedule` now works in the manual mode.
 - **Install** *(breaking)*: `pip install "dace-tactics[dace-extended]"` is the one supported way. Without the extra, or
   with spcl's `dace`, `import tactics` raises an error that names it.
 - **Plugin API 2**: `plugin.yaml` declares `api: 2`, which HPCAgent-Bench 1.2.1 requires.

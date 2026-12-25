@@ -12,6 +12,13 @@ class Record(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True)
 
 
+class Name(enum.StrEnum):
+    """A string enum that reads as its string in a message's ``repr`` too."""
+
+    def __repr__(self) -> str:
+        return repr(self.value)
+
+
 def spelled(member: enum.Enum) -> str:
     return member.name.lower().replace("_", "-")
 

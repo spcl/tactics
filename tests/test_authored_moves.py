@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from tactics.records import MoveStatus, Refusal
+from tactics.run_settings import RunSettings
 from tactics.server import CALLS
 from tactics.session import CheckData, Session
 from tactics.stages.authored import CatalogueError, load_catalogue
@@ -51,7 +52,7 @@ def session(tmp_path: Path, disabled: tuple[str, ...] = ()) -> Session:
         work_dir=str(tmp_path),
         sizes={"N": SIZE},
         catalogue=moves,
-        disabled_moves=disabled,
+        settings=RunSettings.model_validate({"disabled": disabled}),
     )
     sut.canonicalize()
     return sut

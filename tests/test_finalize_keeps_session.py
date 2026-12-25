@@ -13,6 +13,7 @@ from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.finalize import BenchTarget
+from tactics.wire import Stage
 
 pytestmark = pytest.mark.e2e
 
@@ -30,7 +31,7 @@ def bench_session(codegen: Codegen) -> Session:
 
 
 def test_finalize_leaves_the_moves_tree_and_run_defaults_scopes_after_it_works(tmp_path: Path) -> None:
-    session = bench_session("first")
+    session = bench_session(Codegen.FIRST)
     tree, moves = session.describe(), session.list_moves()
 
     final = session.finalize(tmp_path / "final")
@@ -39,14 +40,14 @@ def test_finalize_leaves_the_moves_tree_and_run_defaults_scopes_after_it_works(t
     assert not external_calls(session.sdfg), "the kernels are the copy's"
     assert session.describe() == tree
     assert session.list_moves() == moves
-    kernels = session.run_defaults("scopes")
+    kernels = session.run_defaults(Stage.SCOPES)
     assert isinstance(kernels, list)
     assert sorted(kernel.name for kernel in kernels) == sorted(final.kernels)
     assert all(ext.implementation != "ExternCall" for ext in external_calls(session.sdfg)), "built on the copy"
 
 
 def test_a_second_finalize_relinks_the_swept_winners(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    session = bench_session("sweep")
+    session = bench_session(Codegen.SWEEP)
     session.finalize(tmp_path / "first")
     swept = dict(session.swept)
     assert swept

@@ -16,6 +16,7 @@ from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
+from tactics.wire import Stage
 
 pytestmark = pytest.mark.integration
 
@@ -26,12 +27,12 @@ def test_a_sequential_kernel_on_the_gpu_validates_and_renders(tmp_path: Path, na
     assert kernel is not None, f"{name} is in the corpus"
     session = Session(kernel.to_sdfg(), Targets(gpu=True), sizes=preset_sizes(kernel, "S"), work_dir=str(tmp_path))
     canonicalize_unfused(session)  # fusion moves a time loop into the doalls it holds
-    session.run_defaults("finish")
+    session.run_defaults(Stage.FINISH)
     # the default scopes make each parallel map a kernel, so the agent scopes the first loop whole
     loop = next((label for label, row in session.row_index().items() if isinstance(row[0], LoopRegion)), None)
     assert loop is not None, "the fixture must have a loop, else it tests nothing"
     assert session.set_scope([loop]).status is MoveStatus.APPLIED
-    session.run_defaults("scopes")
+    session.run_defaults(Stage.SCOPES)
     sequential = [k.name for k in session.list_kernels() if not k.parallel]
     assert sequential, "the scoped loop is a sequential kernel"
 

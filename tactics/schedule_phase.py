@@ -12,14 +12,13 @@ import hashlib
 import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
 
 import dace
 import numpy as np
 from dace.libraries.standard.nodes.external_call import external_calls
 
 from tactics.records import MoveStatus, Record, Refusal, Refused
-from tactics.session import CheckData, MoveResult, Session, unknown_kernel
+from tactics.session import CheckData, Codegen, MoveResult, Session, unknown_kernel
 from tactics.stages.kernel import scheduled_kernel
 from tactics.stages.moves import ROLLBACK
 from tactics.stages.performance import Reference
@@ -52,10 +51,9 @@ from tactics.stages.stress import (
     program_digests,
     serial_reference,
 )
-from tactics.wire import SCHEDULE_STREAMS, STRESS_RUNS
+from tactics.wire import SCHEDULE_STREAMS, STRESS_RUNS, StressMode
 
 #: ``apply_schedule_move``'s check: ``stress`` runs the program :data:`STRESS_RUNS` times against the serial schedule.
-StressMode = Literal["stress", "none"]
 
 
 class ScheduleMove(Record):
@@ -134,7 +132,7 @@ def apply_schedule_move(
     stream: int | None = None,
     sync: str | None = None,
     because: str = "",
-    verify: StressMode = "stress",
+    verify: StressMode = StressMode.STRESS,
     check: CheckData | None = None,
 ) -> MoveResult:
     """Apply one schedule move to kernel ``scope``'s scheduled body (``rollback``: take the last change back). It is
@@ -186,7 +184,7 @@ def apply_schedule_move(
             kind, names, scope, Refused(f"the schedule would race: {violations_text(found)}", Refusal.DEPENDENCE)
         )
     edits = (*session.schedule, edit)
-    stress = stress_check(session, edits, check) if verify == "stress" and check is not None else None
+    stress = stress_check(session, edits, check) if verify == StressMode.STRESS and check is not None else None
     if stress is not None and stress.refusal:
         return refused(kind, names, scope, Refused(stress.refusal, Refusal.DEPENDENCE))
     with session.atomic():
@@ -226,7 +224,7 @@ def program_runs(
     """``runs`` runs of the program with the schedule ``edits``, at the check sizes, built on a trial, each run's
     buffers kept when ``keep``, or why it did not build or run."""
     trial = session.trial()
-    trial.schedule, trial.sizes, trial.codegen = edits, dict(check.sizes), "first"
+    trial.schedule, trial.sizes, trial.codegen = edits, dict(check.sizes), Codegen.FIRST
     # the trial links the session's prebuilt kernels otherwise, so both schedules would run the same libraries
     trial.sources, trial.builds = {}, {}
     try:
@@ -275,7 +273,7 @@ def serial_runs(session: Session, check: CheckData) -> SerialRuns | str:
         return f"the serial schedule does not build or run at the check sizes: {serial}"
     first, second = serial.digests
     if first == second:
-        session.serial_runs = SerialRuns(key, "bitwise", first, None)
+        session.serial_runs = SerialRuns(key, StressOracle.BITWISE, first, None)
     elif serial.reference is None:
         return (
             "two runs of the serial schedule differ bit for bit at the check sizes and the task has no oracle "
@@ -283,14 +281,14 @@ def serial_runs(session: Session, check: CheckData) -> SerialRuns | str:
         )
     else:
         reference = serial_reference(serial.reference, serial.buffers[0])
-        session.serial_runs = SerialRuns(key, "tolerance", first, reference)
+        session.serial_runs = SerialRuns(key, StressOracle.TOLERANCE, first, reference)
     return session.serial_runs
 
 
 #: How the answer of an applied schedule move names the stress check's comparison.
 ORACLE_TEXT: dict[StressOracle, str] = {
-    "bitwise": "stress: bit for bit against the serial schedule",
-    "tolerance": "stress: within the oracle tolerance of the serial schedule, whose own two runs differ bit for bit",
+    StressOracle.BITWISE: "stress: bit for bit against the serial schedule",
+    StressOracle.TOLERANCE: "stress: within the oracle tolerance of the serial schedule, whose own two runs differ bit for bit",
 }
 
 
@@ -309,10 +307,10 @@ def stress_check(session: Session, edits: tuple[ScheduleEdit, ...], check: Check
     serial = serial_runs(session, check)
     if isinstance(serial, str):
         return Stress(serial, None)
-    manual = program_runs(session, edits, check, STRESS_RUNS, serial.oracle == "tolerance")
+    manual = program_runs(session, edits, check, STRESS_RUNS, serial.oracle == StressOracle.TOLERANCE)
     if isinstance(manual, str):
         return Stress(f"the program does not build or run with this schedule: {manual}", serial.oracle)
-    if serial.oracle == "bitwise":
+    if serial.oracle == StressOracle.BITWISE:
         differing = [run for run, got in enumerate(manual.digests) if got != serial.digest]
         why = "differ bit for bit from the serial schedule"
     else:

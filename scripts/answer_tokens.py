@@ -34,6 +34,7 @@ from tactics.build.grading import DEFAULT_DATATYPE
 from tactics.paths import REPO_ROOT
 from tactics.plugin_record import JOURNAL_LINE
 from tactics.server import CALLS, TIMED, Reply, Setup, answer, session_data, started_session
+from tactics.session import Codegen
 from tactics.stages.performance import Performance
 from tactics.wire import MOVE_DEFAULTS, TOOLS
 
@@ -408,8 +409,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error(f"unknown format(s) {unknown}; known: {sorted(RENDERERS)}")
     lines = (args.calls or args.transcript).read_text().splitlines()
     calls = journal_calls(lines) if args.calls else transcript_calls(lines)
-    session = started_session(Setup(args.kernel, args.preset, args.datatype, False), codegen="first")
-    data = session_data(Setup(args.kernel, args.preset, args.datatype, False), session) if args.measure else None
+    session = started_session(
+        Setup(kernel=args.kernel, preset=args.preset, datatype=args.datatype, gpu=False), codegen=Codegen.FIRST
+    )
+    data = (
+        session_data(Setup(kernel=args.kernel, preset=args.preset, datatype=args.datatype, gpu=False), session)
+        if args.measure
+        else None
+    )
 
     def run(tool: str, arguments: dict[str, Any]) -> Reply:
         invalid = invalid_arguments(tool, arguments)

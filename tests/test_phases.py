@@ -11,6 +11,7 @@ from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg import nodes
 from helpers import canonicalize_unfused
 
+from tactics.run_settings import RunSettings
 from tactics.server import answer
 from tactics.session import Session
 from tactics.wire import ApplyMoves
@@ -28,7 +29,7 @@ def three_stages(A: dace.float64[N], C: dace.float64[N]) -> None:
 
 
 def fresh(agent_phases: tuple[str, ...] = ()) -> Session:
-    sut = Session(three_stages.to_sdfg(simplify=True), agent_phases=agent_phases)
+    sut = Session(three_stages.to_sdfg(simplify=True), settings=RunSettings.model_validate({"phases": agent_phases}))
     canonicalize_unfused(sut)
     sut.enter_first_phase()
     return sut

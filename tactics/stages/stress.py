@@ -17,7 +17,6 @@ import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
 import dace
 import numpy as np
@@ -25,11 +24,17 @@ import numpy as np
 from tactics.build.isolation import Failure, Result, run_isolated, run_spawned
 from tactics.build.sdfg import BuiltSDFG, build_linked_program
 from tactics.build.toolchain import SymbolValue, parse_params, signature
+from tactics.records import Name
 from tactics.stages.layout import logical_outputs
 from tactics.stages.performance import Reference, program_buffers, program_symbols
 
+
 #: How the stress check compares the scheduled runs with the serial schedule (module docstring).
-StressOracle = Literal["bitwise", "tolerance"]
+class StressOracle(Name):
+    """How a stress run's outputs are compared: bit for bit, or within the task's oracle tolerance."""
+
+    BITWISE = "bitwise"
+    TOLERANCE = "tolerance"
 
 
 @dataclass(frozen=True, slots=True)

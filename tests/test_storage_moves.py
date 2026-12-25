@@ -19,6 +19,7 @@ from tactics.server import answer, applied
 from tactics.session import Session
 from tactics.stages.moves import ROLLBACK
 from tactics.stages.storage import LIFT_TRANSIENT, PRIVATIZE_TRANSIENT, SET_LIFETIME
+from tactics.wire import Stage
 
 ROWS, COLS = 5, 4
 SIZES = {"N": ROWS, "K": COLS}
@@ -217,7 +218,7 @@ def test_after_the_default_moves_each_lift_leaves_the_other_doalls_body_temporar
     # flattened, so the other doall's nest left its doall and its lift was no longer listed (bench VT: 1 of 12
     # lifts applied, ault 937666).
     sut = Session(two_doalls_with_a_scalar_prelude_and_a_body_temporary(), work_dir=str(tmp_path), sizes=SIZES)
-    sut.run_defaults("moves")
+    sut.run_defaults(Stage.MOVES)
     reference = copy.deepcopy(sut.sdfg)
     listed = sut.list_moves(LIFT_TRANSIENT)
 

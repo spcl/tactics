@@ -34,8 +34,9 @@ import reference_solutions
 from tactics.plugin_record import SCHEMA, JournalCall, episode_record, keep_capped
 from tactics.replay import Context, Script, Solution, baseline, load_solution
 from tactics.records import KernelStatus, MoveStatus, spelled
+from tactics.run_settings import RunSettings
 from tactics.server import Setup, session_preset, start
-from tactics.stages.categories import ALL, checked_moves
+from tactics.stages.categories import Group
 from tactics.session import DEFAULTS_PREFIX, MoveResult
 
 __all__ = [
@@ -80,8 +81,8 @@ class ReferenceOptimizer(FlavorOptimizer):
     __slots__ = ()
     #: Whether the column reads the kernel's reference solution. The default column does not.
     references: ClassVar[bool] = True
-    #: What the column switches off (``tactics.stages.categories.checked_moves``). Nothing by default.
-    disabled_moves: ClassVar[tuple[str, ...]] = ()
+    #: What the column's session fixes. Nothing switched off by default.
+    settings: ClassVar[RunSettings] = RunSettings()
 
     def tune(self, task: Task, pipeline: str) -> Submission:
         gpu = task.image != "cpu"
@@ -89,7 +90,9 @@ class ReferenceOptimizer(FlavorOptimizer):
         # the service's preset is a token ("XL+fuzz"); the judge grades on the preset it resolves to, and a fuzzed
         # one keeps its rung only through session_preset
         preset = session_preset(resolve_preset(service.preset).text)
-        session, _, _ = start(Setup(task.kernel, preset, service.datatype, gpu, disabled_moves=self.disabled_moves))
+        session, _, _ = start(
+            Setup(kernel=task.kernel, preset=preset, datatype=service.datatype, gpu=gpu, settings=self.settings)
+        )
         script = Script(session)
         solution = reference_solution(task.kernel) if self.references else None
         if solution is None and self.references:
@@ -120,9 +123,7 @@ class ReferenceOptimizer(FlavorOptimizer):
         if self._workdir is None:
             return
         reference = replayed if self.references else None
-        record = episode_record(
-            kernel, [], journal, kernels, reference, disabled_moves=sorted(checked_moves(self.disabled_moves))
-        )
+        record = episode_record(kernel, [], journal, kernels, reference, disabled_moves=sorted(self.settings.disabled))
         try:
             keep_capped(lambda data: self.keep_record(SCHEMA, data), record)
         except ValueError as err:
@@ -143,7 +144,7 @@ class NoWaveOptimizer(DefaultOptimizer):
     gives the default moves' gain, the wavefronts included."""
 
     __slots__ = ()
-    disabled_moves: ClassVar[tuple[str, ...]] = (ALL,)
+    settings: ClassVar[RunSettings] = RunSettings(disabled=frozenset({Group.ALL}))
 
 
 #: Moves the stub agent applies at most.

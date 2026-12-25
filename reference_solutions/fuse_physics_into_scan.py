@@ -6,13 +6,14 @@ puts the physics in its own kernel again, then the stages after fusion. On the C
 reference."""
 
 from tactics.replay import Context, Script
+from tactics.wire import Stage
 
 KERNEL = "fuse_physics_into_scan"
 CONFIGS = (Context("gpu", 1, "M"),)
 
 
 def solve(s: Script, ctx: Context) -> None:
-    s.session.run_defaults("moves")
+    s.session.run_defaults(Stage.MOVES)
     if ctx.device == "gpu":
         s.apply(s.pick("doall-fission", writes=["s"]))
     s.finish()

@@ -4,6 +4,7 @@
 outside the output-point maps so the contiguous width dimension stays innermost."""
 
 from tactics.replay import Context, Script
+from tactics.wire import Stage
 
 KERNEL = "conv3d_gn_mean"
 CONFIGS = (Context("cpu", 72, "M"),)
@@ -11,6 +12,6 @@ CI_SKIP = "requires KernelBench's PyTorch reference, which is not bundled in the
 
 
 def solve(s: Script, ctx: Context) -> None:
-    s.session.run_defaults("moves")
+    s.session.run_defaults(Stage.MOVES)
     s.apply(s.pick("interchange-doall-for"))
     s.finish()

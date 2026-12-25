@@ -35,7 +35,7 @@ alone has the hardware, that backend. :doc:`moves` lists every row.
 Switching moves off
 -------------------
 
-Pass ``disabled_moves`` to ``Session`` / ``Setup``, or set ``TACTICS_DISABLED_MOVES`` in a packet's ``env``
+Pass ``RunSettings(disabled=...)`` to ``Session`` / ``Setup``, or set ``TACTICS_DISABLED_MOVES`` in a packet's ``env``
 (comma-separated, fixed at the episode's first call). It takes category names, ``authored``, single move kinds and
 ``all``. An unknown name is an error. ``rollback`` and ``run-on-*`` cannot be switched off.
 

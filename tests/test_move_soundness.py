@@ -17,7 +17,7 @@ from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.ir.introspect import guarded_work_depth
 from tactics.ir.names import top_level_nsdfgs
 from tactics.records import MoveStatus
-from tactics.session import Session
+from tactics.session import Codegen, Session
 from tactics.stages.performance import Reference
 
 N = dace.symbol("N", dace.int64, positive=True)
@@ -117,7 +117,7 @@ def test_two_reduction_kernels_each_start_from_nothing_not_from_the_stack(tmp_pa
     a, zero = np.arange(1.0, SIZE + 1), np.zeros(SIZE)
     expected = {"b": np.array([a.sum(), *zero[1:]]), "d": np.array([a.sum(), *zero[1:]])}
 
-    report = sut.performance({"a": a, "b": zero, "d": zero}, Reference(expected, 0.0, 0.0), codegen="first")
+    report = sut.performance({"a": a, "b": zero, "d": zero}, Reference(expected, 0.0, 0.0), codegen=Codegen.FIRST)
 
     assert report.structured.error == "" and report.structured.correct is True, report.structured
 
@@ -128,7 +128,7 @@ def test_a_max_kernel_of_negative_values_starts_below_them(tmp_path: Path) -> No
     a, zero = -np.arange(1.0, SIZE + 1), np.zeros(SIZE)
     expected = {"b": np.array([-1.0, *zero[1:]])}
 
-    report = sut.performance({"a": a, "b": zero}, Reference(expected, 0.0, 0.0), codegen="first")
+    report = sut.performance({"a": a, "b": zero}, Reference(expected, 0.0, 0.0), codegen=Codegen.FIRST)
 
     assert report.structured.error == "" and report.structured.correct is True, report.structured
 

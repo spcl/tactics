@@ -16,11 +16,11 @@ from helpers import dace_gpu_backend
 from hpcagent_bench import config
 
 from tactics.records import MoveStatus, Refusal
-from tactics.server import CALLS, bench_disabled_moves, kind_phases
+from tactics.run_settings import RunSettings
+from tactics.server import CALLS, kind_phases
 from tactics.session import Move, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.categories import (
-    ALL,
     CATEGORIES,
     GROUPS,
     INVERSE,
@@ -28,16 +28,17 @@ from tactics.stages.categories import (
     Backend,
     Category,
     Device,
+    Group,
     Legality,
     MoveName,
     MoveTable,
     MoveTraits,
     Reach,
     category_of,
-    checked_moves,
 )
 from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, RUN_ON_KINDS, MoveKind
 from tactics.stages.phases import PhaseName
+from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -58,14 +59,18 @@ def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) ->
 
 
 def canonical(disabled: tuple[str, ...] = (), gpu: bool = False) -> Session:
-    sut = Session(vertical_pair.to_sdfg(simplify=True), Targets(gpu=gpu), disabled_moves=disabled)
+    sut = Session(
+        vertical_pair.to_sdfg(simplify=True),
+        Targets(gpu=gpu),
+        settings=RunSettings.model_validate({"disabled": disabled}),
+    )
     sut.canonicalize()
     return sut
 
 
 def unfused(disabled: tuple[str, ...] = ()) -> Session:
     """The pair as the program has it: canonicalization fuses it."""
-    return Session(vertical_pair.to_sdfg(simplify=True), disabled_moves=disabled)
+    return Session(vertical_pair.to_sdfg(simplify=True), settings=RunSettings.model_validate({"disabled": disabled}))
 
 
 def doalls(sut: Session) -> int:
@@ -107,7 +112,11 @@ def test_inverse_pairs_are_symmetric_and_name_real_kinds() -> None:
 
 
 def test_all_stands_for_every_category_and_the_authored_moves() -> None:
-    assert checked_moves([ALL]) == frozenset(GROUPS) == {*Category, "authored"}
+    assert (
+        RunSettings.model_validate({"disabled": [Group.ALL]}).disabled
+        == frozenset(GROUPS)
+        == {*Category, Group.AUTHORED}
+    )
 
 
 @pytest.mark.parametrize("name", ["fusion", "precision", "run-on-cpu", ROLLBACK])
@@ -126,7 +135,7 @@ def test_a_run_without_fusion_lists_none_refuses_one_by_name_and_fuses_nothing_b
 
     offered = {move.kind for move in sut.list_moves()}
     refused = sut.apply_move("doall-fusion", list(pair[0].labels))
-    sut.run_defaults("moves")
+    sut.run_defaults(Stage.MOVES)
 
     assert offered.isdisjoint(FUSIONS)
     assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.CATEGORY_OFF)
@@ -137,7 +146,7 @@ def test_a_run_without_fusion_lists_none_refuses_one_by_name_and_fuses_nothing_b
 def test_the_default_moves_fuse_the_pair_when_fusion_is_on() -> None:
     sut = unfused()
 
-    sut.run_defaults("moves")
+    sut.run_defaults(Stage.MOVES)
 
     assert doalls(sut) == 1
 
@@ -163,7 +172,7 @@ def test_a_trial_copy_keeps_what_is_switched_off() -> None:
 
 
 def test_with_everything_off_only_the_kinds_no_run_switches_off_stay_listed() -> None:
-    sut = canonical((ALL,))
+    sut = canonical((Group.ALL,))
 
     assert {move.kind for move in sut.list_moves()} <= ALWAYS_ON
     # a session without a GPU target lists no GPU move, the placement on the GPU included
@@ -202,14 +211,16 @@ def test_device_and_backend_agree_with_what_a_cpu_a_hip_and_a_cuda_session_list(
 @pytest.mark.parametrize("distributed", [False, True])
 def test_only_a_distributed_bench_episode_offers_communication_moves(distributed: bool) -> None:
     with config.overridden("mpi.grade_distributed", distributed):
-        off = bench_disabled_moves(["numerics"])
+        off = tuple(sorted(RunSettings.parse({"disabled_moves": ["numerics"]}).for_bench().disabled))
 
     assert off == (("numerics",) if distributed else ("communication", "numerics"))
     assert ("split-blocking" in listed(canonical(off))) is distributed
 
 
 def phased(*phases: str, gpu: bool = False) -> Session:
-    sut = Session(vertical_pair.to_sdfg(simplify=True), Targets(gpu=gpu), agent_phases=phases)
+    sut = Session(
+        vertical_pair.to_sdfg(simplify=True), Targets(gpu=gpu), settings=RunSettings.model_validate({"phases": phases})
+    )
     sut.canonicalize()
     return sut
 

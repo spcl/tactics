@@ -4,12 +4,13 @@
 map that writes its transient), then the stages after fusion."""
 
 from tactics.replay import Context, Script
+from tactics.wire import Stage
 
 KERNEL = "fuse_stencil_through_transient"
 CONFIGS = (Context("cpu", 72, "M"),)
 
 
 def solve(s: Script, ctx: Context) -> None:
-    s.session.run_defaults("moves")
+    s.session.run_defaults(Stage.MOVES)
     s.apply(s.pick("doall-fusion"))
     s.finish()

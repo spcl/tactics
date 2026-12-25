@@ -29,10 +29,11 @@ from tactics.ir.introspect import Row, nest_reads_writes
 from tactics.paths import REPO_ROOT
 from tactics.records import MoveStatus, Record
 from tactics.server import Setup, start
-from tactics.session import Move, Session
+from tactics.session import Codegen, Move, Session
 from tactics.settings import TacticsSettings
 from tactics.stages.moves import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL
 from tactics.stages.performance import Reference
+from tactics.wire import Stage
 
 if TYPE_CHECKING:
     import numpy as np
@@ -263,12 +264,12 @@ class Script:
     def finish(self) -> None:
         """Close stage 2 after hand-picked moves, as the agent's ``run_defaults`` does (a change ``rollback`` takes
         back)."""
-        self.session.run_defaults("finish")
+        self.session.run_defaults(Stage.FINISH)
         self.finished = True
 
     def defaults(self) -> None:
         """Close stage 2 with its default, as the agent's ``run_defaults`` does and the baseline does."""
-        self.session.run_defaults("moves")
+        self.session.run_defaults(Stage.MOVES)
         self.finished = True
 
 
@@ -453,7 +454,9 @@ def replay(solution: Solution, ctx: Context, reps: int = DEFAULT_REPS) -> Replay
 def started(solution: Solution, ctx: Context) -> tuple[Session, dict[str, np.ndarray], Reference | None]:
     """The canonicalized session of ``solution``'s kernel on ``ctx`` and its data."""
     # the first configuration per kernel: a replay compares moves, not compiler sweeps
-    return start(Setup(solution.kernel, ctx.preset, DATATYPE, ctx.device == "gpu"), "first")
+    return start(
+        Setup(kernel=solution.kernel, preset=ctx.preset, datatype=DATATYPE, gpu=ctx.device == "gpu"), Codegen.FIRST
+    )
 
 
 def replay_started(

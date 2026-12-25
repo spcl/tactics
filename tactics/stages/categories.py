@@ -3,17 +3,16 @@
 """The move table: the categories, and per move kind its device, reach, backend and legality. A run switches
 moves off by category or by kind, and the replay attribution sums a run's speedup by category."""
 
-import enum
 from collections import Counter
 from collections.abc import Iterable
 from typing import Self
 
 import pydantic
 
-from tactics.records import Record
+from tactics.records import Name, Record
 
 
-class Category(enum.StrEnum):
+class Category(Name):
     """What a move changes. :data:`CATEGORIES` says it per category."""
 
     ALGORITHMIC = "algorithmic"
@@ -26,7 +25,7 @@ class Category(enum.StrEnum):
     COMMUNICATION = "communication"
 
 
-class MoveName(enum.StrEnum):
+class MoveName(Name):
     """Every built-in move kind."""
 
     HOIST_INVARIANT_CODE = "hoist-invariant-code"
@@ -89,14 +88,14 @@ class MoveName(enum.StrEnum):
     REMOVE_SYNC = "remove-sync"
 
 
-class Backend(enum.StrEnum):
+class Backend(Name):
     """A GPU backend."""
 
     CUDA = "cuda"
     HIP = "hip"
 
 
-class Device(enum.StrEnum):
+class Device(Name):
     """The kind of hardware a move acts on. A session without a GPU target lists no ``gpu`` move."""
 
     CPU = "cpu"
@@ -104,7 +103,7 @@ class Device(enum.StrEnum):
     BOTH = "both"
 
 
-class Reach(enum.StrEnum):
+class Reach(Name):
     """Where a move acts: on the whole program, inside or on one kernel, or either."""
 
     PROGRAM = "program"
@@ -112,7 +111,7 @@ class Reach(enum.StrEnum):
     BOTH = "both"
 
 
-class Legality(enum.StrEnum):
+class Legality(Name):
     """Who answers for a move's validity: Tactics' legality check (DaCe's ``can_be_applied``, a dependence analysis or
     a refusal rule) for every input, or a fact about the inputs the agent states and Tactics cannot check."""
 
@@ -306,14 +305,22 @@ INVERSE: dict[str, MoveName] = {
     MoveName.SINK_INVARIANT_GUARD: MoveName.HOIST_INVARIANT_GUARD,
 }
 
-#: The name that switches off everything that can be.
-ALL = "all"
-#: The name of the moves of a user catalogue (``tactics.stages.authored``), whose kinds only a session knows.
-AUTHORED = "authored"
-#: What :data:`ALL` stands for.
-GROUPS: tuple[str, ...] = (*(category.value for category in Category), AUTHORED)
+
+class Group(Name):
+    """What a run can switch off besides categories and kinds: everything that can be (``all``), and the moves of a
+    user catalogue (:mod:`tactics.stages.authored`), whose kinds only a session knows."""
+
+    ALL = "all"
+    AUTHORED = "authored"
+
+
+#: What :attr:`Group.ALL` stands for.
+GROUPS: tuple[Category | Group, ...] = (*Category, Group.AUTHORED)
 #: Every name a run can switch off.
-SWITCHABLE: tuple[str, ...] = (*GROUPS, *(kind for kind, row in MOVES.items() if not row.always_on))
+SWITCHABLE: tuple[Category | Group | MoveName, ...] = (
+    *GROUPS,
+    *(row.kind for row in MOVES.values() if not row.always_on),
+)
 
 
 def category_of(kind: str) -> Category | None:
@@ -325,16 +332,6 @@ def partition_known(names: Iterable[str], valid: Iterable[str]) -> tuple[frozens
     """``names`` as a set, and the sorted names no collection in ``valid`` holds."""
     wanted = frozenset(names)
     return wanted, sorted(set(wanted) - set(valid))
-
-
-def checked_moves(names: Iterable[str]) -> frozenset[str]:
-    """``names`` as what a run switches off (:data:`SWITCHABLE`), :data:`ALL` expanded to :data:`GROUPS`.
-
-    :raises ValueError: A name is no category and no move kind that can be switched off."""
-    wanted, unknown = partition_known(names, (*SWITCHABLE, ALL))
-    if unknown:
-        raise ValueError(f"no move category or kind to switch off {unknown}; the names are {[*SWITCHABLE, ALL]}")
-    return frozenset(GROUPS) if ALL in wanted else wanted
 
 
 def switched_off(kind: str, disabled: frozenset[str]) -> str | None:

@@ -24,6 +24,7 @@ from tactics.stages.canonicalize import Targets
 from tactics.stages.kernel import with_default_blocks
 from tactics.stages.placement import OffloadKernels, Transfer, device_copies, transfers
 from tactics.stages.scopes import lower_nests_to_external_call
+from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -357,11 +358,11 @@ def test_inserting_copies_before_any_placement_changes_nothing(tmp_path: Path) -
 def test_default_placement_keeps_the_agents_devices_and_inserts_the_copies(tmp_path: Path) -> None:
     session = kernel_session(True, tmp_path)
     session.place({"extcall_doall0": "cpu"})
-    refused = session.run_defaults("placement")
+    refused = session.run_defaults(Stage.PLACEMENT)
     assert isinstance(refused, PlaceResult) and refused.status is MoveStatus.ILLEGAL  # placed, nothing to copy
 
     session.place({"extcall_doall0": "gpu"})
-    done = session.run_defaults("placement")
+    done = session.run_defaults(Stage.PLACEMENT)
 
     assert isinstance(done, PlaceResult)
     assert done.devices == {"extcall_doall0": "gpu"} and done.copies

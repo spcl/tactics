@@ -21,8 +21,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Mapping, Sequence
 from multiprocessing.connection import Connection
 from multiprocessing.util import Finalize
 from pathlib import Path
@@ -30,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 import dace
 import numpy as np
+import pydantic
 from dace.codegen.common import get_gpu_backend
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import external_calls
@@ -40,6 +40,7 @@ from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, apply_offload_env
 from tactics.build.toolchain import SymbolValue
 from tactics.corpus.bench import CorpusKernel, corpus_kernel, preset_sizes
 from tactics.records import CRASHES, KernelStatus, MoveStatus, Record
+from tactics.run_settings import RunSettings
 from tactics.schedule_phase import apply_schedule_move, list_schedule_moves
 from tactics.session import (
     MEASURE_DEFAULT,
@@ -58,21 +59,16 @@ from tactics.session import (
     PlaceResult,
     Restored,
     Session,
-    Stage,
     Stopped,
     TuneResult,
-    VerifyMode,
 )
-from tactics.stages.authored import load_catalogue
 from tactics.stages.canonicalize import Targets
 from tactics.stages.categories import (
-    AUTHORED,
     MOVES,
-    Category,
     Device,
+    Group,
     Legality,
     Reach,
-    checked_moves,
     switched_off,
 )
 from tactics.stages.finalize import BenchTarget, Final
@@ -90,7 +86,7 @@ from tactics.stages.moves import (
 from tactics.stages.performance import Performance, Reference
 from tactics.stages.phases import PhaseName
 from tactics.stages.requests import Example, RequestResult
-from tactics.wire import TOOLS, MeasureData, Phase
+from tactics.wire import TOOLS, MeasureData, Phase, Stage, StressMode, VerifyMode
 
 if TYPE_CHECKING:
     from hpcagent_bench.harness.judge_scheduler import DeviceSlot
@@ -157,7 +153,7 @@ def until(closed: Callable[[Session], bool], why: str, call: Callable[..., objec
 
 def authored_kinds(session: Session) -> list[MoveKind]:
     """The catalogue's moves as ``list_move_kinds`` names them. None when ``authored`` is off."""
-    if AUTHORED in session.disabled_moves:
+    if Group.AUTHORED in session.disabled_moves:
         return []
     return [
         MoveKind(
@@ -165,7 +161,7 @@ def authored_kinds(session: Session) -> list[MoveKind]:
             rows=m.row_kinds(),
             runs=m.transformation.__name__,
             does=m.text,
-            category=AUTHORED,
+            category=Group.AUTHORED,
             device=Device.BOTH,
             reach=Reach.BOTH,
             legality=Legality.ASSUMED,
@@ -243,7 +239,7 @@ def with_tree(
 
 
 def run_defaults(session: Session, stage: Stage) -> object:
-    if stage in ("moves", "finish") and has_kernels(session):
+    if stage in (Stage.MOVES, Stage.FINISH) and has_kernels(session):
         raise ValueError(MOVES_CLOSED)
     return session.run_defaults(stage)
 
@@ -334,9 +330,9 @@ CALLS: dict[str, Callable[..., object]] = {
 }
 
 #: The ``apply_moves`` check the batch path runs by default. ``none`` checks nothing.
-VERIFY_DEFAULT: VerifyMode = "batch"
+VERIFY_DEFAULT = VerifyMode.BATCH
 #: The ``apply_moves`` spelling that checks nothing. ``get_performance`` checks later.
-VERIFY_NONE: VerifyMode = "none"
+VERIFY_NONE = VerifyMode.NONE
 
 
 def wants_check(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
@@ -344,7 +340,7 @@ def wants_check(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
     ``verify`` is not :data:`VERIFY_NONE`, unless the call is a rebuild's repeat (``timed`` false), which never
     checks."""
     if tool == "apply_schedule_move":
-        return timed and arguments.get("verify", "stress") != VERIFY_NONE
+        return timed and arguments.get("verify", StressMode.STRESS) != VERIFY_NONE
     return tool == "apply_moves" and timed and arguments.get("verify", VERIFY_DEFAULT) != VERIFY_NONE
 
 
@@ -443,7 +439,7 @@ CHECK_RUNG = "S"
 
 #: How the program's feedback builds its kernels: stage 5's first configuration of each kernel, as cheap to repeat
 #: after every move as a comparison needs. The compiler sweep of stage 6 stays with finalize, what is graded.
-FEEDBACK_CODEGEN: Codegen = "first"
+FEEDBACK_CODEGEN = Codegen.FIRST
 
 #: Timed calls of a half ``get_performance``: one, after the correctness run :func:`time_program` always does.
 HALF_REPS = 1
@@ -477,26 +473,18 @@ STOP_SIGNAL = signal.SIGUSR1
 KERNELBENCH_DIR_KEY = "ml.kernelbench_dir"
 
 
-@dataclass(frozen=True, slots=True)
-class Setup:
-    """Which kernel a session serves: a bench kernel name, the size preset, the graded datatype and the device."""
+class Setup(Record):
+    """Which kernel a session serves: a bench kernel name, the size preset, the graded datatype and the device, and
+    what the run fixes."""
 
     kernel: str
+    #: The bench's preset token (``S``, ``XL+fuzz``).
     preset: str
     datatype: str
     gpu: bool
-    #: The episode\'s folder, where finalize builds. The shared folder when empty.
+    #: The episode's folder, where finalize builds. The shared folder when empty.
     shared_root: str = ""
-    #: What the run switches off (:func:`tactics.stages.categories.checked_moves`), sorted.
-    disabled_moves: tuple[str, ...] = ()
-    #: The phases the agent runs (:mod:`tactics.stages.phases`). Empty: every phase.
-    agent_phases: tuple[str, ...] = ()
-    #: The folder of user moves (``TACTICS_CATALOGUE``). Empty: the judge's own (``catalogue_dir``).
-    catalogue: str = ""
-    #: The phase entered only after a transformation request (``TACTICS_REQUESTS_AT``). Empty: never asked.
-    requests_at: str = ""
-    #: How streams and synchronization are made (:mod:`tactics.stages.schedule`): ``auto`` (empty) or ``manual``.
-    sync_mode: str = ""
+    settings: RunSettings = pydantic.Field(default_factory=RunSettings)
 
 
 class Reply(Record):
@@ -588,24 +576,13 @@ def session_preset(preset: str) -> str:
     return f"{config.current().fuzz.anchor.text}+{FUZZ_SUFFIX}"
 
 
-def start(setup: Setup, codegen: Codegen = "sweep") -> tuple[Session, dict[str, np.ndarray], Reference | None]:
+def start(setup: Setup, codegen: Codegen = Codegen.SWEEP) -> tuple[Session, dict[str, np.ndarray], Reference | None]:
     """The canonicalized session of ``setup``'s kernel, and the data its whole program runs on."""
     session = started_session(setup, codegen)
     return session, *session_data(setup, session)
 
 
-def bench_disabled_moves(names: Iterable[str]) -> tuple[str, ...]:
-    """What an episode switches off, sorted: ``names``, and communication unless the bench grades distributed. The
-    episode's record lists all of it.
-
-    :raises ValueError: As :func:`~tactics.stages.categories.checked_moves`."""
-    from hpcagent_bench import config
-
-    one_node = not config.current().mpi.grade_distributed
-    return tuple(sorted(checked_moves(names) | ({Category.COMMUNICATION.value} if one_node else set())))
-
-
-def started_session(setup: Setup, codegen: Codegen = "sweep") -> Session:
+def started_session(setup: Setup, codegen: Codegen = Codegen.SWEEP) -> Session:
     """The canonicalized session of ``setup``'s kernel, before any data. The agent chooses the moves. Scopes, placement
     and code generation (``codegen``, the stage 6 sweep by default) run on their defaults."""
     from hpcagent_bench import config
@@ -618,11 +595,7 @@ def started_session(setup: Setup, codegen: Codegen = "sweep") -> Session:
         Targets(gpu=setup.gpu),
         sizes=preset_sizes(kernel, size_rung(setup.preset)),
         codegen=codegen,
-        disabled_moves=setup.disabled_moves,
-        agent_phases=setup.agent_phases,
-        catalogue=load_catalogue(Path(setup.catalogue)) if setup.catalogue else None,
-        requests_at=setup.requests_at,
-        sync_mode=setup.sync_mode,
+        settings=setup.settings,
     )
     session.bench = BenchTarget(
         kernel.short_name, setup.datatype, setup.gpu, {ours: bench for bench, ours in kernel.renames().items()}
@@ -946,10 +919,10 @@ TOOL_PHASES: dict[str, frozenset[PhaseName]] = {
 }
 #: The ``run_defaults`` stages of each phase. ``round`` is ``return_to_phase`` now.
 STAGE_PHASES: dict[str, PhaseName] = {
-    "moves": PhaseName.STRUCTURED,
-    "finish": PhaseName.STRUCTURED,
-    "scopes": PhaseName.SCOPES,
-    "placement": PhaseName.SCOPES,
+    Stage.MOVES: PhaseName.STRUCTURED,
+    Stage.FINISH: PhaseName.STRUCTURED,
+    Stage.SCOPES: PhaseName.SCOPES,
+    Stage.PLACEMENT: PhaseName.SCOPES,
 }
 #: The move kinds of the scopes phase: where kernels run (``run-on-*``) and how their doalls are scheduled. Every other move with a
 #: ``scope`` is the scoped phase's.
@@ -990,7 +963,7 @@ def run_defaults_refusal(session: Session, stage: str) -> str | None:
     phase, home = session.phase, STAGE_PHASES.get(stage)
     if home is None:
         return f"run_defaults {stage} is not a stage of the phase {phase}" + (
-            "; return_to_phase returns to an earlier phase" if stage == "round" else ""
+            "; return_to_phase returns to an earlier phase" if stage == Stage.ROUND else ""
         )
     if home is not phase:
         return (

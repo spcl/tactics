@@ -20,6 +20,7 @@ from tactics.ir.subtree import ancestors, changed_lines, changed_view, rewritten
 from tactics.records import MoveStatus
 from tactics.session import Move, Session
 from tactics.stages.moves import ROLLBACK
+from tactics.wire import Stage
 
 N = dace.symbol("N", dace.int64, positive=True)
 
@@ -354,7 +355,7 @@ def scoped_then_rewound(session: Session) -> dict[str, int]:
     """The namer's counters after the default scopes and one move inside a kernel, then ``rewind`` (back to before
     the kernels); returns the counters the kernel phase reached."""
     before = rows(session)
-    session.run_defaults("scopes")
+    session.run_defaults(Stage.SCOPES)
     for kernel in session.list_kernels():
         if any(apply(session, move) for move in session.list_moves(scope=kernel.name) if move.scope == kernel.name):
             break

@@ -17,6 +17,7 @@ if extended is None:  # spcl's `dace`, which has the same import name
 import dace.transformation.passes  # noqa: F401
 
 # Public re-exports use the ``as`` form, so Sphinx documents each name once, where it is defined.
+from tactics.recipes import IconTarget as IconTarget
 from tactics.recipes import IconVtConfig as IconVtConfig
 from tactics.recipes import RecipeReport as RecipeReport
 from tactics.recipes import apply_icon_vt_recipe as apply_icon_vt_recipe

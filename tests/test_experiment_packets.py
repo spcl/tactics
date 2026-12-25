@@ -14,6 +14,7 @@ from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import packets
 
 from tactics.records import MoveStatus
+from tactics.run_settings import RunSettings
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
 
@@ -103,8 +104,9 @@ def cpu_offload_session(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> t
         Targets(gpu=False),
         work_dir=str(tmp_path),
         sizes={"N": 32},
-        agent_phases=env["TACTICS_AGENT_PHASES"].split(","),
-        disabled_moves=env["TACTICS_DISABLED_MOVES"].split(","),
+        settings=RunSettings.model_validate(
+            {"phases": env["TACTICS_AGENT_PHASES"].split(","), "disabled": env["TACTICS_DISABLED_MOVES"].split(",")}
+        ),
     )
     canonicalize_unfused(sut)  # fusion would run both time loops inside one doall
     assert sut.next_phase().status == "moved"

@@ -105,7 +105,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--gpu", action="store_true", help="target the GPU as well as the CPU")
     parser.add_argument("--root", default="", help="the folder finalize builds in; empty: a shared one")
     options = parser.parse_args(argv)
-    anyio.run(serve_stdio, Setup(options.kernel, options.preset, options.datatype, options.gpu, options.root))
+    anyio.run(
+        serve_stdio,
+        Setup(
+            kernel=options.kernel,
+            preset=options.preset,
+            datatype=options.datatype,
+            gpu=options.gpu,
+            shared_root=options.root,
+        ),
+    )
 
 
 if __name__ == "__main__":

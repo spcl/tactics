@@ -22,9 +22,10 @@ from test_placement import chain
 
 from tactics.records import MoveStatus
 from tactics.server import Setup, started_session
-from tactics.session import Session
+from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.scopes import kernel_arguments, parallel_top_level_maps
+from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 9
@@ -462,8 +463,10 @@ def test_naming_an_empty_state_is_refused_and_changes_nothing(tmp_path: Path) ->
 def test_a_scoped_state_keeps_the_scalar_the_convergence_test_after_it_reads(tmp_path: Path) -> None:
     """spcl/tactics#111: ``cg``'s step state writes ``sqrt_rsnew`` and the edge after it tests it; the kernel the state
     becomes still writes it where the edge reads it, so the program validates after the scopes are finalized."""
-    sut = started_session(Setup("cg", "S", "float64", True, str(tmp_path)), codegen="first")
-    sut.run_defaults("moves")
+    sut = started_session(
+        Setup(kernel="cg", preset="S", datatype="float64", gpu=True, shared_root=str(tmp_path)), codegen=Codegen.FIRST
+    )
+    sut.run_defaults(Stage.MOVES)
     (label,) = [
         label
         for label, (obj, parent) in sut.row_index().items()
@@ -473,7 +476,7 @@ def test_a_scoped_state_keeps_the_scalar_the_convergence_test_after_it_reads(tmp
     ]
 
     result = sut.set_scope([label])
-    sut.run_defaults("scopes")
+    sut.run_defaults(Stage.SCOPES)
     finalized = sut.finalize_scope()
 
     assert (result.status, finalized.status) == (MoveStatus.APPLIED, MoveStatus.APPLIED), (result, finalized)

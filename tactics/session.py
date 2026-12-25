@@ -95,6 +95,7 @@ from tactics.records import (
     KernelStatus,
     MoveOutcome,
     MoveStatus,
+    Name,
     Record,
     Refusal,
     RefusalOutcome,
@@ -103,6 +104,7 @@ from tactics.records import (
     refusal_of,
     spelled,
 )
+from tactics.run_settings import RunSettings
 from tactics.stages import feedback
 from tactics.stages.authored import (
     AuthoredMove,
@@ -123,12 +125,11 @@ from tactics.stages.canonicalize import (
     skew_wavefronts,
 )
 from tactics.stages.categories import (
-    AUTHORED,
     INVERSE,
     MOVES,
+    Group,
     Legality,
     Reach,
-    checked_moves,
     switched_off,
 )
 from tactics.stages.compress_indices import (
@@ -260,7 +261,6 @@ from tactics.stages.schedule import (
     ScheduleEdit,
     SyncMode,
     check_happens_before,
-    checked_sync_mode,
     violations_text,
 )
 from tactics.stages.scopes import (
@@ -284,7 +284,7 @@ from tactics.stages.storage import (
 from tactics.stages.stress import SerialRuns
 from tactics.stages.variants import Variant, VariantCell, build_workers, device_variants, select_variant
 from tactics.stages.vectorize import VECTORIZE_DOALL
-from tactics.wire import MeasureData
+from tactics.wire import MeasureData, Stage, VerifyMode
 
 #: Characters of a failed build's error text a caller gets back.
 ERROR_TAIL = 1500
@@ -863,10 +863,17 @@ class KernelBuild:
 
 #: Why a rebuild's repeat links a kernel unchecked.
 REPEATED = "checked when the agent made it; repeated after the session restarted"
+
+
 #: How :meth:`~tactics.session.Session.default_build` builds a kernel: stage 5's first configuration or stage 6's sweep winner.
-Codegen = Literal["first", "sweep"]
+class Codegen(Name):
+    """How a kernel without a build of its own is built: stage 5's first configuration, or stage 6's sweep."""
+
+    FIRST = "first"
+    SWEEP = "sweep"
+
+
 #: What :meth:`~tactics.session.Session.run_defaults` finishes.
-Stage = Literal["moves", "finish", "scopes", "placement", "round"]
 #: The exact spellings ``measure`` takes: a value outside these is refused, never silently treated as ``correctness``.
 MEASURE_MODES: tuple[MeasureData, ...] = get_args(MeasureData)
 #: The measure that checks correctness at the check sizes without timing the program.
@@ -944,10 +951,9 @@ class Restored(Record):
 
 
 #: How often ``apply_moves`` checks the program: once for the batch, after every move, or not at all.
-VerifyMode = Literal["batch", "each", "none"]
 
 #: The exact spellings ``verify`` takes: a value outside these is refused, never silently treated as ``none``.
-VERIFY_MODES: tuple[str, ...] = get_args(VerifyMode)
+VERIFY_MODES: tuple[str, ...] = tuple(VerifyMode)
 
 
 class BatchResult(Record):
@@ -1144,6 +1150,7 @@ class Session:
         "requests",
         "requests_at",
         "requests_mark",
+        "settings",
     )
 
     def __init__(
@@ -1153,13 +1160,10 @@ class Session:
         name: str | None = None,
         work_dir: str | None = None,
         sizes: Mapping[str, SymbolValue] | None = None,
-        codegen: Codegen = "first",
+        codegen: Codegen = Codegen.FIRST,
         namer: Namer | None = None,
-        disabled_moves: Iterable[str] = (),
+        settings: RunSettings | None = None,
         catalogue: Mapping[str, AuthoredMove] | None = None,
-        agent_phases: Iterable[str] = (),
-        requests_at: str = "",
-        sync_mode: str = "",
     ) -> None:
         """Open a session on ``sdfg``.
 
@@ -1167,28 +1171,24 @@ class Session:
         :param codegen: How a kernel without a build of its own is built when the program is timed or finalized:
             ``first``, stage 5's first configuration. ``sweep``, the fastest correct one of stage 6's sweep.
         :param namer: The row names ``sdfg`` already carries (a copy of another session's). Fresh by default.
-        :param disabled_moves: Move categories, move kinds, ``authored`` or ``all``
-            (:func:`~tactics.stages.categories.checked_moves`) this run switches off: no listing offers them, no call
-            applies one, and no default runs one.
-        :param catalogue: The authored moves by kind (:mod:`~tactics.stages.authored`). The catalogue folder's by
-            default.
-        :param agent_phases: The phases the agent runs (:mod:`~tactics.stages.phases`). None named: every phase.
-            Every other phase runs its default when the agent passes it.
-        :param requests_at: The phase that ``advance_phase`` enters only after a transformation request, or a reason
-            for none, in the phase before it (``TACTICS_REQUESTS_AT``). Empty: never asked.
-        :param sync_mode: ``auto`` (empty: the same) or ``manual`` (:mod:`~tactics.stages.schedule`): only the manual
-            mode has the ``schedule`` phase.
-        :raises ValueError: A name in ``disabled_moves`` cannot be switched off or one in ``agent_phases`` is no phase, ``sync_mode``
-            no mode, or a catalogue entry does not load."""
+        :param settings: What the run fixes: the moves switched off (no listing offers them, no call applies one, and
+            no default runs one), the phases its agent runs (every other phase runs its default when the agent passes
+            it), the synchronization mode, the phase requests are asked at and the folder of user moves. Nothing
+            switched off and every phase by default.
+        :param catalogue: The authored moves by kind (:mod:`~tactics.stages.authored`). The settings' catalogue
+            folder's by default, else the judge's.
+        :raises ValueError: A catalogue entry does not load."""
+        #: What the run fixes.
+        self.settings = settings if settings is not None else RunSettings()
         #: How streams and synchronization are made. ``manual`` adds the ``schedule`` phase.
-        self.sync_mode = checked_sync_mode(sync_mode)
+        self.sync_mode = self.settings.sync_mode
         #: The schedule phase's edits of the kernels' scheduled bodies, in the order they were applied.
         self.schedule: tuple[ScheduleEdit, ...] = ()
         #: The serial schedule's runs at the check sizes, keyed by what they depend on
         #: (:func:`~tactics.schedule_phase.serial_key`): the stress check of every schedule move compares against them.
         self.serial_runs: SerialRuns | None = None
         #: The phases the agent runs, in order. The session starts in the first (:meth:`enter_first_phase`).
-        self.agent_phases = checked_phases(agent_phases, self.sync_mode is SyncMode.MANUAL)
+        self.agent_phases = self.settings.phases
         #: The phase the agent is in.
         self.phase: PhaseName = self.agent_phases[0]
         #: The program as the agent left each phase it left, for :meth:`prev_phase`.
@@ -1196,11 +1196,11 @@ class Session:
         #: Where each phase the agent entered starts in :attr:`applied`, for the summary of the phase it leaves.
         self.phase_starts: dict[PhaseName, int] = {}
         #: What is switched off for the whole run.
-        self.disabled_moves = checked_moves(disabled_moves)
+        self.disabled_moves = self.settings.disabled
         #: The authored moves this session offers, by kind (``authored``).
         # a copy: the caller may drop entries from its own catalogue, and the session's listing must not change with it
         self.authored: Mapping[str, AuthoredMove] = (
-            dict(catalogue) if catalogue is not None else load_catalogue(catalogue_dir())
+            dict(catalogue) if catalogue is not None else load_catalogue(self.settings.catalogue or catalogue_dir())
         )
         self.sdfg: dace.SDFG = sdfg
         self.targets = targets if targets is not None else Targets()
@@ -1312,7 +1312,7 @@ class Session:
         #: The transformations the agent asked for (:meth:`request_transformation`), recorded in order.
         self.requests: list[Request] = []
         #: The phase entered only after a request or a reason for none (:meth:`requests_refusal`). ``None``: never.
-        self.requests_at: PhaseName | None = checked_phases([requests_at])[0] if requests_at else None
+        self.requests_at = self.settings.requests_at
         #: How many :attr:`requests` there were when the agent entered its phase.
         self.requests_mark = 0
 
@@ -1743,7 +1743,7 @@ class Session:
 
         :raises RuntimeError: The program does not build or run. That is no wrong result."""
         trial = self.trial()
-        trial.sizes, trial.codegen = dict(check.sizes), "first"
+        trial.sizes, trial.codegen = dict(check.sizes), Codegen.FIRST
         try:
             report = trial.check_program(check.inputs, check.reference)
         finally:
@@ -1759,7 +1759,7 @@ class Session:
         self,
         moves: Sequence[Mapping[str, Any]],
         check: CheckData | None = None,
-        verify: VerifyMode = "batch",
+        verify: VerifyMode = VerifyMode.BATCH,
     ) -> BatchResult:
         """Apply ``moves`` atomically (all or nothing, at most :data:`UNDO_DEPTH` moves) and optionally check
         correctness at check sizes.
@@ -1805,7 +1805,7 @@ class Session:
         the caller restores them when this raises."""
         results: list[MoveResult] = []
         checked = check if verify != "none" and check is not None and check.reference is not None else None
-        if verify == "none":
+        if verify == VerifyMode.NONE:
             unchecked = "not checked (verify none): performance checks the program"
         elif check is None or check.reference is None:
             unchecked = "the bench has no reference here"
@@ -1842,7 +1842,7 @@ class Session:
             if result.status is not MoveStatus.APPLIED:
                 return refused(index, "apply", str(result.reason) or result.status.name.lower(), result.refusal)
             results.append(result)
-            if checked is not None and verify == "each":
+            if checked is not None and verify == VerifyMode.EACH:
                 try:
                     wrong = self.check_numerics(checked)
                 except RuntimeError as err:
@@ -1851,7 +1851,7 @@ class Session:
                     return refused(index, "check", wrong)
             elif checked is not None and index < len(moves) - 1:
                 after.append(self.saved())
-        if checked is not None and verify == "batch":
+        if checked is not None and verify == VerifyMode.BATCH:
             try:
                 wrong = self.check_numerics(checked)
             except RuntimeError as err:  # the program the whole batch leaves: the check after its last move
@@ -1885,7 +1885,7 @@ class Session:
         """Run the default of ``phase``, which the agent does not run, and say what it did."""
         match phase:
             case PhaseName.STRUCTURED:
-                self.run_defaults("moves")
+                self.run_defaults(Stage.MOVES)
                 return f"{phase}: the default moves"
             case PhaseName.SCOPES:
                 kernels = self.default_scopes()
@@ -1900,7 +1900,7 @@ class Session:
         """What leaving ``phase`` does: leaving the scopes places every kernel (what no scope covers gets its default
         scope first)."""
         if phase is PhaseName.SCOPES:
-            self.run_defaults("placement")
+            self.run_defaults(Stage.PLACEMENT)
             return "placement: every kernel placed"
         return None
 
@@ -2009,20 +2009,20 @@ class Session:
         done: object
         changed: object
         match stage:
-            case "moves":
+            case Stage.MOVES:
                 done = changed = self.default_moves()
-            case "finish":
+            case Stage.FINISH:
                 done = changed = self.finish_moves()
-            case "scopes":
+            case Stage.SCOPES:
                 self.keep_unscoped()
                 done = changed = self.default_scopes()
-            case "placement":
+            case Stage.PLACEMENT:
                 self.keep_unscoped()
                 scoped = self.default_scopes() if self.unplaced is None else []
                 placed = self.default_placement()
                 changed = scoped or placed is not None
                 done = placed or PlaceResult(status=MoveStatus.ILLEGAL, reason="the kernels are placed already.")
-            case "round":
+            case Stage.ROUND:
                 return self.rewind()
         if changed:
             self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=f"{DEFAULTS_PREFIX}{stage}", labels=(), reason=""))
@@ -2107,7 +2107,7 @@ class Session:
     def authored_moves(self, kind: str | None, structured: dace.SDFG, scope: str | None) -> list[Move]:
         """The authored moves of ``kind`` (every kind when ``None``) that match rows of ``structured``. None while
         they are switched off."""
-        if AUTHORED in self.disabled_moves:
+        if Group.AUTHORED in self.disabled_moves:
             return []
         # set only inside a kernel: an answer carries the fields set, and apply_move takes no scope
         scoped: dict[str, str] = {} if scope is None else {"scope": scope}
@@ -2316,9 +2316,9 @@ class Session:
     def apply_authored_move(self, move: AuthoredMove, names: tuple[str, ...], scope: str | None) -> MoveResult:
         """Apply the authored ``move`` on the rows ``names`` (of kernel ``scope``'s body, or the program). Refused,
         with nothing changed, when authored moves are off, a label is unknown, or the transformation does not apply."""
-        if AUTHORED in self.disabled_moves:
+        if Group.AUTHORED in self.disabled_moves:
             reason = Refused(
-                f"{move.kind} belongs to {AUTHORED}, which this run has switched off.", Refusal.CATEGORY_OFF
+                f"{move.kind} belongs to {Group.AUTHORED}, which this run has switched off.", Refusal.CATEGORY_OFF
             )
             return illegal(move.kind, names, reason)
         if len(names) != len(move.rows):
@@ -2985,7 +2985,7 @@ class Session:
         values: Sequence[Sequence[int]],
         inputs: dict[str, np.ndarray],
         reference: Reference | None,
-        codegen: Codegen = "first",
+        codegen: Codegen = Codegen.FIRST,
         scope: str | None = None,
     ) -> TuneResult:
         """Measure the program with the move ``kind`` on ``labels`` (in kernel ``scope``, as :meth:`apply_move`) at
@@ -4044,7 +4044,7 @@ class Session:
         the winner of stage 6's sweep (one swept before for the same source and sizes is relinked and never swept again.
         A sweep without a correct winner falls back to the first configuration, and so does a kernel taking a symbol
         only the running program computes, or one without a NumPy oracle: nothing checks its variants)."""
-        if self.codegen == "first" or self.pipeline is not None:
+        if self.codegen == Codegen.FIRST or self.pipeline is not None:
             self.first_build(name)
             return
         src = self.default_kernel(name)
@@ -4089,7 +4089,7 @@ class Session:
         ``names``. The result is the serial one's: the same units, variants and archives, bound in the same order. A
         failed build raises once the kernels before it are linked. Any other codegen builds one after another."""
         todo = [name for name in dict.fromkeys(names) if name not in self.builds]
-        if self.codegen != "first" or self.pipeline is not None:
+        if self.codegen != Codegen.FIRST or self.pipeline is not None:
             for name in todo:
                 self.default_build(name)
             return
@@ -4262,10 +4262,7 @@ class Session:
             codegen=self.codegen,
             namer=copy.deepcopy(self.namer),
             catalogue=self.authored,
-            agent_phases=self.agent_phases,
-            disabled_moves=self.disabled_moves,
-            requests_at=self.requests_at or "",
-            sync_mode=self.sync_mode,
+            settings=self.settings,
         )
         # a winner or first build the trial makes is keyed by its source and sizes, so it also serves the session
         copied.swept, copied.swept_dir = PublishingCache(self.swept), self.swept_dir
@@ -4373,7 +4370,7 @@ class Session:
         with self.stopper.armed():
             trial = self.trial()
             # stage 5's first configuration, as check_numerics builds it: a check builds once, never sweeps
-            trial.codegen = "first"
+            trial.codegen = Codegen.FIRST
             trial.sizes = dict(sizes)
             try:
                 devices, moves, run_inputs, run_reference = trial.whole_program_run(inputs, reference)

@@ -16,8 +16,9 @@ from hpcagent_bench.harness.prompts import build_prompt
 from hpcagent_bench.harness.task import Task
 
 from tactics.paths import REPO_ROOT
+from tactics.run_settings import RunSettings
 from tactics.server import kinds_offered
-from tactics.stages.categories import checked_moves
+from tactics.stages.categories import Category, Group
 from tactics.stages.moves import MOVE_SHAPES
 from tactics.stages.phases import PhaseName, checked_phases
 from tactics.wire import TOOLS
@@ -112,13 +113,18 @@ def inserted_texts(packet: str) -> list[str]:
 def disabled_moves(packet: str) -> frozenset[str]:
     """What a session of ``packet`` on a one-node bench switches off: its own setting and communication."""
     spelled = dict(packets.resolve(packet, "cpp").env).get("TACTICS_DISABLED_MOVES", "")
-    return checked_moves(name for name in spelled.split(",") if name) | {"communication"}
+    own = {"disabled": [name for name in spelled.split(",") if name]}
+    return RunSettings.model_validate(own).disabled | {Category.COMMUNICATION}
 
 
 def test_packets_with_kernel_tools_and_moves_prefer_moves(registered: None) -> None:
     own = yaml.safe_load((PLUGIN / "plugin.yaml").read_text(encoding="utf-8"))["packets"]
     with_kernels = [name for name in own if "write_kernel" in packets.resolve(name, "cpp").tools]
-    with_moves = [name for name in with_kernels if disabled_moves(name) != checked_moves(["all"])]
+    with_moves = [
+        name
+        for name in with_kernels
+        if disabled_moves(name) != RunSettings.model_validate({"disabled": [Group.ALL]}).disabled
+    ]
 
     told = {name: PREFER_MOVES in inserted_texts(name) for name in with_kernels}
 

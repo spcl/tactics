@@ -12,7 +12,7 @@ from typing import Any, cast
 import pytest
 from test_apply_moves import check, counted_checks, fusions, session, tiles
 
-from tactics.session import VerifyMode
+from tactics.wire import VerifyMode
 
 #: A verify value that is none of batch, each or none, as a misconfigured or creative caller sends.
 UNRECOGNIZED_VERIFY: tuple[str, ...] = ("sometimes", "BATCH", "Each", "NONE")
@@ -40,7 +40,7 @@ def test_verify_each_names_the_first_wrong_move(tmp_path: Path, monkeypatch: pyt
     sut = session(tmp_path)
     seen = counted_checks(sut, monkeypatch, wrong_from=0)
 
-    done = sut.apply_moves(tiles(sut, 3), check(), verify="each")
+    done = sut.apply_moves(tiles(sut, 3), check(), verify=VerifyMode.EACH)
 
     assert (done.status, done.failed_at, done.substep) == ("refused", 0, "check"), "the first wrong move is named"
     assert seen == [1], "a check after the first move, the wrong one"
@@ -67,7 +67,7 @@ def test_a_not_found_label_mid_batch_is_refused_and_restores_even_unchecked(tmp_
     before = sut.describe()
     moves: list[dict[str, Any]] = [tiles(sut, 1)[0], {"kind": "doall-fusion", "labels": ["no_such_row", "doall0"]}]
 
-    done = sut.apply_moves(moves, check(), verify="none")
+    done = sut.apply_moves(moves, check(), verify=VerifyMode.NONE)
 
     assert (done.status, done.failed_at, done.substep) == ("refused", 1, "apply")
     assert "no_such_row" in done.reason
@@ -80,7 +80,7 @@ def test_a_refused_batch_keeps_the_undo_stack_usable(tmp_path: Path, monkeypatch
     made before it must stay reachable by ``rollback`` afterwards, so the scan may not spend the undo stack."""
     sut = session(tmp_path)
     before = sut.describe()
-    first = sut.apply_moves(fusions(sut), verify="none")
+    first = sut.apply_moves(fusions(sut), verify=VerifyMode.NONE)
     assert first.status == "applied"
     seen = counted_checks(sut, monkeypatch, wrong_from=1)
 
