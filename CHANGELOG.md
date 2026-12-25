@@ -14,6 +14,8 @@
 
 ### Changed
 
+- **Install** *(breaking)*: `pip install "dace-tactics[dace-extended]"` is the one supported way. Without the extra, or
+  with spcl's `dace`, `import tactics` raises an error that names it.
 - **Plugin API 2**: `plugin.yaml` declares `api: 2`, which HPCAgent-Bench 1.2.1 requires.
 - **ICON VT recipe**: on the GPU each doall over the levels around doalls over blocks or cells becomes one doall over all
   of them, through `flatten-doalls`, `interchange-doall-for` and `doall-fission`.

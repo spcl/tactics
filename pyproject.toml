@@ -33,8 +33,6 @@ dependencies = [
     "ordered-set>=4.1.0",
     # DaCe's einsum of three or more operands imports it, but DaCe lists it only under its testing extras.
     "opt-einsum>=3.4.0",
-    # DaCe extended (import dace), released from the ThrudPrimrose/dace fork; never also install spcl's PyPI `dace`.
-    "dace-extended>=1.1.13",
     "dace-relayout>=0.5.0",
     # tactics.mcp_server: the tools as an MCP server (the low-level Server of the 2.x SDK) and its anyio event loop.
     "mcp>=2.3.0",
@@ -45,8 +43,11 @@ dependencies = [
 tactics-mcp = "tactics.mcp_server:main"
 
 [project.optional-dependencies]
+# The one supported install is dace-tactics[dace-extended]: the extra names the DaCe Tactics works on (import dace).
+# spcl's PyPI `dace` installs the same package and lacks its passes, so there is no extra for it.
+dace-extended = ["dace-extended>=1.1.13"]
 # Tactics supplies the SDFG cast callback it injects into relayout's `apply_requests`, and the blocked-FP
-# composition over FP-Arena's lowering (DaCe extended comes with tactics itself).
+# composition over FP-Arena's lowering (DaCe comes with the dace-extended extra).
 fparena = ["fp-arena>=0.4.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench. tactics_bench imports

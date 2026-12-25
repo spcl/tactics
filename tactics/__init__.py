@@ -2,6 +2,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Tactics: staged whole-program optimization over DaCe SDFGs, used through one :class:`~tactics.session.Session`."""
 
+from importlib.util import find_spec
+
+INSTALL = "Tactics needs DaCe extended: pip install 'dace-tactics[dace-extended]' (without the package `dace`)"
+try:
+    extended = find_spec("dace.transformation.passes.finalize")
+except ModuleNotFoundError as missing:
+    raise ImportError(INSTALL) from missing
+if extended is None:  # spcl's `dace`, which has the same import name
+    raise ImportError(INSTALL)
+
 # Must precede any ``dace.transformation.interstate`` import: extended's canonicalize -> vectorization ->
 # interstate import cycle only resolves when ``passes`` loads first.
 import dace.transformation.passes  # noqa: F401

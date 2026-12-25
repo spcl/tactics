@@ -25,7 +25,7 @@ jobs:
           activate-environment: true
           enable-cache: true
           cache-dependency-glob: pyproject.toml
-      - run: uv pip install -e '.[bench]' --group docs
+      - run: uv pip install -e '.[dace-extended,bench]' --group docs
       - run: sphinx-build -W --keep-going -b html docs docs/_build
       - uses: actions/upload-artifact@v4
         with:

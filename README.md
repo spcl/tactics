@@ -6,7 +6,7 @@
 Tactics lets an agent optimize whole DaCe programs on CPU and GPU through legal, checked moves. A **tactic** is a
 transformation rule (`tile-for`, `doall-fusion`, `interchange-for-doall`, ...), a **move** applies a tactic to labeled
 rows of the program, and the ordered moves of an episode form a replayable recipe. Install with
-`pip install dace-tactics` and import as `tactics`.
+`pip install "dace-tactics[dace-extended]"` and import as `tactics`.
 
 Every stage has a deterministic default, so the same `Session` API works unattended, with an agent, or interactively.
 Every kernel is verified against its Python oracle and the whole program against the benchmark reference.
@@ -82,7 +82,7 @@ SDFG 'blur_steps'
 ## Install and test
 
 ```bash
-pip install dace-tactics
+pip install "dace-tactics[dace-extended]"
 ```
 
 From a checkout (Linux):
@@ -90,7 +90,7 @@ From a checkout (Linux):
 ```bash
 sudo bash scripts/setup_apt.sh                                         # compilers, libomp, BLAS, binutils
 export "$(bash scripts/setup_hptt.sh "$HOME/hptt" | tail -1)"         # HPTT for CPU tensor transposes
-uv sync --extra bench --group dev
+uv sync --extra dace-extended --extra bench --group dev
 pre-commit install
 pytest -m "not integration and not cloudsc and not gpu and not vendor" # unit suite
 pytest -m integration                                                  # compile and run tests
