@@ -206,7 +206,8 @@ def snapshot_applies(state: SDFGState, entry: nodes.MapEntry) -> bool:
     try:
         applied = snapshot(twin_state, twin_entry, written)
         # the twin lacks the doalls that write the transients it reads, which validation warns of
-        with warnings.catch_warnings(action="ignore", category=UserWarning):
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", "WARNING: Use of uninitialized transient", UserWarning)
             twin_state.sdfg.validate()
         return applied
     except (ValueError, KeyError, dace.sdfg.InvalidSDFGError):

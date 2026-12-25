@@ -187,9 +187,6 @@ filterwarnings = [
     "ignore:Skipping (memcpy|memset) removal:UserWarning:dace\\.",
     # astunparse and gast, which DaCe's expansions run, still read ast.Num, which Python 3.12 deprecates
     "ignore:ast.Num is deprecated:DeprecationWarning:(dace|astunparse|gast)\\.",
-    # validation heuristics: a value a loop carries reads as uninitialized, a dynamic memlet's hull as negative
-    "ignore:WARNING. Use of uninitialized transient:UserWarning:dace\\.",
-    "ignore:Potential negative out-of-bounds memlet:UserWarning:dace\\.",
     # codegen puts a symbol-sized temporary on the heap, which is correct
     "ignore:Variable-length array \\w+ with size .* was allocated on the heap:UserWarning:dace\\.",
     # an empty map is legal (a split outside the range leaves one)
