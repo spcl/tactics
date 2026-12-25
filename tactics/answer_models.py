@@ -45,6 +45,8 @@ class Legality(Name):
 
     CHECKED = "checked"
     ASSUMED = "assumed"
+    #: Tactics proves some applications, and the agent answers for the others.
+    EITHER = "checked|assumed"
 
 
 #: The cap an unroll is checked at when it is listed. The agent passes its own to apply it.
@@ -117,6 +119,10 @@ class Move(Record):
     value: int | float | None = None
     #: For ``early-exit``, the test the loop breaks on. Listed without one, the agent passes it.
     condition: str | None = None
+    #: For ``exit-on-convergence``, how far an element may still move (``None``: not at all), and how many iterations
+    #: pass per comparison. ``containers`` names what it watches, empty for everything the loop carries.
+    tolerance: float | None = None
+    every: int = 1
     #: For ``relayout``, the operation it applies. Listed with :func:`~tactics.stages.layout.transposes`.
     operation: dict[str, object] = {}
     #: For ``split-doall``, the parameter it cuts and where (``{"i": "N - 1"}``). Listed without one, the agent passes it.
@@ -160,6 +166,8 @@ class MoveResult(Record):
     refusal: RefusalOutcome | None = None
     #: Whether the move was applied with ``force``, past a check that refused it.
     forced: bool = False
+    #: Who answers for an applied move: ``checked`` or ``assumed``, never ``either``. ``None`` once refused.
+    legality: Legality | None = None
     #: What the agent should know about an applied move. ``None`` without anything to say.
     warning: str | None = None
     #: After an applied move, the subtree it rewrote (or the whole tree when the change reaches the top level).

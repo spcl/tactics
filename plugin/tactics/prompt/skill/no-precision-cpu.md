@@ -40,6 +40,8 @@ A move changes how the program runs and keeps what it computes. Each kind says w
 - **assumed**: valid only if a fact about the inputs holds that Tactics cannot check. You answer for it with a
   required `because`, the fact in plain words, kept in the journal and the report. The oracle check still runs at
   the check sizes, which may not reveal a wrong assumption.
+- **checked|assumed**: checked when Tactics proves this application, else refused until `because` states the fact. The
+  refusal says what is not proven.
 - **Specializing**: `propagate-config` takes a list of values per name (`{"mode": [0, 1]}`). The program runs the
   body specialized for the combination the arguments equal, and the original body for any other value, so it is
   checked. A single-value list is a specialization on that value plus the original branch. `specialize-symbol` (`symbol`,
@@ -50,7 +52,13 @@ A move changes how the program runs and keeps what it computes. Each kind says w
   `changed[0] == 0`, and `because`, why the skipped iterations change nothing beyond the task's tolerance. The names are
   those the tree shows, inside a kernel too. The condition takes comparisons, `and`, `or`, `not`, `+ - *` and `abs`
   (no division: write `x < bound * y`). A sum or a maximum it needs (whether a sweep changed anything) must already be a
-  scalar of the program: the move builds none. It closes most other moves on that loop, so apply it late.
+  scalar of the program: `early-exit` builds none. It closes most other moves on that loop, so apply it late.
+- **Leaving a loop that settled**: `exit-on-convergence` builds the test itself. It copies the watched arrays before an
+  iteration, compares them after it and leaves the loop when nothing changed. Without arguments it watches everything
+  the loop carries and is checked when the body reads no loop counter and hands no symbol on. A `tolerance`, or
+  `containers` that leave out carried state, makes it assumed and needs `because`. Each comparison costs a copy and a
+  sweep, so a loop that never settles gets slower: measure it, and try `every`. A loop that stops early on the inputs
+  you measure may run longer on the graded ones.
 - **Narrowing index arrays**: `compress-indices` takes `containers`, read-only integer index arrays, and one `dtype`
   (`uint8`, `uint16`, `int8` or `int16`). A range check on the program's first call (the untimed warmup) picks a body
   reading them narrowed when every value fits, else the original body, and nothing aborts. The check runs again only
@@ -85,7 +93,8 @@ A move changes how the program runs and keeps what it computes. Each kind says w
 | a loop or doall of a few constant iterations | `unroll-for`, `unroll-doall` |
 | an argument that takes a few listed values (`K`, a mode flag) | `propagate-config` |
 | an argument the grading section fixes to one value for every call | `specialize-symbol` |
-| a loop of a fixed count that is done early (a converged solver, a sweep that changes nothing) | `early-exit` |
+| a loop of a fixed count whose state stops changing (relaxation, propagation) | `exit-on-convergence` |
+| a loop of a fixed count that is done once a scalar it computes says so (a residual below a bound) | `early-exit` |
 | a `lib_copy` or other call in a loop that never changes its inputs, or between two loops | `lib-before`, `lib-after`, `lib-into` |
 | short doall ranges that leave threads idle | `flatten-doalls` |
 | iterations of uneven cost, in a CPU kernel | `set-schedule-cpu` with `dynamic` or `guided` |
@@ -141,6 +150,7 @@ lib-into(lib_<family>,state) [schedule] checked: a library call joins an existin
 propagate-config() config_values [algorithmic] reach=program checked: the program gets one body specialized for each combination of the listed values, and keeps the original for any other.
 specialize-symbol() symbol value [algorithmic] reach=program assumed: the program is built for one value of the symbol and has no body for any other.
 early-exit(for) condition [algorithmic] assumed: for i: B becomes for i: B, if condition: break. A reduction the condition needs (nothing changed) must already be a scalar of the program: the move builds none.
+exit-on-convergence(for) containers? tolerance? every? [algorithmic] reach=program checked|assumed: the loop breaks after an iteration that changed nothing watched. Proven without a tolerance when all it carries is watched and the body reads no counter.
 compress-indices() containers dtype [layout] reach=program checked: index arrays are read narrowed when a range check on the first call finds that every value fits, else as they were.
 compress-indices-assumed() containers dtype [layout] reach=program assumed: the index arrays are read narrowed, with no check and no other body.
 persistent-kernel(for|state|doall,...) scope [mapping] reach=kernel checked: consecutive rows of one kernel run as one persistent kernel.

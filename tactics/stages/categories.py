@@ -37,6 +37,7 @@ class MoveName(Name):
     PROPAGATE_CONFIG = "propagate-config"
     SPECIALIZE_SYMBOL = "specialize-symbol"
     EARLY_EXIT = "early-exit"
+    EXIT_ON_CONVERGENCE = "exit-on-convergence"
     INLINE_LIBRARY = "inline-library"
     SET_LIBRARY_IMPLEMENTATION = "set-library-implementation"
     SET_FP_MODE = "set-fp-mode"
@@ -161,6 +162,8 @@ CATEGORIES: tuple[MoveCategory, ...] = MoveTable(
                 MoveTraits(kind=MoveName.SPECIALIZE_SYMBOL, reach=Reach.PROGRAM, legality=Legality.ASSUMED),
                 # that the iterations a condition skips change nothing beyond the task's tolerance is the agent's fact
                 MoveTraits(kind=MoveName.EARLY_EXIT, legality=Legality.ASSUMED),
+                # proven for an exact comparison of everything carried, else the agent's fact
+                MoveTraits(kind=MoveName.EXIT_ON_CONVERGENCE, reach=Reach.PROGRAM, legality=Legality.EITHER),
                 MoveTraits(kind=MoveName.INLINE_LIBRARY),
                 MoveTraits(kind=MoveName.SET_LIBRARY_IMPLEMENTATION),
             ),

@@ -45,7 +45,7 @@ NONE = "none"
 #: The fields a move line prints first, in this order, instead of as ``name=value``.
 MOVE_HEAD = ("kind", "labels")
 #: The fields a result line prints in its own places.
-RESULT_HEAD = ("status", "kind", "labels", "reason", "warning", "tree")
+RESULT_HEAD = ("status", "kind", "labels", "reason", "warning", "tree", "legality")
 
 #: Significant digits a measured number keeps: timings repeat to about 1%, so more digits are noise.
 DIGITS = 3

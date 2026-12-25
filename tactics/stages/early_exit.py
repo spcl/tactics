@@ -229,13 +229,13 @@ def has_exit(loop: LoopRegion, test: ast.expr) -> bool:
     )
 
 
-def add_exit(loop: LoopRegion, test: ast.expr) -> None:
-    """``if test: break`` after the last block of ``loop``'s body."""
-    (end,) = [block for block in loop.nodes() if loop.out_degree(block) == 0]
-    guard = ConditionalBlock("early_exit", sdfg=loop.sdfg)
-    loop.add_node(guard, ensure_unique_name=True)
-    branch = ControlFlowRegion(f"{guard.label}_taken", sdfg=loop.sdfg)
+def add_exit(region: ControlFlowRegion, test: ast.expr, label: str = "early_exit") -> None:
+    """``if test: break`` after the last block of ``region``, a loop's body or a part of it."""
+    (end,) = [block for block in region.nodes() if region.out_degree(block) == 0]
+    guard = ConditionalBlock(label, sdfg=region.sdfg)
+    region.add_node(guard, ensure_unique_name=True)
+    branch = ControlFlowRegion(f"{guard.label}_taken", sdfg=region.sdfg)
     guard.add_branch(CodeBlock([ast.Expr(value=test)]), branch)
-    branch.add_node(BreakBlock(f"{guard.label}_break", sdfg=loop.sdfg), is_start_block=True)
-    loop.add_edge(end, guard, dace.InterstateEdge())
-    loop.sdfg.root_sdfg.reset_cfg_list()
+    branch.add_node(BreakBlock(f"{guard.label}_break", sdfg=region.sdfg), is_start_block=True)
+    region.add_edge(end, guard, dace.InterstateEdge())
+    region.sdfg.root_sdfg.reset_cfg_list()

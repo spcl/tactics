@@ -101,8 +101,8 @@ override-dependencies = ["dace ; sys_platform == 'never'",
 [tool.uv.sources]
 fp-arena = { git = "https://github.com/spcl/FP-Arena", rev = "a9f12a4ecf12cd3402ee5325113a492987fd3a2a" }
 dace-extended = { git = "https://github.com/spcl/dace", rev = "28e9dd28a288507f68890dd3d3f6a4db6ccfb86b" }
-hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "c026b141e3dc08ae2782d4fb3fd037c6b1994188" }
-hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "c026b141e3dc08ae2782d4fb3fd037c6b1994188", subdirectory = "agent" }
+hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "cbe1e40a222fa15ec01981c4cbf273230b9752a5" }
+hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "cbe1e40a222fa15ec01981c4cbf273230b9752a5", subdirectory = "agent" }
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]

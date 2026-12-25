@@ -30,13 +30,14 @@ Stage 2 reshapes loop nests and dataflow through legal DaCe transformations. Age
 ``structural_cleanup``. A move retires the labels of consumed rows and assigns fresh labels to newly created rows.
 
 - **Discovery**: ``list_move_kinds()`` lists every move kind, its row signature, arguments, category, device, reach, legality
-  (``checked`` or ``assumed``), and inverse; see the auto-generated reference in :doc:`moves`.
+  (``checked``, ``assumed`` or ``checked|assumed``), and inverse; see the auto-generated reference in :doc:`moves`.
   ``list_moves()`` lists legal candidates for the current program (filtering map-fusion pairs to data-linked and
   adjacent pairs to avoid quadratic blowup; ``apply_move`` still accepts any valid pair).
 
 - **Legality**: ``checked`` moves pass DaCe's ``can_be_applied``, dependence analysis, or Tactics refusal rules;
   ``assumed`` moves (``specialize-symbol``, ``early-exit``, ``compress-indices-assumed``, ``set-fp-mode``,
   ``change-precision``, manual sync moves) require a ``because`` rationale from the agent and are validated numerically at runtime.
+  A ``checked|assumed`` move (``exit-on-convergence``) is checked where Tactics proves the application, else assumed.
 
 - **Move categories**: every move has a category. A run switches off categories or single kinds
   (:doc:`move-categories`).

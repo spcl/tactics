@@ -19,6 +19,7 @@ from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.code import CodeLibraryNode
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.libraries.standard.nodes.sync import Sync, SyncScope
+from dace.sdfg.nodes import MapEntry
 from dace.sdfg.state import LoopRegion
 
 from tactics.ir.names import is_copy, is_copy_tasklet
@@ -108,6 +109,16 @@ def copy_after_a_loop(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]
     for i in range(1, N):
         b[i] = np.sin(b[i - 1]) + c[i]
     d[:] = a
+
+
+@dace.program
+def copy_beside_doalls(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
+    for _ in range(TRIPS):
+        b[:] = a
+        for i in dace.map[1:N]:
+            c[i] = a[i - 1] + b[i]
+        for i in dace.map[1:N]:
+            a[i] = 0.5 * c[i]
 
 
 def session(program: DaceProgram, tmp_path: pathlib.Path) -> Session:
@@ -490,3 +501,19 @@ def test_a_one_element_copy_is_a_copy_edge_again_once_scopes_are_made(tmp_path: 
 
     assert copy_rows(sut) == []
     assert all("copy" not in kernel.name for kernel in sut.list_kernels())
+
+
+def test_a_copy_the_split_takes_along_is_judged_in_its_new_state(tmp_path: Path) -> None:
+    # Reproducer (never remove): splitting the state at the doall moved the copy into the first part, and the move then
+    # looked it up in the second one, a KeyError.
+    sut = session(copy_beside_doalls, tmp_path)
+    (row,) = copy_rows(sut)
+    doalls = [name for name, (obj, _) in sut.row_index().items() if isinstance(obj, MapEntry)]
+    values = arrays(3, 3)
+    before = run(sut.sdfg, "abc", values)
+
+    done = sut.apply_move("lib-before", [row, doalls[0]])
+
+    assert done.status is MoveStatus.APPLIED, done
+    for got, want in zip(run(sut.sdfg, "abc", values), before, strict=True):
+        np.testing.assert_allclose(got, want)

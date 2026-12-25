@@ -262,6 +262,7 @@ from tactics.stages.precision import (
 from tactics.stages.requests import Example, Request, RequestResult, example_refusal
 from tactics.stages.requests import refused as request_refused
 from tactics.stages.schedule import (
+    ASSUMED_KINDS,
     SCHEDULE_KINDS,
     ScheduleEdit,
     SyncMode,
@@ -564,20 +565,22 @@ def illegal(kind: str, labels: tuple[str, ...], reason: str, status: MoveStatus 
 def stated_assumption[F: Callable[..., "MoveResult"]](apply: F) -> F:
     """``apply`` (:meth:`~tactics.session.Session.apply_move`) for a kind :data:`~tactics.stages.categories.MOVES`
     marks assumed: refused before anything changes when ``because`` is empty, and an applied one answers ``assumes:
-    <because>``."""
+    <because>``. A kind that is checked or assumed by its arguments answers so when this application is assumed
+    (:meth:`~tactics.session.Session.commit_structured` refuses it without ``because``)."""
 
     @functools.wraps(apply)
     def run(
         session: Session, kind: str, labels: Sequence[str], *args: Any, because: str = "", **kwargs: Any
     ) -> MoveResult:
-        if kind not in MOVES or MOVES[kind].legality is not Legality.ASSUMED:
+        legality = MOVES[kind].legality if kind in MOVES else Legality.CHECKED
+        if legality is Legality.CHECKED:
             return apply(session, kind, labels, *args, because=because, **kwargs)
         stated = because.strip()
-        if not stated:
+        if not stated and legality is Legality.ASSUMED:
             why = Refused(f"{kind} is an assumed move: say why it stays correct (because).", Refusal.ARGUMENT)
             return illegal(kind, tuple(labels), why)
         result = apply(session, kind, labels, *args, because=because, **kwargs)
-        if result.status is not MoveStatus.APPLIED:
+        if result.status is not MoveStatus.APPLIED or result.legality is not Legality.ASSUMED:
             return result
         assumes = f"assumes: {stated}"
         return result.model_copy(
@@ -1267,11 +1270,28 @@ class Session:
             build."""
         if self.schedule and done.kind not in SCHEDULE_KINDS:
             self.check_schedule(done.kind)
+        done = self.justified(done)
         self.applied.append(done)
         self.program_version += 1
         self.made_by_last = (-1, frozenset())
         self.remember()
         return done
+
+    def justified(self, done: MoveResult) -> MoveResult:
+        """The applied ``done`` with its legality: the planner's where it found one, else assumed for a forced move,
+        a schedule move and what the agent wrote, else the kind's own.
+
+        :raises ValueError: A kind that is checked or assumed by its arguments came without the planner's finding."""
+        if done.legality is not None:
+            return done
+        authored = done.kind in self.authored or done.kind == "write-kernel"
+        if done.forced or authored or done.kind in ASSUMED_KINDS:
+            legality = Legality.ASSUMED
+        else:
+            legality = MOVES[done.kind].legality if done.kind in MOVES else Legality.CHECKED
+        if legality is Legality.EITHER:
+            raise ValueError(f"{done.kind}: nothing says whether this application is checked or assumed")
+        return done.model_copy(update={"legality": legality})
 
     @undone_on_failure
     def undo(self) -> MoveResult:
@@ -1280,7 +1300,7 @@ class Session:
         it changes nothing."""
         if not self.history:
             reason = f"nothing to roll back: no change was made, or the last {UNDO_DEPTH} are taken back; unchanged."
-            return MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=(), reason=reason)
+            return self.justified(MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=(), reason=reason))
         saved, counters = self.history.pop(), self.namer.counters
         undone = self.applied[min(len(saved.applied), len(self.applied) - 1)]
         viewed, languages = self.expanded, self.languages
@@ -1291,7 +1311,9 @@ class Session:
         self.expanded |= {label: shown for label, shown in viewed.items() if label in live}
         self.languages |= {label: lang for label, lang in languages.items() if label in live}
         self.namer.counters = {kind: max(n, saved.namer.counters.get(kind, 0)) for kind, n in counters.items()}
-        return MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=undone.labels, reason=f"undid {undone.kind}")
+        return self.justified(
+            MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=undone.labels, reason=f"undid {undone.kind}")
+        )
 
     def request_transformation(
         self,
@@ -1920,7 +1942,9 @@ class Session:
             move
             for move in moves
             # an authored kind has no row of the table: authored_moves already left it out when switched off
-            if (move.kind not in MOVES or self.runs_here(move.kind)) and wanted <= OrderedSet(move.labels)
+            if (move.kind not in MOVES or self.runs_here(move.kind))
+            and (scope is None or move.kind not in MOVES or MOVES[move.kind].reach is not Reach.PROGRAM)
+            and wanted <= OrderedSet(move.labels)
         ]
 
     def runs_here(self, kind: str) -> bool:
@@ -2601,6 +2625,8 @@ class Session:
         because: str = "",
         lifetime: str | None = None,
         condition: str | None = None,
+        tolerance: float | None = None,
+        every: int = 1,
     ) -> MoveResult:
         """Apply one fusion, fission or interchange to the tree rows ``labels`` name. Their labels retire, and the rows
         the move makes are named afresh. Inside a kernel (``scope``), a structured move rewrites its body before
@@ -2630,17 +2656,19 @@ class Session:
         :param container: For ``sink-invariant-code``, the temporary whose statements sink into the row. For
             ``lift-transient``, ``privatize-transient`` and ``set-lifetime``, the temporary.
         :param containers: For ``compress-indices`` and ``compress-indices-assumed``, the read-only integer arrays to
-            narrow to ``dtype``.
+            narrow to ``dtype``. For ``exit-on-convergence``, the arrays watched, none for all the loop carries.
+        :param tolerance: For ``exit-on-convergence``, the largest change of an element that counts as none.
+        :param every: For ``exit-on-convergence``, compare in each every-th iteration.
         :param lifetime: For ``set-lifetime``: ``scope``, ``program`` or ``persistent``.
         :param depth: For ``set-pipeline-depth``, the stages of the loop's pipeline (2 or more).
         :param at: For ``split-doall``, the parameter to cut and the expression it is cut at, e.g. ``{"i": "2"}``.
         :param condition: For ``early-exit``, the test after each iteration that leaves the loop.
         :param because: For an assumed kind, the fact about the inputs the move rests on. :func:`stated_assumption`
-            refuses the move without one and repeats it in the answer.
+            refuses the move without one and repeats it in the answer. A kind checked or assumed by its arguments
+            needs one only when it is not proven.
         :returns: The outcome. Nothing but ``applied`` touches the program, and a move that raises leaves it as it was.
         :raises ValueError: ``kind`` is unknown or ``labels`` has the wrong count.
         """
-        del because  # checked and repeated by stated_assumption
         names = tuple(labels)
         if kind in self.authored:
             missing = self.unknown_scope(kind, names, scope)
@@ -2695,6 +2723,10 @@ class Session:
                 depth=depth,
                 at=dict(at or {}),
                 condition=condition,
+                containers=list(containers),
+                tolerance=tolerance,
+                every=every,
+                because=because,
             )
         )
 
@@ -2767,6 +2799,9 @@ class Session:
             symbol=move.symbol,
             value=move.value,
             condition=move.condition,
+            containers=move.containers,
+            tolerance=move.tolerance,
+            every=move.every,
             in_persistent=kind == SET_SCHEDULE_CPU and self.in_persistent_run(scope, rows[0][1], target),
         )
         if kind == SET_IMPLEMENTATION and isinstance(plan, Rewrite):
@@ -2781,6 +2816,9 @@ class Session:
             plan = self.persistent_exit_refusal(scope, cast(LoopRegion, rows[0][0])) or plan
         if not isinstance(plan, Rewrite):
             return illegal(kind, names, plan)
+        if plan.unproven and not move.because.strip():
+            why = f"{kind} is not proven here: {plan.unproven}. Say why it stays correct (because)."
+            return illegal(kind, names, Refused(why, Refusal.ARGUMENT))
         done = self.committed(kind, names, plan, scope, target)
         if kind in DEVICE_KINDS and scope is not None and done.status is MoveStatus.APPLIED:
             made = Move(
@@ -2868,9 +2906,10 @@ class Session:
                 reason=plan.name,
                 scope=scope,
                 forced=forced,
+                legality=plan.legality,
                 warning=FORCED_WARNING if forced else None,
             )
-            self.recorded(done)
+            done = self.recorded(done)
             self.made_by_last = (len(self.applied) - 1, frozenset(self.labels_in(scope, target) - labels_now))
         return done
 
@@ -3051,7 +3090,9 @@ class Session:
         reason = (
             f"rollback: {kind} on the rows {last.kind} made takes it back; the program and its labels are as before it"
         )
-        return MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=names, reason=reason, scope=scope)
+        return self.justified(
+            MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=names, reason=reason, scope=scope)
+        )
 
     def metrics(self, label: str) -> str:
         """Symbolic work and depth of a top-level map, a top-level loop or a kernel, by DaCe's analyses."""
