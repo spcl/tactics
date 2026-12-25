@@ -12,8 +12,8 @@
 - **`early-exit`**: assumed move (`algorithmic`) that leaves a sequential loop once the agent's `condition` holds at
   the end of an iteration. `lib-after` and `lib-before` no longer move a call across a break, `persistent-kernel` refuses
   a loop with a jump, and work and depth count a loop with a break at all its iterations.
-- **`tactics-phases-*` packets**: each arm of the tactics-phases study is one packet with its prompt, tool texts and phase
-  guides, since HPCAgent-Bench 1.2.1 takes no `TACTICS_*` settings in a site file.
+- **`tactics-phases-*` packets**: one packet per setup, with its prompt, tool texts and phase guides
+  (`plugin/tactics/guides`), since HPCAgent-Bench 1.2.1 takes no `TACTICS_*` settings in a site file.
 - **`specialize-symbol`**: assumed move (`algorithmic`) fixing one scalar argument or free symbol to a constant
   value via DaCe's `specialize_variant` (requires `because`; refused for written containers or once kernels exist).
 - **Argument casts** *(breaking)*: `change-precision` also casts a program argument (float64, float32, float16 on a CPU
@@ -23,6 +23,7 @@
 
 ### Changed
 
+- **Move catalogue in the prompt**: the page an agent reads once lists every move of its setup with what it does.
 - **Typed answers**: the answers an agent reads are rendered from typed models (`tactics.answer_models`, moved from the
   session and stages). A judge answer that does not fit its model raises with the tool's name.
 - **Move categories** *(breaking)*: eight categories with a device and reach per move replace the move families. Rename
@@ -44,7 +45,7 @@
   and its non-mutating legality checks (untile, config propagation, specialization). It needs `dace-extended>=1.2.0`,
   `hpcagent-bench>=1.2.1` and `hpcagent-agent>=1.2.1`. It reads DaCe's new default array lifetime,
   `Automatic`, where it read `Scope`.
-- **YAML manifests**: `plugin/tactics/plugin.toml` and the study `tools.toml` files are now `plugin.yaml` and
+- **YAML manifests**: `plugin/tactics/plugin.toml` and the setups' `tools.toml` files are now `plugin.yaml` and
   `tools.yaml`, matching HPCAgent-Bench v1.2.0. `TACTICS_TOOL_TEXTS` names a YAML file.
 
 - **User moves in a judge**: a judge loads a packet's `TACTICS_CATALOGUE` only from below its own
@@ -53,7 +54,7 @@
   loops with no parallel maps stay whole. Removed `OPEN_DEPTH` / `open_block` heuristics.
 - **Loop lifting**: use DaCe's `ParallelizeLoops` in the ICON VT recipe and blocked-FP preparation; emit `break`
   directly for inlined returns.
-- **Dependencies**: require `dace-relayout>=0.5.0`; declare all direct imports with current minimum floors; use
+- **Dependencies**: require `dace-relayout>=0.6.0`; declare all direct imports with current minimum floors; use
   `OrderedSet` and `networkx` for reachability.
 - **`get_performance` `measure` argument** *(breaking, replaces `timing`)*: `correctness|half|full` (`MeasureData`).
   `half` delegates size scaling to `numerical_oracle.scaled_sizes` and caches half-size draws/references per session.
@@ -77,6 +78,9 @@
 
 ### Fixed
 
+- **`list_moves` in the phase `scoped`** takes the `scope` its guide names, and without one lists the moves of every
+  kernel. It refused both, so an agent could list no move inside a kernel.
+- **Prompt examples** name no argument of a graded kernel, and a test keeps it so.
 - **Explicit errors**: an unknown `TACTICS_*` variable, a packet setting that is no list, phase guides outside the plugin's
   folder and a library without a file raise an error that names them. They fell back to a default before.
 - **`flatten-doalls`**: refused where the inner doall hands one array on through two nodes, which left an invalid program.
