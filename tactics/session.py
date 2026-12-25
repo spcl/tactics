@@ -36,8 +36,8 @@ from dace.codegen.common import get_gpu_backend
 from dace.libraries.standard.nodes.external_call import ExternalCall, data_name, external_calls
 from dace.sdfg import nodes
 from dace.sdfg.performance_evaluation.helpers import get_uuid
-from dace.sdfg.state import ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
-from dace.transformation.passes.megakernel.discovery import linear_chain
+from dace.sdfg.state import BreakBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
+from dace.transformation.passes.megakernel.discovery import holds_jump, linear_chain
 from dace.transformation.passes.privatize_transients import privatize_transient
 from ordered_set import OrderedSet
 from relayout.ops import Operation
@@ -184,6 +184,7 @@ from tactics.stages.moves import (
     COMPRESS_INDICES_ASSUMED,
     DEFAULT_ISA,
     DEVICE_KINDS,
+    EARLY_EXIT,
     FORCED_LOOP_TO_MAP,
     GPU_QUEUE_SCHEDULES,
     INLINE_LIBRARY,
@@ -201,6 +202,7 @@ from tactics.stages.moves import (
     SCOPE_KINDS,
     SET_FP_MODE,
     SET_IMPLEMENTATION,
+    SET_PIPELINE_DEPTH,
     SET_SCHEDULE_CPU,
     SET_SCHEDULE_GPU,
     SINK_INVARIANT_CODE,
@@ -364,8 +366,9 @@ def persistent_runs(body: dace.SDFG) -> list[tuple[str, ...]]:
     them are glue MegakernelLoops runs inside the persistent kernel."""
     runs: list[tuple[str, ...]] = []
     for region in body.all_control_flow_regions(recursive=True):
-        runs += [(b.label,) for b in region.nodes() if isinstance(b, LoopRegion) and b.loop_variable and holds_doall(b)]
-        with_doalls = [block.label for block in block_chain(region) or [] if holds_doall(block)]
+        blocks = [b for b in region.nodes() if not holds_jump(b)]  # MegakernelLoops runs no block with a jump
+        runs += [(b.label,) for b in blocks if isinstance(b, LoopRegion) and b.loop_variable and holds_doall(b)]
+        with_doalls = [b.label for b in block_chain(region) or [] if b in blocks and holds_doall(b)]
         if len(with_doalls) > 1:
             runs.append(tuple(with_doalls))
     return runs
@@ -395,6 +398,11 @@ def run_block(row: Row) -> ControlFlowBlock | Refused:
     obj, state = row
     if isinstance(obj, nodes.MapEntry) and state is not None:
         return state
+    if isinstance(obj, LoopRegion) and holds_jump(obj):
+        return Refused(
+            f"persistent-kernel runs no loop that leaves early: {tree_label(obj)!r} breaks, continues or returns.",
+            Refusal.WRONG_ROW_KIND,
+        )
     if isinstance(obj, SDFGState) or (isinstance(obj, LoopRegion) and obj.loop_variable):
         return obj
     return Refused(
@@ -695,6 +703,8 @@ class Move(Record):
     #: passes them.
     symbol: str | None = None
     value: int | float | None = None
+    #: For ``early-exit``, the test the loop breaks on. Listed without one, the agent passes it.
+    condition: str | None = None
     #: For ``relayout``, the operation it applies. Listed with :func:`~tactics.stages.layout.transposes`.
     operation: dict[str, object] = {}
     #: For ``split-doall``, the parameter it cuts and where (``{"i": "N - 1"}``). Listed without one, the agent passes it.
@@ -1650,6 +1660,8 @@ class Session:
                 lines.append(f"{label}  no work or depth (DaCe's analysis gives none for this row)")
         sizes = ", ".join(f"{name}={value}" for name, value in sorted(self.sizes.items()))
         note = "formulas in the sizes" if formula or not sizes else f"at {sizes}; formula=true for the formulas"
+        if any(isinstance(block, BreakBlock) for block in self.sdfg.all_control_flow_blocks(recursive=True)):
+            note += "; a loop with a break is costed at all its iterations"
         return "\n".join([f"work and depth ({note})", *lines])
 
     def expand(self, labels: Sequence[str]) -> str:
@@ -2689,6 +2701,7 @@ class Session:
         at: Mapping[str, str] | None = None,
         because: str = "",
         lifetime: str | None = None,
+        condition: str | None = None,
     ) -> MoveResult:
         """Apply one fusion, fission or interchange to the tree rows ``labels`` name. Their labels retire, and the rows
         the move makes are named afresh. Inside a kernel (``scope``), a structured move rewrites its body before
@@ -2722,6 +2735,7 @@ class Session:
         :param lifetime: For ``set-lifetime``: ``scope``, ``program`` or ``persistent``.
         :param depth: For ``set-pipeline-depth``, the stages of the loop's pipeline (2 or more).
         :param at: For ``split-doall``, the parameter to cut and the expression it is cut at, e.g. ``{"i": "2"}``.
+        :param condition: For ``early-exit``, the test after each iteration that leaves the loop.
         :param because: For an assumed kind, the fact about the inputs the move rests on. :func:`stated_assumption`
             refuses the move without one and repeats it in the answer.
         :returns: The outcome. Nothing but ``applied`` touches the program, and a move that raises leaves it as it was.
@@ -2781,6 +2795,7 @@ class Session:
                 container=container,
                 depth=depth,
                 at=dict(at or {}),
+                condition=condition,
             )
         )
 
@@ -2850,6 +2865,7 @@ class Session:
             at=move.at or None,
             symbol=move.symbol,
             value=move.value,
+            condition=move.condition,
             in_persistent=kind == SET_SCHEDULE_CPU and self.in_persistent_run(scope, rows[0][1], target),
         )
         if kind == SET_IMPLEMENTATION and isinstance(plan, Rewrite):
@@ -2860,6 +2876,8 @@ class Session:
                     f"{names[0]} takes one of {list(offered)} on this target; not {move.implementation!r}.",
                     Refusal.ARGUMENT,
                 )
+        if kind == EARLY_EXIT and scope is not None and isinstance(plan, Rewrite):
+            plan = self.persistent_exit_refusal(scope, cast(LoopRegion, rows[0][0])) or plan
         if not isinstance(plan, Rewrite):
             return illegal(kind, names, plan)
         done = self.committed(kind, names, plan, scope, target)
@@ -2869,6 +2887,27 @@ class Session:
             )
             self.device_moves = {**self.device_moves, scope: (*self.device_moves.get(scope, ()), made)}
         return done
+
+    def persistent_exit_refusal(self, scope: str, loop: LoopRegion) -> Refused | None:
+        """Why ``loop`` of kernel ``scope`` takes no early exit: it runs inside the kernel's persistent run or is
+        pipelined, and neither takes a break."""
+        held = {block for kernel, block in self.persistent if kernel == scope}
+        held |= {
+            label
+            for move in self.device_moves.get(scope, ())
+            if move.kind == SET_PIPELINE_DEPTH
+            for label in move.labels
+        }
+        block: ControlFlowBlock | None = loop
+        while block is not None and not isinstance(block, dace.SDFG):
+            if block.label in held:
+                return Refused(
+                    f"{loop.label} is in the persistent run or the pipeline of {scope}, which take no break: roll that "
+                    "move back first.",
+                    Refusal.ARGUMENT,
+                )
+            block = block.parent_graph
+        return None
 
     def committed(
         self, kind: str, names: tuple[str, ...], plan: Rewrite, scope: str | None, target: dace.SDFG

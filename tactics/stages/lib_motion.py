@@ -24,6 +24,7 @@ from dace.libraries.standard.nodes.sync import Sync, SyncScope
 from dace.sdfg import nodes
 from dace.sdfg.state import (
     BreakBlock,
+    ConditionalBlock,
     ContinueBlock,
     ControlFlowBlock,
     ControlFlowRegion,
@@ -498,6 +499,18 @@ def plan_lib_motion(row: Row, target_row: Row, place: str) -> Callable[[], objec
     return lambda: join_call(state, node, joint)
 
 
+def jumps_out(block: ControlFlowBlock) -> bool:
+    """Whether ``block`` can end the iteration or the program around it: a break, continue or return that no loop
+    inside ``block`` takes."""
+    if isinstance(block, (BreakBlock, ContinueBlock, ReturnBlock)):
+        return True
+    if isinstance(block, LoopRegion):
+        return block.has_return
+    if isinstance(block, ConditionalBlock):
+        return any(jumps_out(inner) for _, branch in block.branches for inner in branch.nodes())
+    return isinstance(block, ControlFlowRegion) and any(jumps_out(inner) for inner in block.nodes())
+
+
 def span_refusal(
     node: nodes.CodeNode,
     effect: Effect,
@@ -514,6 +527,11 @@ def span_refusal(
     # the target is crossed when the call lands on its far side
     crossed = span - {anchor} - ({target} if place == "into" or earlier == (place == "after") else set())
     for block in crossed:
+        if jumps_out(block):
+            return Refused(
+                f"{block.label} can leave the loop early; past it, the call would run in other iterations than before.",
+                Refusal.EFFECTS,
+            )
         why = crossing_refusal(node, block) or crossed_refusal(block, effect)
         if why is not None:
             return why

@@ -35,6 +35,7 @@ class MoveName(Name):
     DROP_IMPLIED_GUARD = "drop-implied-guard"
     PROPAGATE_CONFIG = "propagate-config"
     SPECIALIZE_SYMBOL = "specialize-symbol"
+    EARLY_EXIT = "early-exit"
     INLINE_LIBRARY = "inline-library"
     SET_LIBRARY_IMPLEMENTATION = "set-library-implementation"
     SET_FP_MODE = "set-fp-mode"
@@ -179,6 +180,8 @@ CATEGORIES: tuple[MoveCategory, ...] = MoveTable(
                 MoveTraits(kind=MoveName.PROPAGATE_CONFIG, reach=Reach.PROGRAM),
                 # one value and no body for any other: valid only if the argument has that value on every call
                 MoveTraits(kind=MoveName.SPECIALIZE_SYMBOL, reach=Reach.PROGRAM, legality=Legality.ASSUMED),
+                # that the iterations a condition skips change nothing beyond the task's tolerance is the agent's fact
+                MoveTraits(kind=MoveName.EARLY_EXIT, legality=Legality.ASSUMED),
                 MoveTraits(kind=MoveName.INLINE_LIBRARY),
                 MoveTraits(kind=MoveName.SET_LIBRARY_IMPLEMENTATION),
             ),
