@@ -34,10 +34,12 @@ from dace.libraries.standard.nodes.external_call import ExternalCall, data_name,
 from dace.sdfg import nodes
 from dace.sdfg.performance_evaluation.helpers import get_uuid
 from dace.sdfg.state import ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
+from dace.sdfg.validation import InvalidSDFGError
 from dace.transformation.passes.megakernel.discovery import linear_chain
 from dace.transformation.passes.privatize_transients import privatize_transient
 from ordered_set import OrderedSet
-from relayout.ops import Operation
+from relayout.ops import Cast, Operation
+from relayout.requests import parse_operation
 
 from tactics.answer_models import (
     DEFAULT_ISA,
@@ -170,10 +172,10 @@ from tactics.stages.kernel import (
 from tactics.stages.layout import (
     RELAYOUT,
     argument_layouts,
+    argument_operation,
     judge_refusal,
     laid_out,
     layout_operation,
-    layout_refusal,
     local_operation,
     locally_laid_out,
     names_locals,
@@ -242,6 +244,7 @@ from tactics.stages.placement import (
     transfers,
 )
 from tactics.stages.precision import (
+    DTYPES,
     PRECISION_WARNING,
     fp_modes,
     precision_candidates,
@@ -468,8 +471,6 @@ PIPELINE_COMPILER = "clang++"
 #: The FP mode a pipeline build is checked at: its passes decide the rounding, so the gate is the strict one.
 PIPELINE_FP_MODE = "strict-ieee"
 
-#: How the reason of a relayout of internal arrays ends, which :meth:`~tactics.session.Session.relayout_refusal` reads.
-LOCAL_MARK = "(internal)"
 
 #: What a forced move tells the agent.
 FORCED_WARNING = (
@@ -1064,9 +1065,9 @@ class Session:
         # the program before its first kernel, its row names, what it holds and whether it is finished, so a new round
         # starts from it
         self.unscoped: tuple[dace.SDFG, Namer, list[MoveResult], bool] | None = None
-        # the program before its first relayout, which every relayout lays out again with all the operations so far
+        # the program before its first request, which every request rewrites again with all the operations so far
         self.unlaid: dace.SDFG | None = None
-        #: The relayout operations the program works on its arguments by, in order. The bench's ``requests``.
+        #: The layout and cast operations the program works on its arguments by, in order. The bench's ``requests``.
         self.layout: tuple[Operation, ...] = ()
         #: The arguments the bench splits over the ranks (its spec's ``mpi.arrays``): their layout is the bench's.
         self.distributed: frozenset[str] = frozenset()
@@ -2006,6 +2007,7 @@ class Session:
             moves += [
                 Move(kind=CHANGE_PRECISION, labels=(), container=name, dtype="float32")
                 for name in precision_candidates(self.sdfg)
+                if self.sdfg.arrays[name].transient or self.castable(name, "float32")
             ]
         indices = index_candidates(self.sdfg)
         if indices and program_wide:
@@ -2375,17 +2377,31 @@ class Session:
         return self.program_change(SET_FP_MODE, f"{scope} builds in {fp_mode}", change, PRECISION_WARNING)
 
     def change_precision(self, container: str | None, dtype: str | None) -> MoveResult:
-        """Store the internal array ``container`` as ``dtype``. Refused with the reason
-        :func:`~tactics.stages.precision.precision_refusal` gives."""
-        refused = precision_refusal(self.sdfg, container, dtype)
+        """Store the array ``container`` as ``dtype``: an internal one in place, an argument by a ``cast`` request
+        (:meth:`request`). Refused with the reason :func:`~tactics.stages.precision.precision_refusal` gives."""
+        refused = precision_refusal(self.sdfg, container, dtype, self.targets.gpu)
         if refused is not None:
             return illegal(CHANGE_PRECISION, (), refused)
         assert container is not None and dtype is not None, "precision_refusal requires both"
+        stored = f"{container} stored as {dtype}"
+        if not self.sdfg.arrays[container].transient:
+            cast_to = Cast(array=container, to=DTYPES[dtype])
+            return self.request(
+                CHANGE_PRECISION,
+                stored,
+                lambda unlaid: argument_operation(cast_to, unlaid, self.distributed),
+                PRECISION_WARNING,
+            )
 
         def rewrite() -> None:
             set_precision(self.sdfg, container, dtype)
 
-        return self.program_rewrite(CHANGE_PRECISION, f"{container} stored as {dtype}", rewrite, PRECISION_WARNING)
+        return self.program_rewrite(CHANGE_PRECISION, stored, rewrite, PRECISION_WARNING)
+
+    def castable(self, name: str, dtype: str) -> bool:
+        """Whether a cast of argument ``name`` to ``dtype`` is taken now, for ``list_moves``."""
+        cast_to = Cast(array=name, to=DTYPES[dtype])
+        return self.relayout_refusal() is None and self.undeliverable((*self.layout, cast_to)) is None
 
     def compress_indices(self, kind: str, containers: Sequence[str], dtype: str | None) -> MoveResult:
         """Narrow the integer index arrays ``containers`` to ``dtype``: ``compress-indices`` keeps the original body
@@ -2428,25 +2444,24 @@ class Session:
         return self.program_rewrite(SET_LIFETIME, f"{container} has lifetime {lifetime}", rewrite)
 
     def relayout_refusal(self) -> str | None:
-        """Why no argument can be laid out now, or None: the layouts come first, before every other change."""
-        # an internal array's layout counts as another change: laying the arguments out again from the program before
-        # the first layout would drop it
-        others = sorted(
-            {move.kind for move in self.applied if move.kind != RELAYOUT or move.reason.endswith(LOCAL_MARK)}
-        )
+        """Why no argument can be laid out or cast now, or None: the requests come first, before every other
+        change."""
+        # each request added one layout operation and one applied move, ahead of every other move: laying the
+        # arguments out again from the program before the first one would drop the rest
+        others = sorted({move.kind for move in self.applied[len(self.layout) :]})
         if others:
             return Refused(
-                f"lay the arguments out before any other change; {others} came first (roll them back, or keep the "
-                "layout as it is).",
+                f"lay out or cast the arguments before any other change; {others} came first (roll them back, or keep "
+                "the arguments as they are).",
                 Refusal.ARGUMENT,
             )
         return None
 
     def undeliverable(self, operations: Sequence[Operation]) -> str | None:
-        """Why no submission of a bench kernel can carry the argument layouts ``operations``, or None."""
+        """Why no submission of a bench kernel can carry the argument requests ``operations``, or None."""
         if self.bench is None:
             return None
-        return layout_refusal(operations) or judge_refusal(self.bench, operations)
+        return judge_refusal(self.bench, operations)
 
     def relayout_local(self, operation: Mapping[str, object]) -> MoveResult:
         """Lay out arrays the program makes itself by ``operation``, in place: no caller sees them, so nothing is
@@ -2460,32 +2475,51 @@ class Session:
         def rewrite() -> None:
             self.sdfg = laid
 
-        return self.program_rewrite(RELAYOUT, f"relayout {op.action.value} {LOCAL_MARK}", rewrite)
+        return self.program_rewrite(RELAYOUT, f"relayout {op.action.value} (internal)", rewrite)
 
     def relayout(self, operation: Mapping[str, object]) -> MoveResult:
-        """Lay one argument out by ``operation`` (one relayout operation, as the bench's ``requests`` take it): the
-        program before its first relayout is laid out again with every operation so far and this one, so each names
-        the digits the ones before it left, as the harness reads the list. An operation on arrays the program makes
-        itself lays them out in place instead, at any point (:meth:`relayout_local`)."""
+        """Lay one argument out by ``operation`` (one relayout operation, as the bench's ``requests`` take it) as a
+        request (:meth:`request`). An operation on arrays the program makes itself lays them out in place instead, at
+        any point (:meth:`relayout_local`)."""
         if names_locals(operation, self.sdfg):
             return self.relayout_local(operation)
+        try:
+            action = parse_operation(dict(operation), "operation").action
+        except ValueError as err:
+            return illegal(RELAYOUT, (), Refused(str(err), Refusal.ARGUMENT))
+        return self.request(
+            RELAYOUT, f"relayout {action.value}", lambda unlaid: layout_operation(operation, unlaid, self.distributed)
+        )
+
+    def request(
+        self,
+        kind: str,
+        reason: str,
+        operation: Callable[[dace.SDFG], Operation],
+        warning: str | None = None,
+    ) -> MoveResult:
+        """Take the argument request ``operation`` builds on the program before its first one: that program is laid
+        out again with every request so far and this one, so each names the digits the ones before it left, as the
+        harness reads the list."""
         refused = self.relayout_refusal()
         if refused is not None:
-            return illegal(RELAYOUT, (), refused)
+            return illegal(kind, (), refused)
         unlaid = self.unlaid if self.unlaid is not None else self.sdfg
         try:
-            op = layout_operation(operation, unlaid, self.distributed)
+            op = operation(unlaid)
             undeliverable = self.undeliverable((*self.layout, op))
             if undeliverable is not None:
                 raise ValueError(undeliverable)
             laid = laid_out(unlaid, (*self.layout, op))
-        except ValueError as err:  # relayout's refusal, naming what it cannot lay out
-            return illegal(RELAYOUT, (), Refused(str(err), Refusal.ARGUMENT))
+            laid.validate()
+        # relayout's or the judge's refusal, or a library node that takes one element type only
+        except (ValueError, InvalidSDFGError) as err:
+            return illegal(kind, (), Refused(str(err), Refusal.ARGUMENT))
 
         def rewrite() -> None:
             self.unlaid, self.layout, self.sdfg = unlaid, (*self.layout, op), laid
 
-        return self.program_rewrite(RELAYOUT, f"relayout {op.action.value}", rewrite)
+        return self.program_rewrite(kind, reason, rewrite, warning)
 
     @stated_assumption
     def apply_move(
@@ -4055,9 +4089,6 @@ class Session:
         """
         if self.bench is None:
             raise ValueError("this session was not started from a bench kernel; set Session.bench to finalize")
-        refused = layout_refusal(self.layout)
-        if refused is not None:
-            raise ValueError(refused)
         # all of it on a trial, so a stop anywhere changes nothing and keeps the session and its sweeps
         with self.stopper.armed():
             trial = self.trial()

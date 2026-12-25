@@ -1,20 +1,23 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The ``numerics`` moves: ``set-fp-mode`` fixes the floating-point flags every kernel is built with, and
-``change-precision`` stores one internal array in another floating-point type. Both change results within rounding,
-so neither is proven: the reference checks the program at ``get_performance``, as it checks a written kernel."""
+``change-precision`` stores one array in another floating-point type: an internal one in the program, an argument by a
+``cast`` of the bench's requests. Both change results within rounding, so neither is proven: the reference checks the
+program at ``get_performance``, as it checks a written kernel."""
 
 from collections.abc import Iterator
 
 import dace
 from dace.sdfg import nodes
 from dace.sdfg.state import SDFGState
+from relayout.ops import Precision
 
 from tactics.build.flags import CUDA_FP, FP_LEVELS
 from tactics.records import Refusal, Refused
+from tactics.stages.fp_arena import PRECISION_TYPES
 
-#: The element types ``change-precision`` takes, by the name the agent writes.
-DTYPES: dict[str, dace.typeclass] = {"float32": dace.float32, "float64": dace.float64}
+#: The precisions ``change-precision`` takes, by the element type the agent writes.
+DTYPES: dict[str, Precision] = {precision.element: precision for precision in PRECISION_TYPES}
 
 #: What an applied precision move tells the agent: its result is tested, not proven.
 PRECISION_WARNING = (
@@ -66,38 +69,47 @@ def use_refusal(sdfg: dace.SDFG, name: str) -> str:
     return ""
 
 
-def precision_refusal(sdfg: dace.SDFG, container: str | None, dtype: str | None) -> Refused | None:
-    """Why ``change-precision`` cannot store ``container`` as ``dtype``, or ``None``."""
+def precision_refusal(sdfg: dace.SDFG, container: str | None, dtype: str | None, gpu: bool) -> Refused | None:
+    """Why ``change-precision`` cannot store ``container`` as ``dtype`` on the target (``gpu``), or ``None``."""
+    if dtype in {precision.element for precision in Precision} - set(DTYPES):
+        return Refused(
+            f"Tactics cannot compute in {dtype}: it is a storage format the statements have no arithmetic for.",
+            Refusal.ARGUMENT,
+        )
+    if gpu and dtype == "float16":
+        return Refused("a GPU target has no float16: DaCe's CPF cannot emit it in CUDA or HIP.", Refusal.ARGUMENT)
     if container is None or dtype not in DTYPES:
         return Refused(f"change-precision takes container and dtype, one of {list(DTYPES)}.", Refusal.ARGUMENT)
     desc = sdfg.arrays.get(container)
     if desc is None:
         return Refused(f"the program has no array {container!r}.", Refusal.ARGUMENT)
-    if not desc.transient:
-        return Refused(f"{container} is an argument: change its type with relayout cast.", Refusal.ARGUMENT)
-    if desc.dtype not in DTYPES.values():
+    if desc.dtype not in PRECISION_TYPES.values():
         return Refused(f"{container} holds {desc.dtype.to_string()}, not a floating-point type.", Refusal.ARGUMENT)
-    if desc.dtype == DTYPES[dtype]:
+    if desc.dtype == PRECISION_TYPES[DTYPES[dtype]]:
         return Refused(f"{container} is stored as {dtype} already.", Refusal.ARGUMENT)
+    if not desc.transient:  # a cast request converts it, whatever reads it
+        return None
     reason = use_refusal(sdfg, container)
     return Refused(reason + ".", Refusal.ARGUMENT) if reason else None
 
 
 def set_precision(sdfg: dace.SDFG, container: str, dtype: str) -> None:
-    """Store ``container`` as ``dtype`` in ``sdfg`` and in every nest it is passed to, under its name there."""
-    sdfg.arrays[container].dtype = DTYPES[dtype]
+    """Store the internal ``container`` as ``dtype`` in ``sdfg`` and in every nest it is passed to, under its name
+    there."""
+    sdfg.arrays[container].dtype = PRECISION_TYPES[DTYPES[dtype]]
     for nested_sdfg, local in nested_arrays(sdfg, container):
-        nested_sdfg.arrays[local].dtype = DTYPES[dtype]
+        nested_sdfg.arrays[local].dtype = PRECISION_TYPES[DTYPES[dtype]]
 
 
 def precision_candidates(sdfg: dace.SDFG) -> list[str]:
-    """The internal float64 arrays ``change-precision`` could store as float32, for ``list_moves``."""
+    """The float64 arrays ``change-precision`` could store as float32, for ``list_moves``: every argument, and every
+    internal array only statements use."""
     return [
         name
         for name, desc in sdfg.arrays.items()
-        if desc.transient
-        and isinstance(desc, dace.data.Array)
+        if isinstance(desc, dace.data.Array)
+        and not isinstance(desc, dace.data.View)
         and desc.dtype == dace.float64
-        and not use_refusal(sdfg, name)
+        and (not desc.transient or not use_refusal(sdfg, name))
         and any(True for binding in bindings(sdfg, name))
     ]
