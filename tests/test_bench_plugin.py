@@ -1030,7 +1030,9 @@ def test_a_retry_reads_the_answer_of_a_change_whose_client_left_instead_of_apply
     judge.gone.set()
     route = sys.modules[ROUTES["tactics"].handler.__module__]
     request = RouteRequest(HTTPMethod.POST, [], {}, {}, "episode-retry")
-    reply = route.run_call(route.episode_of("episode-retry"), judge, request, KERNEL, ("apply_move", move), judge.gone)
+    episode = route.episode_of("episode-retry")
+    assert route.fix_first_call(episode, {}) is None
+    reply = route.run_call(episode, judge, request, KERNEL, ("apply_move", move), judge.gone)
 
     retried = post("apply_move", "episode-retry", **move)
 

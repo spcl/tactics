@@ -403,7 +403,7 @@ def test_the_move_kinds_answer_is_one_compact_line_per_kind_within_its_size(answ
 
     assert len(sut) <= KINDS_ANSWER_MAX_CHARS
     assert len(sut.splitlines()) == len(kinds)
-    assert "tile-doall(doall) tile_sizes [tiling] checked inverse=untile-doall: " in sut
+    assert "tile-doall(doall) tile_sizes [locality] checked inverse=untile-doall: " in sut
 
 
 @pytest.mark.parametrize(

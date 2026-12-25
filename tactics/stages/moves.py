@@ -1594,9 +1594,10 @@ def plan_flatten_doalls(outer_row: Row, inner_row: Row) -> Rewrite | str:
             propagate_memlets_sdfg(state.sdfg.root_sdfg)
 
         return Rewrite("MapCollapse", commit)
-    return pattern(MapCollapse, state.sdfg, where) or (
+    return pattern(MapCollapse, state.sdfg, where) or Refused(
         "blocked by MapCollapse: the outer doall holds more than the inner one, or the inner range reads the outer "
-        "parameter."
+        "parameter.",
+        Refusal.DEPENDENCE,
     )
 
 
