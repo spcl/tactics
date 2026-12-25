@@ -35,7 +35,7 @@ dependencies = [
     "ordered-set>=4.1.0",
     # DaCe's einsum of three or more operands imports it, but DaCe lists it only under its testing extras.
     "opt-einsum>=3.4.0",
-    "dace-relayout>=0.5.0",
+    "dace-relayout>=0.6.0",
     # tactics.mcp_server: the tools as an MCP server (the low-level Server of the 2.x SDK) and its anyio event loop.
     "mcp>=2.3.0",
     "anyio>=4.16.0",
@@ -47,10 +47,10 @@ tactics-mcp = "tactics.mcp_server:main"
 [project.optional-dependencies]
 # The one supported install is dace-tactics[dace-extended]: the extra names the DaCe Tactics works on (import dace).
 # spcl's PyPI `dace` installs the same package and lacks its passes, so there is no extra for it.
-dace-extended = ["dace-extended>=1.2.0"]
+dace-extended = ["dace-extended>=1.2.0", "dace-relayout[dace-extended]>=0.6.0"]
 # Tactics supplies the SDFG cast callback it injects into relayout's `apply_requests`, and the blocked-FP
 # composition over FP-Arena's lowering (DaCe comes with the dace-extended extra).
-fparena = ["fp-arena>=0.4.0"]
+fparena = ["fp-arena[dace-extended]>=0.4.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench. tactics_bench imports
 # hpcagent_agent, the bench's agent package (the bench pins its exact version).
@@ -99,10 +99,11 @@ override-dependencies = ["dace ; sys_platform == 'never'",
 # The v1.2.0 port tests against the unreleased dace-extended v1.2.0 candidate and HPCAgent-Bench's v1.2.1 port of it; the
 # release replaces these with the PyPI floors.
 [tool.uv.sources]
-fp-arena = { git = "https://github.com/spcl/FP-Arena", rev = "5960d8700b3f54f75cd8abca18fadb37771101ce" }
+fp-arena = { git = "https://github.com/spcl/FP-Arena", rev = "a9f12a4ecf12cd3402ee5325113a492987fd3a2a" }
+dace-relayout = { git = "https://github.com/ThrudPrimrose/dace-relayout", rev = "ac86c46ee2ac138fd772cfde5a1d7448ec9f0594" }
 dace-extended = { git = "https://github.com/spcl/dace", rev = "28e9dd28a288507f68890dd3d3f6a4db6ccfb86b" }
-hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "094103356464cd0bf03f99b34c0facb21f09d79a" }
-hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "094103356464cd0bf03f99b34c0facb21f09d79a", subdirectory = "agent" }
+hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "3d9a16af6bcc39588662dca6c9e6e0199d059bbe" }
+hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "3d9a16af6bcc39588662dca6c9e6e0199d059bbe", subdirectory = "agent" }
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]

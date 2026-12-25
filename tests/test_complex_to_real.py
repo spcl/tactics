@@ -16,7 +16,7 @@ from relayout.ops import Unzip
 from tactics.records import MoveStatus
 from tactics.session import Codegen, Session
 from tactics.stages.finalize import BenchTarget
-from tactics.stages.layout import COMPLEX_TO_REAL, RELAYOUT
+from tactics.stages.layout import COMPLEX_TO_REAL, RELAYOUT, logical_outputs
 from tactics.stages.performance import Reference
 
 M = dace.symbol("M", dace.int64, positive=True)
@@ -168,3 +168,13 @@ def test_arguments_stay_complex_where_the_setup_allows_no_layout_request(tmp_pat
     assert result.status is MoveStatus.APPLIED, result
     assert sut.layout == () and {"A", "B", "C", "D"} <= set(sut.sdfg.arglist())
     assert_correct(sut, *product_data())
+
+
+# Reproducer (never remove): real + 1j * imag made NaN of the real part where the imaginary part is infinite.
+def test_joined_parts_keep_an_infinite_part() -> None:
+    parts = {"C_re": np.array([1.0, np.inf]), "C_im": np.array([np.inf, 2.0])}
+
+    joined = logical_outputs(parts, {}, {}, {"C": ("C_re", "C_im")})["C"]
+
+    assert joined.dtype == np.complex128
+    assert joined.real.tolist() == [1.0, np.inf] and joined.imag.tolist() == [np.inf, 2.0]

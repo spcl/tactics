@@ -298,7 +298,9 @@ def logical_outputs(
     out = dict(buffers)
     for name, (re, im) in parts.items():
         if re in out:
-            out[name] = out.pop(re) + 1j * out.pop(im)
+            real, imag = out.pop(re), out.pop(im)
+            out[name] = real.astype(np.result_type(real.dtype, np.complex64))
+            out[name].imag = imag  # real + 1j * imag would turn an infinite part into NaN
     for name, held in layouts.items():
         if name in out:
             shape = tuple(eval_index(extent, sizes, f"array {name!r}") for extent in held.index.extents())
