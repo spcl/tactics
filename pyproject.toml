@@ -100,10 +100,9 @@ override-dependencies = ["dace ; sys_platform == 'never'",
 # release replaces these with the PyPI floors.
 [tool.uv.sources]
 fp-arena = { git = "https://github.com/spcl/FP-Arena", rev = "a9f12a4ecf12cd3402ee5325113a492987fd3a2a" }
-dace-relayout = { git = "https://github.com/ThrudPrimrose/dace-relayout", rev = "ac86c46ee2ac138fd772cfde5a1d7448ec9f0594" }
 dace-extended = { git = "https://github.com/spcl/dace", rev = "28e9dd28a288507f68890dd3d3f6a4db6ccfb86b" }
-hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "3d9a16af6bcc39588662dca6c9e6e0199d059bbe" }
-hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "3d9a16af6bcc39588662dca6c9e6e0199d059bbe", subdirectory = "agent" }
+hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "8022f1e62b6508ed124a6378282f08c986af49ad" }
+hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "8022f1e62b6508ed124a6378282f08c986af49ad", subdirectory = "agent" }
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]

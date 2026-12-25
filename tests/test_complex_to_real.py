@@ -177,4 +177,4 @@ def test_joined_parts_keep_an_infinite_part() -> None:
     joined = logical_outputs(parts, {}, {}, {"C": ("C_re", "C_im")})["C"]
 
     assert joined.dtype == np.complex128
-    assert joined.real.tolist() == [1.0, np.inf] and joined.imag.tolist() == [np.inf, 2.0]
+    assert np.real(joined).tolist() == [1.0, np.inf] and np.imag(joined).tolist() == [np.inf, 2.0]

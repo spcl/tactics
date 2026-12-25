@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 from dace.sdfg.state import ControlFlowBlock
 from pydantic import BaseModel, ConfigDict
 
-from tactics.answer_models import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL, Move
+from tactics.answer_models import Move
 from tactics.ir.introspect import Row, nest_reads_writes
 from tactics.paths import REPO_ROOT
 from tactics.records import MoveStatus, Record
@@ -103,45 +103,10 @@ class Context:
         return cls(parts[0], threads, parts[2])
 
 
-class AppliedMove(Record):
+class AppliedMove(Move):
     """A move a script applied, with the labels it had on this run."""
 
-    kind: str
-    labels: tuple[str, ...]
     reason: str
-    tile_sizes: tuple[int, ...] = ()
-    #: For ``vectorize-doall``, the lanes per vectorized dimension it was checked at.
-    lanes: tuple[int, ...] = ()
-    #: For ``stage-loads-shared`` and ``set-schedule-gpu``, the thread block.
-    block: tuple[int, ...] = ()
-    implementation: str | None = None
-    max_iterations: int = PROBE_UNROLL
-    #: For ``set-pipeline-depth``, the stages it was checked at. The agent may pass its own.
-    depth: int = PROBE_PIPELINE_DEPTH
-    config_values: dict[str, list[int | float]] = {}
-    symbol: str | None = None
-    value: int | float | None = None
-    operation: dict[str, object] = {}
-    #: For ``split-doall``, the parameter it cuts and where (``{"i": "N - 1"}``). Listed without one.
-    at: dict[str, str] = {}
-    isa: str = DEFAULT_ISA
-    force: bool = False
-    schedule: str | None = None
-    chunk: int | None = None
-    threads: int | None = None
-    container: str | None = None
-    #: For ``set-fp-mode``, the floating-point mode every kernel is built in.
-    fp_mode: str | None = None
-    #: For ``change-precision``, the element type the array takes.
-    dtype: str | None = None
-    #: For ``set-lifetime``, when the temporary is allocated.
-    lifetime: str | None = None
-    #: For ``compress-indices`` and ``compress-indices-assumed``, the arrays narrowed.
-    containers: list[str] = []
-    #: The kernel whose body the move rewrites (``set-schedule-*`` take one). ``None`` for the program.
-    scope: str | None = None
-    #: For an assumed kind, the fact about the inputs the move rests on.
-    because: str = ""
 
 
 #: The fields of a listed move a script passes on to ``apply_move``: every :class:`Move` field but ``current``,
