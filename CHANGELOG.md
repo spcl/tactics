@@ -7,6 +7,10 @@
 
 ### Added
 
+- **`exit-on-convergence`**: move (`algorithmic`) and DaCe transformation `ExitOnConvergence` that leaves a sequential
+  loop once an iteration changes nothing it watches. Checked for an exact comparison of everything the loop carries,
+  else assumed (`containers`, `tolerance`, `every`). `MoveResult` says per application whether it was `checked` or
+  `assumed`.
 - **`interchange-for-for`**: swaps two sequential loops, one alone in the other, when no dependence runs backward along
   the inner one. A nest whose inner loop starts at a rising function of the outer iterator gets new bounds.
 - **`early-exit`**: assumed move (`algorithmic`) that leaves a sequential loop once the agent's `condition` holds at

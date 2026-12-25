@@ -381,7 +381,8 @@ class ApplyMove(Labeled, InScope):
     )
     containers: list[str] = pydantic.Field(
         default_factory=list,
-        description="compress-indices and compress-indices-assumed (labels [], dtype): the read-only integer index "
+        description="exit-on-convergence: the arrays watched, none for everything the loop carries. "
+        "compress-indices and compress-indices-assumed (labels [], dtype): the read-only integer index "
         "arrays to narrow, all to dtype. compress-indices checks on the first call that every value fits and keeps "
         "the original body when one does not. That check runs again only when an array's extent changes, so an array "
         "of the same extent that holds new values later is not checked. compress-indices-assumed checks nothing and "
@@ -413,6 +414,16 @@ class ApplyMove(Labeled, InScope):
         'value when an iteration ends, e.g. "rs < tol * tol" or "delta[0] == 0". One comparison per pair, and, or, '
         "not, + - * and abs, no division. It is tested after every iteration.",
     )
+    tolerance: float | None = pydantic.Field(
+        default=None,
+        description="exit-on-convergence: the largest change of one element that counts as none. None: elements must "
+        "be equal, which alone can be proven.",
+    )
+    every: int = pydantic.Field(
+        default=1,
+        description="exit-on-convergence: compare in each every-th iteration only. A comparison costs a copy and a "
+        "sweep of the watched arrays.",
+    )
     operation: dict[str, Any] = pydantic.Field(
         default_factory=dict,
         description="relayout (labels []): one layout operation of the bench's requests on an array argument, as relayout "
@@ -422,8 +433,8 @@ class ApplyMove(Labeled, InScope):
     )
     because: str = pydantic.Field(
         default="",
-        description="Required for an assumed move (list_move_kinds marks it): the fact about the inputs it rests on, "
-        "which you assert. The answer repeats it as assumes: <because>.",
+        description="Required for an assumed move (list_move_kinds marks it), and for a checked|assumed one that is "
+        "not proven: the fact about the inputs it rests on, which you assert. The answer repeats it as assumes: <because>.",
     )
     # list_moves' note on a listed move, so the move is sent back as listed; never passed to the session
     current: str | None = pydantic.Field(

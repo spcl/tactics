@@ -13,6 +13,7 @@ import comm_rank_programs
 import dace
 import pytest
 import test_complex_to_real
+import test_convergence
 import test_doall_tiling
 import test_early_exit
 import test_hoist_invariant_moves as hoist_fixtures
@@ -60,6 +61,7 @@ OWN_CASES = {
     "propagate-config": "test_rollback_after_propagate_config",
     "specialize-symbol": "test_rollback_after_specialize_symbol",
     "early-exit": "test_rollback_after_early_exit",
+    "exit-on-convergence": "test_rollback_after_exit_on_convergence",
     "complex-to-real": "test_rollback_after_complex_to_real",
     "set-schedule-cpu": "test_rollback_after_a_scope_move",
     "set-schedule-gpu": "test_rollback_after_a_scope_move",
@@ -250,6 +252,15 @@ def test_rollback_after_specialize_symbol(tmp_path: Path) -> None:
         session,
         lambda: session.apply_move("specialize-symbol", [], symbol="K", value=3, because="K is 3 on every call"),
     )
+
+    assert not differs, differs
+
+
+def test_rollback_after_exit_on_convergence(tmp_path: Path) -> None:
+    session = test_convergence.session(test_convergence.relaxation, tmp_path)
+    loop = test_convergence.the_loop(session)
+
+    differs = differs_after_rollback(session, lambda: session.apply_move("exit-on-convergence", [loop]))
 
     assert not differs, differs
 

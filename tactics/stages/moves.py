@@ -8,7 +8,7 @@ from __future__ import annotations
 import copy
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import chain
 from math import prod
 from pathlib import Path
@@ -93,7 +93,7 @@ from dace.transformation.passes.vectorization.vectorize_multi_dim import Vectori
 from dace.transformation.transformation import PatternTransformation
 from ordered_set import OrderedSet
 
-from tactics.answer_models import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL, MoveKind
+from tactics.answer_models import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL, Legality, MoveKind
 from tactics.ir.comm import comm_class
 from tactics.ir.extract import detach, detached_twin, extract_cfg_nest, extract_map_nest, find_state_of_node, state_twin
 from tactics.ir.introspect import Row
@@ -101,6 +101,7 @@ from tactics.ir.loops import at_full_count
 from tactics.ir.names import in_order, inside_map, is_call, top_level_map_entries
 from tactics.records import CRASHES, Refusal, Refused
 from tactics.stages.categories import INVERSE, MOVES, MoveName, category_of
+from tactics.stages.convergence import ExitOnConvergence
 from tactics.stages.early_exit import Unreadable, add_exit, has_exit, loop_exit_refusal, parse_condition
 from tactics.stages.expand import expand_library, expansion, set_implementation
 from tactics.stages.layout import COMPLEX_TO_REAL, RELAYOUT
@@ -154,10 +155,13 @@ from tactics.stages.vectorize import (
 
 @dataclass(frozen=True, slots=True)
 class Rewrite:
-    """A legal move. ``commit`` applies it and ``name`` is the transformation that runs."""
+    """A legal move. ``commit`` applies it and ``name`` is the transformation that runs. For a kind that is checked or
+    assumed by its arguments, ``legality`` is what this one is, and ``unproven`` says why it is assumed."""
 
     name: str
     commit: Callable[[], object]
+    legality: Legality | None = None
+    unproven: str = ""
 
 
 #: The move kind that turns a library call into maps, which the session then canonicalizes.
@@ -171,6 +175,8 @@ PROPAGATE_CONFIG = MoveName.PROPAGATE_CONFIG
 SPECIALIZE_SYMBOL = MoveName.SPECIALIZE_SYMBOL
 #: The move kind that leaves a sequential loop once ``condition`` holds. It is assumed.
 EARLY_EXIT = MoveName.EARLY_EXIT
+#: The move kind that leaves a sequential loop once what it carries stops changing. Checked or assumed.
+EXIT_ON_CONVERGENCE = MoveName.EXIT_ON_CONVERGENCE
 #: The move kind, on no row, that narrows read-only integer index arrays and keeps the original body for when a first-call
 #: range check finds a value that does not fit. It takes ``containers`` and ``dtype``.
 COMPRESS_INDICES = MoveName.COMPRESS_INDICES
@@ -289,6 +295,7 @@ MOVE_SHAPES: dict[str, tuple[type | tuple[type, ...], ...]] = {
     PROPAGATE_CONFIG: (),
     SPECIALIZE_SYMBOL: (),
     EARLY_EXIT: (LoopRegion,),
+    EXIT_ON_CONVERGENCE: (LoopRegion,),
     COMPRESS_INDICES: (),
     COMPRESS_INDICES_ASSUMED: (),
     SET_FP_MODE: (),
@@ -422,6 +429,7 @@ MOVE_ARGS: dict[str, tuple[str, ...]] = {
     PROPAGATE_CONFIG: ("config_values",),
     SPECIALIZE_SYMBOL: ("symbol", "value"),
     EARLY_EXIT: ("condition",),
+    EXIT_ON_CONVERGENCE: ("containers?", "tolerance?", "every?"),
     COMPRESS_INDICES: ("containers", "dtype"),
     COMPRESS_INDICES_ASSUMED: ("containers", "dtype"),
     CHANGE_PRECISION: ("container", "dtype"),
@@ -1831,6 +1839,32 @@ def plan_early_exit(row: Row, condition: str | None = None) -> Rewrite | str:
     return Rewrite("early-exit", lambda: add_exit(loop, test))
 
 
+def convergence_exit(
+    loop: LoopRegion, containers: Sequence[str] = (), tolerance: float | None = None, every: int = 1
+) -> ExitOnConvergence:
+    exit_ = ExitOnConvergence()
+    exit_.loop = loop
+    exit_.watch = list(containers)
+    exit_.tolerance = tolerance
+    exit_.every = every
+    return exit_
+
+
+def plan_exit_on_convergence(row: Row, containers: Sequence[str], tolerance: float | None, every: int) -> Rewrite | str:
+    """``for i: B`` leaves once an iteration changes nothing it watches (:mod:`tactics.stages.convergence`)."""
+    loop = cast(LoopRegion, row[0])
+    exit_ = convergence_exit(loop, containers, tolerance, every)
+    refused = exit_.refusal()
+    if refused is not None:
+        return refused
+    why = exit_.unproven()
+    name = f"ExitOnConvergence watching {', '.join(exit_.watched())}"
+    if why is None:
+        name += ", proven: every later iteration would repeat the last one"
+    rewrite = region_rewrite(name, loop.sdfg, lambda: exit_.apply(loop.parent_graph, loop.sdfg))
+    return replace(rewrite, legality=Legality.CHECKED if why is None else Legality.ASSUMED, unproven=why or "")
+
+
 def config_names(sdfg: dace.SDFG) -> list[str]:
     """What ``propagate-config`` takes values for: the program's arguments and free symbols."""
     return [name for name, desc in sdfg.arrays.items() if not desc.transient] + sorted(map(str, sdfg.free_symbols))
@@ -2707,6 +2741,17 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
             "already be a scalar of the program: the move builds none."
         ),
     ),
+    EXIT_ON_CONVERGENCE: (
+        (
+            "ExitOnConvergence (containers: the arrays watched, none given: all the loop carries. tolerance: the "
+            "largest change of an element that counts as none. every: compare in each every-th iteration. because: "
+            "needed when not proven)"
+        ),
+        (
+            "the loop breaks after an iteration that changed nothing watched. Proven without a tolerance when all it "
+            "carries is watched and the body reads no counter."
+        ),
+    ),
     SPECIALIZE_SYMBOL: (
         "specialize_variant (symbol: a scalar argument or free symbol; value: the one value it has on every call)",
         "fixed to that value, with no body for any other.",
@@ -2833,6 +2878,9 @@ def dispatch_shaped_move(
     at: Mapping[str, str] | None,
     in_persistent: bool,
     condition: str | None,
+    containers: Sequence[str],
+    tolerance: float | None,
+    every: int,
 ) -> Rewrite | str:
     """The move ``kind`` makes of shape-checked ``rows``. ``plan_move`` judges the shapes first."""
     if kind == VECTORIZE_DOALL:
@@ -2851,6 +2899,8 @@ def dispatch_shaped_move(
         return plan_split_doall(rows[0], at=at)
     if kind == EARLY_EXIT:
         return plan_early_exit(rows[0], condition=condition)
+    if kind == EXIT_ON_CONVERGENCE:
+        return plan_exit_on_convergence(rows[0], containers, tolerance, every)
     if kind == SET_SCHEDULE_CPU:
         return plan_set_schedule_cpu(
             rows[0], schedule=schedule, chunk=chunk, threads=threads, in_persistent=in_persistent
@@ -2886,6 +2936,9 @@ def plan_move(
     symbol: str | None = None,
     value: int | float | None = None,
     condition: str | None = None,
+    containers: Sequence[str] = (),
+    tolerance: float | None = None,
+    every: int = 1,
 ) -> Rewrite | str:
     """The move ``kind`` makes of ``rows``, or why it is illegal or not implemented. Nothing is mutated.
     ``tile_sizes`` goes to the :data:`SIZED` kinds and :data:`SKEW_WAVEFRONT`, ``implementation`` to
@@ -2894,7 +2947,8 @@ def plan_move(
     is the device the wavefront's tiles are for, ``force`` goes to :data:`FOR_TO_DOALL`, and ``schedule``, ``chunk``
     and ``threads`` go to :data:`SET_SCHEDULE_CPU` (with ``in_persistent``), ``depth`` to :data:`SET_PIPELINE_DEPTH`,
     ``at`` to
-    :data:`SPLIT_DOALL`. :data:`SPECIALIZE_SYMBOL`, on no row, takes ``symbol`` and ``value`` for ``program``. ``condition`` goes to :data:`EARLY_EXIT`."""
+    :data:`SPLIT_DOALL`. :data:`SPECIALIZE_SYMBOL`, on no row, takes ``symbol`` and ``value`` for ``program``. ``condition`` goes to :data:`EARLY_EXIT`,
+    ``containers``, ``tolerance`` and ``every`` to :data:`EXIT_ON_CONVERGENCE`."""
     if kind == PROPAGATE_CONFIG:
         assert program is not None and output_dir is not None, "propagate-config is planned on a program"
         return plan_propagate_config(program, config_values or {}, output_dir)
@@ -2922,6 +2976,9 @@ def plan_move(
         at,
         in_persistent,
         condition,
+        containers,
+        tolerance,
+        every,
     )
 
 
@@ -3220,6 +3277,11 @@ CANDIDATES: dict[str, Callable[[dace.SDFG], Iterator[tuple[Row, ...]]]] = {
     EARLY_EXIT: lambda sdfg: (
         ((loop, None),) for loop in every_region_block(sdfg, LoopRegion) if loop_exit_refusal(loop) is None
     ),
+    EXIT_ON_CONVERGENCE: lambda sdfg: (
+        ((loop, None),)
+        for loop in every_region_block(sdfg, LoopRegion)
+        if convergence_exit(loop).loop_refusal() is None
+    ),
     SET_SCHEDULE_CPU: lambda sdfg: (((e, st),) for st, e in map_rows(sdfg) if not in_parallel_doall(st, e)),
     SET_SCHEDULE_GPU: lambda sdfg: (((e, st),) for st, e in map_rows(sdfg) if gpu_role(st, e) is not None),
 }
@@ -3241,6 +3303,7 @@ def legal_moves(sdfg: dace.SDFG, kind: str | None = None, target: str = "cpu") -
                 PROPAGATE_CONFIG,
                 SPECIALIZE_SYMBOL,
                 EARLY_EXIT,
+                EXIT_ON_CONVERGENCE,
                 VECTORIZE_DOALL,
                 SET_SCHEDULE_CPU,
                 SET_SCHEDULE_GPU,
