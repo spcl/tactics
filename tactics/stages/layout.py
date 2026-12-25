@@ -21,6 +21,7 @@ from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.passes.single_node import unapplied
 from relayout.requests import parse_operation, requests_json
 
+from tactics.stages.categories import MoveName
 from tactics.stages.finalize import BenchTarget
 from tactics.stages.fp_arena import cast_array
 
@@ -43,7 +44,7 @@ __all__ = [
 ]
 
 #: The move kind, on no row, that lays an argument out. It takes ``operation``.
-RELAYOUT = "relayout"
+RELAYOUT = MoveName.RELAYOUT
 
 #: The operations the move takes: every single-node operation relayout rewrites a program for, except ``zip`` and
 #: ``unzip``, which change the argument list (``format``, ``distribute``, ``replicate`` and ``place`` are the caller's).

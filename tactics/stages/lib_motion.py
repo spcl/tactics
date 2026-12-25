@@ -58,12 +58,13 @@ from tactics.ir.comm import (
 from tactics.ir.introspect import Row
 from tactics.ir.names import is_call
 from tactics.records import Refusal, Refused
+from tactics.stages.categories import MoveName
 
-LIB_BEFORE = "lib-before"
-LIB_AFTER = "lib-after"
-LIB_INTO = "lib-into"
+LIB_BEFORE = MoveName.LIB_BEFORE
+LIB_AFTER = MoveName.LIB_AFTER
+LIB_INTO = MoveName.LIB_INTO
 #: Turns a blocking communication row into a start and a wait in the state after it.
-SPLIT_BLOCKING = "split-blocking"
+SPLIT_BLOCKING = MoveName.SPLIT_BLOCKING
 #: The barriers that wait on the host, outside any kernel, for the device work issued before them.
 HOST_SYNCS = frozenset({SyncScope.DEVICE, SyncScope.STREAM})
 

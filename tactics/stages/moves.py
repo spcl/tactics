@@ -98,7 +98,7 @@ from tactics.ir.extract import detach, detached_twin, extract_cfg_nest, extract_
 from tactics.ir.introspect import Row
 from tactics.ir.names import in_order, inside_map, is_call, top_level_map_entries
 from tactics.records import CRASHES, Record, Refusal, Refused
-from tactics.stages.categories import INVERSE, MOVES, Device, Legality, Reach
+from tactics.stages.categories import INVERSE, MOVES, Device, Legality, MoveName, Reach, category_of
 from tactics.stages.expand import expand_library, expansion, set_implementation
 from tactics.stages.layout import RELAYOUT
 from tactics.stages.lib_motion import (
@@ -157,43 +157,43 @@ class Rewrite:
 
 
 #: The move kind that turns a library call into maps, which the session then canonicalizes.
-INLINE_LIBRARY = "inline-library"
+INLINE_LIBRARY = MoveName.INLINE_LIBRARY
 #: The move kind that picks a library call's implementation. It takes ``implementation``.
-SET_IMPLEMENTATION = "set-library-implementation"
+SET_IMPLEMENTATION = MoveName.SET_LIBRARY_IMPLEMENTATION
 #: The move kind, on no row, that specializes the program for argument values. It takes ``config_values``.
-PROPAGATE_CONFIG = "propagate-config"
+PROPAGATE_CONFIG = MoveName.PROPAGATE_CONFIG
 #: The move kind, on no row, that fixes one argument or free symbol to one value and keeps no body for any other. It
 #: is assumed and takes ``symbol`` and ``value``.
-SPECIALIZE_SYMBOL = "specialize-symbol"
+SPECIALIZE_SYMBOL = MoveName.SPECIALIZE_SYMBOL
 #: The move kind, on no row, that narrows read-only integer index arrays and keeps the original body for when a first-call
 #: range check finds a value that does not fit. It takes ``containers`` and ``dtype``.
-COMPRESS_INDICES = "compress-indices"
+COMPRESS_INDICES = MoveName.COMPRESS_INDICES
 #: The move kind, on no row, that narrows the same arrays with no check and no other body, on the agent's word that every
 #: value fits. It takes ``containers``, ``dtype`` and ``because``.
-COMPRESS_INDICES_ASSUMED = "compress-indices-assumed"
+COMPRESS_INDICES_ASSUMED = MoveName.COMPRESS_INDICES_ASSUMED
 #: The move, on no row, that fixes the program's floating-point mode. It takes ``fp_mode``.
-SET_FP_MODE = "set-fp-mode"
+SET_FP_MODE = MoveName.SET_FP_MODE
 #: The move that runs consecutive rows of kernel ``scope`` (for loops, states, doalls for their states) as one
 #: persistent kernel. It takes one row or more.
-PERSISTENT_KERNEL = "persistent-kernel"
+PERSISTENT_KERNEL = MoveName.PERSISTENT_KERNEL
 #: The moves of the scopes phase that place kernels, named by their labels: on the CPU or the GPU, and the persistent
 #: forms, which run the kernels named (consecutive ones merged into one) as one persistent kernel there.
-RUN_ON_CPU = "run-on-cpu"
-RUN_ON_GPU = "run-on-gpu"
-RUN_ON_CPU_PERSISTENT = "run-on-cpu-persistent"
-RUN_ON_GPU_PERSISTENT = "run-on-gpu-persistent"
+RUN_ON_CPU = MoveName.RUN_ON_CPU
+RUN_ON_GPU = MoveName.RUN_ON_GPU
+RUN_ON_CPU_PERSISTENT = MoveName.RUN_ON_CPU_PERSISTENT
+RUN_ON_GPU_PERSISTENT = MoveName.RUN_ON_GPU_PERSISTENT
 RUN_ON_KINDS = frozenset({RUN_ON_CPU, RUN_ON_GPU, RUN_ON_CPU_PERSISTENT, RUN_ON_GPU_PERSISTENT})
 #: The move, on no row, that stores one internal array in another floating-point type. It takes ``container`` and
 #: ``dtype``.
-CHANGE_PRECISION = "change-precision"
+CHANGE_PRECISION = MoveName.CHANGE_PRECISION
 #: The move kind, on no row, that takes the last change back. The session keeps the programs it returns to.
-ROLLBACK = "rollback"
+ROLLBACK = MoveName.ROLLBACK
 #: The move kind that turns a sequential loop into a doall. It takes ``force``.
-FOR_TO_DOALL = "for-to-doall"
+FOR_TO_DOALL = MoveName.FOR_TO_DOALL
 #: What a forced ``for-to-doall`` answers as the transformation that ran.
 FORCED_LOOP_TO_MAP = "LoopToMap, forced: the compiler did not prove the iterations independent"
 #: The move kind that sets the OpenMP schedule of a doall inside a kernel placed on the CPU.
-SET_SCHEDULE_CPU = "set-schedule-cpu"
+SET_SCHEDULE_CPU = MoveName.SET_SCHEDULE_CPU
 #: The schedules ``set-schedule-cpu`` takes, by the name the agent sends.
 CPU_SCHEDULES = {
     "default": dtypes.OMPScheduleType.Default,
@@ -202,11 +202,11 @@ CPU_SCHEDULES = {
     "guided": dtypes.OMPScheduleType.Guided,
 }
 #: The move kind that sets the thread block of a GPU kernel, or how the block's threads share a doall inside it.
-SET_SCHEDULE_GPU = "set-schedule-gpu"
+SET_SCHEDULE_GPU = MoveName.SET_SCHEDULE_GPU
 #: The move kind that copies a staged kernel's tiles with the TMA unit.
-COPY_TO_TMA = "copy-to-tma"
+COPY_TO_TMA = MoveName.COPY_TO_TMA
 #: The move kind that pipelines a kernel loop's staged loads over ``depth`` buffers.
-SET_PIPELINE_DEPTH = "set-pipeline-depth"
+SET_PIPELINE_DEPTH = MoveName.SET_PIPELINE_DEPTH
 #: The stages ``set-pipeline-depth`` is listed with: two buffers, one loading while the other is read.
 PROBE_PIPELINE_DEPTH = 2
 #: The schedules ``set-schedule-gpu`` takes on a doall inside a kernel, as DaCe schedules. ``guided`` is the dynamic
@@ -226,20 +226,20 @@ MAX_BLOCK_DIMS = 3
 #: The move kinds that work only inside a kernel (a scope): a schedule belongs to the device it is placed on.
 SCOPE_KINDS = frozenset({SET_SCHEDULE_CPU, SET_SCHEDULE_GPU})
 #: The move kind that skews a loop nest into a wavefront: a sequential diagonal loop over a doall per diagonal.
-SKEW_WAVEFRONT = "skew-wavefront"
+SKEW_WAVEFRONT = MoveName.SKEW_WAVEFRONT
 #: The move kind that runs the loop-invariant statements of a for loop or a doall once, before it.
-HOIST_INVARIANT_CODE = "hoist-invariant-code"
+HOIST_INVARIANT_CODE = MoveName.HOIST_INVARIANT_CODE
 #: The move kind that moves a for loop's or a doall's invariant guard above it: ``if c`` then runs once.
-HOIST_INVARIANT_GUARD = "hoist-invariant-guard"
+HOIST_INVARIANT_GUARD = MoveName.HOIST_INVARIANT_GUARD
 #: The move kind that drops a doall's ``count != 0`` guard its own flag already implies (Fortran's early exit).
-DROP_IMPLIED_GUARD = "drop-implied-guard"
+DROP_IMPLIED_GUARD = MoveName.DROP_IMPLIED_GUARD
 #: The move kind that moves an if into the for loop or doalls it guards, the inverse of :data:`HOIST_INVARIANT_GUARD`.
-SINK_INVARIANT_GUARD = "sink-invariant-guard"
+SINK_INVARIANT_GUARD = MoveName.SINK_INVARIANT_GUARD
 #: The move kind that moves the statements computing one temporary into the for loop or doall that reads it, the
 #: inverse of :data:`HOIST_INVARIANT_CODE`. It takes ``container``.
-SINK_INVARIANT_CODE = "sink-invariant-code"
+SINK_INVARIANT_CODE = MoveName.SINK_INVARIANT_CODE
 #: Cuts a doall's range in two at ``at``, the parts in two states in order.
-SPLIT_DOALL = "split-doall"
+SPLIT_DOALL = MoveName.SPLIT_DOALL
 
 #: A row a move takes as either a for loop or a doall.
 LOOP_ROW = (LoopRegion, nodes.MapEntry)
@@ -2749,7 +2749,7 @@ def move_kinds() -> list[MoveKind]:
             runs=MOVE_TEXT[kind][0],
             does=MOVE_TEXT[kind][1],
             args=MOVE_ARGS[kind],
-            category=MOVES[kind].category,
+            category=category_of(kind),
             device=MOVES[kind].device,
             reach=MOVES[kind].reach,
             legality=MOVES[kind].legality,

@@ -9,6 +9,7 @@ from typing import cast
 
 import dace
 import numpy as np
+import pydantic
 import pytest
 from dace.sdfg import nodes
 from helpers import dace_gpu_backend
@@ -20,13 +21,19 @@ from tactics.session import Move, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.categories import (
     ALL,
+    CATEGORIES,
     GROUPS,
     INVERSE,
     MOVES,
+    Backend,
     Category,
     Device,
     Legality,
+    MoveName,
+    MoveTable,
+    MoveTraits,
     Reach,
+    category_of,
     checked_moves,
 )
 from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, RUN_ON_KINDS, MoveKind
@@ -72,11 +79,25 @@ def listed(sut: Session) -> set[str]:
 
 def test_every_move_kind_has_exactly_one_row() -> None:
     assert sorted(MOVES) == sorted(MOVE_SHAPES)
-    assert [kind for kind, row in MOVES.items() if row.category is None] == [ROLLBACK]
+    assert [kind for kind in MOVES if category_of(kind) is None] == [ROLLBACK]
     assert {kind for kind, row in MOVES.items() if row.always_on} == ALWAYS_ON
-    assert {row.category for row in MOVES.values() if row.category is not None} == set(Category)
+    assert {category_of(kind) for kind in MOVES} - {None} == set(Category)
     assert MOVES["doall-fusion"].legality is Legality.CHECKED and MOVES[ROLLBACK].legality is Legality.CHECKED
     assert MOVES["change-precision"].legality is Legality.ASSUMED
+
+
+def test_only_a_gpu_move_names_a_backend() -> None:
+    assert MoveTraits(kind=MoveName.COPY_TO_TMA, device=Device.GPU, backend=Backend.CUDA).backend == "cuda"
+    with pytest.raises(pydantic.ValidationError, match="only a gpu move names a backend"):
+        MoveTraits(kind=MoveName.UNROLL_FOR, backend=Backend.CUDA)
+
+
+@pytest.mark.parametrize("second", [Category.ISA, Category.LAYOUT])
+def test_the_table_lists_no_category_and_no_kind_twice(second: Category) -> None:
+    isa = next(category for category in CATEGORIES if category.name is Category.ISA)
+
+    with pytest.raises(pydantic.ValidationError, match="listed twice"):
+        MoveTable(categories=(isa, isa.model_copy(update={"name": second})))
 
 
 def test_inverse_pairs_are_symmetric_and_name_real_kinds() -> None:

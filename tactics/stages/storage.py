@@ -26,14 +26,15 @@ from ordered_set import OrderedSet
 
 from tactics.ir.introspect import Row
 from tactics.records import Refusal, Refused
+from tactics.stages.categories import MoveName
 
 # Checked moves: lift-transient, privatize-transient, set-lifetime. Inverse pair: lift-transient <-> privatize-transient.
 #: The move, on a doall, that lifts one temporary its body declares (``container``) to the program around the doall.
-LIFT_TRANSIENT = "lift-transient"
+LIFT_TRANSIENT = MoveName.LIFT_TRANSIENT
 #: The move, on no row, that moves the program's temporary ``container`` into the one doall body that uses it.
-PRIVATIZE_TRANSIENT = "privatize-transient"
+PRIVATIZE_TRANSIENT = MoveName.PRIVATIZE_TRANSIENT
 #: The move, on no row, that sets when temporary ``container`` is allocated. It takes ``lifetime``.
-SET_LIFETIME = "set-lifetime"
+SET_LIFETIME = MoveName.SET_LIFETIME
 
 
 def body_nests(state: SDFGState, entry: nodes.MapEntry) -> list[nodes.NestedSDFG]:

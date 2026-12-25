@@ -38,6 +38,7 @@ from dace.transformation.passes.megakernel.grid_sync import (
 from ordered_set import OrderedSet
 
 from tactics.records import Refusal, Refused
+from tactics.stages.categories import MoveName
 from tactics.wire import SCHEDULE_STREAMS
 
 
@@ -59,9 +60,9 @@ def checked_sync_mode(name: str) -> SyncMode:
     return SyncMode(name)
 
 
-ASSIGN_STREAM = "assign-stream"
-INSERT_SYNC = "insert-sync"
-REMOVE_SYNC = "remove-sync"
+ASSIGN_STREAM = MoveName.ASSIGN_STREAM
+INSERT_SYNC = MoveName.INSERT_SYNC
+REMOVE_SYNC = MoveName.REMOVE_SYNC
 #: The move kinds of the ``schedule`` phase.
 SCHEDULE_KINDS = (ASSIGN_STREAM, INSERT_SYNC, REMOVE_SYNC)
 #: The schedule kinds whose ordering the agent asserts (``because``): the static check refuses only what it proves
