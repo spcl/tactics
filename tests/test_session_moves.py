@@ -26,9 +26,10 @@ from dace.transformation.helpers import nest_state_subgraph
 from dace.transformation.passes.canonicalize.guards import hoist_map_invariant_guards
 from helpers import apply_listed, assert_same_values, canonicalize_unfused, listed_move, session_and_reference
 
+from tactics.answer_models import MoveResult
 from tactics.ir.names import normalize_labels, top_level_map_entries
 from tactics.records import MoveStatus, Refusal
-from tactics.session import MoveResult, Session
+from tactics.session import Session
 from tactics.stages.moves import guarded_doalls, state_of_map
 
 N = dace.symbol("N", dtype=dace.int64)

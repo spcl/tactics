@@ -93,12 +93,13 @@ from dace.transformation.passes.vectorization.vectorize_multi_dim import Vectori
 from dace.transformation.transformation import PatternTransformation
 from ordered_set import OrderedSet
 
+from tactics.answer_models import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL, MoveKind
 from tactics.ir.comm import comm_class
 from tactics.ir.extract import detach, detached_twin, extract_cfg_nest, extract_map_nest, find_state_of_node, state_twin
 from tactics.ir.introspect import Row
 from tactics.ir.names import in_order, inside_map, is_call, top_level_map_entries
-from tactics.records import CRASHES, Record, Refusal, Refused
-from tactics.stages.categories import INVERSE, MOVES, Device, Legality, MoveName, Reach, category_of
+from tactics.records import CRASHES, Refusal, Refused
+from tactics.stages.categories import INVERSE, MOVES, MoveName, category_of
 from tactics.stages.expand import expand_library, expansion, set_implementation
 from tactics.stages.layout import RELAYOUT
 from tactics.stages.lib_motion import (
@@ -207,8 +208,6 @@ SET_SCHEDULE_GPU = MoveName.SET_SCHEDULE_GPU
 COPY_TO_TMA = MoveName.COPY_TO_TMA
 #: The move kind that pipelines a kernel loop's staged loads over ``depth`` buffers.
 SET_PIPELINE_DEPTH = MoveName.SET_PIPELINE_DEPTH
-#: The stages ``set-pipeline-depth`` is listed with: two buffers, one loading while the other is read.
-PROBE_PIPELINE_DEPTH = 2
 #: The schedules ``set-schedule-gpu`` takes on a doall inside a kernel, as DaCe schedules. ``guided`` is the dynamic
 #: queue with batches that halve (the map's ``omp_schedule``).
 GPU_INNER_SCHEDULES = {
@@ -309,8 +308,6 @@ MOVE_SHAPES: dict[str, tuple[type | tuple[type, ...], ...]] = {
 #: The move kinds that rewrite a GPU kernel's offloaded body, inside a scope placed on the GPU.
 DEVICE_KINDS = frozenset({"stage-loads-shared", COPY_TO_TMA, SET_PIPELINE_DEPTH})
 
-#: The ISA ``vectorize-doall`` vectorizes for when none is given: the best one the host runs.
-DEFAULT_ISA = "auto"
 
 #: The move kinds listed with probe sizes: one positive size per dimension of the kernel, in its order (for
 #: ``stage-loads-shared``, the thread block: one size per dimension, at most three).
@@ -404,8 +401,6 @@ def journaled_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
 
 #: The move kinds that take ``max_iterations``: the largest trip count the agent accepts to unroll.
 UNROLLS = frozenset({"unroll-for", "unroll-doall"})
-#: The cap an unroll is checked at when it is listed. The agent passes its own to apply it.
-PROBE_UNROLL = 16
 
 #: Kind -> the ``apply_move`` arguments it takes besides its labels, in the names ``apply_move`` validates (sizes by
 #: :func:`size_argument`). ``?`` marks one the kind may leave out. A test keeps the keys those of :data:`MOVE_SHAPES`
@@ -2490,22 +2485,6 @@ PLANNERS: dict[str, Callable[..., Rewrite | str]] = {
     COPY_TO_TMA: plan_copy_to_tma,
     SET_PIPELINE_DEPTH: plan_set_pipeline_depth,
 }
-
-
-class MoveKind(Record):
-    """One move kind as the agent is told it: the tree rows it takes in order, its arguments, its category, device,
-    reach, legality and inverse, the DaCe transformation it runs and what it does."""
-
-    kind: str
-    rows: tuple[str, ...]
-    runs: str
-    does: str
-    device: Device
-    reach: Reach
-    args: tuple[str, ...] = ()
-    category: str | None = None
-    legality: Legality = Legality.CHECKED
-    inverse: str | None = None
 
 
 #: The tree keyword of each row type a move takes.

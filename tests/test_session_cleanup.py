@@ -13,20 +13,12 @@ import numpy as np
 import pytest
 from helpers import canonicalize_unfused
 
+from tactics.answer_models import MoveResult, Performance, TunedValue, TunedValueStatus
 from tactics.ir.introspect import C
 from tactics.records import MoveStatus, Refusal
-from tactics.session import (
-    VERIFY_MODES,
-    MoveResult,
-    Session,
-    TunedValue,
-    TunedValueStatus,
-    arrays_equal,
-    references_equal,
-    stopped_reason,
-)
+from tactics.session import VERIFY_MODES, Session, arrays_equal, references_equal, stopped_reason
 from tactics.stages.kernel import failed_verdict
-from tactics.stages.performance import Performance, Reference
+from tactics.stages.performance import Reference
 from tactics.wire import VerifyMode
 
 #: Why the assumed precision moves of these tests keep results correct.

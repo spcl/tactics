@@ -62,21 +62,12 @@ from stub_session import Stub, install
 
 import tactics_bench
 from tactics import plugin_record
+from tactics.answer_models import Move, MoveResult, Restored, TunedValue, TunedValueStatus, TuneResult
 from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal, Refused
 from tactics.run_settings import RunSettings
 from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply, Setup, size_rung
-from tactics.session import (
-    Codegen,
-    KernelOutcome,
-    Move,
-    MoveResult,
-    Restored,
-    Session,
-    TunedValue,
-    TunedValueStatus,
-    TuneResult,
-)
+from tactics.session import Codegen, KernelOutcome, Session
 from tactics.stages.categories import GROUPS
 from tactics_bench import DefaultOptimizer, NoWaveOptimizer, ReferenceOptimizer
 
@@ -270,7 +261,9 @@ def plugin_modules_imported(path: pathlib.Path) -> OrderedSet[str]:
     package = "hpcagent_bench_plugins.tactics"
     found: OrderedSet[str] = OrderedSet([])
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.ImportFrom) and node.module == package:
+        if isinstance(node, ast.ImportFrom) and node.level == 1:
+            found.update([f"{node.module}.py"] if node.module else [f"{alias.name}.py" for alias in node.names])
+        elif isinstance(node, ast.ImportFrom) and node.module == package:
             found.update([f"{alias.name}.py" for alias in node.names])
         elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith(f"{package}."):
             found.add(f"{(node.module or '').split('.')[2]}.py")
@@ -299,10 +292,12 @@ def test_plugin_modules_imported_sees_lazy_and_package_imports() -> None:
             "def f():\n"
             "    from hpcagent_bench_plugins.tactics.routes import x\n"
             "    from hpcagent_bench_plugins.tactics import answers\n"
-            "    import hpcagent_bench_plugins.tactics.mcp_endpoint\n",
+            "    import hpcagent_bench_plugins.tactics.mcp_endpoint\n"
+            "    from .records import Record\n",
             encoding="utf-8",
         )
-        assert list(plugin_modules_imported(source)) == ["routes.py", "answers.py", "mcp_endpoint.py"]
+        found = list(plugin_modules_imported(source))
+        assert found == ["routes.py", "answers.py", "mcp_endpoint.py", "records.py"]
 
 
 def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: None) -> None:
@@ -1795,7 +1790,7 @@ def test_a_finalized_gpu_program_is_a_two_unit_library_the_judge_grades_correct(
 
 
 def test_no_requests_reason_is_journaled(stub: Stub) -> None:
-    from tactics.session import PhaseStep
+    from tactics.answer_models import PhaseStep
 
     stub.replies["advance_phase"] = Reply(result=PhaseStep(status="moved", phase="kernels"))
     route = sys.modules[ROUTES["tactics"].handler.__module__]

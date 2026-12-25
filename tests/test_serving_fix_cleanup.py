@@ -17,6 +17,16 @@ import pytest
 from dace.sdfg.state import LoopRegion
 from hpcagent_agent.plugins import Plugin
 
+from tactics.answer_models import (
+    BatchResult,
+    Move,
+    MoveResult,
+    PhaseStep,
+    Restored,
+    TunedValue,
+    TunedValueStatus,
+    TuneResult,
+)
 from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal
 from tactics.replay import (
@@ -47,20 +57,7 @@ from tactics.server import (
     timed_call,
     wants_check,
 )
-from tactics.session import (
-    BatchResult,
-    KernelFocus,
-    KernelOutcome,
-    Move,
-    MoveResult,
-    PhaseStep,
-    PlaceResult,
-    Restored,
-    Session,
-    TunedValue,
-    TunedValueStatus,
-    TuneResult,
-)
+from tactics.session import KernelFocus, KernelOutcome, PlaceResult, Session
 from tactics.stages.phases import PhaseName
 from tactics.stages.schedule import SyncMode
 from tactics.wire import TOOLS as wire_tools
@@ -591,7 +588,7 @@ def test_a_score_keeps_its_wrapper_fields_beside_the_text(tactics_plugin: tuple[
     assert answer["kernel"] == "s231" and answer["grading_protocol"] == "sealed-nonce-v1"
 
 
-# Reproducer: every phase guide read hit the disk (plugin/tactics/answers.py with_guide).
+# Reproducer: every phase guide read hit the disk (plugin/tactics/answers.py guide_text).
 def test_guides_are_read_once_and_as_utf8(tactics_plugin: tuple[Plugin, ...]) -> None:
     from hpcagent_bench_plugins.tactics import answers
 

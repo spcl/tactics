@@ -14,9 +14,10 @@ from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
 
+from tactics.answer_models import MoveResult
 from tactics.records import MoveStatus
 from tactics.server import CALLS, Setup, answer, start
-from tactics.session import Codegen, KernelOutcome, MoveResult, Session
+from tactics.session import Codegen, KernelOutcome, Session
 from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)

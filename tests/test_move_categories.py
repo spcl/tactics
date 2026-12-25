@@ -15,10 +15,11 @@ from dace.sdfg import nodes
 from helpers import dace_gpu_backend
 from hpcagent_bench import config
 
+from tactics.answer_models import Device, Legality, Move, MoveKind, Reach
 from tactics.records import MoveStatus, Refusal
 from tactics.run_settings import RunSettings
 from tactics.server import CALLS, kind_phases
-from tactics.session import Move, Session
+from tactics.session import Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.categories import (
     CATEGORIES,
@@ -27,16 +28,13 @@ from tactics.stages.categories import (
     MOVES,
     Backend,
     Category,
-    Device,
     Group,
-    Legality,
     MoveName,
     MoveTable,
     MoveTraits,
-    Reach,
     category_of,
 )
-from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, RUN_ON_KINDS, MoveKind
+from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, RUN_ON_KINDS
 from tactics.stages.phases import PhaseName
 from tactics.wire import Stage
 

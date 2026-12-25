@@ -20,7 +20,7 @@ REPLIES: dict[str, Reply] = {
     "get_cpf": Reply(result="`- state0\n   |- kernel map_0 [i=0:N]\n   `- kernel map_1 [i=0:N]"),
     "view_tree": Reply(result="`- state0"),
     "list_moves": Reply(result=[{"kind": "fuse", "labels": ["map_0", "map_1"]}]),
-    "apply_move": Reply(result={"status": "applied", "reason": ""}),
+    "apply_move": Reply(result={"status": "applied", "kind": "fuse", "labels": ["map_0", "map_1"], "reason": ""}),
     "run_defaults": Reply(result={"status": "applied", "reason": ""}),
     "set_scope": Reply(result={"status": "applied", "reason": "kernel_0"}),
     "unset_scope": Reply(result={"status": "applied", "reason": ""}),

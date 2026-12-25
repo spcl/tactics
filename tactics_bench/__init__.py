@@ -37,7 +37,8 @@ from tactics.records import KernelStatus, MoveStatus, spelled
 from tactics.run_settings import RunSettings
 from tactics.server import Setup, session_preset, start
 from tactics.stages.categories import Group
-from tactics.session import DEFAULTS_PREFIX, MoveResult
+from tactics.session import DEFAULTS_PREFIX
+from tactics.answer_models import MoveResult
 
 __all__ = [
     "DefaultOptimizer",

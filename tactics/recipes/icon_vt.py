@@ -31,10 +31,11 @@ from dace.transformation.passes.set_lifetime import set_lifetime
 from dace.transformation.passes.simplification.continue_to_condition import ContinueToCondition
 from ordered_set import OrderedSet
 
+from tactics.answer_models import Move
 from tactics.ir.introspect import tree_rows
 from tactics.ir.loops import parallelize_loops
 from tactics.records import MoveStatus, Name
-from tactics.session import Move, Session
+from tactics.session import Session
 from tactics.stages.moves import PROPAGATE_CONFIG, SINK_INVARIANT_GUARD, config_names
 from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
 from tactics.wire import Stage

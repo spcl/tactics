@@ -9,6 +9,7 @@ from typing import Self
 
 import pydantic
 
+from tactics.answer_models import Device, Legality, Reach
 from tactics.records import Name, Record
 
 
@@ -93,30 +94,6 @@ class Backend(Name):
 
     CUDA = "cuda"
     HIP = "hip"
-
-
-class Device(Name):
-    """The kind of hardware a move acts on. A session without a GPU target lists no ``gpu`` move."""
-
-    CPU = "cpu"
-    GPU = "gpu"
-    BOTH = "both"
-
-
-class Reach(Name):
-    """Where a move acts: on the whole program, inside or on one kernel, or either."""
-
-    PROGRAM = "program"
-    KERNEL = "kernel"
-    BOTH = "both"
-
-
-class Legality(Name):
-    """Who answers for a move's validity: Tactics' legality check (DaCe's ``can_be_applied``, a dependence analysis or
-    a refusal rule) for every input, or a fact about the inputs the agent states and Tactics cannot check."""
-
-    CHECKED = "checked"
-    ASSUMED = "assumed"
 
 
 class MoveTraits(Record):

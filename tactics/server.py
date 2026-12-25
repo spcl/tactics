@@ -35,6 +35,19 @@ from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import external_calls
 from pydantic import BaseModel
 
+from tactics.answer_models import (
+    BatchResult,
+    Device,
+    Legality,
+    Move,
+    MoveKind,
+    MoveResult,
+    Performance,
+    PhaseStep,
+    Reach,
+    Restored,
+    TuneResult,
+)
 from tactics.build.grading import ProgramRule
 from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, apply_offload_env, bind_children_memory, restrict_cpus
 from tactics.build.toolchain import SymbolValue
@@ -47,30 +60,17 @@ from tactics.session import (
     MEASURE_FULL,
     MEASURE_HALF,
     MEASURE_MODES,
-    BatchResult,
     CheckData,
     Codegen,
     KernelDone,
     KernelFocus,
     KernelOutcome,
-    Move,
-    MoveResult,
-    PhaseStep,
     PlaceResult,
-    Restored,
     Session,
     Stopped,
-    TuneResult,
 )
 from tactics.stages.canonicalize import Targets
-from tactics.stages.categories import (
-    MOVES,
-    Device,
-    Group,
-    Legality,
-    Reach,
-    switched_off,
-)
+from tactics.stages.categories import MOVES, Group, switched_off
 from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.moves import (
     DEVICE_KINDS,
@@ -80,10 +80,9 @@ from tactics.stages.moves import (
     SET_FP_MODE,
     SET_SCHEDULE_CPU,
     SET_SCHEDULE_GPU,
-    MoveKind,
     move_kinds,
 )
-from tactics.stages.performance import Performance, Reference
+from tactics.stages.performance import Reference
 from tactics.stages.phases import PhaseName
 from tactics.stages.requests import Example, RequestResult
 from tactics.wire import TOOLS, MeasureData, Phase, Stage, StressMode, VerifyMode

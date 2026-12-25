@@ -17,73 +17,19 @@ import dace
 import numpy as np
 from relayout.layout import IndexMap
 
+from tactics.answer_models import KernelReport, OffloadReport, ProgramReport, TransferReport
 from tactics.build.arena import US_PER_S, reps_within_budget, rewind
 from tactics.build.grading import ProgramRule, grade_program
 from tactics.build.isolation import Failure, Result, run_isolated, run_spawned
 from tactics.build.sdfg import BuiltSDFG, build_linked_program
 from tactics.build.sdfg import array_bytes as built_array_bytes
 from tactics.build.toolchain import SymbolValue, parse_params, signature
-from tactics.records import Record
 from tactics.stages.feedback import Evidence
 from tactics.stages.layout import logical_outputs
 from tactics.stages.placement import Transfer
 
-
-class ProgramReport(Record):
-    """The whole program at the session's sizes: its time, and whether its outputs match the reference (``None``
-    without one. ``mismatched`` names the outputs that differ). ``error`` set when it did not build or run.
-    ``unchecked`` says why ``correct`` is ``None``: a time with it set is of a program nothing was compared against.
-    ``reference`` is where the reference outputs came from (empty when there was none). ``mismatch_detail`` is the
-    bench's account of each mismatched output (the error it measured), when the reference carries the bench's rule."""
-
-    time_us: float | None = None
-    correct: bool | None = None
-    mismatched: list[str] = []
-    error: str = ""
-    unchecked: str = ""
-    mismatch_detail: str = ""
-
-
 #: What ``ProgramReport.unchecked`` says when the program ran with no reference to compare its outputs against.
 NO_REFERENCE = "no reference outputs, so nothing was compared: a time here is of a program not known to be right"
-
-
-class TransferReport(Record):
-    direction: str
-    arg: str
-    producer: str
-    consumer: str
-    #: ``None`` when ``arg`` is no array of the program.
-    bytes: int | None
-
-
-class OffloadReport(Record):
-    #: Kernel -> ``cpu`` or ``gpu``.
-    devices: dict[str, str]
-    #: ``None`` when the dependency analysis refuses the program.
-    transfers: list[TransferReport] | None
-    #: ``None`` when a transfer has no byte count: a total that counted it as 0 would under-report the traffic.
-    transfer_bytes: int | None
-
-
-class KernelReport(Record):
-    """One kernel against its oracle. ``correct`` is ``None`` when it cannot run alone (``error`` says why)."""
-
-    name: str
-    device: str
-    correct: bool | None
-    time_us: float | None
-    share: float | None
-    error: str = ""
-
-
-class Performance(Record):
-    """Every phase's feedback: ``structured`` (whole program), ``offloading`` and ``kernels``, and ranked hints."""
-
-    structured: ProgramReport
-    offloading: OffloadReport
-    kernels: list[KernelReport]
-    hints: str
 
 
 class ProgramTime(Result):

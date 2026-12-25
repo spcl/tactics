@@ -19,10 +19,11 @@ from hpcagent_bench.plugin_api import Judge, JudgeAnswer
 from hpcagent_bench.vocabulary import PACKETS
 
 from tactics import wire
+from tactics.answer_models import Device
 from tactics.paths import REPO_ROOT
 from tactics.run_settings import RunSettings
 from tactics.server import kind_phases, kinds_offered
-from tactics.stages.categories import MOVES, Device
+from tactics.stages.categories import MOVES
 from tactics.stages.moves import MOVE_SHAPES
 from tactics.stages.phases import AUTO_PHASE_ORDER, PhaseName
 
@@ -125,8 +126,9 @@ def test_a_study_folder_supplies_every_phase_guide(
     folder = STUDIES_DIR / setup / "phases"
     for phase in phases:
         expected = (folder / f"{phase}.md").read_text(encoding="utf-8")
-        answered = plugin_answers.with_guide({"result": {"status": "moved", "phase": phase}}, str(folder))
-        assert answered["guide"] == expected
+        moved = {"tool": "advance_phase", "result": {"status": "moved", "phase": phase}}
+        answered = plugin_answers.phase_answer(moved, guides=str(folder))
+        assert answered["text"].endswith(expected)
 
 
 def test_a_missing_study_folder_raises(plugin_answers: ModuleType, tmp_path: Path) -> None:

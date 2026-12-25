@@ -5,7 +5,7 @@
 import enum
 from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, PlainSerializer
+from pydantic import BaseModel, BeforeValidator, ConfigDict, PlainSerializer
 
 
 class Record(BaseModel):
@@ -87,9 +87,14 @@ def refusal_of(reason: str) -> Refusal:
     return reason.refusal if isinstance(reason, Refused) else Refusal.OTHER
 
 
-MoveOutcome = Annotated[MoveStatus, PlainSerializer(spelled, return_type=str)]
+def parsed_from(kind: type[enum.Enum]) -> BeforeValidator:
+    """Reads a member of ``kind`` back from its JSON spelling (:func:`spelled`)."""
+    return BeforeValidator(lambda sent: next((member for member in kind if spelled(member) == sent), sent))
+
+
+MoveOutcome = Annotated[MoveStatus, parsed_from(MoveStatus), PlainSerializer(spelled, return_type=str)]
 KernelOutcomeStatus = Annotated[KernelStatus, PlainSerializer(spelled, return_type=str)]
-RefusalOutcome = Annotated[Refusal, PlainSerializer(spelled, return_type=str)]
+RefusalOutcome = Annotated[Refusal, parsed_from(Refusal), PlainSerializer(spelled, return_type=str)]
 
 
 #: What a failing transformation, build or run may raise without ending the session: a library's ``sys.exit`` too.

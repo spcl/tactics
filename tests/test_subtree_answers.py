@@ -15,10 +15,11 @@ from dace.frontend.python.parser import DaceProgram
 from dace.sdfg import nodes
 
 from tactics import server
+from tactics.answer_models import Move
 from tactics.ir.introspect import enclosing_rows
 from tactics.ir.subtree import ancestors, changed_lines, changed_view, rewritten_root, spans, subtree
 from tactics.records import MoveStatus
-from tactics.session import Move, Session
+from tactics.session import Session
 from tactics.stages.moves import ROLLBACK
 from tactics.wire import Stage
 
