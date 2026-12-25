@@ -31,7 +31,7 @@ def swap(outer: LoopRegion, inner: LoopRegion) -> bool:
     if bounds_independent(outer, inner):
         swap_loop_control(outer, inner)
         return True
-    return swap_loop_trapezoid(outer, inner)
+    return bool(swap_loop_trapezoid(outer, inner))
 
 
 def swappable(outer: LoopRegion, inner: LoopRegion) -> bool:
