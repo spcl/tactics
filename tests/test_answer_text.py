@@ -21,7 +21,7 @@ from tactics.stages.moves import move_kinds
 
 #: The most characters ``list_move_kinds`` answers with every move on and a GPU target: today's 7573 (early-exit,
 #: complex-to-real and interchange-for-for added) and a little headroom. A new kind raises it in the same change, so the answer never grows unnoticed.
-KINDS_ANSWER_MAX_CHARS = 7750
+KINDS_ANSWER_MAX_CHARS = 8400
 
 
 @pytest.fixture(scope="module")

@@ -13,14 +13,21 @@ import pytest
 import yaml
 
 from tactics import wire
+from tactics.corpus.bench import track_names
 from tactics.paths import REPO_ROOT
 from tactics.stages.moves import move_kinds
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
 #: Words that name the experiment around the agent.
-EXPERIMENT_WORDS = re.compile(r"\b(?:arms?|papers?|reference_solutions)\b", re.IGNORECASE)
+EXPERIMENT_WORDS = re.compile(
+    r"\b(?:arms?|papers?|reference_solutions|baselines?|stud(?:y|ies)|experiments?|benchmarks?|corpus)\b", re.IGNORECASE
+)
 #: A sentence that says what something is by what it is not ("X, not Y").
 CONTRAST = re.compile(r",\s+(?:not|never)\s")
+#: What an example may name although a kernel has an argument of that name: words of Tactics' own answers and arguments.
+OWN_WORDS = frozenset({"assign", "edge", "grid", "label", "order", "result", "state"})
+#: An identifier of more than one letter: `A[i, j]` or `N - 1` points at no kernel.
+IDENTIFIER = re.compile(r"[A-Za-z_]\w+")
 #: Code in Markdown, which is no prose: fenced blocks, then inline spans.
 CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 
@@ -98,3 +105,41 @@ def test_no_prose_the_agent_reads_holds_a_semicolon_a_contrast_or_names_the_expe
     assert [where for where, text in shown if ";" in text] == []
     assert [where for where, text in shown if CONTRAST.search(text)] == []
     assert [where for where, text in shown if EXPERIMENT_WORDS.search(text)] == []
+
+
+def kernel_names() -> set[str]:
+    """The name of every kernel of the corpus, of its arguments and of its sizes."""
+    from hpcagent_bench.spec import BenchSpec
+
+    names: set[str] = set()
+    for kernel in track_names(None):
+        spec = BenchSpec.load(kernel)
+        sizes = (size for preset in (spec.parameters or {}).values() for size in preset)
+        names |= {spec.module_name, *map(str, (*spec.input_args, *spec.array_args, *spec.output_args, *sizes))}
+        names |= set(spec.pinned_config or {})
+    return names
+
+
+def examples() -> Iterator[tuple[str, str]]:
+    """``(where, code)`` for every example the agent reads: inline code of the pages, quoted code of the tool texts."""
+    for name in readable_files():
+        if name.endswith(".md"):
+            text = re.sub(r"```.*?```", "", (PLUGIN / name).read_text(encoding="utf-8"), flags=re.DOTALL)
+            yield from ((name, code) for code in re.findall(r"`([^`\n]+)`", text))
+    for tool in wire.mcp_tools(wire.TOOLS):
+        for text in (tool["description"], *schema_texts(tool["inputSchema"])):
+            yield from ((tool["name"], code) for code in re.findall(r'"([^"]+)"', text))
+
+
+# Reproducer (never remove): the skill page showed `{"istep": [1, 2]}` and `rs < tol * tol`, the config value and the
+# residual of two kernels an agent is graded on.
+def test_no_example_names_a_kernel_or_an_argument_of_one() -> None:
+    tools = wire.mcp_tools(wire.TOOLS)
+    own = {tool["name"] for tool in tools} | {
+        arg for tool in tools for arg in tool["inputSchema"].get("properties", {})
+    }
+    kernels = kernel_names() - own - OWN_WORDS
+
+    named = {(where, word) for where, code in examples() for word in IDENTIFIER.findall(code) if word in kernels}
+
+    assert not named, sorted(named)

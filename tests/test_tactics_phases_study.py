@@ -27,7 +27,7 @@ from tactics.stages.categories import MOVES
 from tactics.stages.moves import MOVE_SHAPES
 from tactics.stages.phases import AUTO_PHASE_ORDER, PhaseName
 
-STUDIES_DIR = REPO_ROOT / "plugin" / "tactics" / "studies" / "tactics-phases"
+GUIDES_DIR = REPO_ROOT / "plugin" / "tactics" / "guides"
 
 
 @pytest.fixture(scope="module")
@@ -63,7 +63,7 @@ SETUPS = ["structured", "cpu-offload", "gpu", "full-gpu"]
 def test_study_prompt_overlays_load_cleanly_through_prompt_build(
     tactics_plugin: tuple[Plugin, ...], setup: str
 ) -> None:
-    overlay = prompt_build.load_overlay(f"tactics:studies/tactics-phases/{setup}/prompt.yaml")
+    overlay = prompt_build.load_overlay(f"tactics:guides/{setup}/prompt.yaml")
     edits = dict(overlay.agent.set)
     assert "tactics_phase" in edits
     assert edits["tactics_phase"].text
@@ -72,7 +72,7 @@ def test_study_prompt_overlays_load_cleanly_through_prompt_build(
 
 @pytest.mark.parametrize("setup", SETUPS)
 def test_tool_texts_env_overrides_mcp_tool_descriptions(monkeypatch: pytest.MonkeyPatch, setup: str) -> None:
-    path = STUDIES_DIR / setup / "tools.yaml"
+    path = GUIDES_DIR / setup / "tools.yaml"
     monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(path))
 
     listed = {
@@ -123,7 +123,7 @@ def test_tool_texts_env_refuses_an_entry_of_another_shape(monkeypatch: pytest.Mo
 def test_a_study_folder_supplies_every_phase_guide(
     plugin_answers: ModuleType, setup: str, phases: tuple[str, ...]
 ) -> None:
-    folder = STUDIES_DIR / setup / "phases"
+    folder = GUIDES_DIR / setup / "phases"
     for phase in phases:
         expected = (folder / f"{phase}.md").read_text(encoding="utf-8")
         moved = {"tool": "advance_phase", "result": {"status": "moved", "phase": phase}}
@@ -164,7 +164,7 @@ class RouteAnswer(JudgeAnswer):  # type: ignore[misc]  # mypy sees hpcagent_benc
 def packet_call(tactics_plugin: tuple[Plugin, ...], env: Mapping[str, str], name: str) -> RouteRequest:
     """``tools/call`` of ``name`` with the ``_meta`` the bench's agent side builds from a packet's ``env`` through
     the plugin's ``judge_mcp.meta`` map."""
-    (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == STUDIES_DIR.parents[1]]
+    (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == GUIDES_DIR.parent]
     assert block is not None
     meta = judge_mcp.call_meta(block, {"kernel": "jacobi_1d"}, env)
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {}, "_meta": meta}}
@@ -173,7 +173,7 @@ def packet_call(tactics_plugin: tuple[Plugin, ...], env: Mapping[str, str], name
 
 def listing_request(tactics_plugin: tuple[Plugin, ...], env: Mapping[str, str]) -> RouteRequest:
     """The bench's ``tools/list`` for a packet with ``env`` (``hpcagent_agent.judge_mcp.listed``)."""
-    (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == STUDIES_DIR.parents[1]]
+    (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == GUIDES_DIR.parent]
     assert block is not None
     params = {"_meta": judge_mcp.packet_settings(block, env)}
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": params}
@@ -200,7 +200,7 @@ def test_packets_sharing_one_judge_each_list_and_call_with_their_own_tool_texts(
     monkeypatch.delenv(wire.TOOL_TEXTS_ENV, raising=False)
     described: dict[str, str] = {}
     for setup in ("gpu", "structured"):
-        env = {wire.TOOL_TEXTS_ENV: str(STUDIES_DIR / setup / "tools.yaml")}
+        env = {wire.TOOL_TEXTS_ENV: str(GUIDES_DIR / setup / "tools.yaml")}
         seen: list[Mapping[str, object]] = []
         listing = mcp_answer(cast("Judge", None), listing_request(tactics_plugin, env), answered_with({}, seen))
         request = packet_call(tactics_plugin, env, "list_kernels")
@@ -221,7 +221,7 @@ def test_the_judge_reads_no_tool_texts_from_outside_the_plugin(
 
     secret = tmp_path / "secret_seeds.json"
     secret.write_text('{"seed_of_a_kernel": 4711}', encoding="utf-8")
-    climbing = STUDIES_DIR / Path(*[".."] * len(STUDIES_DIR.parts)) / secret.relative_to("/")
+    climbing = GUIDES_DIR / Path(*[".."] * len(GUIDES_DIR.parts)) / secret.relative_to("/")
 
     for path in (secret, climbing):
         request = listing_request(tactics_plugin, {wire.TOOL_TEXTS_ENV: str(path)})
@@ -260,7 +260,7 @@ def test_study_guides_reach_advance_phase(tactics_plugin: tuple[Plugin, ...], mo
     from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
 
     monkeypatch.delenv(wire.TOOL_TEXTS_ENV, raising=False)
-    folder = STUDIES_DIR / "gpu" / "phases"
+    folder = GUIDES_DIR / "gpu" / "phases"
     request = packet_call(tactics_plugin, {PHASE_GUIDES_ENV: str(folder)}, "advance_phase")
     moved = {"status": "moved", "phase": "scopes"}
 
@@ -327,7 +327,7 @@ def test_the_requests_gate_asks_instead_of_the_missed_move_question(
 
 
 def test_every_setup_reads_one_structured_guide_up_to_its_target_facts() -> None:
-    guides = [(STUDIES_DIR / setup / "phases" / "structured.md").read_text(encoding="utf-8") for setup in SETUPS]
+    guides = [(GUIDES_DIR / setup / "phases" / "structured.md").read_text(encoding="utf-8") for setup in SETUPS]
 
     shared = {guide.partition("\nTarget: ")[0] for guide in guides}
 
@@ -339,10 +339,7 @@ def test_every_setup_reads_one_structured_guide_up_to_its_target_facts() -> None
 # GH200 read unit names its kernels never have (0.2.4, the Daint runs)
 def test_no_study_text_names_one_gpu_backend_alone() -> None:
     texts = [
-        path
-        for setup in SETUPS
-        for path in (STUDIES_DIR / setup).rglob("*")
-        if path.suffix in {".md", ".toml", ".yaml"}
+        path for setup in SETUPS for path in (GUIDES_DIR / setup).rglob("*") if path.suffix in {".md", ".toml", ".yaml"}
     ]
     lines = [line for path in texts for line in path.read_text(encoding="utf-8").splitlines()]
 
@@ -491,9 +488,9 @@ def test_a_study_packet_alone_brings_the_arms_tool_texts_and_guides(
     listing = mcp_answer(cast("Judge", None), listing_request(tactics_plugin, env), answered_with({}, []))
     assert listing is not None
     tools = {tool["name"]: tool for tool in listing[1].to_json()["result"]["tools"]}
-    texts = wire.load_tool_texts(STUDIES_DIR / folder / "tools.yaml")
+    texts = wire.load_tool_texts(GUIDES_DIR / folder / "tools.yaml")
 
     assert tools["get_performance"]["description"] == f"[any] {texts['get_performance'].description}"
     for phase in phases[1:]:
-        guide = (STUDIES_DIR / folder / "phases" / f"{phase}.md").read_text(encoding="utf-8")
+        guide = (GUIDES_DIR / folder / "phases" / f"{phase}.md").read_text(encoding="utf-8")
         assert guide in advance_answer(tactics_plugin, env, phase)

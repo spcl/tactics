@@ -34,23 +34,23 @@ Rows print as `for`, `while`, `if`, `state`, `doall` and `lib_*`, with reads, wr
 Answers come as lines: the verdict first (`speedup=… correct=…`), the other fields as `name=value`, lists of
 records as tables under a `cells:`, `kernels:` or `transfers:` line.
 
-Every move keeps the program's results: it changes only how loops run.
+A move changes how the program runs and keeps what it computes. Each kind says who answers for that:
 
 - **checked**: Tactics' legality check (DaCe's `can_be_applied` or a dependence analysis) shows the rewrite valid for
   every input, or the move is refused. `for-to-doall` with `force=true` skips the write checks.
 - **assumed**: valid only if a fact about the inputs holds that Tactics cannot check. You answer for it with a
   required `because`, the fact in plain words, kept in the journal and the report. The oracle check still runs at
   the check sizes, which may not reveal a wrong assumption.
-- **Specializing**: `propagate-config` takes a list of values per name (`{"istep": [1, 2]}`). The program runs the
+- **Specializing**: `propagate-config` takes a list of values per name (`{"mode": [0, 1]}`). The program runs the
   body specialized for the combination the arguments equal, and the original body for any other value, so it is
   checked. A single-value list is a specialization on that value plus the original branch. `specialize-symbol` (`symbol`,
   `value`, `because`) fixes one name to one value and keeps no original body: use it only for a name the grading
   section does not list with several values. Take config values from the grading section's listed choices. Sizes are
   ranges, drawn fresh per input: never specialize a size.
-- **Leaving a loop early**: `early-exit` takes `condition`, tested after each iteration, such as `rs < tol * tol` or
-  `delta[0] == 0`, and `because`, why the skipped iterations change nothing beyond the task's tolerance. The names are
+- **Leaving a loop early**: `early-exit` takes `condition`, tested after each iteration, such as `err < bound` or
+  `changed[0] == 0`, and `because`, why the skipped iterations change nothing beyond the task's tolerance. The names are
   those the tree shows, inside a kernel too. The condition takes comparisons, `and`, `or`, `not`, `+ - *` and `abs`
-  (no division: write `x < tol * y`). A sum or a maximum it needs (whether a sweep changed anything) must already be a
+  (no division: write `x < bound * y`). A sum or a maximum it needs (whether a sweep changed anything) must already be a
   scalar of the program: the move builds none. It closes most other moves on that loop, so apply it late.
 - **Narrowing index arrays**: `compress-indices` takes `containers`, read-only integer index arrays, and one `dtype`
   (`uint8`, `uint16`, `int8` or `int16`). A range check on the program's first call (the untimed warmup) picks a body
@@ -75,7 +75,7 @@ Every move keeps the program's results: it changes only how loops run.
 | `doall-fusion` refused: one doall reads a slice (`a[:, k]`) the other writes | `snapshot-reads`, then `doall-fusion` |
 | `for t: doall i` with a short body | `interchange-for-doall` |
 | a doall nest whose inner parameter is not the last subscript (`A[j, i]`, `j` inner) | `interchange-doall-doall` |
-| the same in two sequential loops, one alone in the other | `interchange-for-for` |
+| two sequential loops, one alone in the other, whose inner iterator is not the last subscript | `interchange-for-for` |
 | a doall over data far larger than the cache, reread | `tile-doall` (sizes: `tune_move`) |
 | a loop whose iterations each read the previous along two axes (a stencil that reads values the same sweep updated) | `skew-wavefront` |
 | a doall mixing a parallel part with a part that blocks a move | `doall-fission` |
@@ -90,62 +90,66 @@ Every move keeps the program's results: it changes only how loops run.
 | a `lib_copy` or other call in a loop that never changes its inputs, or between two loops | `lib-before`, `lib-after`, `lib-into` |
 | short doall ranges that leave threads idle | `flatten-doalls` |
 | a hot leaf doall whose hint says `loop not vectorized` | `vectorize-doall`, last (lanes: `tune_move`) |
-| an argument read with a stride no move can change (`trans[i, j]` with `i` inner, a matrix used transposed) | `relayout`, first |
+| an argument read with a stride no move can change (`M[i, j]` with `i` inner, a matrix used transposed) | `relayout`, first |
 | complex matrix products, or complex data no move vectorizes | `complex-to-real`, before other changes |
 
 ## Moves
 
-`list_move_kinds` answers every kind this setup offers in one line,
+The list below holds every kind this setup offers, one line each:
 `kind(rows) arguments [category] device=cpu|gpu reach=program|kernel checked|assumed inverse=<kind>: what it does`
-(`?`: may be left out, no `device` or `reach`: both), user moves (`[authored]`) included. `list_moves labels=[...]`
-lists only the moves on those rows.
+(`?`: may be left out, no `device` or `reach`: both). `list_move_kinds` answers the same list in every phase, with
+user moves (`[authored]`) added.
+
+`list_moves` answers every move that is legal right now in the whole program.
+`labels=[...]` keeps the moves on those rows and `kind=...` those of one kind. An argument it does not fill in is yours
+to pass.
 
 The kinds of this setup:
 
 ```text
-for-fusion(for,for) [locality] checked
-for-fission(for) [locality] checked
-doall-fusion(doall,doall) [locality] checked
-doall-fission(doall) [locality] checked
-split-doall(doall) at [schedule] checked
-subgraph-fission(doall,state) [locality] checked
-interchange-for-doall(for,doall) [schedule] checked inverse=interchange-doall-for
-interchange-doall-for(doall,for) [schedule] checked inverse=interchange-for-doall
-interchange-doall-doall(doall,doall) [schedule] checked inverse=interchange-doall-doall
-interchange-for-for(for,for) [schedule] checked
-inline-library(lib_<family>) [algorithmic] checked
-set-library-implementation(lib_<family>) implementation [algorithmic] checked
-tile-doall(doall) tile_sizes [locality] checked inverse=untile-doall
-untile-doall(doall,doall) [locality] checked inverse=tile-doall
-flatten-doalls(doall,doall) [mapping] checked inverse=unflatten-doall
-unflatten-doall(doall) [mapping] checked inverse=flatten-doalls
-doall-to-for(doall) [schedule] checked inverse=for-to-doall
-snapshot-reads(doall) [locality] checked
-tile-for(for) tile_sizes [locality] checked inverse=untile-for
-untile-for(for) [locality] checked inverse=tile-for
-unroll-for(for) max_iterations? [isa] checked
-unroll-doall(doall) max_iterations? [isa] checked
-hoist-invariant-code(for|doall) [algorithmic] checked
-sink-invariant-code(for|doall) container [algorithmic] checked
-hoist-invariant-guard(for|doall) [algorithmic] checked inverse=sink-invariant-guard
-drop-implied-guard(doall) [algorithmic] checked
-sink-invariant-guard(if) [algorithmic] checked inverse=hoist-invariant-guard
-vectorize-doall(doall) lanes isa? [isa] device=cpu checked
-lib-before(lib_<family>,state|doall) [schedule] checked
-lib-after(lib_<family>,state|doall) [schedule] checked
-lib-into(lib_<family>,state) [schedule] checked
-propagate-config() config_values [algorithmic] reach=program checked
-specialize-symbol() symbol value [algorithmic] reach=program assumed
-early-exit(for) condition [algorithmic] assumed
-compress-indices() containers dtype [layout] reach=program checked
-compress-indices-assumed() containers dtype [layout] reach=program assumed
-change-precision() container dtype [numerics] reach=program assumed
-relayout() operation [layout] reach=program checked
-complex-to-real() [layout] reach=program checked
-lift-transient(doall) container [layout] checked inverse=privatize-transient
-privatize-transient() container [layout] checked inverse=lift-transient
-set-lifetime() container lifetime [layout] checked
-rollback() checked
-skew-wavefront(for) tile_sizes [schedule] checked
-for-to-doall(for) force? [schedule] checked inverse=doall-to-for
+for-fusion(for,for) [locality] checked: two adjacent loops over the same range become one loop.
+for-fission(for) [locality] checked: a loop of independent statement groups becomes one loop per group.
+doall-fusion(doall,doall) [locality] checked: two doalls of one state become one: a producer with its consumer (recomputed there if need be), or an independent pair.
+doall-fission(doall) [locality] checked: a doall becomes one doall per independent group of outputs. Fuse back the pieces that share data (doall-fusion).
+split-doall(doall) at [schedule] checked: one parameter's range is cut at a point, and the two parts sit side by side in the same state.
+subgraph-fission(doall,state) [locality] checked: a doall whose body holds several states becomes two doalls, cut after the named state.
+interchange-for-doall(for,doall) [schedule] checked inverse=interchange-doall-for: for t: doall i: B becomes doall i: for t: B (the doall goes outside).
+interchange-doall-for(doall,for) [schedule] checked inverse=interchange-for-doall: doall i: for t: B becomes for t: doall i: B. The loop must be the whole body of the doall.
+interchange-doall-doall(doall,doall) [schedule] checked inverse=interchange-doall-doall: a doall trades places with the doall directly inside it.
+interchange-for-for(for,for) [schedule] checked: for i: for j: B becomes for j: for i: B. The inner loop must be the whole body of the outer one.
+inline-library(lib_<family>) [algorithmic] checked: a library call becomes the plain doalls and statements that compute it.
+set-library-implementation(lib_<family>) implementation [algorithmic] checked: a library call is built through the named implementation.
+tile-doall(doall) tile_sizes [locality] checked inverse=untile-doall: doall i: B becomes tile doalls over tiles of tile_sizes.
+untile-doall(doall,doall) [locality] checked inverse=tile-doall: the inverse of tile-doall: a doall over tiles and the one over a tile's points become one.
+flatten-doalls(doall,doall) [mapping] checked inverse=unflatten-doall: doall i: doall j: B becomes doall (i, j): B, one parallel space.
+unflatten-doall(doall) [mapping] checked inverse=flatten-doalls: the inverse of flatten-doalls: doall (i, j): B becomes doall i: doall j: B.
+doall-to-for(doall) [schedule] checked inverse=for-to-doall: the outer doall runs in order and the doalls inside stay parallel.
+snapshot-reads(doall) [locality] checked: a doall that reads a slice another doall writes copies the slice first.
+tile-for(for) tile_sizes [locality] checked inverse=untile-for: for i: B becomes a loop over tiles of the given size and a loop over one tile's points.
+untile-for(for) [locality] checked inverse=tile-for: the inverse of tile-for: a loop over tiles and the one over a tile's points become one.
+unroll-for(for) max_iterations? [isa] checked: a constant-trip loop becomes one copy of its body per iteration.
+unroll-doall(doall) max_iterations? [isa] checked: a constant-range doall becomes one copy of its body per iteration.
+hoist-invariant-code(for|doall) [algorithmic] checked: statements that use nothing the iterations change run once, before the loop or doall.
+sink-invariant-code(for|doall) container [algorithmic] checked: the statements of one temporary move into the loop or doall that reads it, which can open a fusion.
+hoist-invariant-guard(for|doall) [algorithmic] checked inverse=sink-invariant-guard: for i: if c: B becomes if c: for i: B, and doall i: if c: B becomes if c: doall i: B.
+drop-implied-guard(doall) [algorithmic] checked: doall i: if count != 0 and flag[i]: S becomes doall i: if flag[i]: S.
+sink-invariant-guard(if) [algorithmic] checked inverse=hoist-invariant-guard: the inverse of hoist-invariant-guard: the test runs every iteration.
+vectorize-doall(doall) lanes isa? [isa] device=cpu checked: the innermost doalls run as vector code of the given lanes, for the given isa.
+lib-before(lib_<family>,state|doall) [schedule] checked: a library call leaves its state for a new state just before the named block.
+lib-after(lib_<family>,state|doall) [schedule] checked: as lib-before, into a new state just after the named block.
+lib-into(lib_<family>,state) [schedule] checked: a library call joins an existing state beside it, where it can fuse with what is there.
+propagate-config() config_values [algorithmic] reach=program checked: the program gets one body specialized for each combination of the listed values, and keeps the original for any other.
+specialize-symbol() symbol value [algorithmic] reach=program assumed: the program is built for one value of the symbol and has no body for any other.
+early-exit(for) condition [algorithmic] assumed: for i: B becomes for i: B, if condition: break. A reduction the condition needs (nothing changed) must already be a scalar of the program: the move builds none.
+compress-indices() containers dtype [layout] reach=program checked: index arrays are read narrowed when a range check on the first call finds that every value fits, else as they were.
+compress-indices-assumed() containers dtype [layout] reach=program assumed: the index arrays are read narrowed, with no check and no other body.
+change-precision() container dtype [numerics] reach=program assumed: the array is stored, read and written in dtype.
+relayout() operation [layout] reach=program checked: the program works on the argument as the operation lays it out.
+complex-to-real() [layout] reach=program checked: complex data is stored as real and imaginary arrays, and a complex product runs as real products.
+lift-transient(doall) container [layout] checked inverse=privatize-transient: a temporary the doall's body allocates moves out to the program, one slab per iteration.
+privatize-transient() container [layout] checked inverse=lift-transient: the inverse of lift-transient: the temporary moves into the one doall body that uses it.
+set-lifetime() container lifetime [layout] checked: the temporary is allocated per scope, once per call, or once across calls.
+rollback() checked: back to the program before the last move or default stage.
+skew-wavefront(for) tile_sizes [schedule] checked: a wavefront nest becomes a sequential loop over diagonals, each run as a doall.
+for-to-doall(for) force? [schedule] checked inverse=doall-to-for: for i: B becomes doall i: B where DaCe proves independence (force vouches for the arrays).
 ```

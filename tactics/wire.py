@@ -200,6 +200,11 @@ class KindFilter(Args):
 
 
 class ListMoves(KindFilter):
+    scope: str | None = pydantic.Field(
+        default=None,
+        description="Only the moves inside this kernel, as list_kernels names it (the phase scoped). None: every move "
+        "of the whole program in the phase structured, and of every kernel in the phase scoped.",
+    )
     labels: list[str] | None = pydantic.Field(
         default=None,
         description="Only moves whose rows include every one of these tree labels, e.g. [map1] or [map1, map2].",
@@ -405,12 +410,12 @@ class ApplyMove(Labeled, InScope):
     at: dict[str, str] = pydantic.Field(
         default_factory=dict,
         description='split-doall: the parameter to cut and where, e.g. {"i": "2"} or {"i": "N - 1"}. The doall over '
-        "[lo, at) stays, the doall over [at, hi] follows in a new state.",
+        "[lo, at) stays, and one over [at, hi] joins it in the same state.",
     )
     condition: str | None = pydantic.Field(
         default=None,
         description="early-exit: the test that leaves the loop, over scalars, symbols and array elements that have a "
-        'value when an iteration ends, e.g. "rs < tol * tol" or "delta[0] == 0". One comparison per pair, and, or, '
+        'value when an iteration ends, e.g. "err < bound" or "changed[0] == 0". One comparison per pair, and, or, '
         "not, + - * and abs, no division. It is tested after every iteration.",
     )
     operation: dict[str, Any] = pydantic.Field(
@@ -618,8 +623,9 @@ TOOLS: dict[str, ToolDef] = {
     "list_moves": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
         ListMoves,
-        "Every legal move right now: fusion, fission, interchange, tiling, unrolling, library expansion and "
-        "implementation. Pass labels to list only the moves on those rows.",
+        "Every legal move right now, of every kind list_move_kinds names: in the whole program (the phase structured) "
+        "or in every kernel (the phase scoped). Pass scope, labels or kind to list only the moves of that kernel, on "
+        "those rows or of that kind.",
         Effect.READ,
     ),
     "apply_moves": ToolDef(

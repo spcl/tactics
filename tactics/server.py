@@ -214,10 +214,14 @@ def listed_moves(
     session: Session, kind: str | None = None, scope: str | None = None, labels: Sequence[str] | None = None
 ) -> list[Move]:
     """:meth:`~tactics.session.Session.list_moves` without the moves of a phase the agent does not run (the session's
-    own checks, and the default stages, still list every phase's)."""
+    own checks, and the default stages, still list every phase's). In the phase scoped, every kernel's moves when no
+    ``scope`` names one."""
+    everywhere = scope is None and session.phase is PhaseName.SCOPED
+    scopes: list[str | None] = [*session.kernels()] if everywhere else [scope]
     return [
         move
-        for move in Session.list_moves(session, kind, scope, labels)
+        for each in scopes
+        for move in Session.list_moves(session, kind, each, labels)
         if not kind_phases(move.kind).isdisjoint(session.agent_phases)
     ]
 
@@ -997,6 +1001,9 @@ def phase_refusal(session: Session, tool: str, arguments: Mapping[str, Any]) -> 
     if tool in ("apply_move", "tune_move") and kind_phases(kind).isdisjoint(session.agent_phases):
         names = ", ".join(p.value for p in session.agent_phases)
         return f"{kind} is a move of the phase {', '.join(sorted(p.value for p in kind_phases(kind)))}; this agent runs the phases {names}"
+    if tool == "list_moves" and phase is PhaseName.SCOPED and not scoped:
+        # every kernel's moves; two kernels may hold rows of one label
+        return "labels are the rows of one kernel: name it (scope)" if arguments.get("labels") else None
     if tool in ("list_moves", "apply_move", "tune_move"):
         return move_phase_refusal(phase, kind, scoped)
     if tool == "apply_scope_move" and kind not in SCOPES_PHASE_KINDS and kind != ROLLBACK:

@@ -41,9 +41,10 @@ KINDS = OrderedSet(kind.kind for kind in move_kinds())
 PAGES_DIR = PLUGIN / "prompt" / "skill"
 #: A move kind the page names in backticks.
 KIND_NAME = re.compile(r"`([a-z]+(?:-[a-z0-9]+)+)`")
-#: Text of the source page that only a GPU session reads: ``<!-- gpu-only -->...<!-- /gpu-only -->``. A CPU page drops
-#: it, a GPU page keeps it without the markers.
-GPU_ONLY_SPAN = re.compile(r"<!-- gpu-only -->(.*?)<!-- /gpu-only -->", re.DOTALL)
+#: Text of the source page that only some sessions read: ``<!-- gpu-only -->...<!-- /gpu-only -->`` one with a GPU
+#: target, ``<!-- scoped-only -->...<!-- /scoped-only -->`` one whose agent runs the phase scoped. Another page drops it,
+#: and theirs keeps it without the markers.
+ONLY_SPAN = re.compile(r"<!-- (gpu|scoped)-only -->(.*?)<!-- /\1-only -->", re.DOTALL)
 HEAD = """.. Copyright 2026 ETH Zurich and the Tactics authors.
 .. SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -123,16 +124,17 @@ def drop_unoffered(line: str, unoffered: OrderedSet[str]) -> str | None:
 
 
 def prompt_page(disabled: frozenset[str], gpu: bool, phases: frozenset[PhaseName]) -> str:
-    """The skill page without its frontmatter, then one ``list_move_kinds`` line (without what the kind does) per
+    """The skill page without its frontmatter, then one ``list_move_kinds`` line per
     kind that :func:`tactics.server.kinds_offered` offers a session with these switched-off moves, ``gpu`` target
     and agent ``phases``. A table row of the page keeps only the offered kinds it names and is left out when it names
-    none; the GPU-only text of the page (:data:`GPU_ONLY_SPAN`) stays only on a ``gpu`` page."""
+    none; the text of :data:`ONLY_SPAN` stays only on the pages it is for."""
     offered = kinds_offered(disabled, gpu, phases, PAGE_BACKEND)
-    lines = [kind.model_copy(update={"does": ""}).line() for kind in offered]
+    lines = [kind.line() for kind in offered]
     offered_kinds = OrderedSet(kind.kind for kind in offered)
     unoffered = OrderedSet(kind for kind in KINDS if kind not in offered_kinds)
     body = split_frontmatter(SKILL.read_text(encoding="utf-8"))[1].strip()
-    body = GPU_ONLY_SPAN.sub(r"\1" if gpu else "", body)
+    reads = {"gpu": gpu, "scoped": PhaseName.SCOPED in phases}
+    body = ONLY_SPAN.sub(lambda span: span[2] if reads[span[1]] else "", body)
     kept = (drop_unoffered(text, unoffered) if text.startswith("|") else text for text in body.splitlines())
     text = "\n".join(line for line in kept if line is not None)
     return "\n".join([text, "", "The kinds of this setup:", "", "```text", *lines, "```", ""])

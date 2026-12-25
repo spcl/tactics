@@ -1,12 +1,12 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Prompt overlay of the tactics-phases setup with structured moves, scopes and scoped moves on a GPU (CUDA or HIP), then Tactics' default code. The prompt explains each of the three phases up front.
+# Prompt overlay of the setup with structured moves, scopes and scoped moves on a GPU (CUDA or HIP), then Tactics' default code. The prompt explains each of the three phases up front.
 # Each phase block goes right after tactics_phase, in the order listed.
 agent:
   set:
     tactics: {text: "file:about.md"}
     tactics_phase: {text: "file:phases/structured.md"}
-    sending_code: {text: "file:../../../prompt/agent/sending_code_no_kernels.md"}
+    sending_code: {text: "file:../../prompt/agent/sending_code_no_kernels.md"}
   insert:
     - after: tactics_phase
       block: {id: tactics_phase_scopes, text: "file:phases/scopes.md"}
@@ -15,4 +15,4 @@ agent:
 task:
   set:
     tactics: {text: "file:about.md"}
-    delivery: {text: "file:../../../prompt/agent/sending_code_no_kernels.md"}
+    delivery: {text: "file:../../prompt/agent/sending_code_no_kernels.md"}

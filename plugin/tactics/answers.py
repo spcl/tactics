@@ -435,7 +435,7 @@ RENDERED: dict[str, Callable[[dict[str, Any], Mapping[str, object]], dict[str, A
 PLUGIN_ROOT = Path(__file__).resolve().parent
 #: The guides of the phases, one file each; a phase tool's answer carries the guide of the phase it reached.
 PHASE_GUIDES = PLUGIN_ROOT / "prompt" / "phases"
-#: The packet setting naming a study's folder of ``<phase>.md`` files, shown in place of :data:`PHASE_GUIDES`. It
+#: The packet setting naming a folder of ``<phase>.md`` files, shown in place of :data:`PHASE_GUIDES`. It
 #: reaches the judge in every call's ``params._meta`` as ``phase_guides`` (plugin.yaml ``judge_mcp.meta``).
 PHASE_GUIDES_ENV = "TACTICS_PHASE_GUIDES"
 #: The tools that move between phases.
@@ -460,10 +460,10 @@ def phase_guides_dir(configured: str) -> Path:
 
 @functools.lru_cache
 def guide_text(phase: str, guides: str = "") -> str | None:
-    """The guide of the phase a phase tool moved to: the file of the study folder ``guides`` names, else the
+    """The guide of the phase a phase tool moved to: the file of the folder ``guides`` names, else the
     shipped prompt file, or ``None`` when the shipped folder has none.
 
-    :raises FileNotFoundError: The study folder has no guide of ``phase``: a study shows its own guides, never the
+    :raises FileNotFoundError: The named folder has no guide of ``phase``: its own guides are shown, and never the
         shipped one in their place."""
     directory = phase_guides_dir(guides)
     guide = directory / f"{phase}.md"

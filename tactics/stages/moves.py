@@ -2558,22 +2558,22 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     "for-fission": ("LoopFission", "a loop of independent statement groups becomes one loop per group."),
     "doall-fusion": (
         "MapFusionVertical / OTFMapFusion / MapFusionHorizontal",
-        "two maps of one state become one: producer with consumer, recomputing consumer, or an independent pair.",
+        "two doalls of one state become one: a producer with its consumer (recomputed there if need be), or an independent pair.",
     ),
     "doall-fission": (
         "MapFission",
         (
-            "split per computation: one map per independent output group. The pieces often want doall-fusion afterwards: "
-            "fuse back the ones that share data."
+            "a doall becomes one doall per independent group of outputs. Fuse back the pieces that share data "
+            "(doall-fusion)."
         ),
     ),
     SPLIT_DOALL: (
         "split-doall",
-        "cut one parameter's range at at: the parts sit beside each other in the same state.",
+        "one parameter's range is cut at a point, and the two parts sit side by side in the same state.",
     ),
     "subgraph-fission": (
         "SubgraphFission",
-        "split per state: cut the map's body after the named block.",
+        "a doall whose body holds several states becomes two doalls, cut after the named state.",
     ),
     "interchange-for-doall": (
         "MoveLoopIntoMap",
@@ -2581,19 +2581,19 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     "interchange-doall-for": (
         "MapLoopInterchange",
-        "map i: for t: B becomes for t: map i: B. The loop must be the whole body of the map.",
+        "doall i: for t: B becomes for t: doall i: B. The loop must be the whole body of the doall.",
     ),
     "interchange-doall-doall": (
         "MapInterchange",
-        "swap a map with the map directly inside it.",
+        "a doall trades places with the doall directly inside it.",
     ),
     "interchange-for-for": (
         "the header swap of MinimizeAccessStrides, judged by the exact dependences of WavefrontSkew",
-        "for i: for j: B becomes for j: for i: B.",
+        "for i: for j: B becomes for j: for i: B. The inner loop must be the whole body of the outer one.",
     ),
     INLINE_LIBRARY: (
         "LibraryNode.expand (pure, else specialize), then canonicalization",
-        "a library call becomes the plain maps and tasklets that compute it.",
+        "a library call becomes the plain doalls and statements that compute it.",
     ),
     SET_IMPLEMENTATION: (
         "LibraryNode.implementation (implementation, one list_moves offers)",
@@ -2603,9 +2603,12 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
         "MapTiling (tile_sizes, one per dimension)",
         "doall i: B becomes tile doalls over tiles of tile_sizes.",
     ),
-    "untile-doall": ("UntileLoops (map tile pairs)", "the inverse: a tile doall and its point doall become one."),
+    "untile-doall": (
+        "UntileLoops (map tile pairs)",
+        "the inverse of tile-doall: a doall over tiles and the one over a tile's points become one.",
+    ),
     "flatten-doalls": ("MapCollapse", "doall i: doall j: B becomes doall (i, j): B, one parallel space."),
-    "unflatten-doall": ("MapExpansion", "the inverse: doall (i, j): B becomes doall i: doall j: B."),
+    "unflatten-doall": ("MapExpansion", "the inverse of flatten-doalls: doall (i, j): B becomes doall i: doall j: B."),
     "doall-to-for": (
         "MapToForLoop",
         "the outer doall runs in order and the doalls inside stay parallel.",
@@ -2632,9 +2635,12 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     "tile-for": (
         "LoopTiling (tile_sizes, one size)",
-        "for i: B becomes tiled loops of the one size.",
+        "for i: B becomes a loop over tiles of the given size and a loop over one tile's points.",
     ),
-    "untile-for": ("UntileLoops", "the inverse: a loop over tiles and its loop over one tile's points become one."),
+    "untile-for": (
+        "UntileLoops",
+        "the inverse of tile-for: a loop over tiles and the one over a tile's points become one.",
+    ),
     "unroll-for": (
         "LoopUnroll (max_iterations, the largest trip count you accept)",
         "a constant-trip loop becomes one copy of its body per iteration.",
@@ -2663,11 +2669,11 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     SINK_INVARIANT_CODE: (
         "sink_into_loop or sink_into_map (container, the temporary to sink)",
-        "undoes a hoist approximately: one temporary's statements move into the loop or doall that reads it.",
+        "the statements of one temporary move into the loop or doall that reads it, which can open a fusion.",
     ),
     HOIST_INVARIANT_CODE: (
         "LoopInvariantCodeMotion on this for loop or doall",
-        "the loop's invariant statements run once, before the loop.",
+        "statements that use nothing the iterations change run once, before the loop or doall.",
     ),
     LIB_BEFORE: (
         "a state of its own, checked against the read and write sets of every block it crosses",
@@ -2675,7 +2681,7 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     LIB_AFTER: (
         "a state of its own, checked against the read and write sets of every block it crosses",
-        "the same, into a new state just after the named block.",
+        "as lib-before, into a new state just after the named block.",
     ),
     SPLIT_BLOCKING: (
         "Isend / Irecv / nonblocking collective, and Wait",
@@ -2683,7 +2689,7 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     LIB_INTO: (
         "the named state, ordered there by its access nodes and empty edges",
-        "the call joins an existing state of its region instead of a new one.",
+        "a library call joins an existing state beside it, where it can fuse with what is there.",
     ),
     ROLLBACK: (
         "the session's history (the last 8 changes)",
@@ -2694,12 +2700,12 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
             "ConfigPropagation (config_values: for each scalar argument or free symbol, the list of values you expect "
             "at run time)"
         ),
-        "one body specialized per listed value tuple, the original body for any other call.",
+        "the program gets one body specialized for each combination of the listed values, and keeps the original for any other.",
     ),
     EARLY_EXIT: (
         (
             "a break at the end of the loop's body (condition: a test over scalars, symbols and array elements such "
-            "as rs < tol * tol or delta[0] == 0; because: why the skipped iterations change nothing beyond the "
+            "as err < bound or changed[0] == 0; because: why the skipped iterations change nothing beyond the "
             "tolerance)"
         ),
         (
@@ -2709,22 +2715,22 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     SPECIALIZE_SYMBOL: (
         "specialize_variant (symbol: a scalar argument or free symbol; value: the one value it has on every call)",
-        "fixed to that value, with no body for any other.",
+        "the program is built for one value of the symbol and has no body for any other.",
     ),
     COMPRESS_INDICES: (
         ("compress_index_arrays (containers: read-only integer index arrays; dtype: uint8, uint16, int8 or int16)"),
-        "a first-call range check picks a narrowed body when every value fits, else the original.",
+        "index arrays are read narrowed when a range check on the first call finds that every value fits, else as they were.",
     ),
     COMPRESS_INDICES_ASSUMED: (
         (
             "narrow_index_arrays (containers: read-only integer index arrays; dtype: uint8, uint16, int8 or int16; "
             "because: why every value fits)"
         ),
-        "the body reads containers narrowed, unchecked.",
+        "the index arrays are read narrowed, with no check and no other body.",
     ),
     VECTORIZE_DOALL: (
         "VectorizeMap (lanes: per vectorized dimension, innermost last; isa)",
-        "the doall's innermost maps run as tiles of lanes for isa.",
+        "the innermost doalls run as vector code of the given lanes, for the given isa.",
     ),
     SET_FP_MODE: (
         "the compiler's floating-point flags of one kernel (scope; fp_mode: strict-ieee, contract-fma, fast-math)",
@@ -2744,7 +2750,7 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     ),
     RUN_ON_CPU_PERSISTENT: (
         "MegakernelLoops over kernels (labels: kernel names, consecutive in one region)",
-        "one kernel runs its longest run as one persistent kernel on the CPU.",
+        "the longest chain of doalls and loops in a kernel runs as one persistent kernel on the CPU.",
     ),
     RUN_ON_GPU_PERSISTENT: (
         "MegakernelLoops over kernels (labels: kernel names, consecutive in one region)",

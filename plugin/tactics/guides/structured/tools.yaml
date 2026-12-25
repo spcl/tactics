@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# MCP tool description overrides of the tactics-phases setup with structured moves on the CPU.
+# MCP tool description overrides of the setup with structured moves on the CPU.
 
 get_performance: "Check or time the CPU program. By default (measure correctness) it checks correctness at small sizes. measure half times each kernel at half sizes, and measure full times the graded sizes. Work on the kernel with the largest share first. Unchanged kernels are reused. A correct program more than 3% slower than the fastest measured with the same measure rolls back automatically."
 

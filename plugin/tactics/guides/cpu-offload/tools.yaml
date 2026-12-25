@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# MCP tool description overrides of the tactics-phases setup with structured moves and CPU scopes.
+# MCP tool description overrides of the setup with structured moves and CPU scopes.
 
 advance_phase: "Move to the next phase (structured, then scopes) and return its guide. This setup stops after scopes, and Tactics builds the kernels on defaults."
 
