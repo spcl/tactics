@@ -19,7 +19,7 @@ from test_storage_moves import transient_in_a_doall_body
 from tactics import IconVtConfig, Session, apply_icon_vt_recipe, optimize_icon_vt_sdfg
 from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.recipes.icon_vt import ICON_VT_FIXED_CONFIG, run_perfect_nests, run_storage_moves
-from tactics.server import Setup, started_session
+from tactics.server import Setup, bench_draw, started_session
 from tactics.stages.compress_indices import compress_index_arrays
 from tactics.stages.moves import COMPRESS_INDICES, PROPAGATE_CONFIG, config_names
 from tactics.stages.placement import device_copies, edge_copies, library_copies
@@ -312,3 +312,13 @@ def test_the_recipe_keeps_every_fill_of_the_bench_vt_before_the_reduction_into_i
 
     assert any(e.data.wcr is not None for state in session.sdfg.states() for e in state.edges())
     assert fills_not_before_their_reduction(session.sdfg) == []
+
+
+# Reproducer (never remove): the recipe fixed lextra_diffu to 1 and the bench passes 0, so the bench never entered the
+# version the recipe tunes and every time measured was the general one's.
+def test_the_values_the_recipe_fixes_are_the_ones_the_bench_passes() -> None:
+    _, data, _ = bench_draw(Setup("icon_velocity_tendencies", "S", "float64", gpu=False))
+
+    fixed = {**ICON_VT_FIXED_CONFIG, "istep": 1, "lvn_only": 0}
+
+    assert {name: int(data[name]) for name in fixed} == fixed

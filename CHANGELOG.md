@@ -57,6 +57,7 @@
 
 ### Fixed
 
+- **ICON VT recipe**: `lextra_diffu` is no longer fixed to 1, which the bench never passes, so the tuned version runs there.
 - **Study prompts and answers**: `score`'s cell table keeps every field that differs between cells, packets sharing one
   judge each list their own tool texts (read only from the plugin's folder), and a packet's prompt names only the tools
   it serves.

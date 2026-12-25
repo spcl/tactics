@@ -51,8 +51,9 @@ __all__ = [
 #: The moves that turn a doall around doalls into one doall, the one that keeps the most together first.
 PERFECT_NEST_KINDS = ("flatten-doalls", "interchange-doall-for", "doall-fission", "hoist-invariant-guard")
 
-#: Always-fixed ICON velocity_tendencies namelist flags.
-ICON_VT_FIXED_CONFIG: dict[str, int] = {"lextra_diffu": 1, "ldeepatmo": 0}
+#: The ICON velocity_tendencies namelist flag the tuned version is built for. lextra_diffu is left out: ICON runs with it
+#: on and the bench with it off.
+ICON_VT_FIXED_CONFIG: dict[str, int] = {"ldeepatmo": 0}
 
 
 @dataclass(frozen=True)
