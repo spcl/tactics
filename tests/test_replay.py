@@ -40,7 +40,7 @@ CI_CONTEXT = Context("cpu", 1, "S")
 #: DaCe warns of a possible index -1 here: the kernel reads ``s[k - 1]`` only where ``k != 0``, and the range DaCe merges
 #: over the levels leaves that guard out.
 GUARDED_READ = pytest.mark.filterwarnings(
-    "ignore:Potential negative out-of-bounds memlet subset. s.None .*-1.NLEV, i:UserWarning:dace\\."
+    r"ignore:Potential negative out-of-bounds memlet subset. .*\(s\(dyn\) \[-1.NLEV, :UserWarning:dace\."
 )
 #: The solutions as test cases, with the one warning ``fuse_physics_into_scan`` is known to raise.
 SOLUTION_CASES = [
