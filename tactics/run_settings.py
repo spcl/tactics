@@ -97,7 +97,7 @@ class RunSettings(Record):
             sent = {"disabled": disabled, "sync_mode": "".join(modes), "phases": phases, **single}
             return cls.model_validate(sent)
         except pydantic.ValidationError as err:
-            raise ValueError(str(err.errors()[0]["ctx"]["error"])) from err
+            raise ValueError(err.errors()[0]["msg"].removeprefix("Value error, ")) from err
 
     def for_bench(self) -> Self:
         """These settings with communication switched off too, unless the bench grades distributed."""

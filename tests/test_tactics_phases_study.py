@@ -234,14 +234,14 @@ def test_phase_guides_outside_the_plugin_are_refused(tactics_plugin: tuple[Plugi
 
 # Reproducer (never remove): TACTICS_DISABLED_FAMILIES, renamed, left every numerics move on without a word.
 def test_an_unknown_tactics_variable_is_refused_by_name(tactics_plugin: tuple[Plugin, ...]) -> None:
-    from hpcagent_bench_plugins.tactics.tools.tactics import KNOWN_ENV, check_environment
+    from hpcagent_bench_plugins.tactics.tools import tactics as agent_tools
 
-    check_environment(dict.fromkeys(KNOWN_ENV, "x") | {"PATH": "x"})
+    agent_tools.check_environment(dict.fromkeys(agent_tools.KNOWN_ENV, "x") | {"PATH": "x"})
     with pytest.raises(ValueError, match="TACTICS_DISABLED_FAMILIES"):
-        check_environment({"TACTICS_DISABLED_FAMILIES": "precision"})
+        agent_tools.check_environment({"TACTICS_DISABLED_FAMILIES": "precision"})
     for name in PACKETS:
         if name.startswith("tactics"):
-            check_environment(packet_env(name))
+            agent_tools.check_environment(packet_env(name))
 
 
 def test_study_guides_reach_advance_phase(tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch) -> None:
