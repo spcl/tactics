@@ -15,8 +15,9 @@ from bench_run import SetConfig
 from relayout.ops import Permute, Requests
 from relayout.requests import requests_json
 
+from tactics.answer_models import MoveResult
 from tactics.records import MoveStatus, Refusal
-from tactics.session import Codegen, MoveResult, Session
+from tactics.session import Codegen, Session
 from tactics.stages.categories import Category
 from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.layout import (
