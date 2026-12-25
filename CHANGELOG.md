@@ -23,7 +23,8 @@
   after it, so nothing is finalized or specialized. It stopped before fusion.
 - **dace-extended v1.2.0**: Tactics builds on the v1.2.0 passes (guard hoisting, vectorization, megakernel, staging)
   and its non-mutating legality checks (untile, config propagation, specialization). It needs `dace-extended>=1.2.0`,
-  `hpcagent-bench>=1.2.1` and `hpcagent-agent>=1.2.1`.
+  `hpcagent-bench>=1.2.1` and `hpcagent-agent>=1.2.1`. It reads DaCe's new default array lifetime,
+  `Automatic`, where it read `Scope`.
 - **YAML manifests**: `plugin/tactics/plugin.toml` and the study `tools.toml` files are now `plugin.yaml` and
   `tools.yaml`, matching HPCAgent-Bench v1.2.0. `TACTICS_TOOL_TEXTS` names a YAML file.
 

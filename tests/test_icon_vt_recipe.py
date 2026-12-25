@@ -99,7 +99,7 @@ def test_the_recipe_lifts_a_body_temporary_and_keeps_it_across_calls_with_the_st
 
     assert [(step.name, step.status) for step in steps] == [("lift-transients", "applied"), ("set-lifetime", "applied")]
     assert [move.kind for move in session.applied] == [LIFT_TRANSIENT, SET_LIFETIME]
-    assert session.sdfg.arrays["tmp"].lifetime is dace.AllocationLifetime.Persistent
+    assert session.sdfg.arrays["tmp"].lifetime == dace.AllocationLifetime.Persistent
 
 
 @dace.program

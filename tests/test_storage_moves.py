@@ -207,7 +207,7 @@ def test_a_lifted_temporary_holds_one_slab_per_iteration_and_the_results_stay(tm
     desc = sut.sdfg.arrays["tmp"]
     # a one-dimensional array is Fortran-packed too, so the pass appends the doall's dimension
     assert desc.transient and [str(d) for d in desc.shape] == ["K", "N"]
-    assert desc.lifetime is dace.AllocationLifetime.SDFG
+    assert desc.lifetime == dace.AllocationLifetime.SDFG
     assert nests_owning_tmp(sut.sdfg) == [], "the body reads the slab it is passed"
     np.testing.assert_allclose(out, expected)
 
@@ -270,7 +270,7 @@ def test_set_lifetime_refuses_a_program_lifetime_for_a_shape_an_assigned_symbol_
     assert listed == {("tmp", "scope")}
     assert refused.status is MoveStatus.ILLEGAL and "'M'" in refused.reason and "assigned" in refused.reason
     assert scoped.status is MoveStatus.APPLIED, scoped
-    assert sut.sdfg.arrays["tmp"].lifetime is dace.AllocationLifetime.Automatic
+    assert sut.sdfg.arrays["tmp"].lifetime == dace.AllocationLifetime.Automatic
 
 
 def test_set_lifetime_refuses_the_lifetime_the_array_has(tmp_path: Path) -> None:
