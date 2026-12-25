@@ -45,6 +45,7 @@ python -m tactics.replay reference_solutions/<kernel>.py
 | `bfs` | defaults, then `interchange-doall-for` on `reach` to move the source-vertex loop back outside | replayed |
 | `bellman_ford` | defaults, then `doall-fission` on the remaining fused map | replayed |
 | `fuse_physics_into_scan` | defaults, then `doall-fission` to separate the physics pass from the level scan | replayed |
+| `icon_velocity_tendencies` | the ICON VT recipe (`tactics/recipes/icon_vt.py`): one configuration fixed, defaults, perfect nests over all points, temporaries kept across calls | skipped (`CI_SKIP`) |
 | `harris_corner` | `doall-fusion` of gradient/product producers into the box-sum map (recomputing per tap), then defaults | replayed |
 
 Notes:

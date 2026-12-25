@@ -1,8 +1,8 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""icon_velocity_tendencies: one 64-wide column tile around the edge phase.
+"""icon_velocity_tendencies: the ICON VT recipe on the GPU, one 64-wide column tile around the edge phase on the CPU.
 
-``default_moves`` strip-mines each nest on its own, so the next sweep of ``vn`` and ``vt`` reloads them.
+On the CPU, ``default_moves`` strip-mines each nest on its own, so the next sweep of ``vn`` and ``vt`` reloads them.
 The edge states become one kernel, and that kernel is rewritten as one OpenMP loop over tiles of 64
 columns, with the level loops inside the tile. No menu move expresses the tile. ``place`` runs before the
 source is bound, because a later ``place`` would drop the library.
@@ -19,6 +19,7 @@ from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg.state import ControlFlowBlock
 
 from tactics.ir.names import in_order
+from tactics.recipes.icon_vt import apply_icon_vt_recipe
 from tactics.replay import Context, ReplayError, Script
 
 KERNEL = "icon_velocity_tendencies"
@@ -393,6 +394,12 @@ def _bind(session: Script, name: str, source: str) -> None:
 
 def solve(script: Script, ctx: Context) -> None:
     session = script.session
+    if ctx.device == "gpu":
+        placement = apply_icon_vt_recipe(session).steps[-1]
+        if placement.status != "applied":
+            raise ReplayError(f"{placement.name}: {placement.detail}")
+        script.finished = True
+        return
     session.run_defaults("moves")
     refusals: list[str] = []
     tried = 0
