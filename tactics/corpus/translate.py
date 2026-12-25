@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """An extracted kernel's NumPy oracle: the Python function every build of the kernel is checked against."""
 
@@ -23,16 +23,18 @@ class Prepared:
 
     name: str
     numpy_source: str
+    #: The kernel's ABI order: bare input data (in-place data included), then output-only data, then symbols, each
+    #: sorted. Fixed by the boundary, so the oracle, the entry and the call agree regardless of dict or connector order.
     args: tuple[str, ...]
     #: Why the body has no NumPy spelling (a C++ tasklet: a vectorized body), so builds of the kernel go unchecked
-    #: and the whole program checks them; empty when ``numpy_source`` is the oracle.
+    #: and the whole program checks them. Empty when ``numpy_source`` is the oracle.
     unspelled: str = ""
-    #: The temporaries the kernel sizes while it runs (:class:`RuntimeSizedScratch`); the kernel allocates them.
+    #: The temporaries the kernel sizes while it runs (:class:`RuntimeSizedScratch`). The kernel allocates them.
     runtime_sized: tuple[str, ...] = ()
 
 
 def prepare(boundary: Boundary, name: str) -> Prepared:
-    """The NumPy oracle of one extracted kernel; one whose body NumPy cannot spell, or whose temporaries are sized
+    """The NumPy oracle of one extracted kernel. One whose body NumPy cannot spell, or whose temporaries are sized
     while it runs, keeps its arguments, no source."""
     try:
         sdfg = oracle_sdfg(boundary)
@@ -48,7 +50,7 @@ def prepare(boundary: Boundary, name: str) -> Prepared:
 
 
 def runtime_sized_scratch(boundary: Boundary) -> tuple[str, ...]:
-    """The temporaries of the kernel ``boundary`` bounds that it sizes while it runs; empty when a caller can size
+    """The temporaries of the kernel ``boundary`` bounds that it sizes while it runs. Empty when a caller can size
     every one."""
     try:
         oracle_sdfg(boundary)

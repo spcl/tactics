@@ -129,8 +129,7 @@ def scope_twin(state: SDFGState, entry: nodes.MapEntry) -> tuple[SDFGState, node
 
 def state_twin(state: SDFGState) -> tuple[SDFGState, dict[nodes.Node, nodes.Node]]:
     """A copy of ``state`` with its nodes and the edges between them, alone in a new state of a new SDFG that has the
-    program's symbols and the containers they touch: probing a rewrite of the state copies that state, not the
-    program."""
+    program's symbols and the containers they touch: probing a rewrite of the state changes only this copy."""
     return twin_of(state, OrderedSet(state.nodes()))
 
 
@@ -180,7 +179,7 @@ def inherit_symbol_predicates(standalone: dace.SDFG, nsdfg_node: nodes.NestedSDF
             inherited = frozenset(outer.symbol_repo.params.predicates.get(name, ()))
             if inherited:
                 declared = frozenset(standalone.symbol_repo.params.predicates.get(name, ()))
-                standalone.set_symbol_assumptions(name, declared | inherited)
+                standalone.set_symbol_predicates(name, declared | inherited)
         enclosing = outer.parent_nsdfg_node
         if enclosing is None or outer.parent_sdfg is None:
             return
@@ -240,7 +239,7 @@ def boundary_from_nsdfg(nsdfg_node: nodes.NestedSDFG, state: SDFGState) -> Bound
 
 
 def extract_map_nest(parent_sdfg: dace.SDFG, map_entry: nodes.MapEntry, name: str | None = None) -> Boundary:
-    """Outline a map scope into a nested SDFG over whole boundary arrays; a shrunk connector would change the
+    """Outline a map scope into a nested SDFG over whole boundary arrays. A shrunk connector would change the
     kernel's C signature."""
     state = find_state_of_node(parent_sdfg, map_entry)
     return extract_state_nodes(parent_sdfg, state, state.scope_subgraph(map_entry).nodes(), name or "nest")

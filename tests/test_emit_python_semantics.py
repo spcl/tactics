@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The emitted Python oracle computes what DaCe's compiled SDFG computes, one C or DaCe semantic per tiny SDFG:
 write-conflict resolutions, reductions, offsets, C arithmetic, local dtypes, library subsets and nested scratch."""
@@ -69,8 +69,8 @@ def test_a_reduce_without_identity_accumulates_into_its_output() -> None:
     state = sdfg.add_state()
     reduce = Reduce("r", SUM, None, None)
     state.add_node(reduce)
-    state.add_edge(state.add_read("A"), None, reduce, None, dace.Memlet("A[0:4]"))
-    state.add_edge(reduce, None, state.add_write("B"), None, dace.Memlet("B[0]"))
+    state.add_edge(state.add_read("A"), None, reduce, Reduce.INPUT_CONNECTOR_NAME, dace.Memlet("A[0:4]"))
+    state.add_edge(reduce, Reduce.OUTPUT_CONNECTOR_NAME, state.add_write("B"), None, dace.Memlet("B[0]"))
 
     source = assert_oracle_matches_dace(sdfg, {"A": np.ones(4), "B": np.full(1, 10.0)}, {})
 
@@ -84,8 +84,8 @@ def test_a_library_subset_spelled_with_min_is_python() -> None:
     state = sdfg.add_state()
     reduce = Reduce("r", SUM, None, 0)
     state.add_node(reduce)
-    state.add_edge(state.add_read("A"), None, reduce, None, dace.Memlet("A[0:min(N, 3)]"))
-    state.add_edge(reduce, None, state.add_write("B"), None, dace.Memlet("B[0]"))
+    state.add_edge(state.add_read("A"), None, reduce, Reduce.INPUT_CONNECTOR_NAME, dace.Memlet("A[0:min(N, 3)]"))
+    state.add_edge(reduce, Reduce.OUTPUT_CONNECTOR_NAME, state.add_write("B"), None, dace.Memlet("B[0]"))
 
     source = assert_oracle_matches_dace(sdfg, {"A": np.arange(5.0), "B": np.zeros(1)}, {"N": 5})
 

@@ -16,10 +16,13 @@ from dace import dtypes
 from dace.libraries.standard.nodes.sync import Sync, SyncScope
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
+from dace.transformation.passes.megakernel.grid_sync import add_grid_sync
+from helpers import canonicalize_unfused
 
 from tactics import schedule_phase
 from tactics.build.toolchain import SymbolValue
 from tactics.records import MoveStatus, Refusal
+from tactics.run_settings import RunSettings
 from tactics.schedule_phase import (
     Runs,
     apply_schedule_move,
@@ -32,16 +35,19 @@ from tactics.server import TOOL_PHASES, answer, phase_refusal
 from tactics.session import CheckData, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.performance import Reference, program_buffers
-from tactics.stages.phases import PhaseName, checked_phases
+from tactics.stages.phases import PhaseName
 from tactics.stages.schedule import (
     ASSUMED_KINDS,
+    Doall,
     ScheduleEdit,
+    SyncMode,
     apply_edit,
     check_happens_before,
     item_text,
     schedule_items,
 )
 from tactics.stages.stress import digest, keep_run
+from tactics.wire import StressMode
 
 N = dace.symbol("N", dtype=dace.int64)
 T = dace.symbol("T", dtype=dace.int64)
@@ -82,9 +88,9 @@ def persistent_jacobi(tmp_path: Path, gpu: bool = False) -> tuple[Session, str]:
         targets=Targets(gpu=gpu),
         work_dir=str(tmp_path),
         sizes={"N": SIZE, "T": STEPS},
-        sync_mode=MANUAL,
+        settings=RunSettings(sync_mode=SyncMode.MANUAL),
     )
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     sut.enter_first_phase()
     assert sut.next_phase().phase == PhaseName.SCOPES
     (loop,) = [label for label in sut.row_index() if label.startswith("for")]
@@ -189,7 +195,7 @@ def test_schedule_phase_closed_in_auto_mode(tmp_path: Path) -> None:
     assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
     assert "TACTICS_SYNC_MODE=manual" in refused.reason
     with pytest.raises(ValueError, match="TACTICS_SYNC_MODE=manual"):
-        checked_phases(["schedule"])
+        RunSettings.model_validate({"phases": ["schedule"]})
 
 
 def test_wire_tables_list_schedule_moves_only_in_phase(tmp_path: Path) -> None:
@@ -209,10 +215,11 @@ def test_skipped_schedule_phase_runs_auto_defaults(tmp_path: Path) -> None:
     sut = Session(
         jacobi2d.to_sdfg(simplify=True),
         work_dir=str(tmp_path),
-        sync_mode=MANUAL,
-        agent_phases=("structured", "scopes", "scoped"),
+        settings=RunSettings.model_validate(
+            {"sync_mode": SyncMode.MANUAL, "phases": ("structured", "scopes", "scoped")}
+        ),
     )
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     sut.enter_first_phase()
     sut.next_phase()
 
@@ -227,15 +234,17 @@ def test_schedule_move_without_because_is_refused(tmp_path: Path) -> None:
     sut, kernel = persistent_jacobi(tmp_path)
     (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
 
-    unsaid = apply_schedule_move(sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none")
+    unsaid = apply_schedule_move(
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify=StressMode.NONE
+    )
     said = apply_schedule_move(
-        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none", because=BECAUSE
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify=StressMode.NONE, because=BECAUSE
     )
 
     assert (unsaid.status, unsaid.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
     assert "because" in unsaid.reason
     assert said.status is MoveStatus.APPLIED and said.warning == f"assumes: {BECAUSE}"
-    assert ASSUMED_KINDS == frozenset({"assign-stream", "insert-sync", "remove-sync", "mark-nowait"})
+    assert ASSUMED_KINDS == frozenset({"assign-stream", "insert-sync", "remove-sync"})
 
 
 # The static check on GPU streams (hand-built, no device)
@@ -354,15 +363,16 @@ def test_insert_sync_then_remove_sync_roundtrip() -> None:
 # The static check on a persistent CPU kernel's barriers and nowait doalls
 
 
-def persistent_body(second_in: str, second_out: str = "C[i]") -> dace.SDFG:
-    """A ``CPU_Persistent`` team whose one stage runs two worksharing doalls: the first writes ``B[i]`` from ``A[i]``
-    and keeps its implicit barrier, the second reads ``second_in`` and writes ``second_out``."""
+def persistent_body(second_in: str, second_out: str = "C[i]", barriers: bool = True) -> dace.SDFG:
+    """A ``CPU_Persistent`` team whose one stage runs two worksharing doalls: the first writes ``B[i]`` from ``A[i]``,
+    the second reads ``second_in`` and writes ``second_out``. With ``barriers`` a grid sync after the stage makes the
+    team place every barrier itself, so both doalls end without their implicit one."""
     body = dace.SDFG("team_body")
     for name in ("A", "B", "C"):
         body.add_array(name, [N], dace.float64)
     stage = body.add_state("stage")
     b = stage.add_access("B")
-    first_entry = stage.add_mapped_tasklet(
+    stage.add_mapped_tasklet(
         "first",
         {"i": "1:N-2"},
         {"a": dace.Memlet("A[i]")},
@@ -385,7 +395,8 @@ def persistent_body(second_in: str, second_out: str = "C[i]") -> dace.SDFG:
     )
     for entry in [n for n in stage.nodes() if isinstance(n, nodes.MapEntry)]:
         entry.map.omp_schedule = dtypes.OMPScheduleType.Static
-    first_entry.map.omp_nowait = False
+    if barriers:
+        add_grid_sync(body, stage, None)
     written = {"B", "C", second_out.split("[")[0]}
     outer = dace.SDFG("team")
     for name in ("A", "B", "C"):
@@ -399,31 +410,27 @@ def persistent_body(second_in: str, second_out: str = "C[i]") -> dace.SDFG:
     return outer
 
 
-def test_mark_nowait_refused_on_loop_carried_boundary() -> None:
+def test_nowait_doall_refused_on_loop_carried_boundary() -> None:
     sdfg = persistent_body("B[i + 1]")
 
-    applied = apply_edit(sdfg, edit("mark-nowait", label_of(sdfg, "doall first")))
     found = check_happens_before(sdfg)
 
-    assert applied is None
+    assert "nowait" in item_text(schedule_items(sdfg)[label_of(sdfg, "doall first")])
+    assert check_happens_before(persistent_body("B[i + 1]", barriers=False)) == [], "the implicit barrier orders it"
     assert [v.where for v in found] == ["edge first_map -> second_map in stage (B)"]
     assert "not distance zero" in found[0].reason
 
 
-def test_mark_nowait_accepted_at_distance_zero() -> None:
+def test_nowait_doall_accepted_at_distance_zero() -> None:
     sdfg = persistent_body("B[i]")
 
-    applied = apply_edit(sdfg, edit("mark-nowait", label_of(sdfg, "doall first")))
-
-    assert applied is None
     assert check_happens_before(sdfg) == []
 
 
-def test_mark_nowait_refused_on_write_after_read() -> None:
+def test_nowait_doall_refused_on_write_after_read() -> None:
     # Reproducer (never remove): the nowait check followed only what the nowait doall writes, so a later doall
     # overwriting A[i + 1], which a slower thread of the nowait doall still reads as A[i], went through.
     sdfg = persistent_body("B[i]", "A[i + 1]")
-    apply_edit(sdfg, edit("mark-nowait", label_of(sdfg, "doall first")))
 
     found = check_happens_before(sdfg)
 
@@ -431,16 +438,19 @@ def test_mark_nowait_refused_on_write_after_read() -> None:
     assert "not distance zero" in found[0].reason
 
 
-def test_mark_nowait_refused_on_write_after_write() -> None:
+def test_nowait_doall_refused_on_write_after_write() -> None:
     # Reproducer (never remove): the nowait check missed a later doall writing B[i + 1] while the nowait doall still
     # writes B[i] on another thread: the last writer of an element depended on the threads' timing.
     sdfg = persistent_body("A[i]", "B[i + 1]")
-    apply_edit(sdfg, edit("mark-nowait", label_of(sdfg, "doall first")))
 
     found = check_happens_before(sdfg)
 
-    assert [v.where for v in found] == ["edge first_map -> second_map in stage (B)"]
-    assert "not distance zero" in found[0].reason
+    # both doalls end without a barrier and nothing orders them, so each races with the other
+    assert [v.where for v in found] == [
+        "edge first_map -> second_map in stage (B)",
+        "edge second_map -> first_map in stage (B)",
+    ]
+    assert all("not distance zero" in v.reason for v in found)
 
 
 # The persistent jacobi2d timestep (acceptance)
@@ -451,14 +461,14 @@ def test_persistent_jacobi2d_needs_two_syncs_per_timestep_cpu(tmp_path: Path) ->
     labels = [m.labels[0] for m in list_schedule_moves(sut, "remove-sync", scope=kernel)]
 
     refusals = [
-        apply_schedule_move(sut, "remove-sync", [label], scope=kernel, verify="none", because=BECAUSE)
+        apply_schedule_move(sut, "remove-sync", [label], scope=kernel, verify=StressMode.NONE, because=BECAUSE)
         for label in labels
     ]
 
     assert timestep_syncs(scheduled_body(sut, kernel)) == 2
     assert len(refusals) == 2
     assert all((r.status, r.refusal) == (MoveStatus.ILLEGAL, Refusal.DEPENDENCE) for r in refusals)
-    assert "edge stage_doall0 -> " in refusals[0].reason and "(A, B)" in refusals[0].reason
+    assert "edge stage_doall2 -> " in refusals[0].reason and "(A, B)" in refusals[0].reason
     assert "-> next iteration" in refusals[1].reason
     assert sut.check_numerics(jacobi_data()) == ""
 
@@ -483,9 +493,10 @@ def test_manual_cpu_persistent_schedule_builds_and_matches_bitwise(tmp_path: Pat
     assert inserted.status is removed.status is inserted_again.status is MoveStatus.APPLIED, removed.reason
     assert "(stress: bit for bit against the serial schedule)" in inserted.reason
     assert added_tasklets_are_python(before, scheduled_body(sut, kernel))
-    assert list_schedule_moves(sut, "mark-nowait", scope=kernel) == [], (
-        "MegakernelLoops already drops the implicit barrier of every doall no node of its stage reads"
-    )
+    body = scheduled_body(sut, kernel)
+    assert all(
+        "nowait" in item_text(i) for i in schedule_items(body).values() if isinstance(i, Doall) and i.persistent
+    ), "the team places every barrier itself, so no doall keeps its implicit one"
     assert stress_check(sut, sut.schedule, check).refusal == ""
     assert sut.check_numerics(check) == ""
 
@@ -522,7 +533,7 @@ def test_move_that_breaks_a_schedule_edit_is_refused_on_that_move(tmp_path: Path
     sut, kernel = persistent_jacobi(tmp_path)
     (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
     apply_schedule_move(
-        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none", because=BECAUSE
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify=StressMode.NONE, because=BECAUSE
     )
     schedule = sut.schedule
 
@@ -631,7 +642,7 @@ def test_undo_phase_restores_streams_and_syncs(tmp_path: Path) -> None:
     sut, kernel = persistent_jacobi(tmp_path)
     (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
     applied = apply_schedule_move(
-        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none", because=BECAUSE
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify=StressMode.NONE, because=BECAUSE
     )
     barriers = sum(isinstance(n, Sync) for n, _ in scheduled_body(sut, kernel).all_nodes_recursive())
 
@@ -647,7 +658,7 @@ def test_rollback_of_schedule_moves(tmp_path: Path) -> None:
     sut, kernel = persistent_jacobi(tmp_path)
     (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
     apply_schedule_move(
-        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify="none", because=BECAUSE
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", verify=StressMode.NONE, because=BECAUSE
     )
 
     undone = apply_schedule_move(sut, "rollback", [])
@@ -687,7 +698,7 @@ def test_persistent_jacobi2d_needs_two_syncs_per_timestep_gpu(tmp_path: Path) ->
     labels = [m.labels[0] for m in list_schedule_moves(sut, "remove-sync", scope=kernel)]
 
     refusals = [
-        apply_schedule_move(sut, "remove-sync", [label], scope=kernel, verify="none", because=BECAUSE)
+        apply_schedule_move(sut, "remove-sync", [label], scope=kernel, verify=StressMode.NONE, because=BECAUSE)
         for label in labels
     ]
 

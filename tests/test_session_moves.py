@@ -23,12 +23,13 @@ from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, LoopRegion, SDFGState
 from dace.sdfg.utils import set_nested_sdfg_parent_references
 from dace.transformation.helpers import nest_state_subgraph
-from dace.transformation.interstate.move_map_invariant_if_up import MoveMapInvariantIfUp
-from helpers import apply_listed, assert_same_values, listed_move, session_and_reference
+from dace.transformation.passes.canonicalize.guards import hoist_map_invariant_guards
+from helpers import apply_listed, assert_same_values, canonicalize_unfused, listed_move, session_and_reference
 
+from tactics.answer_models import MoveResult
 from tactics.ir.names import normalize_labels, top_level_map_entries
 from tactics.records import MoveStatus, Refusal
-from tactics.session import MoveResult, Session
+from tactics.session import Session
 from tactics.stages.moves import guarded_doalls, state_of_map
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -497,7 +498,7 @@ def test_map_fusion_fuses_in_place_on_the_fly_and_two_reductions_into_one_map(
     """In place: the first map updates the array the second reads. On the fly: the second reads a window of the
     first's output, recomputed per element. Two reductions: two nested bodies, each leaving through ``-wcr->``."""
     sut, reference = session_and_reference(program)
-    sut.canonicalize()
+    canonicalize_unfused(sut)
 
     result = apply_listed(sut, "doall-fusion")
 
@@ -559,7 +560,7 @@ def test_map_fission_of_a_flat_map_writing_one_array_is_illegal() -> None:
 
 def test_map_fission_of_a_nested_body_of_one_computation_is_illegal() -> None:
     sut = Session(one_statement.to_sdfg(simplify=True))
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     (entry,) = top_level_maps(sut.sdfg)
 
     result = sut.apply_move("doall-fission", [entry.label])
@@ -571,7 +572,7 @@ def test_canonicalization_leaves_every_map_body_one_nested_sdfg_and_a_reduction_
     """``map { nested SDFG } -> access node -wcr->``: no tasklet beside the body, no reduction inside it."""
     sut = Session(two_sums.to_sdfg(simplify=True))
 
-    sut.canonicalize()
+    canonicalize_unfused(sut)
 
     for state in sut.sdfg.states():
         for entry in top_level_map_entries(state):
@@ -737,6 +738,29 @@ def test_loop_map_interchange_with_a_map_outside_the_loop_is_illegal() -> None:
 
 
 # loop fission
+
+
+@dace.program
+def eight_siblings(a: dace.float64[N], b: dace.float64[8, N]) -> None:
+    b[0] = a + 1
+    b[1] = a + 2
+    b[2] = a + 3
+    b[3] = a + 4
+    b[4] = a + 5
+    b[5] = a + 6
+    b[6] = a + 7
+    b[7] = a + 8
+
+
+def test_listed_fusions_grow_with_the_maps_not_with_their_pairs() -> None:
+    sut = Session(eight_siblings.to_sdfg(simplify=True))
+    canonicalize_unfused(sut)
+    maps = len(top_level_maps(sut.sdfg))
+
+    listed = sut.list_moves("doall-fusion")
+
+    assert maps == 8
+    assert 0 < len(listed) <= 2 * maps < maps * (maps - 1) // 2
 
 
 def test_loop_fission_splits_independent_recurrences_into_one_loop_each() -> None:
@@ -913,7 +937,7 @@ def test_a_guard_that_does_not_read_the_doall_parameter_moves_above_the_doall(k:
 
     result = sut.apply_move(move.kind, move.labels)
 
-    assert (result.status, result.reason) == (MoveStatus.APPLIED, "MoveMapInvariantIfUp")
+    assert (result.status, result.reason) == (MoveStatus.APPLIED, "hoist_map_invariant_guards")
     assert duplicate_labels(sut.sdfg) == {}
     (state,) = [st for n, st in sut.sdfg.all_nodes_recursive() if isinstance(n, nodes.MapEntry)]
     assert isinstance(state.parent_graph.parent_graph, ConditionalBlock)
@@ -929,7 +953,7 @@ def test_each_of_two_guarded_doalls_moves_above_its_own_guard_alone() -> None:
         assert len(moves) == 3 - applied
         result = sut.apply_move(moves[0].kind, moves[0].labels)
 
-        assert (result.status, result.reason) == (MoveStatus.APPLIED, "MoveMapInvariantIfUp"), result
+        assert (result.status, result.reason) == (MoveStatus.APPLIED, "hoist_map_invariant_guards"), result
         assert sum(isinstance(block, ConditionalBlock) for block in sut.sdfg.nodes()) == applied
         states = [st for n, st in sut.sdfg.all_nodes_recursive() if isinstance(n, nodes.MapEntry)]
         assert sum(isinstance(st.parent_graph.parent_graph, ConditionalBlock) for st in states) == applied
@@ -949,7 +973,7 @@ def test_a_guard_that_reads_the_doall_parameter_is_not_moved_above_it() -> None:
     result = sut.apply_move("hoist-invariant-guard", [entry.map.label])
 
     assert labels == []
-    assert result.status is MoveStatus.ILLEGAL and "MoveMapInvariantIfUp" in result.reason, result
+    assert result.status is MoveStatus.ILLEGAL and "hoist_map_invariant_guards" in result.reason, result
     assert digest(sut.sdfg) == before
 
 
@@ -1003,7 +1027,7 @@ def test_a_guarded_doall_is_listed_exactly_when_a_full_trial_hoists_it(program: 
         (trial_entry,) = [
             n for n in trial_state.nodes() if isinstance(n, nodes.MapEntry) and n.map.label == entry.map.label
         ]
-        hoists = MoveMapInvariantIfUp().apply_to_map(trial_state, trial_entry)
+        hoists = bool(hoist_map_invariant_guards(trial_state.sdfg, target=trial_entry))
 
         assert ((entry.map.label,) in listed) == hoists, entry.map.label
 
@@ -1041,7 +1065,7 @@ def test_the_canonical_form_splits_the_column_map_into_two_maps_each_with_its_ow
     every map body one nested SDFG with no write-conflict resolution inside it, and nothing left to cut."""
     sut, _ = session_and_reference(species_sedimentation)
 
-    sut.canonicalize()
+    canonicalize_unfused(sut)
 
     (state,) = sut.sdfg.nodes()
     entries = [n for n in state.nodes() if isinstance(n, nodes.MapEntry) and state.entry_node(n) is None]
@@ -1058,7 +1082,7 @@ def test_a_level_loop_under_a_column_map_moves_out_of_the_canonical_form() -> No
     """#29: the level loop under the column map stayed innermost. The canonical form splits the map around the loop,
     so the loop-map interchange applies (DaCe had called a scalar the canonical form reads twice loop-carried)."""
     sut, reference = session_and_reference(species_sedimentation)
-    sut.canonicalize()
+    canonicalize_unfused(sut)
 
     result = apply_listed(sut, "interchange-doall-for")
 
@@ -1297,7 +1321,7 @@ def test_forced_for_to_doall_keeps_a_loop_whose_call_has_an_ordered_side_effect(
     sdfg = scatter.to_sdfg(simplify=True)  # force lifts it without the side effect
     tasklets = [node for node, _ in sdfg.all_nodes_recursive() if isinstance(node, nodes.Tasklet)]
     for tasklet in tasklets:
-        tasklet.ordered_side_effects = True  # as a communication call is
+        tasklet.side_effects = True  # as a communication call is
     sut = Session(sdfg)
     (loop,) = loops(sut.sdfg)
     before = digest(sut.sdfg)
@@ -1416,7 +1440,7 @@ def positive_paths() -> dict[str, np.ndarray]:
 
 def snapshot_session() -> tuple[Session, dace.SDFG]:
     sut, reference = session_and_reference(shortest_paths)
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     return sut, reference
 
 
@@ -1449,7 +1473,7 @@ def test_snapshot_reads_then_the_default_fuses_the_pass_into_one_doall() -> None
 
 def test_snapshot_reads_is_not_offered_when_no_other_doall_writes_what_the_doall_reads() -> None:
     sut, _ = session_and_reference(two_indep)
-    sut.canonicalize()
+    canonicalize_unfused(sut)
 
     assert sut.list_moves("snapshot-reads") == []
     result = sut.apply_move("snapshot-reads", [top_level_maps(sut.sdfg)[0].map.label])
@@ -1476,7 +1500,7 @@ def clip(z: dace.float64[K, N], lim: dace.float64, flag: dace.bool_[K, N], out: 
 
 def test_a_count_guard_its_own_flag_implies_is_dropped_and_the_program_computes_the_same() -> None:
     sut, _ = session_and_reference(clip)
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     rng = np.random.default_rng(0)
     z = rng.standard_normal((4, SIZE))
     z[1] = 0.0  # a row no flag holds in: the early exit's case
@@ -1494,7 +1518,7 @@ def test_a_count_guard_its_own_flag_implies_is_dropped_and_the_program_computes_
 
 def test_a_doall_whose_guard_reads_no_implied_count_is_refused() -> None:
     sut, _ = session_and_reference(clip)
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     (guarded,) = (move.labels for move in sut.list_moves("drop-implied-guard"))
     others = [label for label in sut.row_index() if label.startswith("doall") and (label,) != guarded]
 

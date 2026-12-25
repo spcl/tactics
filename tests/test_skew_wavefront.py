@@ -7,6 +7,7 @@ whose diagonals DaCe proves independent, refuses one that is no wavefront with D
 ``rollback``. The default moves skew every wavefront first, so ``tactics_default`` keeps today's program."""
 
 import ctypes
+import re
 
 import dace
 import numpy as np
@@ -17,9 +18,11 @@ from dace.sdfg.state import LoopRegion
 from test_failed_calls import program
 
 from tactics.records import MoveStatus, Refusal
+from tactics.run_settings import RunSettings
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.moves import SKEW_WAVEFRONT
+from tactics.wire import Stage
 
 N = dace.symbol("N")
 T = dace.symbol("T")
@@ -147,10 +150,9 @@ def test_tile_sizes_set_the_extents_of_the_tiles() -> None:
 
     sut.apply_move(SKEW_WAVEFRONT, list(labels), tile_sizes=[32, 32])
 
-    assert sut.sdfg is not None
     steps = {str(loop.loop_condition.as_string) for loop in sut.sdfg.all_control_flow_regions(recursive=True)
              if isinstance(loop, LoopRegion)}  # fmt: skip
-    assert any("32" in step for step in steps), steps
+    assert any(re.search(r"\b32\b", step) for step in steps), steps
 
 
 def test_tile_sizes_other_than_two_positive_extents_are_refused() -> None:
@@ -200,18 +202,19 @@ def test_the_default_moves_skew_as_canonicalization_with_wavefronts_does() -> No
     today = canonical(wavefront_2d, wavefront=True)
     sut = canonical(wavefront_2d)
 
-    sut.run_defaults("moves")
-    today.run_defaults("moves")
+    sut.run_defaults(Stage.MOVES)
+    today.run_defaults(Stage.MOVES)
 
     assert loops_and_maps(sut) == loops_and_maps(today) == (3, 1)
     assert program(sut) == program(today), "the defaults reach the program canonicalization with wavefronts reaches"
 
 
-def test_with_the_wavefront_family_off_the_defaults_leave_the_nest_sequential() -> None:
-    sut = Session(wavefront_2d.to_sdfg(simplify=True), disabled_families=["wavefront"])
+@pytest.mark.parametrize("name", ["skew-wavefront", "schedule"])
+def test_with_the_wavefront_skew_off_the_defaults_leave_the_nest_sequential(name: str) -> None:
+    sut = Session(wavefront_2d.to_sdfg(simplify=True), settings=RunSettings.model_validate({"disabled": [name]}))
     sut.canonicalize()
 
-    sut.run_defaults("moves")
+    sut.run_defaults(Stage.MOVES)
 
     assert loops_and_maps(sut) == (2, 0)
     assert skew_labels(sut) == []

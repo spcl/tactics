@@ -14,9 +14,11 @@ from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
 
+from tactics.answer_models import MoveResult
 from tactics.records import MoveStatus
 from tactics.server import CALLS, Setup, answer, start
-from tactics.session import KernelOutcome, MoveResult, Session, Stage
+from tactics.session import Codegen, KernelOutcome, Session
+from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -53,11 +55,11 @@ def doalls(session: Session) -> list[str]:
 def test_a_new_round_gives_the_moves_back_on_the_same_rows() -> None:
     session = fresh()
     moves, tree = session.list_moves(), session.describe()
-    session.run_defaults("scopes")
-    session.run_defaults("placement")
+    session.run_defaults(Stage.SCOPES)
+    session.run_defaults(Stage.PLACEMENT)
     assert external_calls(session.sdfg) and session.list_moves() == []
 
-    session.run_defaults("round")
+    session.run_defaults(Stage.ROUND)
 
     assert not external_calls(session.sdfg)
     assert session.list_moves() == moves and session.describe() == tree
@@ -68,9 +70,9 @@ def test_a_new_round_keeps_the_moves_made_before_it() -> None:
     move = session.list_moves()[0]
     session.apply_move(move.kind, move.labels)
     tree = session.describe()
-    session.run_defaults("placement")
+    session.run_defaults(Stage.PLACEMENT)
 
-    session.run_defaults("round")
+    session.run_defaults(Stage.ROUND)
 
     assert session.describe() == tree and [done.kind for done in session.applied] == [move.kind]
 
@@ -79,7 +81,7 @@ def test_a_new_round_without_kernels_changes_nothing() -> None:
     session = fresh()
     tree = session.describe()
 
-    assert session.run_defaults("round") == tree
+    assert session.run_defaults(Stage.ROUND) == tree
 
 
 def test_placement_gives_what_no_scope_covers_its_default_scope() -> None:
@@ -87,7 +89,7 @@ def test_placement_gives_what_no_scope_covers_its_default_scope() -> None:
     first, *rest = doalls(session)
     chosen = session.set_scope([first]).reason
 
-    session.run_defaults("placement")
+    session.run_defaults(Stage.PLACEMENT)
 
     names = [ext.name for ext in external_calls(session.sdfg)]
     assert chosen in names and len(names) == 1 + len(rest)
@@ -183,11 +185,11 @@ def test_default_kernels_keep_their_row_names_through_placement_and_a_new_round(
     session.set_scope([chosen])
     (scoped,) = [ext.name for ext in external_calls(session.sdfg)]
 
-    session.run_defaults("placement")
+    session.run_defaults(Stage.PLACEMENT)
     placed = [ext.name for ext in external_calls(session.sdfg)]
-    session.run_defaults("round")
+    session.run_defaults(Stage.ROUND)
     assert doalls(session) == [chosen, *others]
-    session.run_defaults("placement")
+    session.run_defaults(Stage.PLACEMENT)
 
     assert set(placed) == {scoped, *(f"extcall_{label}" for label in others)}
     assert {ext.name for ext in external_calls(session.sdfg)} == {f"extcall_{label}" for label in [chosen, *others]}
@@ -195,11 +197,11 @@ def test_default_kernels_keep_their_row_names_through_placement_and_a_new_round(
 
 def test_each_default_that_changed_the_program_is_on_applied_until_a_round_drops_it() -> None:
     session = fresh()
-    session.run_defaults("scopes")
-    session.run_defaults("placement")
+    session.run_defaults(Stage.SCOPES)
+    session.run_defaults(Stage.PLACEMENT)
     assert [move.kind for move in session.applied] == ["defaults-scopes", "defaults-placement"]
 
-    session.run_defaults("round")
+    session.run_defaults(Stage.ROUND)
 
     assert session.applied == [], "the round's program holds neither"
 
@@ -210,7 +212,7 @@ def test_a_default_that_fails_halfway_leaves_the_session_as_it_was(
 ) -> None:
     session = fresh()
     if stage == "round":
-        session.run_defaults("placement")
+        session.run_defaults(Stage.PLACEMENT)
     kernels = [ext.name for ext in external_calls(session.sdfg)]
     placed, applied = session.unplaced is not None, list(session.applied)
 
@@ -224,13 +226,16 @@ def test_a_default_that_fails_halfway_leaves_the_session_as_it_was(
 
     assert [ext.name for ext in external_calls(session.sdfg)] == kernels
     assert (session.unplaced is not None, session.applied) == (placed, applied)
-    session.run_defaults("round")
+    session.run_defaults(Stage.ROUND)
     assert not external_calls(session.sdfg), "the kept program survives the failure"
 
 
 @pytest.mark.integration
 def test_finalizing_leaves_the_moves_open_and_the_program_unscoped(tmp_path: Path) -> None:
-    session, _, _ = start(Setup("fuse_diamond", "S", "float64", False, str(tmp_path)), codegen="first")
+    session, _, _ = start(
+        Setup(kernel="fuse_diamond", preset="S", datatype="float64", gpu=False, shared_root=str(tmp_path)),
+        codegen=Codegen.FIRST,
+    )
     moves = session.list_moves()
 
     final = session.finalize(tmp_path / "out")

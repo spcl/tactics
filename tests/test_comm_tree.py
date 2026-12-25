@@ -1,6 +1,6 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Communication rows in the structure tree (``docs/design/comm-nodes.md``, section 2): a row prints ``COMM``, the
+"""Communication rows in the structure tree (``docs/design/comm-nodes.rst``, section 2): a row prints ``COMM``, the
 buffers it sends and receives, the request a start writes, the starts a wait completes, the peer and tag of a
 point-to-point row, and the operator of a reduction. A collapsed state counts its communication rows apart from its
 doalls. An agent reads the exchange from these fields; without them a halo exchange is five opaque library calls."""

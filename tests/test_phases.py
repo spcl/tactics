@@ -9,10 +9,12 @@ import dace
 import numpy as np
 from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg import nodes
+from helpers import canonicalize_unfused
 
+from tactics.run_settings import RunSettings
 from tactics.server import answer
 from tactics.session import Session
-from tactics.wire import ApplyMoves
+from tactics.wire import ApplyMoves, ListMoves
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -27,8 +29,8 @@ def three_stages(A: dace.float64[N], C: dace.float64[N]) -> None:
 
 
 def fresh(agent_phases: tuple[str, ...] = ()) -> Session:
-    sut = Session(three_stages.to_sdfg(simplify=True), agent_phases=agent_phases)
-    sut.canonicalize()
+    sut = Session(three_stages.to_sdfg(simplify=True), settings=RunSettings.model_validate({"phases": agent_phases}))
+    canonicalize_unfused(sut)
     sut.enter_first_phase()
     return sut
 
@@ -99,6 +101,28 @@ def test_a_tool_of_another_phase_is_refused_and_moves_inside_a_kernel_wait_for_t
     assert "phase scopes" in early_scope.error and "structured" in early_scope.error
     assert "scoped" in scoped_move.error
     assert "phase scoped, structured" in late_move.error and "in the phase scopes" in late_move.error
+
+
+# Reproducer (never remove): the guide of the scoped phase says list_moves takes a scope. The tool refused the argument,
+# and without it the phase refused the call, so an agent could list no move inside a kernel.
+def test_the_scoped_phase_lists_the_moves_of_one_kernel_or_of_every_kernel() -> None:
+    sut = fresh()
+    sut.next_phase()
+    kernels = [sut.set_scope([label]).reason for label in doalls(sut)[:2]]
+    sut.next_phase()
+
+    def listed(**arguments: object) -> list[tuple[str | None, str, tuple[str, ...]]]:
+        done = answer(sut, "list_moves", ListMoves.model_validate(arguments).model_dump(), None)
+        assert not done.error, done.error
+        return [(move.scope, move.kind, move.labels) for move in done.result]
+
+    each = [listed(scope=kernel) for kernel in kernels]
+
+    assert all(each) and [{scope for scope, _, _ in moves} for moves in each] == [{kernel} for kernel in kernels]
+    everywhere = listed()
+    assert set(everywhere) >= {move for moves in each for move in moves}
+    assert {scope for scope, _, _ in everywhere} == set(sut.kernels())
+    assert "name it (scope)" in answer(sut, "list_moves", {"labels": ["doall0"]}, None).error
 
 
 # Reproducer (never remove): ApplyMove had no scope field, so apply_moves could not name a kernel in the scoped phase

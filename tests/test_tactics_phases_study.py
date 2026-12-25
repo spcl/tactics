@@ -16,15 +16,18 @@ from hpcagent_bench import packets, prompt_build
 from hpcagent_bench.harness.routes import RouteRequest
 from hpcagent_bench.packets import PACKET_TOOLS_ENV
 from hpcagent_bench.plugin_api import Judge, JudgeAnswer
+from hpcagent_bench.vocabulary import PACKETS
 
 from tactics import wire
+from tactics.answer_models import Device
 from tactics.paths import REPO_ROOT
+from tactics.run_settings import RunSettings
 from tactics.server import kind_phases, kinds_offered
-from tactics.stages.families import GPU_ONLY, checked_families
+from tactics.stages.categories import MOVES
 from tactics.stages.moves import MOVE_SHAPES
 from tactics.stages.phases import AUTO_PHASE_ORDER, PhaseName
 
-STUDIES_DIR = REPO_ROOT / "plugin" / "tactics" / "studies" / "tactics-phases"
+GUIDES_DIR = REPO_ROOT / "plugin" / "tactics" / "guides"
 
 
 @pytest.fixture(scope="module")
@@ -40,14 +43,14 @@ def test_the_cpu_structured_packet_runs_structured_moves_only(
     cpu = packets.resolve("tactics-cpu-structured", "cpp")
     cpu_env = dict(cpu.env)
     assert cpu_env["TACTICS_AGENT_PHASES"] == "structured"
-    assert cpu_env["TACTICS_DISABLED_FAMILIES"] == "precision"
+    assert cpu_env["TACTICS_DISABLED_MOVES"] == "numerics"
     assert "advance_phase" not in cpu.tools
     assert "write_kernel" not in cpu.tools
 
     gpu = packets.resolve("tactics-gpu", "hip")
     gpu_env = dict(gpu.env)
     assert gpu_env["TACTICS_AGENT_PHASES"] == "structured,scopes,scoped"
-    assert gpu_env["TACTICS_DISABLED_FAMILIES"] == "precision"
+    assert gpu_env["TACTICS_DISABLED_MOVES"] == "numerics"
     assert {"advance_phase", "set_scope", "apply_scope_move", "finalize_scope"} <= set(gpu.tools)
     assert not ({"list_kernels", "focus_kernel", "write_kernel", "time_kernel", "done_kernel"} & set(gpu.tools))
 
@@ -60,7 +63,7 @@ SETUPS = ["structured", "cpu-offload", "gpu", "full-gpu"]
 def test_study_prompt_overlays_load_cleanly_through_prompt_build(
     tactics_plugin: tuple[Plugin, ...], setup: str
 ) -> None:
-    overlay = prompt_build.load_overlay(f"tactics:studies/tactics-phases/{setup}/prompt.yaml")
+    overlay = prompt_build.load_overlay(f"tactics:guides/{setup}/prompt.yaml")
     edits = dict(overlay.agent.set)
     assert "tactics_phase" in edits
     assert edits["tactics_phase"].text
@@ -69,7 +72,7 @@ def test_study_prompt_overlays_load_cleanly_through_prompt_build(
 
 @pytest.mark.parametrize("setup", SETUPS)
 def test_tool_texts_env_overrides_mcp_tool_descriptions(monkeypatch: pytest.MonkeyPatch, setup: str) -> None:
-    path = STUDIES_DIR / setup / "tools.toml"
+    path = GUIDES_DIR / setup / "tools.yaml"
     monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(path))
 
     listed = {
@@ -84,24 +87,24 @@ def test_tool_texts_env_overrides_mcp_tool_descriptions(monkeypatch: pytest.Monk
 def test_tool_texts_env_fails_loudly_on_missing_file_or_unknown_tool(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(tmp_path / "missing.toml"))
+    monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(tmp_path / "missing.yaml"))
     with pytest.raises(FileNotFoundError):
         wire.mcp_tools(["get_performance"])
 
-    bad = tmp_path / "bad.toml"
-    bad.write_text('not_a_real_tool = "oops"\n', encoding="utf-8")
+    bad = tmp_path / "bad.yaml"
+    bad.write_text('not_a_real_tool: "oops"\n', encoding="utf-8")
     monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(bad))
     with pytest.raises(ValueError, match="unknown tool"):
         wire.mcp_tools(["get_performance"])
 
 
 def test_tool_texts_env_refuses_an_entry_of_another_shape(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    bad = tmp_path / "bad.toml"
+    bad = tmp_path / "bad.yaml"
     monkeypatch.setenv(wire.TOOL_TEXTS_ENV, str(bad))
     for entry in (
-        "[get_performance]\nsummary = 'x'\n",
-        "[get_performance]\nargs = {kernel = 3}\n",
-        "get_performance = 3\n",
+        "get_performance:\n  summary: x\n",
+        "get_performance:\n  args: {kernel: 3}\n",
+        "get_performance: 3\n",
     ):
         bad.write_text(entry, encoding="utf-8")
         with pytest.raises(ValueError, match="TACTICS_TOOL_TEXTS"):
@@ -120,25 +123,35 @@ def test_tool_texts_env_refuses_an_entry_of_another_shape(monkeypatch: pytest.Mo
 def test_a_study_folder_supplies_every_phase_guide(
     plugin_answers: ModuleType, setup: str, phases: tuple[str, ...]
 ) -> None:
-    folder = STUDIES_DIR / setup / "phases"
+    folder = GUIDES_DIR / setup / "phases"
     for phase in phases:
         expected = (folder / f"{phase}.md").read_text(encoding="utf-8")
-        answered = plugin_answers.with_guide({"result": {"status": "moved", "phase": phase}}, str(folder))
-        assert answered["guide"] == expected
+        moved = {"tool": "advance_phase", "result": {"status": "moved", "phase": phase}}
+        answered = plugin_answers.phase_answer(moved, guides=str(folder))
+        assert answered["text"].endswith(expected)
 
 
-def test_a_missing_study_folder_raises(plugin_answers: ModuleType, tmp_path: Path) -> None:
+def test_a_missing_study_folder_raises(
+    plugin_answers: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(plugin_answers, "PLUGIN_ROOT", tmp_path)
+
     with pytest.raises(FileNotFoundError, match="is not a directory"):
-        plugin_answers.guide_text("scopes", str(tmp_path / "no-such-dir"))
+        plugin_answers.guide_text("scopes", "no-such-dir")
 
 
 # Reproducer (never remove): a study folder without a phase's guide showed the shipped guide in its place
 # (plugin/tactics/answers.py guide_text).
-def test_a_study_without_a_phase_guide_raises(plugin_answers: ModuleType, tmp_path: Path) -> None:
-    (tmp_path / "structured.md").write_text("## Phase: structured\n", encoding="utf-8")
+def test_a_study_without_a_phase_guide_raises(
+    plugin_answers: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(plugin_answers, "PLUGIN_ROOT", tmp_path)
+    study = tmp_path / "study"
+    study.mkdir()
+    (study / "structured.md").write_text("## Phase: structured\n", encoding="utf-8")
 
     with pytest.raises(FileNotFoundError, match="no guide of the phase kernels"):
-        plugin_answers.guide_text("kernels", str(tmp_path))
+        plugin_answers.guide_text("kernels", "study")
 
 
 class RouteAnswer(JudgeAnswer):  # type: ignore[misc]  # mypy sees hpcagent_bench as untyped (ignore_missing_imports)
@@ -148,19 +161,22 @@ class RouteAnswer(JudgeAnswer):  # type: ignore[misc]  # mypy sees hpcagent_benc
     result: dict[str, Any]
 
 
-#: The bench's ``tools/list``: no ``_meta``, so no packet setting (``hpcagent_agent.judge_mcp.listed``).
-LIST_TOOLS = RouteRequest(
-    HTTPMethod.POST, ["tactics", "mcp"], {}, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, "episode-study"
-)
-
-
 def packet_call(tactics_plugin: tuple[Plugin, ...], env: Mapping[str, str], name: str) -> RouteRequest:
     """``tools/call`` of ``name`` with the ``_meta`` the bench's agent side builds from a packet's ``env`` through
-    the plugin's ``[judge_mcp] meta`` map."""
-    (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == STUDIES_DIR.parents[1]]
+    the plugin's ``judge_mcp.meta`` map."""
+    (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == GUIDES_DIR.parent]
     assert block is not None
     meta = judge_mcp.call_meta(block, {"kernel": "jacobi_1d"}, env)
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {}, "_meta": meta}}
+    return RouteRequest(HTTPMethod.POST, ["tactics", "mcp"], {}, body, "episode-study")
+
+
+def listing_request(tactics_plugin: tuple[Plugin, ...], env: Mapping[str, str]) -> RouteRequest:
+    """The bench's ``tools/list`` for a packet with ``env`` (``hpcagent_agent.judge_mcp.listed``)."""
+    (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == GUIDES_DIR.parent]
+    assert block is not None
+    params = {"_meta": judge_mcp.packet_settings(block, env)}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": params}
     return RouteRequest(HTTPMethod.POST, ["tactics", "mcp"], {}, body, "episode-study")
 
 
@@ -174,43 +190,69 @@ def answered_with(result: dict[str, Any], seen: list[Mapping[str, object]]) -> A
     return call
 
 
-def test_packet_env_reaches_the_judge_tool_texts(
+def test_packets_sharing_one_judge_each_list_and_call_with_their_own_tool_texts(
     tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
-
-    texts = str(STUDIES_DIR / "gpu" / "tools.toml")
-    monkeypatch.setenv(wire.TOOL_TEXTS_ENV, texts)  # the judge's own environment, which tools/list reads
-    request = packet_call(tactics_plugin, {wire.TOOL_TEXTS_ENV: texts}, "list_kernels")
-    seen: list[Mapping[str, object]] = []
-
-    listing = mcp_answer(cast("Judge", None), LIST_TOOLS, answered_with({}, seen))
-    done = mcp_answer(cast("Judge", None), request, answered_with({"status": "ok"}, seen))
-
-    assert listing is not None and done is not None
-    tools = {tool["name"]: tool for tool in listing[1].to_json()["result"]["tools"]}
-    assert tools["get_performance"]["description"].startswith("[any] Check or time the GPU/CPU program")
-    assert done[1].to_json()["result"]["isError"] is False
-    assert seen and seen[0]["tool_texts"] == [texts]
-
-
-def test_a_call_whose_packet_tool_texts_the_judge_did_not_list_is_refused(
-    tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
-) -> None:
+    """Reproducer (never remove): the listing ignored the packet's settings, so every call of a packet whose texts the
+    judge's own environment did not name was refused."""
     from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
 
     monkeypatch.delenv(wire.TOOL_TEXTS_ENV, raising=False)
-    request = packet_call(
-        tactics_plugin, {wire.TOOL_TEXTS_ENV: str(STUDIES_DIR / "gpu" / "tools.toml")}, "list_kernels"
-    )
-    seen: list[Mapping[str, object]] = []
+    described: dict[str, str] = {}
+    for setup in ("gpu", "structured"):
+        env = {wire.TOOL_TEXTS_ENV: str(GUIDES_DIR / setup / "tools.yaml")}
+        seen: list[Mapping[str, object]] = []
+        listing = mcp_answer(cast("Judge", None), listing_request(tactics_plugin, env), answered_with({}, seen))
+        request = packet_call(tactics_plugin, env, "list_kernels")
+        done = mcp_answer(cast("Judge", None), request, answered_with({"status": "ok"}, seen))
+        assert listing is not None and done is not None
+        tools = {tool["name"]: tool for tool in listing[1].to_json()["result"]["tools"]}
+        described[setup] = tools["get_performance"]["description"]
+        assert done[1].to_json()["result"]["isError"] is False and len(seen) == 1
 
-    done = mcp_answer(cast("Judge", None), request, answered_with({"status": "ok"}, seen))
+    assert described["gpu"].startswith("[any] Check or time the GPU/CPU program")
+    assert described["structured"] != described["gpu"]
 
-    assert done is not None
-    error = done[1].to_json()["error"]
-    assert error["code"] == -32602 and "TACTICS_TOOL_TEXTS" in error["message"]
-    assert not seen
+
+def test_the_judge_reads_no_tool_texts_from_outside_the_plugin(
+    tactics_plugin: tuple[Plugin, ...], tmp_path: Path
+) -> None:
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
+
+    secret = tmp_path / "secret_seeds.json"
+    secret.write_text('{"seed_of_a_kernel": 4711}', encoding="utf-8")
+    climbing = GUIDES_DIR / Path(*[".."] * len(GUIDES_DIR.parts)) / secret.relative_to("/")
+
+    for path in (secret, climbing):
+        request = listing_request(tactics_plugin, {wire.TOOL_TEXTS_ENV: str(path)})
+        listing = mcp_answer(cast("Judge", None), request, answered_with({}, []))
+
+        assert listing is not None
+        error = listing[1].to_json()["error"]
+        assert error["code"] == -32602 and "not below the plugin's folder" in error["message"]
+        assert "seed_of_a_kernel" not in error["message"] and "4711" not in error["message"]
+
+
+# Reproducer (never remove): a call could name any folder of the judge, which returned its <phase>.md to the agent.
+def test_phase_guides_outside_the_plugin_are_refused(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> None:
+    from hpcagent_bench_plugins.tactics.answers import guide_text
+
+    (tmp_path / "scopes.md").write_text("held out", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="not below the plugin's folder"):
+        guide_text("scopes", str(tmp_path))
+
+
+# Reproducer (never remove): TACTICS_DISABLED_FAMILIES, renamed, left every numerics move on without a word.
+def test_an_unknown_tactics_variable_is_refused_by_name(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench_plugins.tactics.tools import tactics as agent_tools
+
+    agent_tools.check_environment(dict.fromkeys(agent_tools.KNOWN_ENV, "x") | {"PATH": "x"})
+    with pytest.raises(ValueError, match="TACTICS_DISABLED_FAMILIES"):
+        agent_tools.check_environment({"TACTICS_DISABLED_FAMILIES": "precision"})
+    for name in PACKETS:
+        if name.startswith("tactics"):
+            agent_tools.check_environment(packet_env(name))
 
 
 def test_study_guides_reach_advance_phase(tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -218,7 +260,7 @@ def test_study_guides_reach_advance_phase(tactics_plugin: tuple[Plugin, ...], mo
     from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
 
     monkeypatch.delenv(wire.TOOL_TEXTS_ENV, raising=False)
-    folder = STUDIES_DIR / "gpu" / "phases"
+    folder = GUIDES_DIR / "gpu" / "phases"
     request = packet_call(tactics_plugin, {PHASE_GUIDES_ENV: str(folder)}, "advance_phase")
     moved = {"status": "moved", "phase": "scopes"}
 
@@ -285,7 +327,7 @@ def test_the_requests_gate_asks_instead_of_the_missed_move_question(
 
 
 def test_every_setup_reads_one_structured_guide_up_to_its_target_facts() -> None:
-    guides = [(STUDIES_DIR / setup / "phases" / "structured.md").read_text(encoding="utf-8") for setup in SETUPS]
+    guides = [(GUIDES_DIR / setup / "phases" / "structured.md").read_text(encoding="utf-8") for setup in SETUPS]
 
     shared = {guide.partition("\nTarget: ")[0] for guide in guides}
 
@@ -297,10 +339,7 @@ def test_every_setup_reads_one_structured_guide_up_to_its_target_facts() -> None
 # GH200 read unit names its kernels never have (0.2.4, the Daint runs)
 def test_no_study_text_names_one_gpu_backend_alone() -> None:
     texts = [
-        path
-        for setup in SETUPS
-        for path in (STUDIES_DIR / setup).rglob("*")
-        if path.suffix in {".md", ".toml", ".yaml"}
+        path for setup in SETUPS for path in (GUIDES_DIR / setup).rglob("*") if path.suffix in {".md", ".toml", ".yaml"}
     ]
     lines = [line for path in texts for line in path.read_text(encoding="utf-8").splitlines()]
 
@@ -310,12 +349,12 @@ def test_no_study_text_names_one_gpu_backend_alone() -> None:
     ] == []
 
 
-#: The study setups with an agent packet: packet -> (its setup folder, the phases its agent runs).
+#: The study's agent packets: packet -> (its setup folder, the phases its agent runs).
 STUDY_ARMS = {
-    "tactics-cpu-structured": ("structured", ("structured",)),
-    "tactics-cpu-offload": ("cpu-offload", ("structured", "scopes")),
-    "tactics-gpu": ("gpu", ("structured", "scopes", "scoped")),
-    "tactics-full": ("full-gpu", ("structured", "scopes", "scoped", "kernels")),
+    "tactics-phases-structured": ("structured", ("structured",)),
+    "tactics-phases-cpu-offload": ("cpu-offload", ("structured", "scopes")),
+    "tactics-phases-gpu": ("gpu", ("structured", "scopes", "scoped")),
+    "tactics-phases-full-gpu": ("full-gpu", ("structured", "scopes", "scoped", "kernels")),
 }
 KERNEL_TOOLS = ("list_kernels", "focus_kernel", "write_kernel", "time_kernel", "done_kernel")
 
@@ -323,9 +362,8 @@ KERNEL_TOOLS = ("list_kernels", "focus_kernel", "write_kernel", "time_kernel", "
 def arm_texts(tactics_plugin: tuple[Plugin, ...], packet: str) -> tuple[str, str]:
     """What the agent of study arm ``packet`` reads: its rendered agent prompt, and the texts its overlays give the
     task prompt."""
-    study = f"tactics:studies/tactics-phases/{STUDY_ARMS[packet][0]}/prompt.yaml"
-    prompt = prompt_build.resolve_layers((), packet, user=[study])
-    overlays = prompt_build.overlays_for((), packet, user=[study])
+    prompt = prompt_build.resolve_layers((), packet)
+    overlays = prompt_build.overlays_for((), packet)
     task: dict[str, str] = {}  # a later overlay's text of a block replaces an earlier one's
     for overlay in overlays:
         task.update({block: edit.text for block, edit in overlay.task.set if edit.text})
@@ -374,13 +412,15 @@ def test_a_study_arm_prompt_explains_every_phase_of_the_arm_and_no_other(
 
 # Reproducer (never remove): the CPU arm's prompt listed run-on-gpu, set-schedule-gpu, stage-loads-shared,
 # copy-to-tma and set-pipeline-depth (static skill page) and sending_code.md named the kernels phase and
-# write_kernel, though a CPU session hides GPU_ONLY and the arm has no kernels phase.
+# write_kernel, though a CPU session hides the GPU moves and the arm has no kernels phase.
 def test_the_cpu_structured_arm_prompt_names_no_gpu_only_kind_and_no_kernels_phase(
     tactics_plugin: tuple[Plugin, ...],
 ) -> None:
-    texts = arm_texts(tactics_plugin, "tactics-cpu-structured")
+    texts = arm_texts(tactics_plugin, "tactics-phases-structured")
 
-    assert [kind for kind in sorted(GPU_ONLY) for text in texts if named(kind, text)] == []
+    gpu_moves = sorted(kind for kind, row in MOVES.items() if row.device is Device.GPU)
+
+    assert [kind for kind in gpu_moves for text in texts if named(kind, text)] == []
     assert [tool for tool in KERNEL_TOOLS for text in texts if named(tool, text)] == []
     assert not any("`kernels`" in text for text in texts)
 
@@ -388,17 +428,20 @@ def test_the_cpu_structured_arm_prompt_names_no_gpu_only_kind_and_no_kernels_pha
 # Reproducer (never remove): sending_code.md told arm 3 that write_kernel replaces a kernel's source in a kernels
 # phase its packet never serves.
 def test_the_gpu_arm_prompt_names_no_kernel_tool_and_no_kernels_phase(tactics_plugin: tuple[Plugin, ...]) -> None:
-    texts = arm_texts(tactics_plugin, "tactics-gpu")
+    texts = arm_texts(tactics_plugin, "tactics-phases-gpu")
 
     assert [tool for tool in KERNEL_TOOLS for text in texts if named(tool, text)] == []
     assert not any("`kernels`" in text for text in texts)
 
 
-# Reproducer (never remove): the bench's experiments.toml set TACTICS_DISABLED_FAMILIES for arm 4 because the
+# Reproducer (never remove): the bench's experiments.toml set TACTICS_DISABLED_FAMILIES (now TACTICS_DISABLED_MOVES)
+# for arm 4 because the
 # tactics-full packet did not, and dropped the line once the packet did, so a packet that loses it runs precision moves.
-@pytest.mark.parametrize("packet", ["tactics-cpu-structured", "tactics-gpu", "tactics-cpu-offload", "tactics-full"])
-def test_every_tactics_study_packet_disables_precision_moves(tactics_plugin: tuple[Plugin, ...], packet: str) -> None:
-    assert dict(packets.resolve(packet, "cpp").env)["TACTICS_DISABLED_FAMILIES"] == "precision"
+@pytest.mark.parametrize("packet", sorted(STUDY_ARMS))
+def test_every_tactics_study_packet_disables_numerics_and_communication_moves(
+    tactics_plugin: tuple[Plugin, ...], packet: str
+) -> None:
+    assert dict(packets.resolve(packet, "cpp").env)["TACTICS_DISABLED_MOVES"] == "numerics,communication"
 
 
 def kinds_named(text: str) -> set[str]:
@@ -409,7 +452,7 @@ def kinds_named(text: str) -> set[str]:
 # Reproducer (never remove): the arm 2 and arm 3 pages and list_move_kinds offered the kinds of phases the arm does
 # not run (run-on-cpu, set-schedule-cpu and the others of scopes and scoped for arm 2), as the page was one list per
 # family set and the tool filtered by family and GPU target only.
-@pytest.mark.parametrize(("packet", "gpu"), [("tactics-cpu-structured", False), ("tactics-gpu", True)])
+@pytest.mark.parametrize(("packet", "gpu"), [("tactics-phases-structured", False), ("tactics-phases-gpu", True)])
 def test_a_study_arm_prompt_names_the_kinds_its_session_lists_and_no_other(
     tactics_plugin: tuple[Plugin, ...], packet: str, gpu: bool
 ) -> None:
@@ -417,10 +460,37 @@ def test_a_study_arm_prompt_names_the_kinds_its_session_lists_and_no_other(
     phases = [PhaseName(name) for name in env["TACTICS_AGENT_PHASES"].split(",")]
     offered = {
         kind.kind
-        for kind in kinds_offered(checked_families(env["TACTICS_DISABLED_FAMILIES"].split(",")), gpu, phases, "hip")
+        for kind in kinds_offered(
+            RunSettings.model_validate({"disabled": env["TACTICS_DISABLED_MOVES"].split(",")}).disabled,
+            gpu,
+            phases,
+            "hip",
+        )
     }
     agent, task = arm_texts(tactics_plugin, packet)
 
     assert kinds_named(agent) == offered
     assert kinds_named(task) <= offered
     assert all(set(phases) & kind_phases(kind) for kind in offered)
+
+
+# Reproducer (never remove): the study's tool texts and guides were set as TACTICS_* variables of the bench's site
+# file, which HPCAgent-Bench 1.2.1 refuses, so no arm could have run with them.
+@pytest.mark.parametrize("packet", sorted(STUDY_ARMS))
+def test_a_study_packet_alone_brings_the_arms_tool_texts_and_guides(
+    tactics_plugin: tuple[Plugin, ...], packet: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
+
+    monkeypatch.chdir(tmp_path)
+    folder, phases = STUDY_ARMS[packet]
+    env = packet_env(packet)
+    listing = mcp_answer(cast("Judge", None), listing_request(tactics_plugin, env), answered_with({}, []))
+    assert listing is not None
+    tools = {tool["name"]: tool for tool in listing[1].to_json()["result"]["tools"]}
+    texts = wire.load_tool_texts(GUIDES_DIR / folder / "tools.yaml")
+
+    assert tools["get_performance"]["description"] == f"[any] {texts['get_performance'].description}"
+    for phase in phases[1:]:
+        guide = (GUIDES_DIR / folder / "phases" / f"{phase}.md").read_text(encoding="utf-8")
+        assert guide in advance_answer(tactics_plugin, env, phase)

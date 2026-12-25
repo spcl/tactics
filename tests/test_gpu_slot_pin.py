@@ -1,9 +1,10 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A GPU session's call narrows the visible GPUs to its slot's GPU only on a GPU slot: a CPU slot's index is a CPU
 slot ordinal, and narrowing to it left a one-GPU judge's GPU target seeing no GPU. Read off the environment."""
 
 import pytest
+from bench_run import SetConfig
 from hpcagent_bench.harness.judge_scheduler import DeviceSlot
 from test_session_process import report_pin
 
@@ -13,14 +14,13 @@ SETUP = Setup(kernel="none", preset="S", datatype="float64", gpu=True)
 
 
 def test_a_gpu_session_sees_only_its_slots_gpu_on_a_gpu_slot_and_every_gpu_on_a_cpu_slot(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, run_config: SetConfig
 ) -> None:
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,5,6")
     monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising=False)
     monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
     monkeypatch.setenv("DACE_compiler_cuda_backend", "cuda")
-    monkeypatch.setenv("HPCAGENT_BENCH_JUDGE_GPUS_PER_NODE", "0")
-    monkeypatch.setenv("HPCAGENT_BENCH_JUDGE_CPU_SLOTS_PER_NODE", "2")
+    run_config({"judge.gpus_per_node": 0, "judge.cpu_slots_per_node": 2})
     session = SessionProcess(SETUP, target=report_pin)
 
     on_gpu_slot = session.call("get_performance", {}, slot=DeviceSlot("gpu", 1)).result

@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``scripts/run_statistics.py`` turns the plugin records a results DB kept into one row per episode: calls and
 refusals by class, wasted attempts, and the tokens before and after the first ``write_kernel``, which add up."""
@@ -15,6 +15,8 @@ from hpcagent_bench.harness.scoring import Score
 from hpcagent_bench.harness.task import Task
 from pydantic import JsonValue
 
+from tactics.plugin_record import SCHEMA
+
 KERNEL = "tsvc_2_s212"  # any real, fast-loading kernel
 SETUP = "tactics-llr"
 
@@ -22,12 +24,12 @@ SETUP = "tactics-llr"
 def call(
     index: int, tool: str, status: str, tokens: int, refusal: str = "", forced: bool = False, kind: str | None = None
 ) -> JsonValue:
-    return {"index": index, "tool": tool, "kind": kind, "family": None, "status": status, "refusal": refusal,
+    return {"index": index, "tool": tool, "kind": kind, "category": None, "status": status, "refusal": refusal,
             "forced": forced, "phase": "moves", "tokens": tokens}  # fmt: skip
 
 
 def record(calls: list[JsonValue], first_write: int | None) -> dict[str, JsonValue]:
-    return {"kernel": KERNEL, "disabled_families": [], "reference": None, "calls": calls, "journal": [],
+    return {"kernel": KERNEL, "disabled_moves": [], "reference": None, "calls": calls, "journal": [],
             "first_write_kernel": first_write, "final": {"kernels": 1}}  # fmt: skip
 
 
@@ -51,12 +53,12 @@ def test_two_episodes_give_two_rows_whose_token_split_adds_up(tmp_path: pathlib.
                    call(2, "write_kernel", "wrong", 700), call(3, "finalize", "ok", 1000)]  # fmt: skip
     for worker, calls, first_write in ((1, moves_only, None), (2, with_kernel, 1)):
         folder = tmp_path / f"w{worker}"
-        plugin_records.keep(folder, "tactics", 1, record(calls, first_write))
+        plugin_records.keep(folder, "tactics", SCHEMA, record(calls, first_write))
         graded(db, folder, f"{SETUP}.n0.p1.w{worker}")
 
     run_script("run_statistics", db, "--setup", SETUP, "--out", out)
 
-    rows = {row["episode"].rsplit(".", 1)[1]: row for row in csv.DictReader(out.open())}
+    rows = {row["episode"].rsplit(".", 1)[1]: row for row in csv.DictReader(out.read_text().splitlines())}
     assert sorted(rows) == ["w1", "w2"]
     a, b = rows["w1"], rows["w2"]
     assert (a["applied"], a["refused"], a["refused_dependence"], a["refusal_rate"]) == ("1", "1", "1", "0.5")
@@ -71,12 +73,12 @@ def test_wrong_kernels_after_the_first_forced_move_are_counted_apart(tmp_path: p
              call(2, "write_kernel", "wrong", 30), call(3, "apply_move", "applied", 40, forced=True),
              call(4, "finalize", "ok", 50)]  # fmt: skip
     folder = tmp_path / "w1"
-    plugin_records.keep(folder, "tactics", 1, record(calls, 0))
+    plugin_records.keep(folder, "tactics", SCHEMA, record(calls, 0))
     graded(db, folder, f"{SETUP}.n0.p1.w1")
 
     run_script("run_statistics", db, "--setup", SETUP, "--out", out)
 
-    (row,) = csv.DictReader(out.open())
+    (row,) = csv.DictReader(out.read_text().splitlines())
     assert (row["forced"], row["wrong_results"], row["wrong_after_forced"]) == ("2", "2", "1")
 
 
@@ -87,10 +89,10 @@ def test_a_forced_move_a_rollback_took_back_is_not_counted(tmp_path: pathlib.Pat
              call(2, "apply_move", "applied", 30), call(3, "apply_move", "applied", 40, forced=True),
              call(4, "finalize", "ok", 50)]  # fmt: skip
     folder = tmp_path / "w1"
-    plugin_records.keep(folder, "tactics", 1, record(calls, 0))
+    plugin_records.keep(folder, "tactics", SCHEMA, record(calls, 0))
     graded(db, folder, f"{SETUP}.n0.p1.w1")
 
     run_script("run_statistics", db, "--setup", SETUP, "--out", out)
 
-    (row,) = csv.DictReader(out.open())
+    (row,) = csv.DictReader(out.read_text().splitlines())
     assert row["forced"] == "1", "only the forced move at index 3 stays"

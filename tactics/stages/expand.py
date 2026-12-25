@@ -5,7 +5,6 @@ canonical parallel form, so the other moves reach inside it."""
 
 from __future__ import annotations
 
-import copy
 import functools
 from typing import Any
 
@@ -17,10 +16,10 @@ from dace.libraries.comm.nodes.node import CommNode
 from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.sdfg import nodes
 from dace.sdfg.state import SDFGState
-from dace.transformation.passes.canonicalize.finalize import (
+from dace.transformation.passes.finalize.finalize import (
     CPU_FAST_IMPLEMENTATIONS,
     canonicalize_fast_library_priority,
-    canonicalize_set_fast_implementations,
+    choose_fast_implementation,
 )
 
 from tactics.stages.canonicalize import Targets, canonicalize
@@ -83,7 +82,7 @@ def implementations(node: nodes.LibraryNode, gpu: bool, inside_doall: bool = Fal
 @functools.lru_cache(maxsize=None, typed=True)
 def installed(expansion: type[Any]) -> bool:
     """Whether every environment ``expansion`` builds against, dependencies included, passes its own DaCe
-    ``is_installed`` probe; one without a probe counts as present."""
+    ``is_installed`` probe. One without a probe counts as present."""
     names = {env.full_class_path() for env in expansion.environments}
     return all(
         env.is_installed()
@@ -146,36 +145,27 @@ def pin_pure_without_library(sdfg: dace.SDFG) -> list[str]:
 def set_default_implementations(sdfg: dace.SDFG, targets: Targets) -> None:
     """Give every library call left to automatic selection the fastest implementation this host has for the target,
     by finalization's own rules, so the session shows what a kernel will build. It stays automatic: finalization chooses
-    again where a move put the call, until ``set-library-implementation`` pins one. Worked out on a copy, as
-    finalization also rewrites schedules, and only when a call has none yet, so a move on a large program pays no copy.
-    A call with a fast lowering this host lacks is pinned to ``pure``; a call whose only implementation is ``pure`` has
-    it by default."""
+    again where a move put the call, until ``set-library-implementation`` pins one. Only when a call has none yet, as
+    each choice is worked out on a copy of the program. A call with a fast lowering this host lacks is pinned to
+    ``pure``. A call whose only implementation is ``pure`` has it by default."""
     if not any(selectable(node) and node.implementation is None for node, owner in sdfg.all_nodes_recursive()):
         return
     if not targets.gpu:
         pin_pure_without_library(sdfg)
-    twin = copy.deepcopy(sdfg)
-    canonicalize_set_fast_implementations(twin, dace.DeviceType.GPU if targets.gpu else dace.DeviceType.CPU)
-    # the pass above rewrites the twin (specializations add calls, dead ones drop), so its nodes no longer line
-    # up with the original's in order: pair each call with its twin by label, in order among same-labeled calls
-    twins: dict[str, list[nodes.LibraryNode]] = {}
-    for node, owner in twin.all_nodes_recursive():
-        if selectable(node):
-            twins.setdefault(node.label, []).append(node)
-    for node, owner in sdfg.all_nodes_recursive():
+    device = dace.DeviceType.GPU if targets.gpu else dace.DeviceType.CPU
+    for node, owner in list(sdfg.all_nodes_recursive()):
         if selectable(node) and node.auto_select_implementation:
-            choices = twins.get(node.label)
-            if choices:
-                node.implementation = choices.pop(0).implementation
+            assert isinstance(owner, SDFGState), "a library call is a node of a state"
+            node.implementation = choose_fast_implementation(node, owner, device)
 
 
 def selectable(node: object) -> bool:
-    """Whether ``node`` is a library call, not a kernel Tactics built."""
+    """Whether ``node`` is a library call and no kernel Tactics built."""
     return isinstance(node, nodes.LibraryNode) and not isinstance(node, ExternalCall)
 
 
 def expand_library(state: SDFGState, node: nodes.LibraryNode) -> list[nodes.NestedSDFG]:
-    """Expand ``node`` and every library node its expansion makes; returns the nested SDFGs it left in ``state``."""
+    """Expand ``node`` and every library node its expansion makes. Returns the nested SDFGs it left in ``state``."""
     implementation = expansion(node)
     if implementation is None:
         raise ValueError(f"{node.label} ({type(node).__name__}) has no vendor-free expansion")

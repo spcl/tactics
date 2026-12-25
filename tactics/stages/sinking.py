@@ -1,8 +1,9 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Inverse hoisting moves: ``push_if_into_maps`` pushes an invariant guard into doalls, and ``sink_into_loop`` /
 ``sink_into_map`` sink plain tasklet chains computing a single-use temporary into the loop or map that consumes it."""
 
+import ast
 import copy
 import re
 from collections.abc import Iterable, Mapping
@@ -13,11 +14,12 @@ from dace import memlet as mm
 from dace import sdfg as sd
 from dace.memlet import Memlet
 from dace.sdfg import nodes
-from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, LoopRegion, SDFGState
+from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
 from dace.transformation.interstate.move_if_into_map import (
     GuardMatch,
     MoveIfIntoMap,
     descriptor_symbols,
+    guard_inner_body,
     names_read,
     sibling_maps,
     single_body_nsdfg,
@@ -27,13 +29,73 @@ from dace.transformation.passes.canonicalize.normalization.normalize_wcr import 
 from ordered_set import OrderedSet
 
 
+def with_values(text: str, values: Mapping[str, str]) -> str:
+    """``text`` with each name of ``values`` replaced by its value, every one read before any is replaced."""
+    if not values:
+        return text
+    names = "|".join(re.escape(name) for name in values)
+    return re.sub(rf"(?<![\w.])(?:{names})(?!\w)", lambda found: f"({values[found.group()]})", text)
+
+
+def assigned_on_the_way(region: ControlFlowRegion, last: ControlFlowBlock) -> dict[str, str] | None:
+    """What the assignments from the start of ``region`` to ``last`` leave in each name, in the values from before it;
+    ``None`` when the way does more than assign. ``x = a``, then ``if not x: x = b``, which is how ``a or b`` arrives,
+    leaves ``a or b``."""
+    values: dict[str, str] = {}
+    block = region.start_block
+    while block is not last:
+        if isinstance(block, ConditionalBlock):
+            condition, branch = block.branches[0]
+            negated = condition and re.fullmatch(r"\(*not \(*(\w+)\)*", condition.as_string.strip())
+            sinks = branch.sink_nodes()
+            if len(block.branches) != 1 or not negated or len(sinks) != 1:
+                return None
+            other = assigned_on_the_way(branch, sinks[0])
+            tested = values.get(negated.group(1))
+            if other is None or tested is None or not is_empty_state(sinks[0]):
+                return None
+            # a name the branch alone assigns has no value on the other way, so it gets none here
+            for name in values.keys() & other.keys():
+                if ast.dump(ast.parse(values[name])) != ast.dump(ast.parse(tested)):  # parentheses do not count
+                    return None
+                values[name] = f"({tested}) or ({with_values(other[name], values)})"
+        elif not is_empty_state(block):
+            return None
+        out = region.out_edges(block)
+        if len(out) != 1 or not out[0].data.is_unconditional():
+            return None
+        values |= {name: with_values(value, values) for name, value in out[0].data.assignments.items()}
+        block = out[0].dst
+    return values
+
+
+def is_empty_state(block: ControlFlowBlock) -> bool:
+    return isinstance(block, SDFGState) and block.number_of_nodes() == 0
+
+
+def condition_of_body(cond_block: ConditionalBlock) -> str:
+    """The condition of ``cond_block``, in the values the body of its map starts with when the body only computes the
+    condition and then tests it (:func:`assigned_on_the_way`)."""
+    condition, region = str(cond_block.branches[0][0].as_string), cond_block.parent_graph
+    if not isinstance(region, sd.SDFG) or region.parent_nsdfg_node is None or region.out_edges(cond_block):
+        return condition
+    if re.fullmatch(r"\(*(not \(*)?\w+\)*", condition.strip()) is None:  # an ``or`` stands for a truth value only
+        return condition
+    values = assigned_on_the_way(region, cond_block)
+    if not values or values.keys() & cond_block.branches[0][1].used_symbols(all_symbols=False):
+        return condition
+    return with_values(condition, values)
+
+
 def match_if_over_maps(cond_block: ConditionalBlock) -> GuardMatch | None:
     """The condition of ``cond_block`` as a guard :func:`push_if_into_maps` can move, or ``None``.
 
     Matches ``if c: <state of sibling maps>`` with no ``else``, anywhere: at the top of an SDFG, in a loop body or in
-    a branch. Unlike :class:`MoveIfIntoMap`, no outer map and no guard chain are involved; only the condition moves.
+    a branch. Unlike DaCe's guard move (``canonicalize.guards``), no outer map and no guard chain are involved. Only
+    the condition moves.
     Refused when the branch writes what the condition reads (the condition would change between iterations), when
     the condition uses a symbol not defined at the maps, and when a map's body already uses one of its names.
+    A condition a map body computes first is matched as computed (:func:`condition_of_body`).
     """
     if len(cond_block.branches) != 1 or cond_block.branches[0][0] is None:
         return None
@@ -41,7 +103,7 @@ def match_if_over_maps(cond_block: ConditionalBlock) -> GuardMatch | None:
     if branch_state is None or sibling_maps(branch_state) is None:
         return None
     sdfg = cond_block.sdfg
-    reads, symbols = names_read(cond_block.branches[0][0].as_string, sdfg.arrays)
+    reads, symbols = names_read(condition_of_body(cond_block), sdfg.arrays)
     symbols |= descriptor_symbols(sdfg.arrays, reads)
     body_writes = branch_state.read_and_write_sets()[1]
     defined = branch_state.symbols_defined_at(sibling_maps(branch_state)[0])
@@ -54,10 +116,10 @@ def match_if_over_maps(cond_block: ConditionalBlock) -> GuardMatch | None:
 def push_if_into_maps(cond_block: ConditionalBlock) -> bool:
     """``if c: map i: B`` becomes ``map i: if c: B``, for every sibling map of the branch's one state.
 
-    Each map body becomes a nested SDFG whose blocks run under a copy of the condition; the data the condition reads
+    Each map body becomes a nested SDFG whose blocks run under a copy of the condition. The data the condition reads
     enters through the map, its symbols through ``symbol_mapping``. The condition is evaluated once per iteration and
     has the value it had once, since nothing in the branch writes what it reads. The inverse of
-    :class:`~dace.transformation.interstate.move_map_invariant_if_up.MoveMapInvariantIfUp` for a single map.
+    ``hoist_map_invariant_guards`` (``dace...canonicalize.guards``) for a single map.
 
     :param cond_block: The conditional block to push in.
     :returns: Whether the conditional block matched :func:`match_if_over_maps` and was pushed in.
@@ -66,6 +128,9 @@ def push_if_into_maps(cond_block: ConditionalBlock) -> bool:
     if match is None:
         return False
     state, parent = match.branch_state, cond_block.parent_graph
+    condition = condition_of_body(cond_block)
+    computed_here = condition != cond_block.branches[0][0].as_string
+    cond_block.branches[0][0].as_string = condition
     for entry in sibling_maps(state):
         # A loop variable is no symbol of the SDFG, so its type comes from where the map sits
         defined = state.symbols_defined_at(entry)
@@ -74,12 +139,14 @@ def push_if_into_maps(cond_block: ConditionalBlock) -> bool:
         NormalizeWCR().normalize_nested_node(state, nsdfg)
         for name in sorted(match.symbols - nsdfg.sdfg.symbols.keys()):
             nsdfg.sdfg.add_symbol(name, defined[name])
-        MoveIfIntoMap.guard_inner_body(match, cond_block, nsdfg)
+        guard_inner_body(match, cond_block, nsdfg)
         for name in sorted(match.reads):
             nsdfg.add_in_connector(name)
             memlet = mm.Memlet.from_array(name, match.enclosing.arrays[name])
             state.add_memlet_path(state.add_read(name), entry, nsdfg, memlet=memlet, dst_conn=name)
 
+    if computed_here:  # nothing before the test is read any more
+        parent.remove_nodes_from([block for block in parent.nodes() if block is not cond_block])
     was_start = parent.start_block is cond_block
     cond_block.branches[0][1].remove_node(state)
     parent.add_node(state, ensure_unique_name=True, is_start_block=was_start)
@@ -270,7 +337,7 @@ def sink_into_loop(loop: LoopRegion, name: str) -> str | None:
 
     :param loop: The loop that reads ``name``.
     :param name: The transient the statements compute.
-    :returns: ``None`` once moved; else why nothing changed.
+    :returns: ``None`` once moved, else why nothing changed.
     """
     planned = plan_loop(loop, name)
     if isinstance(planned, str):
@@ -335,7 +402,7 @@ def sink_into_map(state: SDFGState, entry: nodes.MapEntry, name: str) -> str | N
     :param state: The state of the map.
     :param entry: The map that reads ``name``.
     :param name: The transient the statements compute.
-    :returns: ``None`` once moved; else why nothing changed.
+    :returns: ``None`` once moved, else why nothing changed.
     """
     planned = plan_map(state, entry, name)
     if isinstance(planned, str):

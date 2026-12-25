@@ -6,7 +6,7 @@
 # pyright: reportGeneralTypeIssues=false
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""Programs that communicate between MPI ranks, the fixtures of docs/design/comm-nodes.md: a halo exchange with
+"""Programs that communicate between MPI ranks, the fixtures of docs/design/comm-nodes.rst: a halo exchange with
 nonblocking calls, a residual reduced across ranks every time step, a ring of blocking calls in a loop, and a loop of
 collectives, one per row; and two programs that break the rules of a request in flight, which the invariants must
 name. Parsed and canonicalized only; no test here launches ranks."""

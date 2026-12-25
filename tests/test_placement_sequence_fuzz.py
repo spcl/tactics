@@ -32,9 +32,10 @@ from dace.sdfg import nodes
 from helpers import random_block_run, state_of
 from test_fusion_fuzz import load_program
 
+from tactics.answer_models import MoveResult
 from tactics.records import MoveStatus
 from tactics.server import answer
-from tactics.session import MoveResult, PlaceResult, Session
+from tactics.session import PlaceResult, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.moves import RUN_ON_KINDS
 from tactics.stages.placement import DEVICES, has_device_memory, kernel_device
@@ -325,7 +326,7 @@ def test_the_tool_sequences_move_inside_kernels_and_meet_the_gates(tmp_path: Pat
 #: The calls of seed 11 through the tools, before the sequences drew no scope call on a placed program (the rollbacks
 #: take back the placement and the third ``run_defaults``, so the gate admits the ``set_scope``).
 SEED_11_CALLS: list[Call] = [
-    ("set_scope", (["state8"],)),
+    ("set_scope", (["state4"],)),
     ("apply_scope_move", ("run-on-gpu", ["extcall_0"])),
     ("run_defaults", ("scopes",)),
     ("run_defaults", ("scopes",)),

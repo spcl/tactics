@@ -1,0 +1,18 @@
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Prompt overlay of the setup with all four phases on a GPU (CUDA or HIP), kernel code included. The prompt explains each of the four phases up front.
+# Each phase block goes right after tactics_phase, in the order listed.
+agent:
+  set:
+    tactics: {text: "file:about.md"}
+    tactics_phase: {text: "file:phases/structured.md"}
+  insert:
+    - after: tactics_phase
+      block: {id: tactics_phase_scopes, text: "file:phases/scopes.md"}
+    - after: tactics_phase
+      block: {id: tactics_phase_scoped, text: "file:phases/scoped.md"}
+    - after: tactics_phase
+      block: {id: tactics_phase_kernels, text: "file:phases/kernels.md"}
+task:
+  set:
+    tactics: {text: "file:about.md"}

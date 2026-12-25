@@ -11,7 +11,7 @@ from ordered_set import OrderedSet
 
 from tactics.paths import REPO_ROOT
 from tactics.session import Session
-from tactics.stages.families import CUDA_ONLY
+from tactics.stages.categories import MOVES
 from tactics.stages.moves import MOVE_ARGS, MOVE_SHAPES, move_kinds
 
 #: The skill pages the packets' prompts carry (``scripts/gen_moves_doc.py``).
@@ -50,9 +50,13 @@ def test_every_move_kind_is_listed_with_the_tree_rows_it_takes_in_order() -> Non
 
 def test_the_skill_pages_name_every_move_kind_a_packet_offers() -> None:
     pages = "".join(page.read_text() for page in sorted(PAGES.glob("*.md")))
-    # no packet offers the precision family, so no page names its kinds, and the pages describe HIP, which offers no
-    # CUDA-only kind
-    offered = [kind.kind for kind in move_kinds() if kind.family != "precision" and kind.kind not in CUDA_ONLY]
+    # no packet offers numerics, the pages describe a one-node bench, which offers no communication, and HIP, which
+    # offers no CUDA-only kind
+    offered = [
+        kind.kind
+        for kind in move_kinds()
+        if kind.category not in ("numerics", "communication") and MOVES[kind.kind].backend is None
+    ]
 
     # the prose names a kind in backticks, the generated table at the start of a line
     unnamed = [kind for kind in offered if f"`{kind}`" not in pages and f"\n{kind}(" not in pages]
@@ -65,7 +69,7 @@ def test_the_skill_pages_name_every_move_kind_a_packet_offers() -> None:
 def test_no_skill_page_names_a_cuda_only_kind() -> None:
     pages = "".join(page.read_text() for page in sorted(PAGES.glob("*.md")))
 
-    assert [kind for kind in sorted(CUDA_ONLY) if kind in pages] == []
+    assert [kind for kind, row in MOVES.items() if row.backend == "cuda" and kind in pages] == []
 
 
 def test_the_plugin_pages_name_only_move_kinds_that_exist() -> None:
@@ -80,19 +84,19 @@ def test_the_plugin_pages_name_only_move_kinds_that_exist() -> None:
     assert sorted(entry for entry in named if entry[1] not in MOVE_SHAPES) == []
 
 
-def test_every_move_kind_lists_its_arguments_and_family() -> None:
+def test_every_move_kind_lists_its_arguments_and_category() -> None:
     sut = {kind.kind: kind for kind in move_kinds()}
     taken = inspect.signature(Session.apply_move).parameters
 
     assert sorted(MOVE_ARGS) == sorted(MOVE_SHAPES)
     assert sorted({name.rstrip("?") for kind in sut.values() for name in kind.args} - taken.keys()) == []
-    assert (sut["vectorize-doall"].args, sut["vectorize-doall"].family) == (("lanes", "isa?"), "vectorize")
+    assert (sut["vectorize-doall"].args, sut["vectorize-doall"].category) == (("lanes", "isa?"), "isa")
     assert (sut["set-schedule-gpu"].args[0], sut["tile-doall"].inverse) == ("scope", "untile-doall")
-    assert sut["rollback"].family is None
+    assert sut["rollback"].category is None
 
 
 def test_moves_doc_matches_the_registry() -> None:
-    """``docs/moves.md`` and the prompts' skill pages are generated: run ``python scripts/gen_moves_doc.py`` after a
+    """``docs/moves.rst`` and the prompts' skill pages are generated: run ``python scripts/gen_moves_doc.py`` after a
     change to the move kinds or the skill page."""
     sut = load_script("gen_moves_doc")
 

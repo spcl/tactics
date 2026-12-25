@@ -1,18 +1,27 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Manual synchronization phase (``TACTICS_SYNC_MODE=manual``, ``docs/phases.md``): GPU stream assignment, sync
+"""Manual synchronization phase (``TACTICS_SYNC_MODE=manual``, ``docs/phases.rst``): GPU stream assignment, sync
 insertion/removal, persistent-CPU ``nowait``, and static happens-before validation (:func:`check_happens_before`)."""
 
 from __future__ import annotations
 
 import copy
 import enum
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from typing import cast
 
 import dace
 from dace import dtypes, nodes
-from dace.libraries.standard.nodes.sync import Sync, SyncScope
+from dace.libraries.standard.nodes.sync import (
+    Sync,
+    SyncScope,
+    has_explicit_barriers,
+    has_grid_sync,
+    nowait_violations,
+    omp_nowait,
+    reached,
+)
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion
 from dace.transformation.passes.analysis.analysis import StateReachability
 from dace.transformation.passes.gpu_specialization.helpers.gpu_helpers import is_gpu_copy_or_fill_libnode
@@ -29,6 +38,7 @@ from dace.transformation.passes.megakernel.grid_sync import (
 from ordered_set import OrderedSet
 
 from tactics.records import Refusal, Refused
+from tactics.stages.categories import MoveName
 from tactics.wire import SCHEDULE_STREAMS
 
 
@@ -39,23 +49,11 @@ class SyncMode(enum.StrEnum):
     MANUAL = "manual"
 
 
-def checked_sync_mode(name: str) -> SyncMode:
-    """``name`` as a mode; empty: ``auto``.
-
-    :raises ValueError: ``name`` is no mode."""
-    if not name:
-        return SyncMode.AUTO
-    if name not in tuple(SyncMode):
-        raise ValueError(f"TACTICS_SYNC_MODE is {name!r}; it takes {', '.join(SyncMode)}")
-    return SyncMode(name)
-
-
-ASSIGN_STREAM = "assign-stream"
-INSERT_SYNC = "insert-sync"
-REMOVE_SYNC = "remove-sync"
-MARK_NOWAIT = "mark-nowait"
+ASSIGN_STREAM = MoveName.ASSIGN_STREAM
+INSERT_SYNC = MoveName.INSERT_SYNC
+REMOVE_SYNC = MoveName.REMOVE_SYNC
 #: The move kinds of the ``schedule`` phase.
-SCHEDULE_KINDS = (ASSIGN_STREAM, INSERT_SYNC, REMOVE_SYNC, MARK_NOWAIT)
+SCHEDULE_KINDS = (ASSIGN_STREAM, INSERT_SYNC, REMOVE_SYNC)
 #: The schedule kinds whose ordering the agent asserts (``because``): the static check refuses only what it proves
 #: wrong. Merged into the central registry of assumed and proved moves later (design doc, section 13).
 ASSUMED_KINDS = frozenset(SCHEDULE_KINDS)
@@ -78,7 +76,8 @@ class ScheduleEdit:
 
 @dataclass(frozen=True, slots=True)
 class Violation:
-    """An order the schedule lacks: ``where`` names the edge (or the pair) and the arrays, ``reason`` what is missing."""
+    """An order the schedule lacks: ``where`` names the edge (or the pair) and the arrays, ``reason`` what is
+    missing."""
 
     where: str
     reason: str
@@ -118,8 +117,8 @@ class DataEdge:
 
 @dataclass(frozen=True, slots=True)
 class StageEdge:
-    """Where a grid barrier can go in a persistent body: after ``after`` (before ``before``, or at the end of ``region``,
-    the wrap into the next iteration of a loop)."""
+    """Where a grid barrier can go in a persistent body: after ``after`` (before ``before``, or at the end of
+    ``region``, the wrap into the next iteration of a loop)."""
 
     region: ControlFlowRegion
     after: ControlFlowBlock
@@ -144,7 +143,7 @@ def item_text(item: Item) -> str:
     if isinstance(item, Doall):
         where = "persistent CPU kernel" if item.persistent else "GPU stream"
         if item.persistent:
-            barrier = "nowait" if item.entry.map.omp_nowait else "implicit barrier"
+            barrier = "nowait" if omp_nowait(item.state.sdfg, item.state, item.entry) else "implicit barrier"
             return f"doall {item.entry.map.label} in {item.state.label} ({where}, {barrier})"
         return f"doall {item.entry.map.label} in {item.state.label} ({where} {stream_of(item.entry)})"
     if isinstance(item, SyncNode):
@@ -173,9 +172,10 @@ def host_states(sdfg: dace.SDFG) -> Iterator[dace.SDFGState]:
                 yield from host_states(node.sdfg)
 
 
-def persistent_bodies(sdfg: dace.SDFG) -> Iterator[tuple[dace.SDFG, dtypes.DeviceType]]:
+def persistent_bodies(sdfg: dace.SDFG) -> Iterator[tuple[dace.SDFG, dtypes.DeviceType, bool]]:
     """The bodies of the persistent kernels in ``sdfg``: the nested SDFG of a ``CPU_Persistent`` team or of a
-    cooperative ``GPU_Device`` launch, with the device whose rules order its stages."""
+    cooperative ``GPU_Device`` launch (one holding a grid barrier), with the device whose rules order its stages and
+    whether its producer placed every barrier (each worksharing doall then ends without its implicit one)."""
     for node, state in sdfg.all_nodes_recursive():
         if not isinstance(node, nodes.NestedSDFG):
             continue
@@ -183,9 +183,9 @@ def persistent_bodies(sdfg: dace.SDFG) -> Iterator[tuple[dace.SDFG, dtypes.Devic
         if entry is None:
             continue
         if entry.map.schedule == dtypes.ScheduleType.CPU_Persistent:
-            yield node.sdfg, dtypes.DeviceType.CPU
-        elif entry.map.schedule == dtypes.ScheduleType.GPU_Device and entry.map.cooperative:
-            yield node.sdfg, dtypes.DeviceType.GPU
+            yield node.sdfg, dtypes.DeviceType.CPU, has_explicit_barriers(state, entry)
+        elif entry.map.schedule == dtypes.ScheduleType.GPU_Device and has_grid_sync(state, entry):
+            yield node.sdfg, dtypes.DeviceType.GPU, True
 
 
 def chain_of(region: ControlFlowRegion) -> list[ControlFlowBlock]:
@@ -222,14 +222,14 @@ def schedule_items(sdfg: dace.SDFG) -> dict[str, Item]:
             if state.entry_node(node) is not None:
                 continue
             if isinstance(node, nodes.MapEntry) and node.map.schedule == dtypes.ScheduleType.GPU_Device:
-                if not node.map.cooperative:
+                if not has_grid_sync(state, node):
                     doalls.append(Doall(node, state, False))
                 edges += [DataEdge(e, state) for e in state.out_edges(state.exit_node(node)) if not e.data.is_empty()]
             elif isinstance(node, Sync) and node.scope in (SyncScope.STREAM, SyncScope.DEVICE):
                 syncs.append(SyncNode(node, state, False))
             elif isinstance(node, nodes.LibraryNode) and is_gpu_copy_or_fill_libnode(node, state.sdfg, state):
                 edges += [DataEdge(e, state) for e in state.out_edges(node) if not e.data.is_empty()]
-    for body, device in persistent_bodies(sdfg):
+    for body, device, _ in persistent_bodies(sdfg):
         for region in body_regions(body):
             chain = chain_of(region)
             for after, before in zip(chain, [*chain[1:], None], strict=True):
@@ -262,7 +262,7 @@ def worksharing(state: dace.SDFGState, node: nodes.Node) -> bool:
 
 
 def apply_edit(sdfg: dace.SDFG, edit: ScheduleEdit, items: Mapping[str, Item] | None = None) -> Refused | None:
-    """Apply ``edit`` to the scheduled body ``sdfg``; why it does not apply (nothing changed), or ``None``.
+    """Apply ``edit`` to the scheduled body ``sdfg``. Why it does not apply (nothing changed), or ``None``.
 
     :param items: :func:`schedule_items` of ``sdfg``, when the caller has them."""
     found = (items if items is not None else schedule_items(sdfg)).get(edit.label)
@@ -283,8 +283,6 @@ def apply_edit(sdfg: dace.SDFG, edit: ScheduleEdit, items: Mapping[str, Item] | 
             return insert_sync(found, edit.sync)
         case "remove-sync":
             return remove_sync(found)
-        case "mark-nowait":
-            return mark_nowait(found)
     raise ValueError(f"no schedule move {edit.kind!r}; the moves are {', '.join(SCHEDULE_KINDS)}")
 
 
@@ -366,16 +364,6 @@ def remove_sync(item: Item) -> Refused | None:
     return None
 
 
-def mark_nowait(item: Item) -> Refused | None:
-    """Drop the implicit barrier of a worksharing doall of a persistent CPU kernel; the checker decides if it is legal."""
-    if not isinstance(item, Doall) or not item.persistent:
-        return wrong_item(MARK_NOWAIT, item, "a doall of a persistent CPU kernel")
-    if item.entry.map.omp_nowait:
-        return Refused(f"{item_text(item)} has no implicit barrier to drop.", Refusal.ARGUMENT)
-    item.entry.map.omp_nowait = True
-    return None
-
-
 def apply_edits(sdfg: dace.SDFG, edits: Sequence[ScheduleEdit]) -> None:
     """Apply ``edits`` in order, as they were applied when made.
 
@@ -435,23 +423,7 @@ def on_gpu(state: dace.SDFGState, access: nodes.AccessNode) -> bool:
 
 
 def descendants(state: dace.SDFGState, node: nodes.Node) -> OrderedSet[nodes.Node]:
-    return reached(node, state.successors)
-
-
-def ancestors(state: dace.SDFGState, node: nodes.Node) -> OrderedSet[nodes.Node]:
-    return reached(node, state.predecessors)
-
-
-def reached(node: nodes.Node, step: Callable[[nodes.Node], Iterable[nodes.Node]]) -> OrderedSet[nodes.Node]:
-    """Every node ``step`` leads to from ``node``, transitively."""
-    seen: OrderedSet[nodes.Node] = OrderedSet([])
-    pending = [node]
-    while pending:
-        for neighbour in step(pending.pop()):
-            if neighbour not in seen:
-                seen.add(neighbour)
-                pending.append(neighbour)
-    return seen
+    return cast("OrderedSet[nodes.Node]", reached(node, state.successors))
 
 
 def touches(first: Op, then: Op) -> frozenset[str]:
@@ -524,20 +496,23 @@ def unordered(state: dace.SDFGState, first: Op, then: Op, shared: frozenset[str]
 
 class BarrierCheck:
     """Walks a persistent body in program order, as DaCe's ``GridSyncPlacer`` places barriers, and records the stage
-    pairs no barrier separates; an existing barrier (or ``omp for`` without ``nowait``) clears what is pending."""
+    pairs no barrier separates. An existing barrier (or an ``omp for`` that keeps its implicit one) clears what is
+    pending."""
 
-    __slots__ = ("found", "target")
+    __slots__ = ("found", "nowait", "target")
 
-    def __init__(self, device: dtypes.DeviceType) -> None:
+    def __init__(self, device: dtypes.DeviceType, nowait: bool) -> None:
         self.target = TARGETS[device]
+        self.nowait = nowait
         self.found: list[Violation] = []
 
     def barrier(self, block: ControlFlowBlock) -> bool:
-        """Whether every thread waits at the end of ``block``: a grid barrier, or an ``omp for`` with its implicit one."""
+        """Whether every thread waits at the end of ``block``: a grid barrier, or an ``omp for`` with its implicit
+        one."""
         if is_grid_sync(block):
             return True
-        return isinstance(block, dace.SDFGState) and any(
-            worksharing(block, n) and not n.map.omp_nowait for n in block.nodes()
+        return (
+            not self.nowait and isinstance(block, dace.SDFGState) and any(worksharing(block, n) for n in block.nodes())
         )
 
     def missing(
@@ -593,91 +568,25 @@ class BarrierCheck:
         return union(pending, end)  # the loop may run no iteration
 
 
-def nowait_violations(body: dace.SDFG) -> list[Violation]:
-    """The ``nowait`` doalls of a persistent CPU ``body`` that share an array with work that can run after them in
-    their state (it reads what they write, or writes what they read or write) at another element than the same
-    iteration touched: no implicit barrier orders them."""
-    found: list[Violation] = []
-    for state in body.states():
-        for entry in [n for n in state.nodes() if worksharing(state, n) and n.map.omp_nowait]:
-            reads, writes = top_level_access(state, entry)
-            before = ancestors(state, entry)
-            for later in state.nodes():
-                if later in before or later is entry or not runs_after(state, entry, later):
-                    continue
-                their_reads, their_writes = top_level_access(state, later)
-                shared = writes & (their_reads | their_writes) | reads & their_writes
-                for array in sorted(shared):
-                    why = distance_zero_refusal(state, entry, later, array)
-                    if why is not None:
-                        where = f"edge {entry.map.label} -> {node_name(state, later)} in {state.label} ({array})"
-                        found.append(Violation(where, why))
-    return found
-
-
-def runs_after(state: dace.SDFGState, entry: nodes.MapEntry, node: nodes.Node) -> bool:
-    """Whether ``node`` is top-level work of ``state`` (no access node, no part of a scope) besides ``entry``'s."""
-    return (
-        state.entry_node(node) is None
-        and not isinstance(node, (nodes.AccessNode, nodes.ExitNode))
-        and node is not state.exit_node(entry)
-    )
-
-
-def top_level_access(state: dace.SDFGState, node: nodes.Node) -> tuple[frozenset[str], frozenset[str]]:
-    """The arrays top-level work ``node`` (a doall by its entry) reads and writes."""
-    last = state.exit_node(node) if isinstance(node, nodes.EntryNode) else node
-    reads = frozenset(e.data.data for e in state.in_edges(node) if not e.data.is_empty())
-    writes = frozenset(e.data.data for e in state.out_edges(last) if not e.data.is_empty())
-    return reads, writes
-
-
-def inner_subsets(state: dace.SDFGState, entry: nodes.MapEntry, array: str) -> list[str]:
-    """The subsets of ``array`` the body of doall ``entry`` reads and writes, per iteration."""
-    edges = [*state.out_edges(entry), *state.in_edges(state.exit_node(entry))]
-    return [str(e.data.subset) for e in edges if e.data.data == array]
-
-
-def distance_zero_refusal(state: dace.SDFGState, entry: nodes.MapEntry, later: nodes.Node, array: str) -> str | None:
-    """Why ``later`` may touch ``array`` before every thread finished ``entry``'s doall, or ``None``: it is a doall over
-    the same range, both static, each touching ``array`` at one element, the same one at the same iteration (distance
-    zero along the doall's parameters); nothing else is provably independent."""
-    if not worksharing(state, later):
-        return f"{node_name(state, later)} is no doall of the same iterations: the nowait doall needs a barrier"
-    first, then = entry.map, later.map
-    static = dtypes.OMPScheduleType.Static
-    if first.omp_schedule != static or then.omp_schedule != static:
-        return "a thread takes the same iterations of both only under static schedules"
-    if len(first.params) != len(then.params) or str(first.range) != str(then.range):
-        return f"{then.label} runs other iterations than {first.label}"
-    renamed = {
-        dace.symbolic.pystr_to_symbolic(theirs): dace.symbolic.pystr_to_symbolic(ours)
-        for theirs, ours in zip(then.params, first.params, strict=True)
-    }
-    ours = frozenset(inner_subsets(state, entry, array))
-    theirs: list[str] = []
-    edges = [*state.out_edges(later), *state.in_edges(state.exit_node(later))]
-    for edge in [e for e in edges if e.data.data == array]:
-        subset = copy.deepcopy(edge.data.subset)
-        subset.replace(renamed)
-        theirs.append(str(subset))
-    if len(ours) != 1 or frozenset(theirs) != ours:
-        return (
-            f"{then.label} touches {array}{sorted(frozenset(theirs))}, {first.label} touches {array}{sorted(ours)}: "
-            "not distance zero"
-        )
-    return None
+def team_nowait_violations(body: dace.SDFG) -> list[Violation]:
+    """DaCe's :func:`nowait_violations` of every state of the persistent CPU ``body`` whose doalls end without their
+    implicit barrier."""
+    return [
+        Violation(f"edge {entry.map.label} -> {node_name(state, later)} in {state.label} ({array})", why)
+        for state in body.states()
+        for entry, later, array, why in nowait_violations(state)
+    ]
 
 
 def check_happens_before(sdfg: dace.SDFG) -> list[Violation]:
-    """Every order the scheduled body ``sdfg`` lacks (module docstring); empty: every race is ordered."""
+    """Every order the scheduled body ``sdfg`` lacks (module docstring). Empty: every race is ordered."""
     found = stream_violations(sdfg)
-    for body, device in persistent_bodies(sdfg):
-        check = BarrierCheck(device)
+    for body, device, nowait in persistent_bodies(sdfg):
+        check = BarrierCheck(device, nowait)
         check.walk(body, NO_ACCESSES)
         found += check.found
-        if device is dtypes.DeviceType.CPU:
-            found += nowait_violations(body)
+        if device is dtypes.DeviceType.CPU and nowait:
+            found += team_nowait_violations(body)
     return found
 
 

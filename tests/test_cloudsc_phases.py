@@ -14,9 +14,10 @@ from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg import nodes
 from helpers import program_mismatch
 
+from tactics.answer_models import Move
 from tactics.ir.names import in_order
 from tactics.records import KernelStatus, MoveStatus
-from tactics.session import Move, Session
+from tactics.session import Codegen, Session
 from tactics.stages.moves import MOVE_SHAPES
 from tactics.stages.performance import Reference
 
@@ -57,7 +58,8 @@ def test_listed_moves_grow_with_the_maps_not_with_their_pairs(cloudsc_monolith: 
     kinds = Counter(move.kind for move in listed)
 
     assert set(kinds) <= set(MOVE_SHAPES)
-    assert 0 < kinds["doall-fusion"] <= 2 * maps, kinds
+    # the program starts fused, so few pairs or none are left; test_session_moves lists many on an unfused one
+    assert kinds["doall-fusion"] <= 2 * maps, kinds
 
 
 def test_a_straight_run_of_blocks_becomes_one_kernel_and_unsetting_it_restores_a_correct_program(
@@ -84,7 +86,7 @@ def test_performance_reports_a_correct_program_its_offloading_and_every_kernel(
     _, inputs, reference = cloudsc_monolith
 
     # the first build per kernel: what is reported is under test here, the stage 6 sweep in the sweep test below
-    report = scoped.performance(inputs, reference, codegen="first")
+    report = scoped.performance(inputs, reference, codegen=Codegen.FIRST)
 
     kernels = {ext.name for ext in external_calls(scoped.sdfg)}
     assert report.structured.correct is True, report.structured
@@ -93,7 +95,9 @@ def test_performance_reports_a_correct_program_its_offloading_and_every_kernel(
     assert {kernel.name for kernel in report.kernels} == kernels
     assert any(kernel.correct for kernel in report.kernels)
     assert all(kernel.correct is not False for kernel in report.kernels), [k for k in report.kernels if not k.correct]
-    assert scoped.performance(inputs, reference, codegen="first") is report, "an unchanged program is measured once"
+    assert scoped.performance(inputs, reference, codegen=Codegen.FIRST) is report, (
+        "an unchanged program is measured once"
+    )
 
 
 def test_a_kernel_takes_back_its_own_source_and_refuses_a_wrong_entry(scoped: Session) -> None:

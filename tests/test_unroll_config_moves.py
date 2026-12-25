@@ -16,11 +16,13 @@ from dace.frontend.python.parser import DaceProgram
 from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, LoopRegion
 
+from tactics.answer_models import Move
 from tactics.ir.names import is_copy
 from tactics.records import MoveStatus
 from tactics.replay import Script
-from tactics.session import Move, Session
+from tactics.session import Session
 from tactics.stages.moves import config_names
+from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
 K = dace.symbol("K", dtype=dace.int64)
@@ -311,7 +313,7 @@ def test_specialize_symbol_refuses_a_missing_name_or_value_an_array_the_program_
     for reason, arguments in cases.items():
         result = sut.apply_move("specialize-symbol", [], because="tested", **arguments)  # type: ignore[arg-type]
         assert result.status is MoveStatus.ILLEGAL and reason in result.reason, (arguments, result)
-    sut.run_defaults("scopes")
+    sut.run_defaults(Stage.SCOPES)
     closed = sut.apply_move("specialize-symbol", [], symbol="K", value=3, because="tested")
     assert closed.status is MoveStatus.ILLEGAL and "has kernels" in closed.reason, closed
     assert sut.list_moves("specialize-symbol") == []
@@ -320,12 +322,12 @@ def test_specialize_symbol_refuses_a_missing_name_or_value_an_array_the_program_
 def test_propagate_config_keeps_the_signature_and_the_codegen_flags(tmp_path: Path) -> None:
     sut = session(repeat, tmp_path)
     sut.canonicalize()
-    names, reductions = list(sut.sdfg.arg_names), sut.sdfg.openmp_array_reductions
-    assert reductions, "canonicalization no longer sets openmp_array_reductions; this test pins nothing"
+    names, sections = list(sut.sdfg.arg_names), sut.sdfg.openmp_sections
+    assert sections is False, "canonicalization no longer switches openmp_sections off; this test pins nothing"
 
     sut.apply_move("propagate-config", [], config_values={"K": [3]})
 
-    assert (sut.sdfg.arg_names, sut.sdfg.openmp_array_reductions) == (names, reductions)
+    assert (sut.sdfg.arg_names, sut.sdfg.openmp_sections) == (names, sections)
 
 
 def test_propagate_config_without_values_with_unknown_names_or_values_dace_refuses_is_illegal(tmp_path: Path) -> None:
@@ -346,7 +348,7 @@ def test_propagate_config_without_values_with_unknown_names_or_values_dace_refus
 
 def test_propagate_config_is_closed_once_the_program_has_kernels(tmp_path: Path) -> None:
     sut = session(repeat, tmp_path)
-    sut.run_defaults("scopes")
+    sut.run_defaults(Stage.SCOPES)
 
     result = sut.apply_move("propagate-config", [], config_values={"K": [3]})
 

@@ -1,16 +1,22 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The record every Tactics answer is: a frozen pydantic model, and the outcome enums its ``status`` takes. An
-enum serializes as its lowercase name (``NOT_FOUND`` as ``not-found``), so JSON readers see words, not numbers."""
+"""The record every Tactics answer is: a frozen pydantic model, and the outcome enums its ``status`` takes."""
 
 import enum
 from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, PlainSerializer
+from pydantic import BaseModel, BeforeValidator, ConfigDict, PlainSerializer
 
 
 class Record(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True)
+
+
+class Name(enum.StrEnum):
+    """A string enum that reads as its string in a message's ``repr`` too."""
+
+    def __repr__(self) -> str:
+        return repr(self.value)
 
 
 def spelled(member: enum.Enum) -> str:
@@ -18,7 +24,7 @@ def spelled(member: enum.Enum) -> str:
 
 
 class MoveStatus(enum.Enum):
-    """What a labeled call did; only ``APPLIED`` changed the program."""
+    """What a labeled call did. Only ``APPLIED`` changed the program."""
 
     APPLIED = enum.auto()
     ILLEGAL = enum.auto()
@@ -37,29 +43,28 @@ class KernelStatus(enum.Enum):
 
 
 class Refusal(enum.Enum):
-    """Why a labeled call changed nothing, as a class the plugin record counts; the text says the rest."""
+    """Why a labeled call changed nothing, as a class the plugin record counts. The text says the rest."""
 
     #: No row holds the label, or a change retired it.
     UNKNOWN_LABEL = enum.auto()
     #: The rows are not of the kinds, or not in the places, the move takes.
     WRONG_ROW_KIND = enum.auto()
-    #: The packet switched the move's family off.
-    FAMILY_OFF = enum.auto()
+    #: The run switched the move or its category off.
+    CATEGORY_OFF = enum.auto()
     #: DaCe's legality check, or its dependence analysis, said no.
     DEPENDENCE = enum.auto()
     #: A crossed block touches what the row reads or writes.
     EFFECTS = enum.auto()
     #: A rule or an invariant of communicating programs.
     COMMUNICATION = enum.auto()
-    #: A bad tile size, cap, implementation, value, layout, or scope.
+    #: A bad tile size, cap, implementation, value, layout or scope.
     ARGUMENT = enum.auto()
-    #: Not classified; the test suite refuses none of these.
+    #: Not classified. The test suite refuses none of these.
     OTHER = enum.auto()
 
 
 class Refused(str):
-    """A refusal's text with its class: a ``str``, so every caller of a planner's ``Rewrite | str`` reads the text as
-    before. A ``str`` subtype takes no ``__slots__``, so the class sits in the instance dict."""
+    """A refusal's text with its class: a ``str``, so every caller of a planner's ``Rewrite | str`` reads the text."""
 
     refusal: Refusal
 
@@ -82,9 +87,14 @@ def refusal_of(reason: str) -> Refusal:
     return reason.refusal if isinstance(reason, Refused) else Refusal.OTHER
 
 
-MoveOutcome = Annotated[MoveStatus, PlainSerializer(spelled, return_type=str)]
+def parsed_from(kind: type[enum.Enum]) -> BeforeValidator:
+    """Reads a member of ``kind`` back from its JSON spelling (:func:`spelled`)."""
+    return BeforeValidator(lambda sent: next((member for member in kind if spelled(member) == sent), sent))
+
+
+MoveOutcome = Annotated[MoveStatus, parsed_from(MoveStatus), PlainSerializer(spelled, return_type=str)]
 KernelOutcomeStatus = Annotated[KernelStatus, PlainSerializer(spelled, return_type=str)]
-RefusalOutcome = Annotated[Refusal, PlainSerializer(spelled, return_type=str)]
+RefusalOutcome = Annotated[Refusal, parsed_from(Refusal), PlainSerializer(spelled, return_type=str)]
 
 
 #: What a failing transformation, build or run may raise without ending the session: a library's ``sys.exit`` too.

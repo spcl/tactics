@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The HPCAgent-Bench columns of Tactics. ``tactics_reference`` is the column an agent's run is compared against. No
 LLM: the kernel's reference solution (``reference_solutions/<kernel>.py``) picks the moves, Tactics' default moves
@@ -18,22 +18,27 @@ import weakref
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
+import pydantic
 from hpcagent_agent.tools import http_json
 from hpcagent_bench import config
 from hpcagent_bench.flags import ncores
 from hpcagent_bench.harness.envelope import Submission
 from hpcagent_bench.harness.optimizers import FlavorOptimizer
+from hpcagent_bench.harness.requests_api import Requests
 from hpcagent_bench.harness.sandbox import shared_dir
 from hpcagent_bench.harness.task import Task
+from hpcagent_bench.harness.tools import JudgeClient
 from hpcagent_bench.spec import resolve_preset
 
 import reference_solutions
 from tactics.plugin_record import SCHEMA, JournalCall, episode_record, keep_capped
 from tactics.replay import Context, Script, Solution, baseline, load_solution
 from tactics.records import KernelStatus, MoveStatus, spelled
+from tactics.run_settings import RunSettings
 from tactics.server import Setup, session_preset, start
-from tactics.stages.families import ALL, checked_families
-from tactics.session import DEFAULTS_PREFIX, MoveResult
+from tactics.stages.categories import Group
+from tactics.session import DEFAULTS_PREFIX
+from tactics.answer_models import MoveResult
 
 __all__ = [
     "DefaultOptimizer",
@@ -50,7 +55,7 @@ SOLUTIONS = pathlib.Path(reference_solutions.__file__).parent
 
 
 def solution_paths() -> list[pathlib.Path]:
-    """Every reference solution, in name order; the package's own ``__init__.py`` is none."""
+    """Every reference solution, in name order. The package's own ``__init__.py`` is none."""
     return sorted(path for path in SOLUTIONS.glob("*.py") if path.name != "__init__.py")
 
 
@@ -75,10 +80,10 @@ class ReferenceOptimizer(FlavorOptimizer):
     plugin record says which it was."""
 
     __slots__ = ()
-    #: Whether the column reads the kernel's reference solution; the default column does not.
+    #: Whether the column reads the kernel's reference solution. The default column does not.
     references: ClassVar[bool] = True
-    #: The move families the column switches off (``tactics.stages.families``); none by default.
-    families: ClassVar[tuple[str, ...]] = ()
+    #: What the column's session fixes. Nothing switched off by default.
+    settings: ClassVar[RunSettings] = RunSettings()
 
     def tune(self, task: Task, pipeline: str) -> Submission:
         gpu = task.image != "cpu"
@@ -86,7 +91,9 @@ class ReferenceOptimizer(FlavorOptimizer):
         # the service's preset is a token ("XL+fuzz"); the judge grades on the preset it resolves to, and a fuzzed
         # one keeps its rung only through session_preset
         preset = session_preset(resolve_preset(service.preset).text)
-        session, _, _ = start(Setup(task.kernel, preset, service.datatype, gpu, disabled_families=self.families))
+        session, _, _ = start(
+            Setup(kernel=task.kernel, preset=preset, datatype=service.datatype, gpu=gpu, settings=self.settings)
+        )
         script = Script(session)
         solution = reference_solution(task.kernel) if self.references else None
         if solution is None and self.references:
@@ -102,7 +109,10 @@ class ReferenceOptimizer(FlavorOptimizer):
             task.kernel, applied_journal(session.applied), len(final.kernels), solution is not None
         )
         submission = Submission(
-            language=task.language, library=str(final.library), workspace_bytes=final.workspace_bytes
+            language=task.language,
+            library=str(final.library),
+            workspace_bytes=final.workspace_bytes,
+            requests=Requests.validate(final.requests),
         )
         # an episode's folder outlives this process: a deferred /submit grades the library after the run
         if self._workdir is None:
@@ -110,13 +120,11 @@ class ReferenceOptimizer(FlavorOptimizer):
         return submission
 
     def keep_episode_record(self, kernel: str, journal: list[JournalCall], kernels: int, replayed: bool) -> None:
-        """The column's plugin record, beside the library in the episode's folder; none without one."""
+        """The column's plugin record, beside the library in the episode's folder. None without one."""
         if self._workdir is None:
             return
         reference = replayed if self.references else None
-        record = episode_record(
-            kernel, [], journal, kernels, reference, families=sorted(checked_families(self.families))
-        )
+        record = episode_record(kernel, [], journal, kernels, reference, disabled_moves=sorted(self.settings.disabled))
         try:
             keep_capped(lambda data: self.keep_record(SCHEMA, data), record)
         except ValueError as err:
@@ -133,28 +141,31 @@ class DefaultOptimizer(ReferenceOptimizer):
 
 class NoWaveOptimizer(DefaultOptimizer):
     """The canonical form without wavefronts, finished by Tactics' default scopes, placement and code generation:
-    every move family is off, so the default moves stage skews and fuses nothing. Against ``tactics_default`` it
+    every move is off, so the default moves stage skews and fuses nothing. Against ``tactics_default`` it
     gives the default moves' gain, the wavefronts included."""
 
     __slots__ = ()
-    families: ClassVar[tuple[str, ...]] = (ALL,)
+    settings: ClassVar[RunSettings] = RunSettings(disabled=frozenset({Group.ALL}))
 
+
+#: Reads a judge answer's JSON.
+ANSWER: pydantic.TypeAdapter[dict[str, Any]] = pydantic.TypeAdapter(dict[str, Any])
 
 #: Moves the stub agent applies at most.
 STUB_MOVES = 3
 
 
 def tool(name: str, kernel: str, /, **args: object) -> dict[str, Any]:
-    """One Tactics tool call as the agent's tool makes it (``POST /tactics/<name>`` under the episode's identity);
-    raises with the judge's error."""
-    answer: dict[str, Any] = http_json.post_judge(f"/tactics/{name}", {**args, "kernel": kernel})
-    if "error" in answer:
-        raise RuntimeError(f"{name}: {answer['error']}")
-    return answer
+    """One Tactics tool call as the agent's tool makes it (``POST /tactics/<name>`` under the episode's identity).
+    Raises with the judge's error."""
+    # the bench's own client: it proves this process to the judge, by the episode's token or the harness's key
+    client = JudgeClient(rank=http_json.judge_rank(), timeout=http_json.judge_timeout())
+    return ANSWER.validate_json(client.post(f"/tactics/{name}", {**args, "kernel": kernel}))
 
 
 def advance_phase(kernel: str, phase: str) -> None:
-    """End the kernel's phase as the agent's ``advance_phase`` tool does; raises unless Tactics moved it to ``phase``."""
+    """End the kernel's phase as the agent's ``advance_phase`` tool does. Raises unless Tactics moved it to
+    ``phase``."""
     step = tool("advance_phase", kernel)["result"]
     if not isinstance(step, dict) or step.get("status") != "moved" or step.get("phase") != phase:
         raise RuntimeError(f"advance_phase, expected {phase}: {step}")
@@ -181,7 +192,10 @@ def finalized(task: Task) -> Submission:
     final = tool("finalize", task.kernel)["result"]
     assert isinstance(final, dict), final
     return Submission(
-        language=task.language, library=str(final["library"]), workspace_bytes=str(final["workspace_bytes"])
+        language=task.language,
+        library=str(final["library"]),
+        workspace_bytes=str(final["workspace_bytes"]),
+        requests=Requests.validate(final.get("requests") or {}),
     )
 
 
@@ -201,7 +215,7 @@ def set_one_scope(kernel: str, pick: random.Random) -> None:
 
 
 def write_back(kernel: str, info: dict[str, str]) -> None:
-    """``write_kernel`` of the units ``focus_kernel`` showed, unchanged; refused or wrong raises."""
+    """``write_kernel`` of the units ``focus_kernel`` showed, unchanged. Refused or wrong raises."""
     name = info["name"]
     focused = tool("focus_kernel", kernel, name=name)["result"]
     units = {file: text for file, text in focused["files"].items() if file not in focused["read_only"]}

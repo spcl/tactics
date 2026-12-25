@@ -2,17 +2,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""The ``precision`` family: ``set-fp-mode`` fixes the floating-point flags of one kernel's build, and
-``change-precision`` stores an internal array in another floating-point type. Both are undone by ``rollback``."""
+"""The ``numerics`` moves: ``set-fp-mode`` fixes the floating-point flags of one kernel's build, and
+``change-precision`` stores an array in another floating-point type, an argument by a ``cast`` request. Both are undone
+by ``rollback``."""
 
 from pathlib import Path
 
 import dace
 import numpy as np
+import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
+from helpers import canonicalize_unfused
 
 from tactics.records import MoveStatus, Refusal
-from tactics.session import Session
+from tactics.session import Codegen, Session
+from tactics.stages.canonicalize import Targets
+from tactics.stages.performance import Reference
 
 #: Why the assumed precision moves of these tests keep results correct.
 ROUNDING = "the outputs stay within the check tolerance"
@@ -32,7 +37,7 @@ def staged(a: dace.float64[N], b: dace.float64[N]) -> None:
 
 def session(tmp_path: Path) -> Session:
     sut = Session(staged.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     return sut
 
 
@@ -79,7 +84,7 @@ def test_change_precision_stores_an_internal_array_in_float32_and_the_program_co
 
     done = sut.apply_move("change-precision", [], container=name, dtype="float32", because=ROUNDING)
 
-    assert listed == [(name, "float32")]
+    assert sorted(listed) == sorted([(name, "float32"), ("a", "float32"), ("b", "float32")])
     assert done.status is MoveStatus.APPLIED
     assert sut.sdfg.arrays[name].dtype == dace.float32
     a = np.linspace(0.1, 1.7, SIZE)
@@ -111,7 +116,9 @@ def test_an_applied_assumed_move_repeats_its_assumption(tmp_path: Path) -> None:
     assert done.warning is not None and done.warning.startswith(f"assumes: {ROUNDING}")
 
 
-def test_change_precision_refuses_an_argument_an_unknown_array_and_a_second_change(tmp_path: Path) -> None:
+def test_change_precision_refuses_an_argument_after_another_move_an_unknown_array_and_a_second_change(
+    tmp_path: Path,
+) -> None:
     sut = session(tmp_path)
     name = internal(sut)
     sut.apply_move("change-precision", [], container=name, dtype="float32", because=ROUNDING)
@@ -121,7 +128,66 @@ def test_change_precision_refuses_an_argument_an_unknown_array_and_a_second_chan
     again = sut.apply_move("change-precision", [], container=name, dtype="float32", because=ROUNDING)
 
     assert all(r.status is MoveStatus.ILLEGAL and r.refusal is Refusal.ARGUMENT for r in (argument, unknown, again))
-    assert "relayout cast" in argument.reason
+    assert "before any other change" in argument.reason, argument
+    assert [move.container for move in sut.list_moves("change-precision")] == [], "a and b come before other changes"
+
+
+@pytest.mark.parametrize("dtype", ["bfloat16", "float8_e4m3fn", "float8_e5m2"])
+def test_a_storage_only_type_is_refused_with_the_reason(tmp_path: Path, dtype: str) -> None:
+    sut = session(tmp_path)
+
+    refused = sut.apply_move("change-precision", [], container="a", dtype=dtype, because=ROUNDING)
+
+    assert refused.status is MoveStatus.ILLEGAL and "cannot compute in" in refused.reason, refused
+    assert sut.layout == ()
+
+
+def test_a_gpu_target_takes_no_float16(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    sut.targets = Targets(gpu=True)
+
+    refused = sut.apply_move("change-precision", [], container="a", dtype="float16", because=ROUNDING)
+
+    assert refused.status is MoveStatus.ILLEGAL and "no float16" in refused.reason, refused
+
+
+# Reproducer (never remove): a kernel declared a half as _Float16 and the program called it with dace::float16, so no
+# program with a float16 array built. An argument's cast also retypes the temporary its statements write.
+@pytest.mark.parametrize("cast", ["a", "t"])
+def test_a_program_with_a_float16_array_builds_and_computes_in_it(tmp_path: Path, cast: str) -> None:
+    sut = session(tmp_path)
+    name = internal(sut)
+    a = np.linspace(0.1, 1.7, SIZE)
+    want = Reference({"b": a * 3.0 + 1.0}, 2e-3, 0.0)
+
+    done = sut.apply_move(
+        "change-precision", [], container="a" if cast == "a" else name, dtype="float16", because=ROUNDING
+    )
+    report = sut.performance({"a": a, "b": np.zeros(SIZE)}, want, codegen=Codegen.FIRST).structured
+
+    assert done.status is MoveStatus.APPLIED, done
+    assert sut.sdfg.arrays[name].dtype == dace.float16
+    assert report.error == "" and report.correct is True, report
+
+
+@dace.program
+def running_sum(a: dace.float64[N], b: dace.float64[N]) -> None:
+    b[0] = a[0]
+    for i in range(1, N):
+        b[i] = b[i - 1] + a[i]
+
+
+# Reproducer (never remove): casting an argument of a scan, which takes one element type, raised DaCe's validation
+# error out of the move.
+def test_a_cast_a_library_node_cannot_take_is_refused_and_changes_nothing(tmp_path: Path) -> None:
+    sut = Session(running_sum.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
+    sut.canonicalize()
+    before = sut.sdfg.hash_sdfg()
+
+    refused = sut.apply_move("change-precision", [], container="a", dtype="float32", because=ROUNDING)
+
+    assert refused.status is MoveStatus.ILLEGAL and "Scan" in refused.reason, refused
+    assert sut.sdfg.hash_sdfg() == before and sut.layout == ()
 
 
 @dace.program
@@ -136,10 +202,10 @@ def copied(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
 
 def test_an_array_copied_to_another_array_keeps_its_type(tmp_path: Path) -> None:
     sut = Session(copied.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     (name,) = [n for n, d in sut.sdfg.arrays.items() if d.transient and isinstance(d, dace.data.Array)]
 
     refused = sut.apply_move("change-precision", [], container=name, dtype="float32", because=ROUNDING)
 
     assert refused.status is MoveStatus.ILLEGAL and "copied to or read by" in refused.reason
-    assert sut.list_moves("change-precision") == []
+    assert name not in [move.container for move in sut.list_moves("change-precision")]

@@ -12,10 +12,14 @@ from typing import Any
 import comm_rank_programs
 import dace
 import pytest
+import test_complex_to_real
+import test_convergence
 import test_doall_tiling
+import test_early_exit
 import test_hoist_invariant_moves as hoist_fixtures
 import test_inline_library
 import test_lib_motion_moves
+import test_loop_interchange
 import test_move_soundness
 import test_persistent_kernel
 import test_pipeline_depth
@@ -31,6 +35,7 @@ from dace.frontend.python.parser import DaceProgram
 from helpers import (
     NOT_MOVE_ARGUMENTS,
     apply_listed,
+    canonicalize_unfused,
     chain,
     listed_move,
     make_session,
@@ -39,9 +44,10 @@ from helpers import (
     two_kernels,
 )
 
+from tactics.answer_models import Move, MoveResult
 from tactics.records import MoveStatus
-from tactics.session import Move, MoveResult, Session
-from tactics.stages.families import INVERSE
+from tactics.session import Session
+from tactics.stages.categories import INVERSE
 from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, SIZED, config_names
 from tactics.stages.vectorize import VECTORIZE_DOALL
 
@@ -54,6 +60,9 @@ OWN_CASES = {
     ROLLBACK: "test_rollback_twice_takes_back_two_moves_and_with_nothing_kept_changes_nothing",
     "propagate-config": "test_rollback_after_propagate_config",
     "specialize-symbol": "test_rollback_after_specialize_symbol",
+    "early-exit": "test_rollback_after_early_exit",
+    "exit-on-convergence": "test_rollback_after_exit_on_convergence",
+    "complex-to-real": "test_rollback_after_complex_to_real",
     "set-schedule-cpu": "test_rollback_after_a_scope_move",
     "set-schedule-gpu": "test_rollback_after_a_scope_move",
     "stage-loads-shared": "test_rollback_after_a_scope_move",
@@ -83,6 +92,7 @@ FIXTURE_MODULES = (
     test_doall_tiling,
     test_move_soundness,
     test_sink_invariant_code,
+    test_loop_interchange,
 )
 
 
@@ -190,7 +200,7 @@ def differs_after_rollback(session: Session, apply: Callable[[], MoveResult]) ->
 def test_rollback_after_drop_implied_guard(tmp_path: Path) -> None:
     """The guard reads a count only the canonical form makes, so the sweep before canonicalization never lists it."""
     session = make_session(test_session_moves.clip, tmp_path)
-    session.canonicalize()
+    canonicalize_unfused(session)
     move = listed_move(session, "drop-implied-guard")
 
     assert differs_after_rollback(session, lambda: session.apply_move(move.kind, move.labels)) == ""
@@ -244,6 +254,35 @@ def test_rollback_after_specialize_symbol(tmp_path: Path) -> None:
     )
 
     assert not differs, differs
+
+
+def test_rollback_after_exit_on_convergence(tmp_path: Path) -> None:
+    session = test_convergence.session(test_convergence.relaxation, tmp_path)
+    loop = test_convergence.the_loop(session)
+
+    differs = differs_after_rollback(session, lambda: session.apply_move("exit-on-convergence", [loop]))
+
+    assert not differs, differs
+
+
+def test_rollback_after_early_exit(tmp_path: Path) -> None:
+    session = test_early_exit.session(test_early_exit.relaxation, tmp_path)
+    loop = test_early_exit.the_loop(session)
+
+    differs = differs_after_rollback(
+        session,
+        lambda: session.apply_move(
+            "early-exit", [loop], condition="changed[0] == 0", because="nothing changes any more"
+        ),
+    )
+
+    assert not differs, differs
+
+
+def test_rollback_after_complex_to_real(tmp_path: Path) -> None:
+    session = make_session(test_complex_to_real.elementwise, tmp_path)
+
+    assert differs_after_rollback(session, lambda: session.apply_move("complex-to-real", [])) == ""
 
 
 @pytest.mark.parametrize(
@@ -358,7 +397,7 @@ def test_rollback_after_split_doall(tmp_path: Path) -> None:
 
 def test_rollback_after_split_blocking(tmp_path: Path) -> None:
     session = Session(comm_rank_programs.ring.to_sdfg(simplify=True), work_dir=str(tmp_path))
-    session.canonicalize()
+    canonicalize_unfused(session)
     split = session.list_moves("split-blocking")
 
     assert len(split) == 2, split  # the ring's Send and Recv

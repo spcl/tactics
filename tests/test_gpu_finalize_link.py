@@ -69,7 +69,9 @@ def assembled(
             archive = tmp_path / "lib" / f"lib{ext.name}.a"
             kernel_stage.use_kernel_library(ext, archive, src, kernel_stage.kernel_runtime_libraries(src, compiler))
         monkeypatch.setattr(languages, "run_build_commands", record)
-        final = assemble(session.sdfg, BenchTarget(kernel.short_name, "float64", True), {}, tmp_path / "final")
+        final = assemble(
+            session.sdfg, BenchTarget(kernel.short_name, "float64", True, names={}), {}, tmp_path / "final"
+        )
     return final, commands, sorted(devices)
 
 

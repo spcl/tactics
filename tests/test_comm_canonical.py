@@ -1,6 +1,6 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Canonicalization keeps the communication skeleton of every fixture (docs/design/comm-nodes.md, package 1): the
+"""Canonicalization keeps the communication skeleton of every fixture (docs/design/comm-nodes.rst, package 1): the
 communication nodes in their order, each in as many loops as before and none inside a doall. Needs DaCe extended
 6ed7dc19e6 or later, which keeps nodes with ordered side effects in their loops."""
 

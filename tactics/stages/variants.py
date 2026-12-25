@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 6, configuration sweep: build a kernel per compiler x FP mode x cost model, keep the fastest correct build."""
 
@@ -98,7 +98,7 @@ def enumerate_variants(toolchains: Sequence[Toolchain]) -> list[Variant]:
 
 
 def enumerate_cuda_variants(toolchains: Sequence[CudaToolchain]) -> list[Variant]:
-    """Every nvcc x GPU FP rung cell; a GPU cell has no cost model to sweep."""
+    """Every nvcc x GPU FP rung cell. A GPU cell has no cost model to sweep."""
     return enumerate_cells(
         toolchains,
         lambda tc: (
@@ -109,7 +109,7 @@ def enumerate_cuda_variants(toolchains: Sequence[CudaToolchain]) -> list[Variant
 
 
 def enumerate_hip_variants(toolchains: Sequence[HipToolchain]) -> list[Variant]:
-    """Every hipcc x GPU FP rung cell; a GPU cell has no cost model to sweep."""
+    """Every hipcc x GPU FP rung cell. A GPU cell has no cost model to sweep."""
     return enumerate_cells(
         toolchains,
         lambda tc: (
@@ -179,14 +179,19 @@ def select_variant(
     done: dict[Variant, VariantCell] | None = None,
 ) -> VariantResult:
     """Build every variant of ``src`` under ``out_dir``, time each against the NumPy oracle at its own FP rung, and
-    return all cells with the fastest correct one as winner; a failed build is a cell without an archive. The builds
+    return all cells with the fastest correct one as winner. A failed build is a cell without an archive. The builds
     run in parallel, the timings one after another, so no timed run shares the machine with a compiler.
 
-    :param done: Cells of an earlier sweep of the same source that was stopped; each new cell joins them, so the next
+    :param done: Cells of an earlier sweep of the same source that was stopped. Each new cell joins them, so the next
         sweep goes on from there."""
     finished = done if done is not None else {}
     todo = [variant for variant in dict.fromkeys(variants) if variant not in finished]
-    dirs = [out_dir / f"v{len(finished) + i}" for i in range(len(todo))]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # past every folder there: the compilers of a stopped sweep may still write theirs
+    taken = len(list(out_dir.glob("v*")))
+    dirs = [out_dir / f"v{taken + i}" for i in range(len(todo))]
+    for folder in dirs:
+        folder.mkdir()
     pool = ThreadPoolExecutor(build_workers())
     try:
         builds = list(pool.map(build_variant, [src] * len(todo), todo, dirs))

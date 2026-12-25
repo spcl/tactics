@@ -23,6 +23,7 @@ import pytest
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg import nodes
+from helpers import canonicalize_unfused
 
 from tactics import session as session_module
 from tactics.build import arena
@@ -33,7 +34,7 @@ from tactics.corpus.translate import Prepared, prepare
 from tactics.ir.emit_python import oracle_sdfg
 from tactics.ir.extract import Boundary
 from tactics.records import KernelStatus, MoveStatus
-from tactics.session import Session, Stopped, Stopper
+from tactics.session import Codegen, Session, Stopped, Stopper
 from tactics.stages import kernel, variants
 from tactics.stages.finalize import BenchTarget
 from tactics.stages.kernel import (
@@ -48,6 +49,7 @@ from tactics.stages.kernel import (
 )
 from tactics.stages.scopes import node_boundary
 from tactics.stages.variants import Variant, device_variants
+from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 64
@@ -90,6 +92,12 @@ def two_loops(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N], d: dac
 def session_of(program: dace.frontend.python.parser.DaceProgram, tmp_path: Path, sizes: int = SIZE) -> Session:
     session = Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": sizes})
     session.canonicalize()
+    return session
+
+
+def unfused_session_of(program: dace.frontend.python.parser.DaceProgram, tmp_path: Path) -> Session:
+    session = Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
+    canonicalize_unfused(session)
     return session
 
 
@@ -355,13 +363,13 @@ def test_an_unchanged_kernel_keeps_its_build_without_a_render(tmp_path: Path, mo
     monkeypatch.setattr(session_module, "schedule_kernel", counted)
     names = [ext.name for ext in external_calls(sut.sdfg)]
     trial = sut.trial()
-    trial.codegen = "first"
+    trial.codegen = Codegen.FIRST
     trial.kernel_evidence(reps=1)
     assert sorted(rendered) == sorted(names)
 
     rendered.clear()
     again = sut.trial()
-    again.codegen = "first"
+    again.codegen = Codegen.FIRST
     again.kernel_evidence(reps=1)
 
     assert rendered == []
@@ -472,7 +480,7 @@ def test_a_stop_asked_outside_an_armed_section_waits_for_the_next_one() -> None:
 
 
 def test_a_stopped_sweep_goes_on_from_the_cells_it_finished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sut = Session(scaled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE}, codegen="sweep")
+    sut = Session(scaled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE}, codegen=Codegen.SWEEP)
     (scoped,) = sut.default_scopes()
     measured: list[str] = []
     real = measure_kernel
@@ -503,8 +511,8 @@ def test_a_stopped_sweep_goes_on_from_the_cells_it_finished(tmp_path: Path, monk
 def test_feedback_builds_each_kernel_once_and_a_move_rebuilds_only_the_kernels_it_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sut = Session(two_loops.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE}, codegen="sweep")
-    sut.canonicalize()
+    sut = Session(two_loops.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE}, codegen=Codegen.SWEEP)
+    canonicalize_unfused(sut)
     inputs = {name: np.random.default_rng(0).random(SIZE) for name in ("a", "b", "c", "d")}
     built: list[str] = []
     real = build_kernel_library
@@ -515,12 +523,12 @@ def test_feedback_builds_each_kernel_once_and_a_move_rebuilds_only_the_kernels_i
 
     monkeypatch.setattr("tactics.session.build_kernel_library", building)
 
-    first = sut.performance(inputs, codegen="first")
+    first = sut.performance(inputs, codegen=Codegen.FIRST)
     assert first.structured.error == "" and len(built) == 2, (first, built)
     builds = len(built)
     move = sut.list_moves("tile-doall")[0]
     sut.apply_move(move.kind, move.labels, (4,))
-    second = sut.performance(inputs, codegen="first")
+    second = sut.performance(inputs, codegen=Codegen.FIRST)
 
     assert second.structured.error == "" and len(built) == builds + 1, built
 
@@ -528,12 +536,12 @@ def test_feedback_builds_each_kernel_once_and_a_move_rebuilds_only_the_kernels_i
 def test_the_feedback_basis_never_sweeps_and_the_session_keeps_sweeping_for_finalize(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sut = Session(scaled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE}, codegen="sweep")
+    sut = Session(scaled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE}, codegen=Codegen.SWEEP)
     sut.canonicalize()
     monkeypatch.setattr(Session, "sweep", lambda *args, **kwargs: pytest.fail("feedback swept"))
     inputs = {name: np.ones(SIZE) for name in ("a", "c")}
 
-    report = sut.performance(inputs, codegen="first")
+    report = sut.performance(inputs, codegen=Codegen.FIRST)
 
     assert report.structured.error == "" and sut.codegen == "sweep"
 
@@ -549,15 +557,15 @@ def states(session: Session) -> list[str]:
 
 
 def test_a_default_after_a_placement_is_not_undone_by_the_next_placement(tmp_path: Path) -> None:
-    sut = session_of(two_nests, tmp_path)
+    sut = unfused_session_of(two_nests, tmp_path)
     separate = sut.view(states(sut)).count("doall")
     sut.place()  # the placement itself: run_defaults would also make kernels, which default moves cannot fuse
-    sut.run_defaults("moves")
+    sut.run_defaults(Stage.MOVES)
     assert sut.unplaced is None
     fused = sut.view(states(sut)).count("doall")
     assert fused < separate, "the fixture's maps fuse"
 
-    sut.run_defaults("finish")
+    sut.run_defaults(Stage.FINISH)
     assert sut.unplaced is None
 
     assert sut.place().status is MoveStatus.APPLIED
@@ -567,8 +575,8 @@ def test_a_default_after_a_placement_is_not_undone_by_the_next_placement(tmp_pat
 def test_the_session_lists_every_change_the_program_holds_and_no_refused_one(tmp_path: Path) -> None:
     sut = session_of(two_loops, tmp_path)
     assert sut.applied == []
-    sut.run_defaults("moves")
-    sut.run_defaults("scopes")
+    sut.run_defaults(Stage.MOVES)
+    sut.run_defaults(Stage.SCOPES)
     (name, *_) = [ext.name for ext in external_calls(sut.sdfg)]
 
     assert sut.unset_scope(name).status is MoveStatus.APPLIED
@@ -581,10 +589,10 @@ def test_the_session_lists_every_change_the_program_holds_and_no_refused_one(tmp
 
 def test_a_default_that_found_nothing_to_do_is_not_listed(tmp_path: Path) -> None:
     sut = session_of(scaled, tmp_path)
-    sut.run_defaults("scopes")
+    sut.run_defaults(Stage.SCOPES)
     listed = len(sut.applied)
 
-    sut.run_defaults("scopes")
+    sut.run_defaults(Stage.SCOPES)
 
     assert len(sut.applied) == listed
 
@@ -632,8 +640,8 @@ def test_a_stop_in_an_outer_section_leaves_its_cleanup_to_finish() -> None:
 def finalizing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, assembling: object) -> tuple[Session, list[Session]]:
     """A bench session whose assembly runs ``assembling``, and every trial it makes."""
     sut = session_of(scaled, tmp_path)
-    sut.bench = BenchTarget("jacobi_1d", "float64", False)
-    sut.codegen = "first"
+    sut.bench = BenchTarget("jacobi_1d", "float64", False, names={})
+    sut.codegen = Codegen.FIRST
     trials: list[Session] = []
     trial = Session.trial
 
@@ -675,7 +683,7 @@ def test_a_failed_finalize_leaves_no_trial_behind(tmp_path: Path, monkeypatch: p
 
 
 def test_a_sweep_of_an_older_source_returns_to_its_own_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sut = Session(scaled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE}, codegen="sweep")
+    sut = Session(scaled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE}, codegen=Codegen.SWEEP)
     (scoped,) = sut.default_scopes()
     folders: list[str] = []
 

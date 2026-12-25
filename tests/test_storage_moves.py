@@ -19,6 +19,7 @@ from tactics.server import answer, applied
 from tactics.session import Session
 from tactics.stages.moves import ROLLBACK
 from tactics.stages.storage import LIFT_TRANSIENT, PRIVATIZE_TRANSIENT, SET_LIFETIME
+from tactics.wire import Stage
 
 ROWS, COLS = 5, 4
 SIZES = {"N": ROWS, "K": COLS}
@@ -207,7 +208,7 @@ def test_a_lifted_temporary_holds_one_slab_per_iteration_and_the_results_stay(tm
     desc = sut.sdfg.arrays["tmp"]
     # a one-dimensional array is Fortran-packed too, so the pass appends the doall's dimension
     assert desc.transient and [str(d) for d in desc.shape] == ["K", "N"]
-    assert desc.lifetime is dace.AllocationLifetime.SDFG
+    assert desc.lifetime == dace.AllocationLifetime.SDFG
     assert nests_owning_tmp(sut.sdfg) == [], "the body reads the slab it is passed"
     np.testing.assert_allclose(out, expected)
 
@@ -217,7 +218,7 @@ def test_after_the_default_moves_each_lift_leaves_the_other_doalls_body_temporar
     # flattened, so the other doall's nest left its doall and its lift was no longer listed (bench VT: 1 of 12
     # lifts applied, ault 937666).
     sut = Session(two_doalls_with_a_scalar_prelude_and_a_body_temporary(), work_dir=str(tmp_path), sizes=SIZES)
-    sut.run_defaults("moves")
+    sut.run_defaults(Stage.MOVES)
     reference = copy.deepcopy(sut.sdfg)
     listed = sut.list_moves(LIFT_TRANSIENT)
 
@@ -270,7 +271,7 @@ def test_set_lifetime_refuses_a_program_lifetime_for_a_shape_an_assigned_symbol_
     assert listed == {("tmp", "scope")}
     assert refused.status is MoveStatus.ILLEGAL and "'M'" in refused.reason and "assigned" in refused.reason
     assert scoped.status is MoveStatus.APPLIED, scoped
-    assert sut.sdfg.arrays["tmp"].lifetime is dace.AllocationLifetime.Scope
+    assert sut.sdfg.arrays["tmp"].lifetime == dace.AllocationLifetime.Automatic
 
 
 def test_set_lifetime_refuses_the_lifetime_the_array_has(tmp_path: Path) -> None:
@@ -327,7 +328,7 @@ def test_a_journal_of_storage_moves_replays_to_the_same_program(tmp_path: Path) 
     made = [answer(sut, "apply_move", call, NO_DATA, timed=False) for call in calls]
     again = [answer(replayed, "apply_move", call, NO_DATA, timed=False) for call in calls]
 
-    assert all(applied(reply) for reply in made + again), made + again
+    assert all(applied("apply_move", reply) for reply in made + again), made + again
     assert content_of(replayed.sdfg) == content_of(sut.sdfg)
     assert [m.kind for m in replayed.applied] == [call["kind"] for call in calls]
 

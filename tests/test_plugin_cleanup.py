@@ -104,7 +104,8 @@ def test_a_notification_with_bad_params_gets_no_answer(tactics_plugin: tuple[Plu
 def test_missing_params_still_default_to_empty(tactics_plugin: tuple[Plugin, ...]) -> None:
     """Omitted ``params``, ``arguments`` and ``_meta`` still mean empty: the guards only reject non-objects."""
     from hpcagent_bench.plugin_api import Judge
-    from hpcagent_bench_plugins.tactics.mcp_endpoint import Outcome, RpcAnswer, mcp_answer
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import Outcome, mcp_answer
+    from hpcagent_bench_plugins.tactics.routes import tactics as route
 
     seen: dict[str, Any] = {}
 
@@ -113,7 +114,7 @@ def test_missing_params_still_default_to_empty(tactics_plugin: tuple[Plugin, ...
         seen["body"] = dict(body)
         seen["episode"] = episode_id
         seen["terminal"] = terminal
-        return HTTPStatus.OK, RpcAnswer(result={"tools": []})
+        return HTTPStatus.OK, route.ToolAnswer(tool=name, result=[])
 
     judge = cast("Judge", None)
     listed = mcp_answer(judge, rpc_request("tools/list", None), capture)

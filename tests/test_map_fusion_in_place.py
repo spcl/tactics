@@ -7,6 +7,7 @@ than point-wise, so MapFusionVertical fuses in place, and the fused program stil
 
 import dace
 import numpy as np
+from helpers import canonicalize_unfused
 
 from tactics.ir.names import top_level_map_entries
 from tactics.records import MoveStatus
@@ -60,7 +61,7 @@ def top_level_maps(sdfg: dace.SDFG) -> int:
 
 def test_row_recurrences_fuse_in_place_after_the_interchanges() -> None:
     s = Session(two_row_recurrences.to_sdfg(simplify=True), targets=Targets(gpu=False), sizes={"N": SIZE})
-    s.canonicalize()
+    canonicalize_unfused(s)
     interchange_sweep(s, "p")
     interchange_sweep(s, "q")
     s.finish_moves()

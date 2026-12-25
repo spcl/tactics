@@ -12,10 +12,12 @@ from pathlib import Path
 
 import dace
 import pytest
-from dace.libraries.standard.nodes.external_call import ExternalCall, params_and_args
+from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls, kernel_bodies, params_and_args
 from helpers import BenchKernel, bench_kernel, emit_sources, extract_nest_to_sdfg, signature_order
+from test_placement_sequence_fuzz import fresh
 
 from tactics.ir.extract import Boundary
+from tactics.records import MoveStatus
 from tactics.stages.scopes import parallel_top_level_maps
 
 N = dace.symbol("N")
@@ -85,3 +87,28 @@ def test_abi_arg_without_a_connector_is_refused() -> None:
     """A scratch buffer in the compiled signature never crosses the node's boundary; the call would name nothing."""
     with pytest.raises(ValueError, match="'scratch' is neither a connected container nor a symbol"):
         params_and_args(*extern_call(["A", "scratch"], inputs=["_in_A"]))
+
+
+def all_kernels(sdfg: dace.SDFG) -> list[ExternalCall]:
+    """Every kernel of ``sdfg``, including those a kernel body already holds."""
+    found = list(external_calls(sdfg))
+    for body in kernel_bodies(sdfg):
+        found += all_kernels(body)
+    return found
+
+
+# Reproducer: DaCe's reference_sdfg renames a nest's data to connectors, including the abi_order of a kernel already
+# inside it. The placement fuzz (seed 11) then expanded extcall_0 with ['_in_a', '_out_b', ...] and dace raised
+# NameCollisionError 'Cannot create symbol "_in_a"' on ault (port/dace-120 483fdf8, dace a75fca9746).
+def test_nesting_a_kernel_keeps_every_argument_bare(tmp_path: Path) -> None:
+    """A kernel nested into another keeps the same bare argument names, at every depth, as the order it was built with."""
+    session = fresh(11, tmp_path, False)
+    assert session.set_scope(["state5"]).status is MoveStatus.APPLIED
+    assert session.set_scope(["state8"]).status is MoveStatus.APPLIED
+
+    abis = {call.name: list(call.abi_order) for call in all_kernels(session.sdfg)}
+    assert abis == {
+        "extcall_1": ["a", "b", "d", "s", "c", "N"],
+        "extcall_0": ["a", "b", "d", "s", "c", "N"],
+    }
+    assert all(not arg.startswith(("_in_", "_out_")) for order in abis.values() for arg in order)

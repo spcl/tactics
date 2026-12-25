@@ -37,6 +37,16 @@ SOLUTIONS = [path for path in solution_paths() if not load_solution(path).ci_ski
 S231 = REPO_ROOT / "reference_solutions" / "tsvc_2_s231.py"
 #: Where CI replays every solution: correctness only, so the smallest preset on one CPU thread.
 CI_CONTEXT = Context("cpu", 1, "S")
+#: DaCe warns of a possible index -1 here: the kernel reads ``s[k - 1]`` only where ``k != 0``, and the range DaCe merges
+#: over the levels leaves that guard out.
+GUARDED_READ = pytest.mark.filterwarnings(
+    r"ignore:Potential negative out-of-bounds memlet subset. .*\(s\(dyn\) \[-1.NLEV, :UserWarning:dace\."
+)
+#: The solutions as test cases, with the one warning ``fuse_physics_into_scan`` is known to raise.
+SOLUTION_CASES = [
+    pytest.param(path, id=path.stem, marks=[GUARDED_READ] if path.stem == "fuse_physics_into_scan" else [])
+    for path in SOLUTIONS
+]
 #: Timed calls per variant in the end-to-end test; the time is not asserted.
 QUICK_REPS = 1
 
@@ -116,7 +126,7 @@ def test_scope_refuses_a_filter_nothing_matches() -> None:
 # icon_aes_graupel runs stage 2 three times after a long canonicalization: 850-900 s on a CI runner, so the
 # suite-wide 900 s cut it off mid-run (run 45573051650); 1800 s still catches a hang
 @pytest.mark.timeout(1800)
-@pytest.mark.parametrize("path", SOLUTIONS, ids=[p.stem for p in SOLUTIONS])
+@pytest.mark.parametrize("path", SOLUTION_CASES)
 def test_every_solution_replays_correctly_and_rolls_back_to_the_canonical_program(
     path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

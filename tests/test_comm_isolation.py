@@ -4,7 +4,7 @@
 # pyright: reportGeneralTypeIssues=false
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""``isolate_communication`` (``docs/design/comm-nodes.md``, section 2): canonicalization gives every communication row a
+"""``isolate_communication`` (``docs/design/comm-nodes.rst``, section 2): canonicalization gives every communication row a
 state of its own, cut in the order the data flow fixes, and refuses a row that shares a state with work nothing orders
 it against."""
 

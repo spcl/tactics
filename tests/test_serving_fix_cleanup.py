@@ -17,6 +17,16 @@ import pytest
 from dace.sdfg.state import LoopRegion
 from hpcagent_agent.plugins import Plugin
 
+from tactics.answer_models import (
+    BatchResult,
+    Move,
+    MoveResult,
+    PhaseStep,
+    Restored,
+    TunedValue,
+    TunedValueStatus,
+    TuneResult,
+)
 from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal
 from tactics.replay import (
@@ -47,23 +57,11 @@ from tactics.server import (
     timed_call,
     wants_check,
 )
-from tactics.session import (
-    BatchResult,
-    KernelFocus,
-    KernelOutcome,
-    Move,
-    MoveResult,
-    PhaseStep,
-    PlaceResult,
-    Restored,
-    Session,
-    TunedValue,
-    TunedValueStatus,
-    TuneResult,
-)
+from tactics.session import KernelFocus, KernelOutcome, PlaceResult, Session
 from tactics.stages.phases import PhaseName
+from tactics.stages.schedule import SyncMode
 from tactics.wire import TOOLS as wire_tools
-from tactics.wire import GotoPhase, WriteKernel
+from tactics.wire import GotoPhase, VerifyMode, WriteKernel
 
 
 def applied_move() -> MoveResult:
@@ -89,14 +87,14 @@ def test_applied_ignores_results_that_changed_nothing() -> None:
     assert not may_have_changed([applied_move()])
     assert may_have_changed(TuneResult(kind="tile-doall", labels=(), values=[]))
     assert may_have_changed(Restored(fastest_us=1.0, now_us=2.0, rolled_back=0))
-    assert applied(Reply(result=applied_move()))
-    assert not applied(Reply(result=applied_move(), error="ValueError: gone"))
-    assert not applied(Reply(result="a tree"))
-    assert applied(Reply(result=KernelFocus(kernel="kernel_0", files={}, read_only=())))
-    assert applied(Reply(result={"status": "applied"}))
-    assert applied(Reply(result={"status": "ok"}))
-    assert not applied(Reply(result={"status": "refused"}))
-    assert not applied(Reply(result={"library": "/shared/lib.so"}))
+    assert applied("view_tree", Reply(result=applied_move()))
+    assert not applied("view_tree", Reply(result=applied_move(), error="ValueError: gone"))
+    assert not applied("view_tree", Reply(result="a tree"))
+    assert applied("view_tree", Reply(result=KernelFocus(kernel="kernel_0", files={}, read_only=())))
+    assert applied("view_tree", Reply(result={"status": "applied"}))
+    assert applied("view_tree", Reply(result={"status": "ok"}))
+    assert not applied("view_tree", Reply(result={"status": "refused"}))
+    assert not applied("view_tree", Reply(result={"library": "/shared/lib.so"}))
 
 
 # Reproducer: a dozen one-line CALLS forwarders hid the session calls they wrap (tactics/server.py CALLS).
@@ -261,7 +259,7 @@ def test_the_phase_helpers_refuse_batches_stages_and_scopes() -> None:
 # Reproducer: REPLAYED hand-mirrored AppliedMove and drifted (tactics/replay.py REPLAYED).
 def test_replayed_fields_are_move_fields_without_current() -> None:
     assert REPLAYED == set(Move.model_fields) - {"current"}
-    assert set(AppliedMove.model_fields) - {"reason"} == set(Move.model_fields) - {"current"}
+    assert set(AppliedMove.model_fields) - {"reason"} == set(Move.model_fields)
 
 
 # Reproducer: int() escaped Context.parse with the literal's message (tactics/replay.py Context.parse).
@@ -287,7 +285,7 @@ def test_a_trial_that_fails_to_copy_is_the_variants_record() -> None:
         def __init__(self) -> None:
             pass
 
-        def trial(self) -> Session:
+        def trial(self, sizes: object = None) -> Session:
             raise RuntimeError("no copy")
 
     record = run_variant(
@@ -394,12 +392,12 @@ def test_an_unserved_wire_tool_answers_not_implemented(
     assert payload.to_json()["cause"] == "not-implemented"
 
 
-# Reproducer: family_of coerced a non-string kind before classifying it
+# Reproducer: category_of (then family_of) coerced a non-string kind before classifying it
 # (plugin/tactics/routes/tactics.py call_entry).
-def test_a_non_string_kind_has_no_family(tactics_plugin: tuple[Plugin, ...]) -> None:
+def test_a_non_string_kind_has_no_category(tactics_plugin: tuple[Plugin, ...]) -> None:
     routes = load_routes(tactics_plugin)
     entry = routes.call_entry("apply_move", {"kind": 5}, Reply(error="ValueError: no"), None)
-    assert entry.family is None
+    assert entry.category is None
     assert entry.status == "failed"
 
 
@@ -437,8 +435,8 @@ def test_a_forced_move_in_a_batch_is_recorded_forced(tactics_plugin: tuple[Plugi
     sut = Session(scatter.to_sdfg(simplify=True), work_dir=str(tmp_path))
     (loop,) = (row for row, (obj, _) in sut.row_index().items() if isinstance(obj, LoopRegion))
     move = {"kind": "for-to-doall", "labels": [loop]}
-    refused = sut.apply_moves([move], verify="none")
-    forced = sut.apply_moves([{**move, "force": True}], verify="none")
+    refused = sut.apply_moves([move], verify=VerifyMode.NONE)
+    forced = sut.apply_moves([{**move, "force": True}], verify=VerifyMode.NONE)
 
     refused_entry = routes.call_entry("apply_moves", {"moves": [move]}, Reply(result=refused), None)
     forced_entry = routes.call_entry("apply_moves", {"moves": [move]}, Reply(result=forced), None)
@@ -557,6 +555,29 @@ def test_a_failed_finalize_keeps_its_cause_for_deliver(
     assert run({"kernel": "k0"}) == {"ok": False, "error": "the session died", "cause": "judge-fault"}
 
 
+# Reproducer (never remove): /profile takes no layout, so its refusal told the agent to drop operations it never sent.
+def test_the_requests_of_a_program_reach_the_judge_and_a_profile_says_why_it_has_none(
+    tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hpcagent_agent.tools import http_json
+    from hpcagent_bench_plugins.tactics.tools import tactics as agent_tools
+
+    requests = {"operations": [{"action": "permute", "array": "A", "order": ["i1", "i0"]}]}
+    posted: list[str] = []
+
+    def fake_post_judge(route: str, body: dict[str, Any]) -> dict[str, Any]:
+        posted.append(route)
+        return {"result": {"library": "/shared/lib.so", "workspace_bytes": "0", "requests": requests}}
+
+    monkeypatch.setattr(http_json, "post_judge", fake_post_judge)
+    delivered = agent_tools.delivering(http_json.submission_body)({"kernel": "k0"})
+    profiled = agent_tools.delivering(agent_tools.profile_run)({"kernel": "k0"})
+
+    assert delivered["requests"] == requests
+    assert profiled["ok"] is False and "relayout" in profiled["error"]
+    assert posted == ["/tactics/finalize", "/tactics/finalize"], "no /profile call"
+
+
 # Reproducer: score_answer dropped the wrapper identity its siblings keep (plugin/tactics/answers.py score_answer).
 def test_a_score_keeps_its_wrapper_fields_beside_the_text(tactics_plugin: tuple[Plugin, ...]) -> None:
     from hpcagent_bench_plugins.tactics import answers
@@ -567,7 +588,7 @@ def test_a_score_keeps_its_wrapper_fields_beside_the_text(tactics_plugin: tuple[
     assert answer["kernel"] == "s231" and answer["grading_protocol"] == "sealed-nonce-v1"
 
 
-# Reproducer: every phase guide read hit the disk (plugin/tactics/answers.py with_guide).
+# Reproducer: every phase guide read hit the disk (plugin/tactics/answers.py guide_text).
 def test_guides_are_read_once_and_as_utf8(tactics_plugin: tuple[Plugin, ...]) -> None:
     from hpcagent_bench_plugins.tactics import answers
 
@@ -588,7 +609,7 @@ def test_a_manual_packet_may_ask_for_requests_at_schedule(tactics_plugin: tuple[
     refused = routes.fix_first_call(episode, {"sync_mode": ["manual"], "requests_at": ["schedule"]})
 
     assert refused is None
-    assert (episode.sync_mode, episode.settings["requests_at"]) == ("manual", "schedule")
+    assert (episode.settings.sync_mode, episode.settings.requests_at) == (SyncMode.MANUAL, PhaseName.SCHEDULE)
 
 
 # Reproducer (never remove): fix_sync_mode pinned the episode's mode before the other first-call checks, so a refused
@@ -601,4 +622,4 @@ def test_a_refused_first_call_fixes_no_setting(tactics_plugin: tuple[Plugin, ...
     later = routes.fix_first_call(episode, {"sync_mode": ["auto"]})
 
     assert refused is not None and "no phase" in refused
-    assert later is None and episode.sync_mode == "auto"
+    assert later is None and episode.settings.sync_mode is SyncMode.AUTO

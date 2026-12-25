@@ -9,6 +9,7 @@ kept the outer block's program, and the change after an undo rewrote it in place
 from pathlib import Path
 
 import dace
+from helpers import canonicalize_unfused
 
 from tactics.records import MoveStatus
 from tactics.session import Session
@@ -26,7 +27,7 @@ def two_doalls(x: dace.float64[N, N], y: dace.float64[N, N], z: dace.float64[N, 
 
 def session(tmp_path: Path) -> Session:
     sut = Session(two_doalls.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": 32})
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     return sut
 
 

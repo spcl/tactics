@@ -4,17 +4,25 @@
 layout goes."""
 
 import json
+import shutil
+import subprocess
+import sys
 from collections.abc import Iterator
+from pathlib import Path
 from types import ModuleType
 
 import pytest
+import yaml
 from hpcagent_agent.plugins import Plugin
 
+from tactics.answer_models import Move, MoveResult
+from tactics.paths import REPO_ROOT
 from tactics.stages.moves import move_kinds
 
-#: The most characters ``list_move_kinds`` answers with every family on and a GPU target: today's 6528 (lift-transient,
-#: privatize-transient and set-lifetime added) and a little headroom. A new kind raises it in the same change, so the answer never grows unnoticed.
-KINDS_ANSWER_MAX_CHARS = 6750
+#: The most characters ``list_move_kinds`` answers with every move on and a GPU target: early-exit, complex-to-real,
+#: interchange-for-for and exit-on-convergence added, and a little headroom. A new kind raises it in the same change, so
+#: the answer never grows unnoticed.
+KINDS_ANSWER_MAX_CHARS = 8800
 
 
 @pytest.fixture(scope="module")
@@ -81,7 +89,7 @@ def test_every_value_of_a_move_that_is_not_its_default_can_be_read_back_from_its
     answers: ModuleType, defaults: dict[str, object]
 ) -> None:
     move = {"kind": "set-schedule-cpu", "labels": ["doall7"], "schedule": "dynamic", "chunk": 16, "threads": 8}
-    head, label, *fields = answers.move_line(move, defaults).split(" ")
+    head, label, *fields = answers.move_line(Move.model_validate(move), defaults).split(" ")
     read = dict(field.split("=", 1) for field in fields)
     assert (head, label) == ("set-schedule-cpu", "doall7")
     assert read == {"chunk": "16", "schedule": "dynamic", "threads": "8"}
@@ -109,8 +117,8 @@ def test_an_applied_list_keeps_status_reason_and_warning(answers: ModuleType) ->
             "kind": "fuse",
             "labels": ["doall1", "doall2"],
             "reason": "kmin is read",
-            "status": "refused",
-            "refusal": "data",
+            "status": "illegal",
+            "refusal": "dependence",
         },
     ]
     lines = answers.results_answer({"tool": "applied_moves", "result": applied})["text"].splitlines()
@@ -122,7 +130,7 @@ def test_an_applied_list_keeps_status_reason_and_warning(answers: ModuleType) ->
             ["applied", "for-to-doall", "for3", "forced=true"],
             "LoopToMap (warning: forced: the compiler did not prove this move legal.)",
         ),
-        (["refused", "fuse", "doall1", "doall2", "refusal=data"], "kmin is read"),
+        (["illegal", "fuse", "doall1", "doall2", "refusal=dependence"], "kmin is read"),
     ]
 
 
@@ -286,6 +294,19 @@ def test_the_cells_say_once_what_every_cell_shares(answers: ModuleType) -> None:
     )
 
 
+def test_the_cells_keep_a_field_that_differs_between_them(answers: ModuleType) -> None:
+    """Reproducer (never remove): a field was dropped from every cell once one cell agreed with the grade."""
+    cells = [
+        {"label": "cfg0:large0", "correct": True, "baseline": "numba"},
+        {"label": "cfg0:large3", "correct": False, "baseline": "numba"},
+    ]
+    text = answers.score_answer({"speedup": 0.0, "correct": False, "baseline": "numba", "cells": cells})["text"]
+    assert table_under(text, "cells") == (
+        {},
+        [{"label": "cfg0:large0", "correct": "true"}, {"label": "cfg0:large3", "correct": "false"}],
+    )
+
+
 def test_a_measurement_answer_has_no_quotes_and_a_value_with_spaces_gets_its_own_line(answers: ModuleType) -> None:
     grade = {"speedup": 1.0, "baselines": {"c": 10}, "shape": '{"N": 4}', "note": "two words"}
     text = answers.score_answer(grade)["text"]
@@ -309,15 +330,24 @@ def test_a_refused_batch_names_the_move_and_substep_first_then_each_result(answe
     assert set(answer) == {"text"}
     status, _, reason = head.partition(": ")
     assert status.split() == ["refused", "failed_at=1", "substep=check"] and reason == batch["reason"]
-    assert rest == [answers.result_line(applied)]
+    assert rest == [answers.result_line(MoveResult.model_validate(applied))]
+
+
+# Reproducer (never remove): the server names no results on a refused batch, and the agent read that answer as raw JSON.
+def test_a_refused_batch_without_results_is_text_as_well(answers: ModuleType) -> None:
+    batch = {"status": "refused", "failed_at": 0, "substep": "apply", "reason": "no such row"}
+    answer = answers.batch_answer({"tool": "apply_moves", "result": batch})
+    assert set(answer) == {"text"}
+    head, _, reason = answer["text"].partition(": ")
+    assert head.split() == ["refused", "failed_at=0", "substep=apply"] and reason == "no such row"
 
 
 def test_a_batch_refused_at_its_first_move_says_so_and_says_why_nothing_was_checked(answers: ModuleType) -> None:
     batch = {"status": "refused", "results": [], "failed_at": 0, "substep": "apply", "reason": "no such row"}
-    head = answers.batch_answer({"result": batch})["text"].splitlines()[0]
+    head = answers.batch_answer({"tool": "apply_moves", "result": batch})["text"].splitlines()[0]
     assert head.partition(": ")[0].split() == ["refused", "failed_at=0", "substep=apply"]
     unchecked = {"status": "applied", "results": [], "unchecked": "the bench has no reference"}
-    assert answers.batch_answer({"result": unchecked})["text"].splitlines() == [
+    assert answers.batch_answer({"tool": "apply_moves", "result": unchecked})["text"].splitlines() == [
         "applied",
         "unchecked: the bench has no reference",
     ]
@@ -327,7 +357,7 @@ def test_a_tune_is_the_move_then_one_row_per_value_tried_the_program_as_it_stand
     values = [
         {"sizes": [], "status": "measured", "time_us": 1200.0, "correct": True, "reason": ""},
         {"sizes": [32], "status": "kept", "time_us": 800.0, "correct": True, "reason": ""},
-        {"sizes": [64], "status": "refused", "time_us": None, "correct": None, "reason": "64 | 100 leaves a tail"},
+        {"sizes": [64], "status": "illegal", "time_us": None, "correct": None, "reason": "64 | 100 leaves a tail"},
     ]
     tuned = {"kind": "tile-for", "labels": ["for0"], "values": values}
     head, title, *table = answers.tune_answer({"tool": "tune_move", "result": tuned, "performance": None})[
@@ -338,7 +368,7 @@ def test_a_tune_is_the_move_then_one_row_per_value_tried_the_program_as_it_stand
     assert [(row["sizes"], row["status"], row["time"]) for row in rows] == [
         ("now", "measured", "1.2ms"),
         ("[32]", "kept", "800us"),
-        ("[64]", "refused", "-"),
+        ("[64]", "illegal", "-"),
     ]
     assert rows[2]["reason"] == "64 / 100 leaves a tail"
 
@@ -346,17 +376,19 @@ def test_a_tune_is_the_move_then_one_row_per_value_tried_the_program_as_it_stand
 def test_a_phase_step_is_status_and_phase_then_the_summary_left_then_the_guide_reached(answers: ModuleType) -> None:
     summary = "structured: 1 move(s) applied\n  tile-for for0\nkernels: k0 on cpu"
     step = {"status": "moved", "phase": "scopes", "reason": "", "ran": ["moves"], "undone": [], "summary": summary}
-    answer = answers.phase_answer({"tool": "advance_phase", "result": step, "guide": "# Scopes\nset_scope ..."})
+    answer = answers.phase_answer({"tool": "advance_phase", "result": step})
     assert set(answer) == {"text"}
     assert answer["text"].splitlines() == [
         "moved scopes",
         "ran=[moves]",
         *summary.splitlines(),
-        "# Scopes",
-        "set_scope ...",
+        *answers.guide_text("scopes").splitlines(),
     ]
     refused = {"status": "refused", "phase": "structured", "reason": "structured is the first phase"}
-    assert answers.phase_answer({"result": refused})["text"] == "refused structured: structured is the first phase"
+    assert (
+        answers.phase_answer({"tool": "return_to_phase", "result": refused})["text"]
+        == "refused structured: structured is the first phase"
+    )
 
 
 def test_only_a_json_field_is_unpacked_and_a_reason_that_looks_like_json_stays_as_it_came(answers: ModuleType) -> None:
@@ -368,8 +400,35 @@ def test_only_a_json_field_is_unpacked_and_a_reason_that_looks_like_json_stays_a
 def test_the_move_kinds_answer_is_one_compact_line_per_kind_within_its_size(answers: ModuleType) -> None:
     kinds = [kind.model_dump(mode="json") for kind in move_kinds()]
 
-    sut = answers.kinds_answer({"ok": True, "result": kinds})["text"]
+    sut = answers.kinds_answer({"tool": "list_move_kinds", "result": kinds})["text"]
 
     assert len(sut) <= KINDS_ANSWER_MAX_CHARS
     assert len(sut.splitlines()) == len(kinds)
-    assert "tile-doall(doall) tile_sizes [tiling] checked inverse=untile-doall: " in sut
+    assert "tile-doall(doall) tile_sizes [locality] checked inverse=untile-doall: " in sut
+
+
+@pytest.mark.parametrize(
+    ("tool", "result"),
+    [
+        ("apply_move", {"status": "applied", "reason": ""}),
+        ("list_moves", [{"kind": "fuse", "labels": ["doall0"], "unknown": 1}]),
+        ("advance_phase", None),
+    ],
+)
+def test_an_answer_that_does_not_fit_its_model_names_the_tool_and_is_not_shown(
+    answers: ModuleType, defaults: dict[str, object], tool: str, result: object
+) -> None:
+    with pytest.raises(ValueError, match=f"{tool}: the judge's answer does not fit its model"):
+        answers.agent_answer(tool, {"tool": tool, "result": result}, defaults)
+
+
+def test_the_answers_import_from_the_agents_view_without_dace_or_tactics(tmp_path: Path) -> None:
+    """The agent image holds the plugin's ``agent_paths`` and pydantic, no DaCe and no Tactics package."""
+    plugin = REPO_ROOT / "plugin" / "tactics"
+    view = tmp_path / "agent_view"
+    view.mkdir()
+    for name in yaml.safe_load((plugin / "plugin.yaml").read_text(encoding="utf-8"))["agent_paths"]:
+        shutil.copy2(plugin / name, view / name)  # as the bench copies them: a link's target, not the link
+    blocked = "import sys; sys.modules.update(dict.fromkeys(['dace', 'tactics'])); sys.path.insert(0, sys.argv[1])"
+
+    subprocess.run([sys.executable, "-c", f"{blocked}; import agent_view.answers", str(tmp_path)], check=True)

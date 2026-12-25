@@ -1,6 +1,6 @@
-# Copyright 2026 ETH Zurich and the Tactics authors.
+# Copyright 2026-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The episodes of Tactics' own bench plugin (the ``[ci]`` block of plugin/tactics/plugin.toml): each optimizer runs one
+"""The episodes of Tactics' own bench plugin (the ``ci`` block of plugin/tactics/plugin.yaml): each optimizer runs one
 tuner episode per kernel against a judge, through the same tools and ``/submit`` an agent uses, and the judge grades
 what it submits correct. The bench version is the one Tactics' ``bench`` extra resolves to: Tactics tests itself
 against it, the bench checks out nothing of Tactics. CI installs the plugin first
@@ -15,13 +15,14 @@ import threading
 from collections.abc import Iterator
 
 import pytest
+from bench_run import SMALL_GRADES, SetConfig
 from hpcagent_agent import plugins as agent_plugins
 from hpcagent_agent import prompt_blocks
 
 # The bench exports none of these through hpcagent_bench.plugin_api; it should export config, plugins (register),
 # prompt_build.resolve_layers, prompt_config.task_blocks, Baseline, InputMode, Oracle, ServiceConfig, make_server,
 # AGENT_FOLDERS_LOG and AgentFolderLine for plugin tests.
-from hpcagent_bench import config, plugins, prompt_build
+from hpcagent_bench import plugins, prompt_build
 from hpcagent_bench.categories import Baseline, InputMode, Oracle
 from hpcagent_bench.harness import prompt_config
 from hpcagent_bench.harness.sandbox import AGENT_FOLDERS_LOG, AgentFolderLine
@@ -34,20 +35,13 @@ MANIFEST = agent_plugins.read(PLUGIN_ROOT).manifest
 EPISODE_TIMEOUT_S = 900
 #: The CI episode, and the agent folder the run gives it.
 EPISODE_ID = "ci-episode"
-#: The grade at S, as the bench's own suite runs it.
-SMALL_GRADES = {
-    "HPCAGENT_BENCH_FUZZ_SIZE_CAP": "4096",
-    "HPCAGENT_BENCH_MEASUREMENT_TIMING_BACKEND": "min_of_k",
-    "HPCAGENT_BENCH_SERVICE_PRESET": "S",
-    "HPCAGENT_BENCH_FUZZ_ANCHOR": "S",
-}
 
 pytestmark = pytest.mark.bench_episodes
 
 
 def cases() -> list[tuple[str, str, str, str]]:
-    """``(optimizer, kernel, language, packet)`` of the plugin's ``[ci]`` block."""
-    assert MANIFEST.ci is not None, "plugin.toml has no [ci] block"
+    """``(optimizer, kernel, language, packet)`` of the plugin's ``ci`` block."""
+    assert MANIFEST.ci is not None, "plugin.yaml has no ci block"
     ci = MANIFEST.ci
     return [
         (optimizer, kernel, ci.language, ci.packets.get(optimizer, ""))
@@ -57,7 +51,9 @@ def cases() -> list[tuple[str, str, str, str]]:
 
 
 @pytest.fixture
-def judge(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, pathlib.Path]]:
+def judge(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, run_config: SetConfig
+) -> Iterator[tuple[str, pathlib.Path]]:
     """A judge on an OS-assigned port taking any submission, and the shared folder it reads. The run gives the episode
     ``ci-episode`` a folder of its own (RUN_DIR holding the folder log), as a launched run does: Tactics' route refuses
     an episode that writes the shared root itself."""
@@ -71,8 +67,7 @@ def judge(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[t
         AgentFolderLine(episode_id=EPISODE_ID, folder=EPISODE_ID).model_dump_json() + "\n", encoding="utf-8"
     )
     monkeypatch.setenv("RUN_DIR", str(run))
-    for key, value in SMALL_GRADES.items():
-        monkeypatch.setenv(key, value)
+    run_config(SMALL_GRADES)
     server = make_server(
         "127.0.0.1", 0, ServiceConfig(baseline=Baseline.C, oracle=Oracle.AUTO, input_mode=InputMode.ANY, repeat=3)
     )
@@ -84,31 +79,36 @@ def judge(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[t
 
 @pytest.mark.parametrize(("optimizer", "kernel", "language", "packet"), cases())
 def test_a_ci_episode_submits_what_the_judge_grades_correct(
-    optimizer: str, kernel: str, language: str, packet: str, judge: tuple[str, pathlib.Path], tmp_path: pathlib.Path
+    optimizer: str,
+    kernel: str,
+    language: str,
+    packet: str,
+    judge: tuple[str, pathlib.Path],
+    tmp_path: pathlib.Path,
+    run_config: SetConfig,
 ) -> None:
     url, shared = judge
     episode, workdir = shared / EPISODE_ID, tmp_path / "work"
     episode.mkdir()
     workdir.mkdir()
+    run_config({"service.input_mode": InputMode.ANY.text, "record.packet": packet})
     env = {
         **os.environ,
         "TUNER": optimizer,
         "JUDGE_URL": url,
         "JUDGE_RANK": "0",
-        "HPCAGENT_BENCH_SERVICE_INPUT_MODE": InputMode.ANY.text,
         "HPCAGENT_BENCH_EPISODE_ID": EPISODE_ID,
     }
     argv = [sys.executable, "-m", "hpcagent_bench.harness.run_tuner", "--workdir", str(workdir), "--cwd", str(episode)]
 
-    with config.overridden("record.packet", packet):
-        done = subprocess.run(
-            [*argv, "--kernel", kernel, "--language", language],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=EPISODE_TIMEOUT_S,
-            check=False,
-        )
+    done = subprocess.run(
+        [*argv, "--kernel", kernel, "--language", language],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=EPISODE_TIMEOUT_S,
+        check=False,
+    )
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert "submitted, correct=Correct.YES" in done.stdout, done.stdout + done.stderr

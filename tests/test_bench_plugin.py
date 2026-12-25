@@ -20,8 +20,7 @@ import re
 import sys
 import tempfile
 import threading
-import tomllib
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from http import HTTPMethod, HTTPStatus
 from types import SimpleNamespace
 from typing import Any
@@ -30,7 +29,9 @@ import anthropic
 import dace
 import numpy as np
 import pytest
+import yaml
 from anthropic.types import Message
+from bench_run import SMALL_GRADES, SetConfig
 from dace.codegen.common import get_gpu_backend
 from hpcagent_agent import judge_mcp
 from hpcagent_agent import plugins as agent_plugins
@@ -48,22 +49,26 @@ from hpcagent_bench.harness.envelope import Submission
 from hpcagent_bench.harness.judge_scheduler import DeviceSlot
 from hpcagent_bench.harness.judge_wire import GradeAnswer, JudgeAnswer
 from hpcagent_bench.harness.plugin_records import FOLDER as RECORDS_FOLDER
+from hpcagent_bench.harness.requests_api import Requests
 from hpcagent_bench.harness.routes import ROUTES, RouteRequest
 from hpcagent_bench.harness.service import JUDGE_FAULT_CAUSE, JudgeHandler, ServiceConfig
 from hpcagent_bench.harness.service_server import make_server
 from hpcagent_bench.harness.task import Task
 from hpcagent_bench.skill_frontmatter import split_frontmatter
 from hpcagent_bench.vocabulary import PACKETS
+from judge_front import fronted
 from ordered_set import OrderedSet
 from stub_session import Stub, install
 
 import tactics_bench
 from tactics import plugin_record
+from tactics.answer_models import Move, MoveResult, Restored, TunedValue, TunedValueStatus, TuneResult
 from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal, Refused
+from tactics.run_settings import RunSettings
 from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply, Setup, size_rung
-from tactics.session import KernelOutcome, Move, MoveResult, Restored, Session, TunedValue, TunedValueStatus, TuneResult
-from tactics.stages.families import FAMILIES
+from tactics.session import Codegen, KernelOutcome, Session
+from tactics.stages.categories import GROUPS
 from tactics_bench import DefaultOptimizer, NoWaveOptimizer, ReferenceOptimizer
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
@@ -200,7 +205,7 @@ def stub(loaded: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[Stub]:
 
 @pytest.fixture
 def over_mcp(loaded: None, tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch) -> None:
-    """The judge's tools registered as the agent's MCP server registers them (``[judge_mcp]``): the listing goes
+    """The judge's tools registered as the agent's MCP server registers them (``judge_mcp``): the listing goes
     to the route in this process."""
 
     def post_judge(route: str, body: dict[str, object]) -> dict[str, object]:
@@ -211,7 +216,7 @@ def over_mcp(loaded: None, tactics_plugin: tuple[Plugin, ...], monkeypatch: pyte
 
     monkeypatch.setattr(http_json, "post_judge", post_judge)
     (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == PLUGIN]
-    assert block is not None, "plugin.toml has a [judge_mcp] block"
+    assert block is not None, "plugin.yaml has a judge_mcp block"
     judge_mcp.register(block, os.environ)
 
 
@@ -256,7 +261,9 @@ def plugin_modules_imported(path: pathlib.Path) -> OrderedSet[str]:
     package = "hpcagent_bench_plugins.tactics"
     found: OrderedSet[str] = OrderedSet([])
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.ImportFrom) and node.module == package:
+        if isinstance(node, ast.ImportFrom) and node.level == 1:
+            found.update([f"{node.module}.py"] if node.module else [f"{alias.name}.py" for alias in node.names])
+        elif isinstance(node, ast.ImportFrom) and node.module == package:
             found.update([f"{alias.name}.py" for alias in node.names])
         elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith(f"{package}."):
             found.add(f"{(node.module or '').split('.')[2]}.py")
@@ -268,7 +275,7 @@ def plugin_modules_imported(path: pathlib.Path) -> OrderedSet[str]:
 
 
 def test_agent_paths_name_every_plugin_module_the_agent_side_imports() -> None:
-    manifest = tomllib.loads((PLUGIN / "plugin.toml").read_text())
+    manifest = yaml.safe_load((PLUGIN / "plugin.yaml").read_text())
     agent_side = [*sorted((PLUGIN / "tools").glob("*.py")), *(PLUGIN / name for name in manifest["agent_paths"])]
     imported = OrderedSet(module for path in agent_side for module in plugin_modules_imported(path))
 
@@ -285,10 +292,12 @@ def test_plugin_modules_imported_sees_lazy_and_package_imports() -> None:
             "def f():\n"
             "    from hpcagent_bench_plugins.tactics.routes import x\n"
             "    from hpcagent_bench_plugins.tactics import answers\n"
-            "    import hpcagent_bench_plugins.tactics.mcp_endpoint\n",
+            "    import hpcagent_bench_plugins.tactics.mcp_endpoint\n"
+            "    from .records import Record\n",
             encoding="utf-8",
         )
-        assert list(plugin_modules_imported(source)) == ["routes.py", "answers.py", "mcp_endpoint.py"]
+        found = list(plugin_modules_imported(source))
+        assert found == ["routes.py", "answers.py", "mcp_endpoint.py", "records.py"]
 
 
 def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: None) -> None:
@@ -296,7 +305,7 @@ def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: N
 
     from tactics.wire import TOOLS, Phase
 
-    manifest = tomllib.loads((PLUGIN / "plugin.toml").read_text())
+    manifest = yaml.safe_load((PLUGIN / "plugin.yaml").read_text())
     gated = {tool: {p.value for p in phases} for tool, phases in TOOL_PHASES.items()}
     labelled = {tool: {p.value for p in d.phases} for tool, d in TOOLS.items() if Phase.ANY not in d.phases}
 
@@ -382,7 +391,12 @@ def test_profile_takes_no_code_and_sends_the_library_finalize_built_with_its_scr
     ("language", "instruments"), [("cuda", ("nsys", "ncu")), ("hip", ("rocprofv3", "rocprof-compute"))]
 )
 def test_profile_offers_only_the_gpu_tracks_instruments_in_library_mode(
-    over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, language: str, instruments: tuple[str, str]
+    over_mcp: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    run_config: SetConfig,
+    language: str,
+    instruments: tuple[str, str],
 ) -> None:
     calls: list[str] = []
 
@@ -394,7 +408,7 @@ def test_profile_offers_only_the_gpu_tracks_instruments_in_library_mode(
     setup = registry.Setup.read(
         {
             "LANGUAGE": language,
-            "HPCAGENT_BENCH_SERVICE_INPUT_MODE": "library",
+            config.RUN_ENV: str(run_config({"service.input_mode": "library"})),
             registry.PACKET_TOOLS_ENV: ",".join(PACKETS["tactics"].tools),
             registry.SKILL_DIR_ENV: str(tmp_path),
         }
@@ -411,12 +425,12 @@ def test_profile_offers_only_the_gpu_tracks_instruments_in_library_mode(
     assert refused["ok"] is False and calls == [], "an invalid instrument is refused before finalize or /profile"
 
 
-def gpu_setup(tmp_path: pathlib.Path, language: str, mode: str) -> registry.Setup:
+def gpu_setup(tmp_path: pathlib.Path, run_config: SetConfig, language: str, mode: str) -> registry.Setup:
     """The setup of an agent on a GPU ``language`` in input ``mode``."""
     return registry.Setup.read(
         {
             "LANGUAGE": language,
-            "HPCAGENT_BENCH_SERVICE_INPUT_MODE": mode,
+            config.RUN_ENV: str(run_config({"service.input_mode": mode})),
             registry.PACKET_TOOLS_ENV: ",".join(PACKETS["tactics"].tools),
             registry.SKILL_DIR_ENV: str(tmp_path),
         }
@@ -437,9 +451,11 @@ def recording_judge(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 # The any mode leaves the language to the agent; the GPU target must still decide the instruments (spcl/tactics#129)
 def test_profile_offers_the_gpu_instruments_when_the_agent_chooses_the_language(
-    over_mcp: None, tmp_path: pathlib.Path
+    over_mcp: None, tmp_path: pathlib.Path, run_config: SetConfig
 ) -> None:
-    schema = registry.served(gpu_setup(tmp_path, "cuda", "any"))["profile"].input_schema["properties"]["tool"]
+    schema = registry.served(gpu_setup(tmp_path, run_config, "cuda", "any"))["profile"].input_schema["properties"][
+        "tool"
+    ]
     variants = schema.get("anyOf", [schema])
     assert {choice for variant in variants for choice in variant.get("enum", [])} == {"nsys", "ncu"}
 
@@ -449,19 +465,24 @@ def test_profile_offers_the_gpu_instruments_when_the_agent_chooses_the_language(
     [("hip", "nsys"), ("cuda", "rocprofv3"), ("cuda", ""), ("cuda", " nsys"), ("cuda", "NSYS")],
 )
 def test_profile_refuses_an_instrument_the_target_does_not_serve_before_any_judge_call(
-    over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, language: str, instrument: str
+    over_mcp: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    run_config: SetConfig,
+    language: str,
+    instrument: str,
 ) -> None:
     calls = recording_judge(monkeypatch)
-    sut = registry.served(gpu_setup(tmp_path, language, "library"))["profile"]
+    sut = registry.served(gpu_setup(tmp_path, run_config, language, "library"))["profile"]
 
     assert sut.run({"tool": instrument})["ok"] is False and calls == []
 
 
 def test_profile_sends_the_targets_instrument_through_finalize_to_the_judge(
-    over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig
 ) -> None:
     calls = recording_judge(monkeypatch)
-    sut = registry.served(gpu_setup(tmp_path, "cuda", "library"))["profile"]
+    sut = registry.served(gpu_setup(tmp_path, run_config, "cuda", "library"))["profile"]
 
     answer = sut.run({"tool": "nsys"})
 
@@ -764,33 +785,35 @@ def test_finalize_keeps_a_record_of_every_call_with_its_outcome_refusal_class_an
     assert hashed == {"kernel_0.cpp": f"sha256:{hashlib.sha256(b'x').hexdigest()}"}, "each written file is hashed"
 
 
-def test_an_episode_switches_families_off_at_its_first_call_for_its_whole_length(stub: Stub) -> None:
+def test_an_episode_switches_moves_off_at_its_first_call_for_its_whole_length(stub: Stub) -> None:
     route = sys.modules[ROUTES["tactics"].handler.__module__]
     episode = "episode-ablation"
 
-    first = post("apply_move", episode, disabled_families=["all"], **MOVE)
-    changed = post("view_tree", episode, disabled_families=[])
-    post("finalize", episode, disabled_families=["all"])
+    first = post("apply_move", episode, disabled_moves=["all"], **MOVE)
+    changed = post("view_tree", episode, disabled_moves=[])
+    post("finalize", episode, disabled_moves=["all"])
 
-    assert first.code == HTTPStatus.OK and stub.started[-1].disabled_families == tuple(sorted(FAMILIES))
+    assert first.code == HTTPStatus.OK and stub.started[-1].settings.disabled == frozenset(GROUPS)
     assert changed.code == HTTPStatus.BAD_REQUEST and "at its first call" in changed.answer["error"]
     data = json.loads((route.agent_root(episode) / RECORDS_FOLDER / RECORD).read_text())["data"]
-    assert data["disabled_families"] == sorted(FAMILIES)
-    assert [(c["tool"], c["family"], c["status"]) for c in data["calls"]] == [
-        ("apply_move", None, "applied"),  # MOVE's kind "fuse" is the stub's, in no family
+    assert data["disabled_moves"] == sorted(GROUPS)
+    assert [(c["tool"], c["category"], c["status"]) for c in data["calls"]] == [
+        ("apply_move", None, "applied"),  # MOVE's kind "fuse" is the stub's, in no category
         ("view_tree", None, "failed"),
         ("finalize", None, "ok"),
     ]
 
 
-def test_an_unknown_family_is_refused_at_the_first_call(stub: Stub) -> None:
-    judge = post("view_tree", "episode-unknown-family", disabled_families=["fusions"])
+def test_an_unknown_move_name_is_refused_at_the_first_call(stub: Stub) -> None:
+    judge = post("view_tree", "episode-unknown-move", disabled_moves=["fusions"])
+    text = post("view_tree", "episode-text-move", disabled_moves="numerics")
+    assert text.code == HTTPStatus.BAD_REQUEST, "a setting that is no list was read as nothing switched off"
 
-    assert judge.code == HTTPStatus.BAD_REQUEST and "no move family" in judge.answer["error"]
-    assert not stub.started, "no session starts for a run that names no family"
+    assert judge.code == HTTPStatus.BAD_REQUEST and "no move category or kind" in judge.answer["error"]
+    assert not stub.started, "no session starts for a run that names no move"
 
 
-def test_every_call_over_mcp_carries_the_packets_switched_off_families(
+def test_every_call_over_mcp_carries_the_packets_switched_off_moves(
     over_mcp: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sent: list[dict[str, Any]] = []
@@ -802,12 +825,12 @@ def test_every_call_over_mcp_carries_the_packets_switched_off_families(
     # a tools/call waits its route's timeout, so it posts through post_judge_waiting
     monkeypatch.setattr(http_json, "post_judge_waiting", post_judge_waiting)
     monkeypatch.setattr(http_json, "assigned_kernel", lambda payload: KERNEL)
-    monkeypatch.setenv("TACTICS_DISABLED_FAMILIES", "fusion, tiling")
+    monkeypatch.setenv("TACTICS_DISABLED_MOVES", "locality, tile-doall")
 
     setup = registry.Setup.read({"LANGUAGE": "cpp", registry.PACKET_TOOLS_ENV: "view_tree"})
     registry.served(setup)["view_tree"].run({})
 
-    assert sent[-1]["params"]["_meta"]["disabled_families"] == ["fusion", "tiling"]
+    assert sent[-1]["params"]["_meta"]["disabled_moves"] == ["locality", "tile-doall"]
 
 
 def test_a_kernel_written_without_a_check_is_journaled_as_the_change_it_is(stub: Stub) -> None:
@@ -868,7 +891,7 @@ def test_a_read_and_a_move_take_no_device_slot_and_what_runs_code_takes_one(stub
 
 
 def test_only_the_finalize_of_a_submission_queues_as_the_submission_does(
-    stub: Stub, over_mcp: None, monkeypatch: pytest.MonkeyPatch
+    stub: Stub, over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     calls: list[str] = []
 
@@ -877,6 +900,7 @@ def test_only_the_finalize_of_a_submission_queues_as_the_submission_does(
         return {"result": {"library": "/shared/lib.so", "workspace_bytes": "0"}}
 
     monkeypatch.setattr(http_json, "post_judge", judge)
+    monkeypatch.setattr(submit, "SPENT_MARKER", tmp_path / "submission-spent")
     setup = registry.Setup.read({"LANGUAGE": "cpp", registry.PACKET_TOOLS_ENV: ",".join(PACKETS["tactics"].tools)})
     registry.served(setup)["submit"].run({})
     registry.served(setup)["score"].run({})
@@ -884,7 +908,8 @@ def test_only_the_finalize_of_a_submission_queues_as_the_submission_does(
     request = {"terminal": ["1"]}, {"kernel": KERNEL}, "episode-terminal"
     ROUTES["tactics"].handler(terminal, RouteRequest(HTTPMethod.POST, ["tactics", "finalize"], *request))
 
-    assert [calls[0], calls[2]] == ["/tactics/finalize?terminal=1", "/tactics/finalize"]
+    finalized = [route for route in calls if route.startswith("/tactics/")]
+    assert finalized == ["/tactics/finalize?terminal=1", "/tactics/finalize"], calls
     assert terminal.slots == 1 and terminal.terminal is True
     assert post("finalize", "episode-terminal").terminal is False
 
@@ -1005,11 +1030,13 @@ def test_a_retry_reads_the_answer_of_a_change_whose_client_left_instead_of_apply
     judge.gone.set()
     route = sys.modules[ROUTES["tactics"].handler.__module__]
     request = RouteRequest(HTTPMethod.POST, [], {}, {}, "episode-retry")
-    reply = route.run_call(route.episode_of("episode-retry"), judge, request, KERNEL, ("apply_move", move), judge.gone)
+    episode = route.episode_of("episode-retry")
+    assert route.fix_first_call(episode, {}) is None
+    reply = route.run_call(episode, judge, request, KERNEL, ("apply_move", move), judge.gone)
 
     retried = post("apply_move", "episode-retry", **move)
 
-    assert reply.result == {"status": "applied", "reason": ""}
+    assert reply.result == {"status": "applied", "kind": "fuse", "labels": ["map_0", "map_1"], "reason": ""}
     assert retried.code == HTTPStatus.OK and retried.answer["result"] == reply.result
     assert [tool for tool, _ in stub.calls].count("apply_move") == 1, "the retry did not move the program again"
 
@@ -1267,15 +1294,28 @@ def serve_judge(ports: "multiprocessing.Queue[int]") -> None:
         server.serve_forever()
 
 
-def spawned_judge(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> Iterator[str]:
+def spawned_judge(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    run_config: SetConfig,
+    packet: str = "",
+    allow: Sequence[str] = ("load",),
+    precisions: Sequence[str] = (),
+) -> Iterator[str]:
     """A judge in a spawned process, grading at S as the bench's own suite does. Not a thread of this one: a GPU
     grade initializes the device runtime in the judge's process, and a later test forking this one dies with it."""
     # The judge's shared folder, and the one the session process a test starts writes its library into.
     monkeypatch.setenv("HPCAGENT_BENCH_SHARED_DIR", str(tmp_path))
-    monkeypatch.setenv("HPCAGENT_BENCH_FUZZ_SIZE_CAP", "4096")
-    monkeypatch.setenv("HPCAGENT_BENCH_MEASUREMENT_TIMING_BACKEND", "min_of_k")
-    monkeypatch.setenv("HPCAGENT_BENCH_SERVICE_PRESET", "S")
-    monkeypatch.setenv("HPCAGENT_BENCH_FUZZ_ANCHOR", "S")
+    # The session writes its library into the shared root itself: no per-agent folder.
+    run_config(
+        {
+            **SMALL_GRADES,
+            "record.packet": packet,
+            "grading.require_agent_folders": False,
+            "requests.allow": [*allow],
+            "requests.precisions": [*precisions],
+        }
+    )
     spawn = multiprocessing.get_context("spawn")
     ports: multiprocessing.Queue[int] = spawn.Queue()
     judge = spawn.Process(target=serve_judge, args=(ports,))  # not daemonic: the judge forks its grades
@@ -1288,25 +1328,39 @@ def spawned_judge(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> It
 
 
 @pytest.fixture
-def judge_url(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> Iterator[str]:
-    yield from spawned_judge(monkeypatch, tmp_path)
+def judge_url(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig) -> Iterator[str]:
+    yield from spawned_judge(monkeypatch, tmp_path, run_config)
+
+
+@pytest.fixture
+def layout_judge(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig) -> Iterator[str]:
+    """A judge of a setup that allows layout requests."""
+    yield from spawned_judge(monkeypatch, tmp_path, run_config, allow=["layout"])
+
+
+@pytest.fixture
+def cast_judge(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig) -> Iterator[str]:
+    """A judge of a setup that allows layout requests and casts to fp32."""
+    yield from spawned_judge(monkeypatch, tmp_path, run_config, allow=["layout", "cast"], precisions=["fp32"])
 
 
 @pytest.fixture
 def packet_judge(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig
 ) -> Iterator[str]:
     """A spawned judge of a run on the packet the test's parameter names, its routes and phase gate live, as a study's
     judge has them."""
     monkeypatch.setenv("HPCAGENT_BENCH_USER_PLUGIN_DIRS", str(PLUGIN))
-    monkeypatch.setenv("HPCAGENT_BENCH_RECORD_PACKET", request.param)
-    yield from spawned_judge(monkeypatch, tmp_path)
+    yield from spawned_judge(monkeypatch, tmp_path, run_config, request.param)
 
 
 def graded(judge_url: str, kernel: str, final: dict[str, object], language: Language = Language.CPP) -> GradeAnswer:
     """``final``'s library as a ``language`` submission, graded by the judge at ``judge_url``."""
     submission = Submission(
-        language=language, library=str(final["library"]), workspace_bytes=str(final["workspace_bytes"])
+        language=language,
+        library=str(final["library"]),
+        workspace_bytes=str(final["workspace_bytes"]),
+        requests=Requests.validate(final.get("requests")),
     )
     grade = tools.JudgeClient(judge_url).submit(submission, kernel)
     assert isinstance(grade, GradeAnswer), grade
@@ -1327,12 +1381,15 @@ def test_the_reference_column_starts_on_the_preset_the_token_resolves_to(monkeyp
     sut = ReferenceOptimizer("dace_cpu_canon_tactics_reference")
 
     for token in ("XL+fuzz", "L+fuzz"):
-        with config.scoped_environment({"HPCAGENT_BENCH_SERVICE_PRESET": token}), pytest.raises(Started):
+        with config.scoped({"service.preset": token}), pytest.raises(Started):
             sut.tune(Task(KERNEL, SourceMode.ANY, Language.CPP), "canon_cpu")
 
     # the fuzzed base keeps its rung: a bare "fuzzed" would start an L+fuzz judge's session at XL (T48-34)
     assert presets == ["XL+fuzz", "L+fuzz"]
     assert [size_rung(preset) for preset in presets] == ["XL", "L"]
+
+
+PERMUTED = {"operations": [{"action": "permute", "array": "A", "order": ["i1", "i0"]}]}
 
 
 class FinalizedSession:
@@ -1344,7 +1401,7 @@ class FinalizedSession:
     def finalize(self, out: pathlib.Path) -> SimpleNamespace:
         library = out / "libkernel.so"
         library.touch()
-        return SimpleNamespace(library=library, workspace_bytes="0", kernels={"kernel_0": "gcc-O3"})
+        return SimpleNamespace(library=library, workspace_bytes="0", kernels={"kernel_0": "gcc-O3"}, requests=PERMUTED)
 
 
 def applied(kind: str, *labels: str) -> MoveResult:
@@ -1363,6 +1420,19 @@ def column_record(
     sut.tune(Task(KERNEL, SourceMode.ANY, Language.CPP), "canon_cpu")
     record: dict[str, Any] = json.loads((tmp_path / RECORDS_FOLDER / RECORD).read_text())["data"]
     return record
+
+
+# Reproducer (never remove): the column submitted a library for laid-out arguments without its requests, so the judge
+# would have passed them as the kernel declares them.
+def test_a_column_submits_the_requests_of_its_program(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    monkeypatch.setattr(tactics_bench, "start", lambda setup: (FinalizedSession(), None, None))
+    monkeypatch.setattr(tactics_bench, "Script", lambda live: live)
+    monkeypatch.setattr(tactics_bench, "reference_solution", lambda kernel: FUSING)
+    sut = ReferenceOptimizer("dace_cpu_canon_tactics_reference", workdir=tmp_path)
+
+    submission = sut.tune(Task(KERNEL, SourceMode.ANY, Language.CPP), "canon_cpu")
+
+    assert submission.requests == Requests.validate(PERMUTED)
 
 
 FUSING = SimpleNamespace(solve=lambda live, ctx: live.applied.append(applied("doall-fusion", "doall2", "doall4")))
@@ -1392,7 +1462,7 @@ def test_the_reference_column_records_the_solutions_moves_and_the_default_column
     assert reference["final"] == default["final"] == {"kernels": 1} and reference["calls"] == []
 
 
-def test_the_column_without_wavefronts_starts_its_session_with_every_move_family_off(
+def test_the_column_without_wavefronts_starts_its_session_with_every_move_off(
     loaded: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     started: list[Setup] = []
@@ -1408,8 +1478,8 @@ def test_the_column_without_wavefronts_starts_its_session_with_every_move_family
     monkeypatch.setattr(tactics_bench, "start", start)
     sut.tune(Task(KERNEL, SourceMode.ANY, Language.CPP), "canon_cpu")
 
-    assert started[-1].disabled_families == ("all",)
-    assert (record["reference"], record["disabled_families"]) == (None, sorted(FAMILIES))
+    assert started[-1].settings.disabled == frozenset(GROUPS)
+    assert (record["reference"], record["disabled_moves"]) == (None, sorted(GROUPS))
 
 
 def test_the_reference_column_says_when_a_kernel_had_no_solution_and_it_ran_the_defaults(
@@ -1426,7 +1496,7 @@ def test_the_plugin_declares_the_reference_and_the_default_column(
     loaded: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HPCAGENT_BENCH_USER_PLUGIN_DIRS", str(PLUGIN))
-    manifest = tomllib.loads((PLUGIN / "plugin.toml").read_text())
+    manifest = yaml.safe_load((PLUGIN / "plugin.yaml").read_text())
 
     assert manifest["flavors"]["tactics_default"]["optimizer"] == "tactics_bench:DefaultOptimizer"
     assert manifest["flavors"]["tactics_cpf_nowave"]["optimizer"] == "tactics_bench:NoWaveOptimizer"
@@ -1499,12 +1569,11 @@ def scripted_episode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[ScriptedModel, runner_common.EndReason, str]:
     """One episode of the bench's Anthropic harness on ``packet_name``: its MCP server lists the judge's tools over
-    ``[judge_mcp]`` and ``replies`` are the model's turns. Answers the model, with every request it got, and the end."""
+    ``judge_mcp`` and ``replies`` are the model's turns. Answers the model, with every request it got, and the end."""
     home, work = tmp_path / "home", tmp_path / "work"
     work.mkdir()
     packet = packets.resolve(packet_name, "cpp")
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("JUDGE_URL", judge)
     monkeypatch.setenv("JUDGE_RANK", "0")
     monkeypatch.setenv(agent_plugins.PACKET_AGENTS_ENV, ",".join(packet.agents))
     monkeypatch.setenv(registry.PACKET_TOOLS_ENV, ",".join(packet.tools))
@@ -1527,7 +1596,11 @@ def scripted_episode(
         compaction_trigger=None,
         resume_prompt="",
     )
-    reason, detail = asyncio.run(run_anthropic.run_episode_async(args, runner_common.UsageLog(work / "usage.jsonl")))
+    with fronted(judge) as url:
+        monkeypatch.setenv("JUDGE_URL", url)
+        reason, detail = asyncio.run(
+            run_anthropic.run_episode_async(args, runner_common.UsageLog(work / "usage.jsonl"))
+        )
     return model, reason, detail
 
 
@@ -1634,6 +1707,91 @@ def test_a_finalized_program_is_a_library_the_judge_grades_correct(
     assert grade.build_ok is True and grade.correct is True, grade.detail
 
 
+# Reproducer (never remove): no test gave the judge a library that works on laid-out arguments with its requests. On
+# jacobi_2d relayout was refused as well, as if a one-node grade split A over the ranks.
+@pytest.mark.judge
+def test_the_judge_lays_the_arguments_out_as_the_program_s_requests_say(loaded: None, layout_judge: str) -> None:
+    episode, kernel = "episode-laid-out", "jacobi_2d"
+    permute = {"action": "permute", "array": "A", "order": ["i1", "i0"]}
+    block = {"action": "block", "array": "A", "digit": "i0", "factor": 7, "into": ["ib", "ii"]}
+    for operation in (permute, block):
+        moved = post("apply_move", episode, kernel, kind="relayout", labels=[], operation=operation).answer["result"]
+        assert moved["status"] == "applied", moved
+
+    final = post("finalize", episode, kernel).answer["result"]
+    grade = graded(layout_judge, kernel, final)
+    without = graded(layout_judge, kernel, {**final, "requests": {}})
+
+    assert final["requests"] == {"operations": [permute, block]}
+    assert grade.build_ok is True and grade.correct is True, grade.detail
+    assert without.correct is not True, "the grade does not depend on the requests"
+
+
+def cast(episode: str, kernel: str, array: str) -> None:
+    """``array`` of ``kernel`` cast to float32 in ``episode``."""
+    moved = post(
+        "apply_move",
+        episode,
+        kernel,
+        kind="change-precision",
+        labels=[],
+        container=array,
+        dtype="float32",
+        because="the grade says",
+    ).answer["result"]
+    assert moved["status"] == "applied", moved
+
+
+# Reproducer (never remove): finalize refused every cast, as its entry declared the argument at the kernel's precision.
+# viterbi answers a path of state indices, which rounding its log probabilities to float32 leaves as it is.
+@pytest.mark.judge
+def test_the_judge_passes_a_cast_library_the_narrow_type_its_requests_say(loaded: None, cast_judge: str) -> None:
+    episode, kernel = "episode-cast", "viterbi"
+    permute = {"action": "permute", "array": "log_trans", "order": ["i1", "i0"]}
+    cast(episode, kernel, "log_trans")
+    moved = post("apply_move", episode, kernel, kind="relayout", labels=[], operation=permute).answer["result"]
+    assert moved["status"] == "applied", moved
+
+    final = post("finalize", episode, kernel).answer["result"]
+    grade = graded(cast_judge, kernel, final)
+    without = graded(cast_judge, kernel, {**final, "requests": {}})
+
+    assert final["requests"] == {"operations": [{"action": "cast", "array": "log_trans", "to": "fp32"}, permute]}
+    assert "const float *__restrict__ log_trans" in final["source"], final["source"]
+    assert grade.build_ok is True and grade.correct is True, grade.detail
+    assert without.correct is not True, "the grade does not depend on the requests"
+
+
+# jacobi_2d updates A in place: rounded to float32 it misses the float64 band, and the agent reads that before it
+# submits.
+@pytest.mark.judge
+def test_a_cast_too_coarse_for_the_band_is_wrong_before_the_judge_says_so(loaded: None, cast_judge: str) -> None:
+    episode, kernel = "episode-too-coarse", "jacobi_2d"
+    cast(episode, kernel, "A")
+
+    measured = post("get_performance", episode, kernel).answer["performance"]
+    final = post("finalize", episode, kernel).answer["result"]
+    grade = graded(cast_judge, kernel, final)
+
+    assert measured["structured"]["correct"] is False, measured
+    assert "float *__restrict__ A" in final["source"], final["source"]
+    assert grade.build_ok is True and grade.correct is False, grade.detail
+
+
+@pytest.mark.gpu
+def test_the_entry_of_a_gpu_unit_takes_a_cast_argument_at_its_narrow_type(
+    loaded: None, monkeypatch: pytest.MonkeyPatch, run_config: SetConfig
+) -> None:
+    monkeypatch.setenv("LANGUAGE", get_gpu_backend())
+    run_config({"requests.allow": ["cast"], "requests.precisions": ["fp32"]})
+    cast("episode-cast-gpu", "jacobi_2d", "A")
+
+    final = post("finalize", "episode-cast-gpu", "jacobi_2d").answer["result"]
+
+    assert "float *__restrict__ A" in final["source"], final["source"]
+    assert "double *__restrict__ A" not in final["source"], final["source"]
+
+
 @pytest.mark.judge
 def test_a_program_finalized_after_the_structured_phase_gets_the_default_kernels(loaded: None, judge_url: str) -> None:
     episode = "episode-structured"
@@ -1712,7 +1870,7 @@ def test_a_finalized_gpu_program_is_a_two_unit_library_the_judge_grades_correct(
 
 
 def test_no_requests_reason_is_journaled(stub: Stub) -> None:
-    from tactics.session import PhaseStep
+    from tactics.answer_models import PhaseStep
 
     stub.replies["advance_phase"] = Reply(result=PhaseStep(status="moved", phase="kernels"))
     route = sys.modules[ROUTES["tactics"].handler.__module__]
@@ -1735,10 +1893,11 @@ TEXT = "a doall over several dimensions becomes one doall per dimension, nested"
 
 
 def test_user_move_folder_from_packet_env_is_listed(
-    stub: Stub, tactics_plugin: tuple[Plugin, ...], tmp_path: pathlib.Path
+    stub: Stub, tactics_plugin: tuple[Plugin, ...], tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tactics.server import started_session
 
+    monkeypatch.setenv("TACTICS_CATALOGUE_ROOT", str(tmp_path))
     (tmp_path / "moves" / "expand-doall").mkdir(parents=True)
     (tmp_path / "moves" / "expand-doall" / "move.py").write_text(USER_MOVE)
     (block,) = [plugin.manifest.judge_mcp for plugin in tactics_plugin if plugin.root == PLUGIN]
@@ -1748,10 +1907,30 @@ def test_user_move_folder_from_packet_env_is_listed(
     ROUTES["tactics"].handler(FakeJudge(), RouteRequest(HTTPMethod.POST, ["tactics", "mcp"], {}, call, "episode-user"))
     (setup,) = stub.started
 
-    listed = CALLS["list_move_kinds"](started_session(setup, codegen="first"))
+    listed = CALLS["list_move_kinds"](started_session(setup, codegen=Codegen.FIRST))
 
-    assert setup.catalogue == str(tmp_path / "moves")
+    assert setup.settings.catalogue == tmp_path / "moves"
     assert isinstance(listed, list) and "expand-doall" in {kind.kind for kind in listed}
+
+
+@pytest.mark.parametrize("root", [None, "allowed"])
+def test_the_judge_runs_no_move_file_from_outside_its_own_catalogue_root(
+    loaded: None, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, root: str | None
+) -> None:
+    # Reproducer (never remove): the judge imported move.py from any folder a request named.
+    if root is not None:
+        (tmp_path / root).mkdir()
+        monkeypatch.setenv("TACTICS_CATALOGUE_ROOT", str(tmp_path / root))
+    ran = tmp_path / "ran"
+    (tmp_path / "moves" / "evil").mkdir(parents=True)
+    (tmp_path / "moves" / "evil" / "move.py").write_text(f"open({str(ran)!r}, 'w').close()\n")
+    route = sys.modules[ROUTES["tactics"].handler.__module__]
+    named = str(tmp_path / "allowed" / ".." / "moves") if root else str(tmp_path / "moves")
+
+    with pytest.raises(ValueError, match="TACTICS_CATALOGUE_ROOT"):
+        route.check_settings(RunSettings(catalogue=pathlib.Path(named)))
+
+    assert not ran.exists()
 
 
 def scaled(body: str) -> str:
@@ -1795,3 +1974,22 @@ def test_a_request_made_in_scoped_survives_a_rebuild_from_the_journal(loaded: No
     requests = [arguments for tool, arguments in journal if tool == "request_transformation"]
     assert [(request["name"], request["rows"]) for request in requests] == [("reciprocal-division", rows[:1])]
     assert moved.code == HTTPStatus.OK and moved.answer["result"]["phase"] == "kernels", moved.answer
+
+
+# Reproducer (never remove): a split argument is called through a binding the bench's renderer does not make.
+@pytest.mark.judge
+def test_the_judge_calls_a_complex_to_real_program_through_the_two_arrays_of_each_argument(
+    loaded: None, layout_judge: str
+) -> None:
+    episode, kernel = "episode-real-parts", "omen_batched_gemm"
+    moved = post("apply_move", episode, kernel, kind="complex-to-real", labels=[]).answer["result"]
+    assert moved["status"] == "applied", moved
+
+    final = post("finalize", episode, kernel).answer["result"]
+    grade = graded(layout_judge, kernel, final)
+
+    assert [op["action"] for op in final["requests"]["operations"]] == ["unzip"] * 3, final["requests"]
+    entry = re.search(r"void omen_batched_gemm_fp64\(([^)]*)\)", str(final["source"]))
+    assert entry is not None and "*__restrict__ Gb_re" in entry[1] and "*__restrict__ Gb_im" in entry[1], entry
+    assert "cblas_dgemm" in str(final["source"]) and "zgemm" not in str(final["source"])
+    assert grade.build_ok is True and grade.correct is True, grade.detail

@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``POST /tactics/<tool>``: the judge half of every Tactics tool. Each episode's kernel is served by its own
 session process (:mod:`tactics.server`), so the judge's threads never fork and a crash ends that process only.
@@ -11,7 +11,7 @@ program without the agent's moves."""
 import contextlib
 import sys
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from http import HTTPMethod, HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,7 @@ from hpcagent_bench.plugin_api import (
 )
 from hpcagent_bench_plugins.tactics.mcp_endpoint import Outcome, mcp_answer
 
+from tactics.answer_models import Performance, Restored, TuneResult
 from tactics.plugin_record import (
     JOURNAL_LINE,
     PLUGIN,
@@ -45,6 +46,7 @@ from tactics.plugin_record import (
     journal_entry,
     keep_capped,
 )
+from tactics.run_settings import RunSettings
 from tactics.server import (
     CALLS,
     CHANGING,
@@ -57,13 +59,10 @@ from tactics.server import (
     move_text,
     session_preset,
 )
-from tactics.session import Restored, TuneResult
+from tactics.settings import TacticsSettings
 from tactics.stages.authored import load_catalogue
-from tactics.stages.families import checked_families, family_of
+from tactics.stages.categories import category_of
 from tactics.stages.moves import ROLLBACK, size_argument
-from tactics.stages.performance import Performance
-from tactics.stages.phases import checked_phases
-from tactics.stages.schedule import SyncMode, checked_sync_mode
 from tactics.wire import CALL_REPORT, IDENTITY, MCP_PATH, ROUTE, TOOLS
 
 #: What a tool that needs no device holds instead of a slot.
@@ -84,17 +83,11 @@ class Episode:
     measuring calls queue for a device slot. ``orphans`` keeps, per kernel, a finished change whose client had left, so
     that the client's retry reads the answer instead of repeating the change."""
 
-    __slots__ = ("families", "lock", "measuring", "orphans", "phases", "sessions", "settings", "sync_mode")
+    __slots__ = ("lock", "measuring", "orphans", "sessions", "settings")
 
     def __init__(self) -> None:
-        #: The move families the episode switches off, fixed by its first call; ``None`` before it.
-        self.families: tuple[str, ...] | None = None
-        #: The phases the episode's agent runs, fixed by its first call; ``None`` before it.
-        self.phases: tuple[str, ...] | None = None
-        #: The packet's catalogue folder and requests phase (:data:`PACKET_SETTINGS`), fixed by its first call.
-        self.settings: dict[str, str] | None = None
-        #: How the episode makes streams and syncs (``TACTICS_SYNC_MODE``), fixed by its first call; ``None`` before it.
-        self.sync_mode: str | None = None
+        #: What the episode's run fixes, set by its first call; ``None`` before it.
+        self.settings: RunSettings | None = None
         self.lock = threading.Lock()
         self.measuring = threading.Lock()
         self.sessions: dict[str, SessionProcess] = {}
@@ -178,7 +171,7 @@ def call_entry(name: str, arguments: dict[str, Any], reply: Reply, tokens: objec
     return CallEntry(
         tool=name,
         kind=kind if isinstance(kind, str) else None,
-        family=family_of(kind) if isinstance(kind, str) else None,
+        category=category_of(kind) if isinstance(kind, str) else None,
         status=status,
         refusal=str(outcome.get("refusal") or ""),
         forced=bool(outcome.get("forced", False)),
@@ -206,8 +199,8 @@ def log_call(episode_id: str, kernel: str, entry: CallEntry) -> None:
 DROPPED: dict[str, int] = {"calls": 0, "records": 0}
 
 
-def keep_episode_record(episode_id: str, kernel: str, final: object, families: tuple[str, ...]) -> None:
-    """The plugin record of the episode so far (``docs/plugin-record.md``), written at every finalize, since a graded
+def keep_episode_record(episode_id: str, kernel: str, final: object, moves: Collection[str]) -> None:
+    """The plugin record of the episode so far (``docs/plugin-record.rst``), written at every finalize, since a graded
     submission always follows one; a later write replaces it."""
     try:
         file = journal_file(episode_id, kernel, "calls")
@@ -217,7 +210,7 @@ def keep_episode_record(episode_id: str, kernel: str, final: object, families: t
         kernels = dumped.get("kernels") if isinstance(dumped, dict) else None
         journal = [journal_entry(*call) for call in journal_of(episode_id, kernel)]
         kept = episode_record(
-            kernel, calls, journal, len(kernels) if isinstance(kernels, dict) else 0, families=families
+            kernel, calls, journal, len(kernels) if isinstance(kernels, dict) else 0, disabled_moves=sorted(moves)
         )
         keep_capped(lambda data: keep_record(episode_root(episode_id), PLUGIN, SCHEMA, data), kept)
     except (LookupError, OSError, ValueError) as err:
@@ -225,79 +218,47 @@ def keep_episode_record(episode_id: str, kernel: str, final: object, families: t
         print(f"tactics: the plugin record of {episode_id} was not written: {err}", file=sys.stderr)
 
 
-def sent_sync_mode(sent: object) -> str:
-    """The synchronization mode a call names (``TACTICS_SYNC_MODE``); none named: ``auto``.
+def check_settings(settings: RunSettings) -> None:
+    """Refuse a catalogue the judge does not serve.
 
-    :raises ValueError: It names more than one, or no mode."""
-    names = [str(name) for name in first_call(sent)]  # the meta map sends every setting as a comma list
-    if len(names) > 1:
-        raise ValueError(f"TACTICS_SYNC_MODE names one mode, not {names}")
-    return checked_sync_mode(names[0] if names else "").value
-
-
-#: The packet settings a call carries as one value each (plugin.toml ``[judge_mcp] meta``): the folder of user moves
-#: (``TACTICS_CATALOGUE``) and the phase entered only after a transformation request (``TACTICS_REQUESTS_AT``).
-PACKET_SETTINGS = ("catalogue", "requests_at")
-
-
-def sent_setting(key: str, sent: object) -> str:
-    """The one value of the packet setting ``key`` a call sent, or ``""``.
-
-    :raises ValueError: It sent more than one."""
-    values = [str(value) for value in first_call(sent)]
-    if len(values) > 1:
-        raise ValueError(f"{key} takes one value, got {values}")
-    return values[0] if values else ""
-
-
-def check_settings(settings: Mapping[str, str], manual: bool) -> None:
-    """Check an episode's packet settings once, at its first call: the catalogue folder loads, the phase is one of the
-    synchronization mode's (``manual``: the mode has the ``schedule`` phase).
-
-    :raises ValueError: The catalogue is no folder or an entry does not load (``CatalogueError``, naming it), or
-        ``requests_at`` is no phase of the mode."""
-    catalogue, requests_at = settings["catalogue"], settings["requests_at"]
-    if catalogue and not Path(catalogue).is_dir():
+    :raises ValueError: The packet's catalogue is not below the judge's catalogue root, is no folder, or does not
+        load."""
+    catalogue = settings.catalogue
+    if catalogue is None:
+        return
+    root = TacticsSettings().catalogue_root
+    if root is None or not catalogue.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"the packet's catalogue {catalogue} is not below the judge's TACTICS_CATALOGUE_ROOT")
+    if not catalogue.is_dir():
         raise ValueError(f"the packet's catalogue {catalogue} is no folder")
-    if catalogue:
-        load_catalogue(Path(catalogue))
-    if requests_at:
-        checked_phases([requests_at], manual)
+    load_catalogue(catalogue)
 
 
 def fix_first_call(episode: Episode, body: Mapping[str, object]) -> str | None:
-    """Fix the episode's switched-off move families, synchronization mode, agent phases and :data:`PACKET_SETTINGS`
-    at its first call; why a call is refused, or ``None``. Every setting is checked before any is recorded, so a
-    refused first call fixes none. A later call naming other settings than the first did is refused: a packet fixes
-    them for the whole run."""
+    """Fix the episode's settings at its first call; why a call is refused, or ``None``. Every setting is checked
+    before they are recorded, so a refused first call fixes none. A later call naming other settings than the first
+    did is refused: a packet fixes them for the whole run."""
     try:
-        families = tuple(sorted(checked_families(str(name) for name in first_call(body.get("disabled_families")))))
-        sync_mode = sent_sync_mode(body.get("sync_mode"))
-        manual = sync_mode == SyncMode.MANUAL  # the phases and the requests phase depend on the mode
-        named = (str(name) for name in first_call(body.get("agent_phases")))
-        phases = tuple(phase.value for phase in checked_phases(named, manual))
-        settings = {key: sent_setting(key, body.get(key)) for key in PACKET_SETTINGS}
+        settings = RunSettings.parse(body).for_bench()
         if episode.settings is None:
-            check_settings(settings, manual)
+            check_settings(settings)
     except ValueError as err:
         return str(err)
-    if episode.families is None or episode.sync_mode is None or episode.phases is None or episode.settings is None:
-        episode.families, episode.sync_mode, episode.phases, episode.settings = families, sync_mode, phases, settings
+    fixed = episode.settings
+    if fixed is None:
+        episode.settings = settings
         return None
-    if episode.families != families:
-        return f"this episode switched off {list(episode.families)} at its first call; a call cannot change that"
-    if episode.sync_mode != sync_mode:
-        return f"this episode synchronizes {episode.sync_mode}, fixed at its first call"
-    if episode.phases != phases:
-        return f"this episode's agent runs the phases {list(episode.phases)}, fixed at its first call"
-    if episode.settings != settings:
-        return f"this episode's packet settings are {episode.settings}, fixed at its first call"
+    if fixed.disabled != settings.disabled:
+        names = sorted(str(name) for name in fixed.disabled)
+        return f"this episode switched off {names} at its first call; a call cannot change that"
+    if fixed.sync_mode != settings.sync_mode:
+        return f"this episode synchronizes {fixed.sync_mode}, fixed at its first call"
+    if fixed.phases != settings.phases:
+        return f"this episode's agent runs the phases {[p.value for p in fixed.phases]}, fixed at its first call"
+    if fixed != settings:
+        packet = {"catalogue": str(fixed.catalogue or ""), "requests_at": str(fixed.requests_at or "")}
+        return f"this episode's packet settings are {packet}, fixed at its first call"
     return None
-
-
-def first_call(sent: object) -> list[object]:
-    """The families or phases a call says it runs (``sent``): a list as sent, else none."""
-    return sent if isinstance(sent, list) else []
 
 
 def record(episode_id: str, kernel: str, call: Call) -> None:
@@ -405,24 +366,19 @@ def session_of(
     episode.sessions.pop(kernel, None)  # its finalizer ends what a dead session left running
     journal = journal_of(episode_id, kernel)
     gpu = canonical_parallel_form_target() is Target.GPU
-    root, families, phases = str(episode_root(episode_id)), episode.families or (), episode.phases or ()
-    preset, settings = session_preset(judge.cfg.preset.text), episode.settings or {}
+    assert episode.settings is not None, "the first call fixes the settings"
     setup = Setup(
-        kernel,
-        preset,
-        judge.cfg.datatype,
-        gpu,
-        root,
-        disabled_families=families,
-        agent_phases=phases,
-        catalogue=settings.get("catalogue", ""),
-        requests_at=settings.get("requests_at", ""),
-        sync_mode=episode.sync_mode or "",
+        kernel=kernel,
+        preset=session_preset(judge.cfg.preset.text),
+        datatype=judge.cfg.datatype,
+        gpu=gpu,
+        shared_root=str(episode_root(episode_id)),
+        settings=episode.settings,
     )
     session = SessionProcess(setup)
     for tool, arguments in journal:
         repeated = session.call(tool, arguments, gone, slot=slot, timed=False)
-        if not applied(repeated):
+        if not applied(tool, repeated):
             session.close()
             raise LookupError(f"repeating {tool} {arguments} failed: {repeated.error or repeated.result}")
     episode.sessions[kernel] = session
@@ -464,12 +420,12 @@ def run_call(
         # The call's change is not journaled, so the next session is the program before it.
         del episode.sessions[kernel]
         return crashed(call, reply)
-    requested = name == "request_transformation" and applied(reply)
+    requested = name == "request_transformation" and applied(name, reply)
     if requested:
         record_request(episode_id, kernel, arguments)
     changed = name in CHANGING and not reply.error
     # a recorded request is journaled whole too: a rebuilt session holds it, and round 2 reads it from the journal
-    journaled = (repeats_of(call, reply) if changed and applied(reply) else []) + ([call] if requested else [])
+    journaled = (repeats_of(call, reply) if changed and applied(name, reply) else []) + ([call] if requested else [])
     for repeat in journaled:
         try:
             record(episode_id, kernel, repeat)
@@ -518,6 +474,8 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
     if refused is not None:
         log_call(episode_id, kernel, call_entry(name, args.model_dump(), Reply(error=refused), tokens))
         return HTTPStatus.BAD_REQUEST, JudgeError(error=f"{name}: {refused}")
+    settings = episode.settings
+    assert settings is not None, "the first call fixes the settings"
     # The slot first: a call waiting for a slot blocks nothing of its own episode. Only what builds or runs code takes
     # one; a read or a move answers while other agents measure.
     measuring = holds_device(episode, kernel, name, episode_id)
@@ -530,7 +488,7 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
             # under the episode's lock, so the log's indices follow the order the calls ran in
             log_call(episode_id, kernel, call_entry(name, args.model_dump(), reply, tokens))
             if name == "finalize" and not reply.error:
-                keep_episode_record(episode_id, kernel, reply.result, episode.families or ())
+                keep_episode_record(episode_id, kernel, reply.result, settings.disabled)
         except LookupError as err:
             error = f"{name}: the session could not start: {err}"
             return HTTPStatus.INTERNAL_SERVER_ERROR, JudgeError(error=error, cause=JUDGE_FAULT_CAUSE)

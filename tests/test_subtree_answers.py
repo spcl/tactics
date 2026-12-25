@@ -15,11 +15,13 @@ from dace.frontend.python.parser import DaceProgram
 from dace.sdfg import nodes
 
 from tactics import server
+from tactics.answer_models import Move
 from tactics.ir.introspect import enclosing_rows
 from tactics.ir.subtree import ancestors, changed_lines, changed_view, rewritten_root, spans, subtree
 from tactics.records import MoveStatus
-from tactics.session import Move, Session
+from tactics.session import Session
 from tactics.stages.moves import ROLLBACK
+from tactics.wire import Stage
 
 N = dace.symbol("N", dace.int64, positive=True)
 
@@ -354,7 +356,7 @@ def scoped_then_rewound(session: Session) -> dict[str, int]:
     """The namer's counters after the default scopes and one move inside a kernel, then ``rewind`` (back to before
     the kernels); returns the counters the kernel phase reached."""
     before = rows(session)
-    session.run_defaults("scopes")
+    session.run_defaults(Stage.SCOPES)
     for kernel in session.list_kernels():
         if any(apply(session, move) for move in session.list_moves(scope=kernel.name) if move.scope == kernel.name):
             break
@@ -391,7 +393,7 @@ def test_a_session_rebuilt_from_its_journal_is_the_program_the_agent_left_labels
     journal: list[tuple[str, dict[str, Any]]] = []
 
     def change(given: dict[str, Any]) -> bool:
-        done = server.applied(server.answer(live, "apply_move", given, ({}, None), timed=False))
+        done = server.applied("apply_move", server.answer(live, "apply_move", given, ({}, None), timed=False))
         if done:
             journal.append(("apply_move", given))
         return done
@@ -406,7 +408,7 @@ def test_a_session_rebuilt_from_its_journal_is_the_program_the_agent_left_labels
 
     rebuilt = time_session()
     for tool, given in journal:
-        assert server.applied(server.answer(rebuilt, tool, given, ({}, None), timed=False)), (tool, given)
+        assert server.applied(tool, server.answer(rebuilt, tool, given, ({}, None), timed=False)), (tool, given)
 
     assert rebuilt.describe() == live.describe() and rows(rebuilt) == rows(live)
     assert rebuilt.namer.counters == live.namer.counters and rebuilt.namer.retired == live.namer.retired

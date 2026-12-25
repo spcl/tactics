@@ -4,6 +4,7 @@
 deterministic order of :func:`paths_between`."""
 
 import dace
+import pytest
 from dace import subsets
 
 from tactics.ir.comm import collect_between
@@ -62,12 +63,8 @@ def test_inverted_loop_with_continue_is_refused() -> None:
     cont = loop.add_continue("cont")
     loop.add_edge(body, cont, dace.InterstateEdge())
 
-    try:
+    with pytest.raises(ValueError, match="continue"):
         loop_c(loop)
-    except ValueError as exc:
-        assert "continue" in str(exc)
-    else:
-        raise AssertionError("an inverted loop holding a continue was emitted")
 
 
 # Reproducer: emit_c ignored array offsets, the C body mis-indexed by the offset (tactics/ir/emit_c.py)

@@ -4,8 +4,9 @@ persistent CPU kernels yourself. A CPU kernel without a persistent run has nothi
 names each kernel's doalls (`doall<k>`), syncs (`sync<k>`) and edges (`edge<k>`) with what each stands for, and the
 moves on them: `assign-stream` puts a GPU doall and what is connected to it on stream 0 to 3, `insert-sync` adds a
 host wait for a stream (`sync stream`) or the whole GPU (`sync device`) after an edge leaving GPU work, or a barrier
-of every thread (`sync grid`) between two stages of a persistent kernel, `remove-sync` takes one out, and
-`mark-nowait` drops the implicit barrier of a doall of a persistent CPU kernel. `apply_schedule_move` checks every
+of every thread (`sync grid`) between two stages of a persistent kernel, and `remove-sync` takes one out. A
+persistent CPU kernel with a `sync grid` places every barrier itself: each of its doalls then ends without its
+implicit barrier (nowait). `apply_schedule_move` checks every
 move: two accesses of one array on different streams, a host read of what a stream other than 0 wrote, and two
 stages of a persistent kernel touching one array must be ordered by a sync, and a nowait doall may share an array
 with work after it in its stage only element by element (the same element at the same iteration). A move that leaves a race is refused, and the refusal names the edge and

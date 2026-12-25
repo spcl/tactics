@@ -1,8 +1,9 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What the agent reads back from a tool: the judge's answer as short lines, the same facts without the JSON layout.
-The judge, its journal and every other caller keep the records; only the agent's copy is rendered. Standard library
-only, so the agent image (no DaCe, no Tactics) runs it."""
+The judge, its journal and every other caller keep the records; only the agent's copy is rendered, from the typed
+records of :mod:`.answer_models`. The standard library and pydantic only, so the agent image (no DaCe, no Tactics)
+runs it."""
 
 import contextlib
 import functools
@@ -11,13 +12,17 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import pydantic
+
+from .answer_models import BatchResult, Move, MoveKind, MoveResult, Performance, PhaseStep, Restored, TuneResult
+from .records import Record, spelled
+
 __all__ = [
     "PHASE_GUIDES_ENV",
     "RENDERED",
     "agent_answer",
     "batch_answer",
     "guide_text",
-    "kind_line",
     "kinds_answer",
     "lines",
     "move_answer",
@@ -31,7 +36,6 @@ __all__ = [
     "results_answer",
     "score_answer",
     "tune_answer",
-    "with_guide",
     "wrapper",
 ]
 
@@ -41,7 +45,7 @@ NONE = "none"
 #: The fields a move line prints first, in this order, instead of as ``name=value``.
 MOVE_HEAD = ("kind", "labels")
 #: The fields a result line prints in its own places.
-RESULT_HEAD = ("status", "kind", "labels", "reason", "warning", "tree")
+RESULT_HEAD = ("status", "kind", "labels", "reason", "warning", "tree", "legality")
 
 #: Significant digits a measured number keeps: timings repeat to about 1%, so more digits are noise.
 DIGITS = 3
@@ -108,45 +112,52 @@ def extras(record: Mapping[str, Any], skip: Collection[str], defaults: Mapping[s
     ]
 
 
-def move_line(move: Mapping[str, Any], defaults: Mapping[str, object]) -> str:
+class Answer[R](Record):
+    """The judge's answer to one tool call: the tool's ``result``, and the program's ``performance`` after a timed
+    one."""
+
+    tool: str
+    result: R
+    performance: Performance | None = None
+
+
+def parsed[A: Record](answer: Mapping[str, Any], model: type[A]) -> A | None:
+    """``answer`` as a ``model``, or ``None`` for an error, which reaches the agent as it came.
+
+    :raises pydantic.ValidationError: The answer does not fit."""
+    return None if failed(answer) else model.model_validate(answer)
+
+
+def shown(record: Record) -> dict[str, Any]:
+    """The fields of ``record`` the judge sent, by name."""
+    return record.model_dump(exclude_unset=True)
+
+
+def move_line(move: Move, defaults: Mapping[str, object]) -> str:
     """A listed move as ``apply_move`` takes it back: its kind, its labels, then each argument it was checked with."""
-    return " ".join([str(move["kind"]), *map(str, move.get("labels", ())), *extras(move, MOVE_HEAD, defaults)])
+    return " ".join([move.kind, *move.labels, *extras(shown(move), MOVE_HEAD, defaults)])
 
 
-def shaped_line(record: Mapping[str, Any], fields: Sequence[str], warning_key: str | None = None) -> str:
-    """A record's line: its status, then ``fields``, then ``: reason``; with ``warning_key``, ``(warning: ...)``."""
-    line = " ".join([str(record["status"]), *fields])
-    if record.get("reason"):
-        line = f"{line}: {record['reason']}"
-    warning = record.get(warning_key) if warning_key else None
+def shaped_line(status: str, fields: Sequence[str], reason: str, warning: str | None = None) -> str:
+    """A record's line: its status, then ``fields``, then ``: reason`` and ``(warning: ...)``."""
+    line = " ".join([status, *fields])
+    if reason:
+        line = f"{line}: {reason}"
     return f"{line} (warning: {warning})" if warning else line
 
 
-def result_line(result: Mapping[str, Any]) -> str:
+def result_line(result: MoveResult) -> str:
     """What a move did: its status, kind and labels, the rest as ``name=value``, then its reason and any warning."""
-    fields = [str(result["kind"]), *map(str, result.get("labels", ())), *extras(result, RESULT_HEAD, {})]
-    return shaped_line(result, fields, warning_key="warning")
+    fields = [result.kind, *result.labels, *extras(shown(result), RESULT_HEAD, {})]
+    return shaped_line(spelled(result.status), fields, result.reason, result.warning)
 
 
-def kind_line(kind: Mapping[str, Any]) -> str:
-    """A move kind in one line, ``kind(rows) args [family] checked|assumed inverse=<kind>: does``; a part the kind
-    has none of (or a record without ``does``) is left out."""
-    parts = [f"{kind['kind']}({','.join(kind['rows'])})", *kind.get("args", ())]
-    if kind.get("family"):
-        parts.append(f"[{kind['family']}]")
-    parts.append(str(kind["legality"]))
-    if kind.get("inverse"):
-        parts.append(f"inverse={kind['inverse']}")
-    line = " ".join(parts)
-    return f"{line}: {kind['does']}" if kind.get("does") else line
-
-
-def lines(answer: dict[str, Any], line: Callable[[Mapping[str, Any]], str]) -> dict[str, Any]:
-    """``answer`` with its list of records as one ``line`` each; an error, or any other shape, as it came."""
-    result = answer.get("result")
-    if "error" in answer or answer.get("ok") is False or not isinstance(result, list):
+def lines[T](answer: dict[str, Any], model: type[Answer[list[T]]], line: Callable[[T], str]) -> dict[str, Any]:
+    """``answer`` with its list of records as one ``line`` each."""
+    got = parsed(answer, model)
+    if got is None:
         return answer
-    return {**wrapper(answer, ("result",)), "text": "\n".join(map(line, result)) if result else NONE}
+    return {**wrapper(answer, ("result",)), "text": "\n".join(map(line, got.result)) or NONE}
 
 
 def wrapper(answer: Mapping[str, Any], rendered: Collection[str]) -> dict[str, Any]:
@@ -161,19 +172,19 @@ def wrapper(answer: Mapping[str, Any], rendered: Collection[str]) -> dict[str, A
 
 def moves_answer(answer: dict[str, Any], defaults: Mapping[str, object]) -> dict[str, Any]:
     """``list_moves``' answer as one move per line."""
-    return lines(answer, lambda move: move_line(move, defaults))
+    return lines(answer, Answer[list[Move]], lambda move: move_line(move, defaults))
 
 
 def results_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``applied_moves``' answer as one move result per line."""
     del defaults
-    return lines(answer, result_line)
+    return lines(answer, Answer[list[MoveResult]], result_line)
 
 
 def kinds_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``list_move_kinds``' answer as one kind per line."""
     del defaults
-    return lines(answer, kind_line)
+    return lines(answer, Answer[list[MoveKind]], MoveKind.line)
 
 
 def number(value: float) -> str:
@@ -290,7 +301,7 @@ def score_answer(answer: dict[str, Any]) -> dict[str, Any]:
     cells = answer.get("cells") or []
     if cells:
         # what the grade's own fields already say is left out of each cell
-        same = {name for cell in cells for name, value in cell.items() if name in answer and answer[name] == value}
+        same = {name for name in answer if all(name in cell and cell[name] == answer[name] for cell in cells)}
         text += table("cells", cells, ("label",), same)
     return {
         **wrapper(answer, [name for name in answer if name not in score_skip(answer)]),
@@ -298,33 +309,24 @@ def score_answer(answer: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def offloaded(offloading: Mapping[str, Any]) -> bool:
-    """Whether a kernel runs on the GPU: only then does data move between memories."""
-    return "gpu" in (offloading.get("devices") or {}).values()
-
-
-def offloading_lines(offloading: Mapping[str, Any]) -> list[str]:
-    """Where data moves, when anything runs off the CPU: the summary line, then the transfers as a table."""
-    if not offloaded(offloading):
-        return []
-    text = [" ".join(["offloading", *fields(offloading, ("transfers",))])]
-    transfers = offloading.get("transfers") or []
-    return text + table("transfers", transfers, ("arg", "direction")) if transfers else text
-
-
 def performance_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``get_performance``'s report as lines: the ranked hints, the kernels as a table, the whole program, and where
-    data moves when anything runs off the CPU."""
+    data moves when anything runs off the CPU: only then does data move between memories."""
     del defaults
-    performance = answer.get("performance")
-    if failed(answer) or not isinstance(performance, dict):
+    got = parsed(answer, Answer[Restored | None])
+    if got is None or got.performance is None:
         return answer
-    text = [str(performance["hints"])] if performance.get("hints") else []
-    kernels = performance.get("kernels") or []
-    if kernels:
-        text += table("kernels", kernels, ("name", "device"))
-    text.append(" ".join(["program", *fields(performance.get("structured") or {})]))
-    text += offloading_lines(performance.get("offloading") or {})
+    performance = got.performance
+    text = [performance.hints] if performance.hints else []
+    if performance.kernels:
+        text += table("kernels", [shown(kernel) for kernel in performance.kernels], ("name", "device"))
+    text.append(" ".join(["program", *fields(shown(performance.structured))]))
+    offloading = performance.offloading
+    if "gpu" in offloading.devices.values():
+        text.append(" ".join(["offloading", *fields(shown(offloading), ("transfers",))]))
+        if offloading.transfers:
+            transfers = [shown(transfer) for transfer in offloading.transfers]
+            text += table("transfers", transfers, ("arg", "direction"))
     return {**wrapper(answer, ("performance",)), "text": "\n".join(text)}
 
 
@@ -344,43 +346,33 @@ def profile_answer(answer: dict[str, Any]) -> dict[str, Any]:
     return {"text": "\n".join([*fields(scalars), *body])}
 
 
-def record_of(answer: Mapping[str, Any], own: str) -> dict[str, Any] | None:
-    """``answer``'s result when it is a record holding the field ``own``; ``None`` for an error or any other shape."""
-    result = answer.get("result")
-    if failed(answer) or not isinstance(result, dict) or own not in result:
-        return None
-    return result
-
-
-def status_line(record: Mapping[str, Any], head: Collection[str]) -> str:
-    """A record's status, then its ``head`` fields that say something as ``name=value``, then ``: reason``."""
-    said = [f"{name}={plain(record[name])}" for name in head if not unset_measurement(record.get(name))]
-    return shaped_line(record, said)
-
-
 def batch_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``apply_moves``' answer: its status (with the move that failed, from 0, the substep and why), why no check ran
     if none did, then one result line per move it applied."""
     del defaults
-    batch = record_of(answer, "results")
-    if batch is None:
+    got = parsed(answer, Answer[BatchResult])
+    if got is None:
         return answer
-    text = [status_line(batch, BATCH_HEAD)]
-    if batch.get("unchecked"):
-        text.append(f"unchecked: {batch['unchecked']}")
-    text += map(result_line, batch["results"])
-    if batch.get("tree"):
-        text.append(str(batch["tree"]))
+    batch = got.result
+    head = [
+        f"{name}={plain(value)}" for name, value in shown(batch).items() if name in BATCH_HEAD and value is not None
+    ]
+    text = [shaped_line(batch.status, head, batch.reason)]
+    if batch.unchecked:
+        text.append(f"unchecked: {batch.unchecked}")
+    text += map(result_line, batch.results)
+    if batch.tree:
+        text.append(batch.tree)
     return {**wrapper(answer, ("result",)), "text": "\n".join(text)}
 
 
 def move_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
     """``apply_move``'s answer: its result line, then the subtree the move rewrote (or the whole tree)."""
     del defaults
-    result = record_of(answer, "kind")
-    if result is None:
+    got = parsed(answer, Answer[MoveResult])
+    if got is None:
         return answer
-    text = [result_line(result), *([str(result["tree"])] if result.get("tree") else [])]
+    text = [result_line(got.result), *([got.result.tree] if got.result.tree else [])]
     return {**wrapper(answer, ("result",)), "text": "\n".join(text)}
 
 
@@ -388,13 +380,15 @@ def tune_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = 
     """``tune_move``'s answer: the move's kind and labels, then the values it tried as a table (the program as it
     stands at the sizes ``now``), then the subtree a kept value rewrote."""
     del defaults
-    tuned = record_of(answer, "values")
-    if tuned is None:
+    got = parsed(answer, Answer[TuneResult])
+    if got is None:
         return answer
-    values = [{**value, "sizes": value.get("sizes") or AS_IT_STANDS} for value in tuned["values"]]
-    head = " ".join([str(tuned["kind"]), *map(str, tuned.get("labels", ()))])
-    tree = [str(tuned["tree"])] if tuned.get("tree") else []
-    return {**wrapper(answer, ("result",)), "text": "\n".join([head, *table("values", values, TUNE_LEAD), *tree])}
+    tuned = got.result
+    values = [{**shown(value), "sizes": value.sizes or AS_IT_STANDS} for value in tuned.values]
+    text = [" ".join([tuned.kind, *tuned.labels]), *table("values", values, TUNE_LEAD)]
+    if tuned.tree:
+        text.append(tuned.tree)
+    return {**wrapper(answer, ("result",)), "text": "\n".join(text)}
 
 
 #: The last line of the step into the kernels phase, in a packet that offers ``request_transformation``.
@@ -403,26 +397,28 @@ MISSED_MOVE = (
 )
 
 
-def phase_answer(answer: dict[str, Any], asks: bool = False) -> dict[str, Any]:
+def phase_answer(answer: dict[str, Any], asks: bool = False, guides: str = "") -> dict[str, Any]:
     """A phase tool's answer: its status and phase (``: reason`` when refused), the defaults it ran and the phases it
-    took back, the summary of the phase it left, then the guide of the phase it reached; a step into the kernels
-    phase ends with :data:`MISSED_MOVE` when the packet ``asks`` for transformation requests."""
-    step = record_of(answer, "phase")
-    if step is None:
+    took back, the summary of the phase it left, then the guide of the phase it moved to, from the folder ``guides``
+    names; a step into the kernels phase ends with :data:`MISSED_MOVE` when the packet ``asks`` for transformation
+    requests."""
+    got = parsed(answer, Answer[PhaseStep])
+    if got is None:
         return answer
-    line = f"{step['status']} {step['phase']}"
-    text = [f"{line}: {step['reason']}" if step.get("reason") else line, *fields(step, PHASE_OWN)]
-    if step.get("summary"):
-        text.append(str(step["summary"]))
-    if answer.get("guide"):
-        text.append(str(answer["guide"]))
-    if asks and (step["status"], step["phase"]) == ("moved", "kernels"):
+    step = got.result
+    line = f"{step.status} {step.phase}"
+    text = [f"{line}: {step.reason}" if step.reason else line, *fields(shown(step), PHASE_OWN)]
+    if step.summary:
+        text.append(step.summary)
+    if step.status == "moved" and (guide := guide_text(step.phase, guides)):
+        text.append(guide)
+    if asks and (step.status, step.phase) == ("moved", "kernels"):
         text.append(MISSED_MOVE)
-    return {**wrapper(answer, ("result", "guide")), "text": "\n".join(text)}
+    return {**wrapper(answer, ("result",)), "text": "\n".join(text)}
 
 
 #: Tool -> how its answer reaches the agent, given the move arguments' defaults; tools not here answer as they came.
-#: The phase tools render with :func:`phase_answer` after their guide is added (:func:`agent_answer`).
+#: The phase tools render with :func:`phase_answer` (:func:`agent_answer`).
 RENDERED: dict[str, Callable[[dict[str, Any], Mapping[str, object]], dict[str, Any]]] = {
     "list_moves": moves_answer,
     "list_scope_moves": moves_answer,
@@ -435,42 +431,39 @@ RENDERED: dict[str, Callable[[dict[str, Any], Mapping[str, object]], dict[str, A
 }
 
 
+#: The plugin's own folder, which a packet's paths are relative to.
+PLUGIN_ROOT = Path(__file__).resolve().parent
 #: The guides of the phases, one file each; a phase tool's answer carries the guide of the phase it reached.
-PHASE_GUIDES = Path(__file__).resolve().parent / "prompt" / "phases"
-#: The packet setting naming a study's folder of ``<phase>.md`` files, shown in place of :data:`PHASE_GUIDES`. It
-#: reaches the judge in every call's ``params._meta`` as ``phase_guides`` (plugin.toml ``[judge_mcp] meta``).
+PHASE_GUIDES = PLUGIN_ROOT / "prompt" / "phases"
+#: The packet setting naming a folder of ``<phase>.md`` files, shown in place of :data:`PHASE_GUIDES`. It
+#: reaches the judge in every call's ``params._meta`` as ``phase_guides`` (plugin.yaml ``judge_mcp.meta``).
 PHASE_GUIDES_ENV = "TACTICS_PHASE_GUIDES"
 #: The tools that move between phases.
 PHASE_TOOLS = frozenset({"advance_phase", "undo_phase", "return_to_phase"})
 
 
 def phase_guides_dir(configured: str) -> Path:
-    """The phase-guide folder ``configured`` (a packet's :data:`PHASE_GUIDES_ENV`), or the shipped
-    :data:`PHASE_GUIDES` when it is empty."""
+    """The phase-guide folder ``configured`` (a packet's :data:`PHASE_GUIDES_ENV`, relative to the plugin's folder), or
+    the shipped :data:`PHASE_GUIDES` when it is empty.
+
+    :raises ValueError: It lies outside the plugin's folder: a call names it, and the judge reads it.
+    :raises FileNotFoundError: It is no folder."""
     if not configured:
         return PHASE_GUIDES
-    directory = Path(configured)
+    directory = (PLUGIN_ROOT / configured).resolve()
+    if not directory.is_relative_to(PLUGIN_ROOT):
+        raise ValueError(f"the packet's {PHASE_GUIDES_ENV} {configured} is not below the plugin's folder")
     if not directory.is_dir():
         raise FileNotFoundError(f"{PHASE_GUIDES_ENV}: {directory} is not a directory")
     return directory
 
 
-def with_guide(answer: dict[str, Any], guides: str = "") -> dict[str, Any]:
-    """A phase tool's ``answer`` with the guide of the phase it moved to, from the folder ``guides`` names."""
-    result = answer.get("result")
-    if isinstance(result, dict) and result.get("status") == "moved":
-        guide = guide_text(str(result.get("phase")), guides)
-        if guide is not None:
-            return {**answer, "guide": guide}
-    return answer
-
-
 @functools.lru_cache
 def guide_text(phase: str, guides: str = "") -> str | None:
-    """The guide of the phase a phase tool moved to: the file of the study folder ``guides`` names, else the
+    """The guide of the phase a phase tool moved to: the file of the folder ``guides`` names, else the
     shipped prompt file, or ``None`` when the shipped folder has none.
 
-    :raises FileNotFoundError: The study folder has no guide of ``phase``: a study shows its own guides, never the
+    :raises FileNotFoundError: The named folder has no guide of ``phase``: its own guides are shown, and never the
         shipped one in their place."""
     directory = phase_guides_dir(guides)
     guide = directory / f"{phase}.md"
@@ -487,8 +480,13 @@ def agent_answer(
     """The judge's ``answer`` to the tool ``name`` as the agent reads it, wherever it is rendered: the agent-side tool or
     the judge's MCP endpoint. A phase tool's answer carries the guide from the folder ``guides`` names (the packet's
     :data:`PHASE_GUIDES_ENV`; empty: the shipped guides); ``advance_phase`` into the kernels phase asks for the moves
-    the agent missed when the packet ``asks`` (it offers ``request_transformation`` and sets no requests gate)."""
-    if name in PHASE_TOOLS:
-        return phase_answer(with_guide(answer, guides), asks and name == "advance_phase")
-    render = RENDERED.get(name)
-    return answer if render is None else render(answer, defaults)
+    the agent missed when the packet ``asks`` (it offers ``request_transformation`` and sets no requests gate).
+
+    :raises ValueError: The answer does not fit the tool's model; nothing of it is shown."""
+    try:
+        if name in PHASE_TOOLS:
+            return phase_answer(answer, asks and name == "advance_phase", guides)
+        render = RENDERED.get(name)
+        return answer if render is None else render(answer, defaults)
+    except pydantic.ValidationError as err:
+        raise ValueError(f"{name}: the judge's answer does not fit its model: {err}") from err

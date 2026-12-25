@@ -1,8 +1,12 @@
-# The mlir baseline: the agent chooses the mlir pass pipeline, not Tactics' moves; this text replaces Tactics'.
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The agent chooses the MLIR pass pipeline. This text replaces the one on moves.
 agent:
   set:
     tactics: {text: "file:passes/mlir.md"}
     end_to_end: {enabled: false}
+    keep_improving: {text: "file:agent/passes_keep_improving.md"}
+    failures: {text: "file:agent/passes_failures.md"}
 task:
   set:
     tactics: {text: "file:passes/mlir.md"}

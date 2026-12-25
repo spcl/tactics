@@ -10,14 +10,14 @@ from pathlib import Path
 
 import dace
 import pytest
-from dace.sdfg.state import ConditionalBlock
+from dace.sdfg.state import ConditionalBlock, LoopRegion
 from helpers import dace_gpu_backend
 from test_kernel_stage import gpu_lowered_kernel, lowered_kernel, vadd
 
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
-from tactics.stages.kernel import kernel_text, launches, schedule_kernel
+from tactics.stages.kernel import kernel_text, launches, schedule_kernel, scheduled_kernel, with_default_blocks
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -57,6 +57,70 @@ def test_a_gpu_kernel_renders_a_global_kernel_and_its_launch_in_the_backends_dia
     assert other_launch not in device
 
 
+# Reproducer (never remove): a GPU kernel reached codegen with no thread block, so DaCe chose its config default
+# behind a warning the build never saw (warnings-as-errors CI, test_gpu_kernel_render).
+def test_every_gpu_kernel_states_its_thread_block_before_codegen() -> None:
+    with dace_gpu_backend("cuda"):
+        _, ext, boundary = gpu_lowered_kernel(vadd)
+        sut = scheduled_kernel(ext, boundary)
+
+    blocks = [
+        node.map.gpu_block_size
+        for node, _ in sut.all_nodes_recursive()
+        if isinstance(node, dace.nodes.MapEntry) and node.map.schedule == dace.ScheduleType.GPU_Device
+    ]
+    assert blocks == [[128]]
+
+
+def level_maxima() -> dace.SDFG:
+    """``maxima[k] = max of cells[k, :, :]``, one GPU reduction in device memory."""
+    sdfg = dace.SDFG("level_maxima")
+    for name in ("K", "N"):
+        sdfg.add_symbol(name, dace.int64)
+    for name, shape in (("cells", ["K", "N", "N"]), ("maxima", ["K"])):
+        sdfg.add_array(name, shape, dace.float64, storage=dace.StorageType.GPU_Global)
+    state = sdfg.add_state()
+    reduce = state.add_reduce("lambda a, b: max(a, b)", (1, 2), 0.0, schedule=dace.ScheduleType.GPU_Device)
+    reduce.add_in_connector("_in")
+    reduce.add_out_connector("_out")
+    state.add_edge(state.add_read("cells"), None, reduce, "_in", dace.Memlet("cells[0:K, 0:N, 0:N]"))
+    state.add_edge(reduce, "_out", state.add_write("maxima"), None, dace.Memlet("maxima[0:K]"))
+    return sdfg
+
+
+def kernels_of(sdfg: dace.SDFG) -> list[dace.nodes.MapEntry]:
+    return [
+        node
+        for node, _ in sdfg.all_nodes_recursive()
+        if isinstance(node, dace.nodes.MapEntry) and node.map.schedule == dace.ScheduleType.GPU_Device
+    ]
+
+
+# Reproducer (never remove): the expansion of a reduction launched kernels with no thread block (icon_velocity_tendencies)
+def test_a_reduction_states_the_thread_block_of_every_kernel_it_launches() -> None:
+    sut = level_maxima()
+
+    with dace_gpu_backend("cuda"):
+        with_default_blocks(sut)
+
+    assert kernels_of(sut)
+    assert all(kernel.map.gpu_block_size for kernel in kernels_of(sut))
+
+
+# Reproducer (never remove): the kernel ran one GPU thread per block of cells, so one thread reduced 8.5 million values
+# of icon_velocity_tendencies (375 ms of preset L).
+def test_a_reduction_into_few_results_reduces_each_on_all_threads() -> None:
+    sut = level_maxima()
+    sut.set_symbol_scale("K", dace.symbolic.Scale.SMALL)
+
+    with dace_gpu_backend("cuda"):
+        with_default_blocks(sut)
+
+    sut.validate()
+    assert any(isinstance(region, LoopRegion) for region in sut.all_control_flow_regions(recursive=True))
+    assert ["N", "N"] in [[str(size) for size in kernel.map.range.size()] for kernel in kernels_of(sut)]
+
+
 def test_a_gpu_scope_of_a_branch_over_two_doalls_launches_one_megakernel(tmp_path: Path) -> None:
     session = Session(branchy.to_sdfg(simplify=True), targets=Targets(gpu=True), work_dir=str(tmp_path))
     session.canonicalize()
@@ -73,7 +137,9 @@ def test_a_gpu_scope_of_a_branch_over_two_doalls_launches_one_megakernel(tmp_pat
 
     assert src.device_unit is not None
     device = src.device_unit.read_text()
-    assert "cudaLaunchCooperativeKernel(" in device and "cudaLaunchKernel(" not in device
+    assert len(re.findall(r"__global__\s+void", device)) == 1 and device.count("cudaLaunchKernel(") == 1
+    # only one branch runs, so no grid barrier: DaCe v1.2.0 launches cooperatively only for a grid Sync
+    assert "cudaLaunchCooperativeKernel(" not in device
 
 
 def test_a_cpu_kernel_renders_no_device_code(tmp_path: Path) -> None:

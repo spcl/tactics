@@ -28,14 +28,14 @@ dependencies = [
     "pydantic>=2.14.4",
     # tactics.settings: the TACTICS_* and TOOLCHAIN_* environment variables as typed settings.
     "pydantic-settings>=2.16.4",
+    # tactics.wire reads the tool texts of a packet.
+    "pyyaml>=6.0.5",
     "sympy>=1.14.0",
     # OrderedSet for deterministic sets (never dace.ordered).
     "ordered-set>=4.1.0",
     # DaCe's einsum of three or more operands imports it, but DaCe lists it only under its testing extras.
     "opt-einsum>=3.4.0",
-    # DaCe extended (import dace), released from the ThrudPrimrose/dace fork; never also install spcl's PyPI `dace`.
-    "dace-extended>=1.1.13",
-    "dace-relayout>=0.5.0",
+    "dace-relayout>=0.6.0",
     # tactics.mcp_server: the tools as an MCP server (the low-level Server of the 2.x SDK) and its anyio event loop.
     "mcp>=2.3.0",
     "anyio>=4.16.0",
@@ -45,13 +45,16 @@ dependencies = [
 tactics-mcp = "tactics.mcp_server:main"
 
 [project.optional-dependencies]
+# The one supported install is dace-tactics[dace-extended]: the extra names the DaCe Tactics works on (import dace).
+# spcl's PyPI `dace` installs the same package and lacks its passes, so there is no extra for it.
+dace-extended = ["dace-extended>=1.2.0", "dace-relayout[dace-extended]>=0.6.0"]
 # Tactics supplies the SDFG cast callback it injects into relayout's `apply_requests`, and the blocked-FP
-# composition over FP-Arena's lowering (DaCe extended comes with tactics itself).
-fparena = ["fp-arena>=0.4.0"]
+# composition over FP-Arena's lowering (DaCe comes with the dace-extended extra).
+fparena = ["fp-arena[dace-extended]>=0.4.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench. tactics_bench imports
 # hpcagent_agent, the bench's agent package (the bench pins its exact version).
-bench = ["hpcagent-bench>=1.1.7", "hpcagent-agent>=1.1.7"]
+bench = ["hpcagent-bench[dace-extended]>=1.2.0", "hpcagent-agent>=1.2.0"]
 
 [dependency-groups]
 dev = [
@@ -60,8 +63,6 @@ dev = [
     "mypy>=2.4.1",
     "pyright[nodejs]",
     "types-networkx",
-    # tests/helpers.py reads YAML; the package itself does not.
-    "pyyaml>=6.0.5",
     "types-PyYAML",
     "pytest>=9.2.0",
     # tests/test_bench_plugin.py drives the bench's Anthropic runner against a stub client.
@@ -77,6 +78,12 @@ dev = [
     # Pinned to the pre-commit hook's rev: a new release widens the default rules.
     "ruff==0.17.6",
 ]
+# The Sphinx site under docs/ (.github/workflows/docs.yml).
+docs = [
+    "sphinx>=9.1.1",
+    "myst-parser>=5.2.1",
+    "furo>=2025.12.19",
+]
 
 [project.urls]
 Homepage = "https://github.com/spcl/tactics"
@@ -85,7 +92,17 @@ Changelog = "https://github.com/spcl/tactics/blob/main/CHANGELOG.md"
 
 [tool.uv]
 # spcl's PyPI `dace` installs the same `dace` package as dace-extended: never install it.
-override-dependencies = ["dace ; sys_platform == 'never'"]
+# The bench's v1.2.1 branch pins its own dace-extended candidate; the port's candidate wins.
+override-dependencies = ["dace ; sys_platform == 'never'",
+    "dace-extended @ git+https://github.com/spcl/dace@28e9dd28a288507f68890dd3d3f6a4db6ccfb86b"]
+
+# The v1.2.0 port tests against the unreleased dace-extended v1.2.0 candidate and HPCAgent-Bench's v1.2.1 port of it; the
+# release replaces these with the PyPI floors.
+[tool.uv.sources]
+fp-arena = { git = "https://github.com/spcl/FP-Arena", rev = "a9f12a4ecf12cd3402ee5325113a492987fd3a2a" }
+dace-extended = { git = "https://github.com/spcl/dace", rev = "28e9dd28a288507f68890dd3d3f6a4db6ccfb86b" }
+hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "cbe1e40a222fa15ec01981c4cbf273230b9752a5" }
+hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "cbe1e40a222fa15ec01981c4cbf273230b9752a5", subdirectory = "agent" }
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]
@@ -154,8 +171,38 @@ useLibraryCodeForTypes = false
 [tool.pytest.ini_options]
 addopts = "-p no:cacheprovider"
 testpaths = ["tests"]
-# a refusal without a class fails the test that met it
-filterwarnings = ["error::tactics.records.UnclassedRefusal"]
+# Every warning fails a test. The ignores below are warnings DaCe raises from its own modules on programs Tactics
+# reads, each reported upstream. A warning Tactics' own code causes comes from a tactics module and still fails.
+filterwarnings = [
+    "error",
+    # MPI frontend replacements name their temporaries outside an AST visit
+    "ignore:get_target_name\\(\\) called without a current AST node:UserWarning:dace\\.",
+    # the canonicalize pipeline's expand_index_remaps calls the old expand(sdfg, state)
+    "ignore:The expand\\(sdfg, state\\) interface is deprecated:DeprecationWarning:dace\\.",
+    # ConfigPropagation adds a descriptor before the symbol its shape names
+    "ignore:Symbol \".*\" of data descriptor \".*\" is not declared:UserWarning:dace\\.",
+    # a corpus program's assert the frontend cannot check at parse time
+    "ignore:Runtime assertion at line \\d+ could not be checked:UserWarning:dace\\.",
+    # memcpy lifting leaves a strided copy, or one whose destination has another writer, as a map, which is correct
+    "ignore:(Input|Output) array \\w+ .*is not contiguous:UserWarning:dace\\.",
+    "ignore:Skipping (memcpy|memset) removal:UserWarning:dace\\.",
+    # astunparse and gast, which DaCe's expansions run, still read ast.Num, which Python 3.12 deprecates
+    "ignore:ast.Num is deprecated:DeprecationWarning:(dace|astunparse|gast)\\.",
+    # codegen puts a symbol-sized temporary on the heap, which is correct
+    "ignore:Variable-length array \\w+ with size .* was allocated on the heap:UserWarning:dace\\.",
+    # an empty map is legal (a split outside the range leaves one)
+    "ignore:The iteration range of Map .* zero or negative sized range:UserWarning:dace\\.",
+    # work-depth counts a while loop by its executions, which Tactics reports as a loop without costs
+    "ignore:Loop without a static loop variable/bounds:UserWarning:dace\\.",
+    # a corpus program (CG's convergence test) decides on a reassociated sum by design
+    "ignore:.*reach a discrete value:UserWarning:dace\\.",
+    # canonicalization leaves a guard it cannot distribute where it is, and says so
+    "ignore:(?s).*MoveIfIntoLoop. refusing to distribute guard:UserWarning:dace\\.",
+    # a copy into or out of a reshaping view whose sizes DaCe cannot prove equal stays: the redundant-copy match refuses it aloud
+    "ignore:(?s)validate_subsets failed. (Source|Destination) subset is missing:UserWarning:dace\\.",
+    # Tactics relays a compiler's own warnings (generated code, a missing device for -arch=native) to the user
+    "ignore:[\\w+.-]+ warnings \\[:UserWarning:tactics\\.build\\.toolchain",
+]
 markers = [
     "integration: compiles and runs kernels; slow, its own CI job",
     "judge: a finalized library graded by an in-process bench judge; its own CI job",

@@ -45,7 +45,7 @@ def scratch_in_map(schedule: dace.ScheduleType) -> dace.SDFG:
 def test_scratch_inside_a_parallel_map_stays_per_thread() -> None:
     sdfg = scratch_in_map(dace.ScheduleType.CPU_Multicore)
     assert make_persistent(sdfg, {"N": SCRATCH}) == []
-    assert sdfg.arrays["tmp"].lifetime == dace.AllocationLifetime.Scope
+    assert sdfg.arrays["tmp"].lifetime == dace.AllocationLifetime.Automatic
 
 
 def test_scratch_inside_a_sequential_map_becomes_persistent() -> None:

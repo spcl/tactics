@@ -34,6 +34,7 @@ from dace.libraries.standard.nodes.external_call import ExpandExternCall, Extern
 from dace.sdfg import nodes
 from dace.sdfg.state import SDFGState
 
+from tactics.answer_models import Move, MoveResult
 from tactics.build import toolchain
 from tactics.build.sdfg import (
     BuildOptions,
@@ -60,8 +61,8 @@ from tactics.ir.emit_python import (
 from tactics.ir.extract import Boundary, CfgNest, NestNode, extract_cfg_nest, extract_map_nest
 from tactics.ir.introspect import body_lines, lowered_twin, tree_rows
 from tactics.ir.names import ScopeChildren, in_order, normalize_labels
-from tactics.session import Move, MoveResult, Session
-from tactics.stages.canonicalize import Targets
+from tactics.session import Session
+from tactics.stages.canonicalize import FUSE_STAGE, Targets, canonicalize_stages, stage_labels_checked
 from tactics.stages.moves import Rewrite, legal_moves, plan_move
 from tactics.stages.performance import Reference, time_program
 
@@ -385,6 +386,14 @@ def canonical_session(name: str, preset: str, gpu: bool = False) -> Session:
 def s231_session(gpu: bool = False) -> Session:
     """A canonicalized session of the ``tsvc_2_s231`` corpus kernel at preset ``S``."""
     return canonical_session("tsvc_2_s231", "S", gpu)
+
+
+def canonicalize_unfused(session: Session) -> str:
+    """``session.canonicalize()`` with DaCe's fusion stage left out: the doalls a test's moves work on stay apart."""
+    labels = stage_labels_checked(session.targets.canon_target)
+    canonicalize_stages(session.sdfg, session.targets, labels[: labels.index(FUSE_STAGE)])
+    session.bump()
+    return session.describe()
 
 
 def only_move(session: Session, kind: str, scope: str) -> tuple[str, ...]:

@@ -14,11 +14,13 @@ import dace
 import numpy as np
 import pytest
 from dace.sdfg import nodes
+from helpers import canonicalize_unfused
 
+from tactics.answer_models import ProgramReport
 from tactics.records import Refusal
 from tactics.session import UNDO_DEPTH, CheckData, Session
-from tactics.stages.performance import ProgramReport, Reference
-from tactics.wire import ROLLBACK_WINDOW, ApplyMoves
+from tactics.stages.performance import Reference
+from tactics.wire import ROLLBACK_WINDOW, ApplyMoves, VerifyMode
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 16
@@ -38,7 +40,7 @@ def three_stages(A: dace.float64[N], C: dace.float64[N]) -> None:
 
 def session(tmp_path: Path) -> Session:
     sut = Session(three_stages.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     return sut
 
 
@@ -164,7 +166,7 @@ def test_a_repaired_wrong_prefix_does_not_hide_the_first_failure_of_a_wrong_batc
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sut = session(tmp_path)
-    sut.apply_moves(tiles(sut, 3), verify="none")
+    sut.apply_moves(tiles(sut, 3), verify=VerifyMode.NONE)
     before = doalls(sut)
     seen: list[int] = []
 
@@ -205,7 +207,7 @@ def test_a_refused_batch_restores_a_full_rollback_history(tmp_path: Path) -> Non
     sut = session(tmp_path)
     trees = [sut.describe()]
     for _ in range(UNDO_DEPTH):
-        done = sut.apply_moves(tiles(sut, 1), verify="none")
+        done = sut.apply_moves(tiles(sut, 1), verify=VerifyMode.NONE)
         assert done.status == "applied"
         trees.append(sut.describe())
 
@@ -223,7 +225,7 @@ def test_verify_each_checks_after_every_move(tmp_path: Path, monkeypatch: pytest
     sut = session(tmp_path)
     seen = counted_checks(sut, monkeypatch, wrong_from=2)
 
-    done = sut.apply_moves(tiles(sut, 3), check(), verify="each")
+    done = sut.apply_moves(tiles(sut, 3), check(), verify=VerifyMode.EACH)
 
     assert (done.status, done.failed_at) == ("refused", 1)
     assert seen == [1, 2], "a check after each move, up to the first wrong one"
@@ -233,7 +235,7 @@ def test_verify_none_checks_nothing_and_says_so(tmp_path: Path, monkeypatch: pyt
     sut = session(tmp_path)
     seen = counted_checks(sut, monkeypatch, wrong_from=0)
 
-    done = sut.apply_moves(tiles(sut, 2), check(), verify="none")
+    done = sut.apply_moves(tiles(sut, 2), check(), verify=VerifyMode.NONE)
 
     assert done.status == "applied" and seen == []
     assert "verify none" in done.unchecked
@@ -245,7 +247,7 @@ def test_a_batch_longer_than_the_cap_is_refused(tmp_path: Path) -> None:
     tree = sut.describe()
     too_long = [{"kind": "tile-doall", "labels": ["doall0"], "tile_sizes": [4]}] * (UNDO_DEPTH + 1)
 
-    done = sut.apply_moves(too_long, verify="none")
+    done = sut.apply_moves(too_long, verify=VerifyMode.NONE)
 
     assert (done.status, done.failed_at, done.refusal) == ("refused", None, Refusal.ARGUMENT)
     assert f"at most {UNDO_DEPTH} moves" in done.reason
@@ -288,7 +290,7 @@ def test_a_move_whose_build_fails_refuses_the_batch(tmp_path: Path, monkeypatch:
 
     monkeypatch.setattr(Session, "apply_move", failing_second)
 
-    done = sut.apply_moves(moves, check(), verify="none")
+    done = sut.apply_moves(moves, check(), verify=VerifyMode.NONE)
 
     assert (done.status, done.failed_at, done.substep, done.refusal) == ("refused", 1, "apply", Refusal.OTHER)
     assert "nvcc: build failed" in done.reason

@@ -4,9 +4,10 @@
 finalize's library, reads what Tactics does right after the intro, and the agent's prompt carries the guide of its
 first phase, the one ``TACTICS_AGENT_PHASES`` names first."""
 
-import tomllib
+import re
 
 import pytest
+import yaml
 from helpers import load_script
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import config, packets, prompt_build
@@ -15,24 +16,27 @@ from hpcagent_bench.harness.prompts import build_prompt
 from hpcagent_bench.harness.task import Task
 
 from tactics.paths import REPO_ROOT
+from tactics.run_settings import RunSettings
 from tactics.server import kinds_offered
-from tactics.stages.families import checked_families
+from tactics.stages.categories import Category, Group
 from tactics.stages.moves import MOVE_SHAPES
 from tactics.stages.phases import PhaseName, checked_phases
+from tactics.wire import TOOLS
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
 ABOUT = (PLUGIN / "prompt" / "about.md").read_text(encoding="utf-8")
-MANIFEST = tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))["packets"]
+MANIFEST = yaml.safe_load((PLUGIN / "plugin.yaml").read_text(encoding="utf-8"))["packets"]
 
 
 def manifest_env(name: str) -> dict[str, str]:
-    """The ``env`` table packet ``name`` declares or inherits through ``extends``."""
+    """The ``env`` table of packet ``name``, laid over the one it ``extends``."""
     packet = MANIFEST[name]
-    return packet["env"] if "env" in packet else manifest_env(packet["extends"])
+    own: dict[str, str] = packet.get("env", {})
+    return manifest_env(packet["extends"]) | own if "extends" in packet else own
 
 
-#: The plugin's packets whose prompt carries a skill page: every packet that leaves a move family on.
-SKILLED = [name for name in MANIFEST if manifest_env(name).get("TACTICS_DISABLED_FAMILIES") != "all"]
+#: The plugin's packets whose prompt carries a skill page: every packet that leaves a move on.
+SKILLED = [name for name in MANIFEST if manifest_env(name).get("TACTICS_DISABLED_MOVES") != "all"]
 TASK = Task("jacobi_1d", SourceMode.ANY, Language.CPP)
 
 
@@ -106,16 +110,21 @@ def inserted_texts(packet: str) -> list[str]:
     return [i.block.text for overlay in prompt_build.overlays_for((), packet) for i in overlay.agent.insert]
 
 
-def disabled_families(packet: str) -> frozenset[str]:
-    """The move families ``packet`` switches off."""
-    spelled = dict(packets.resolve(packet, "cpp").env).get("TACTICS_DISABLED_FAMILIES", "")
-    return checked_families(name for name in spelled.split(",") if name)
+def disabled_moves(packet: str) -> frozenset[str]:
+    """What a session of ``packet`` on a one-node bench switches off: its own setting and communication."""
+    spelled = dict(packets.resolve(packet, "cpp").env).get("TACTICS_DISABLED_MOVES", "")
+    own = {"disabled": [name for name in spelled.split(",") if name]}
+    return RunSettings.model_validate(own).disabled | {Category.COMMUNICATION}
 
 
 def test_packets_with_kernel_tools_and_moves_prefer_moves(registered: None) -> None:
-    own = tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))["packets"]
+    own = yaml.safe_load((PLUGIN / "plugin.yaml").read_text(encoding="utf-8"))["packets"]
     with_kernels = [name for name in own if "write_kernel" in packets.resolve(name, "cpp").tools]
-    with_moves = [name for name in with_kernels if disabled_families(name) != checked_families(["all"])]
+    with_moves = [
+        name
+        for name in with_kernels
+        if disabled_moves(name) != RunSettings.model_validate({"disabled": [Group.ALL]}).disabled
+    ]
 
     told = {name: PREFER_MOVES in inserted_texts(name) for name in with_kernels}
 
@@ -124,13 +133,13 @@ def test_packets_with_kernel_tools_and_moves_prefer_moves(registered: None) -> N
 
 
 @pytest.mark.parametrize("packet", SKILLED)
-def test_every_packet_with_moves_carries_the_page_of_its_families_in_both_prompts_and_no_skill_file(
+def test_every_packet_with_moves_carries_the_page_of_its_moves_in_both_prompts_and_no_skill_file(
     registered: None, packet: str
 ) -> None:
-    """The overlay inserts the generated page of the packet's switched-off families, without frontmatter, so the agent
+    """The overlay inserts the generated page of what the packet switches off, without frontmatter, so the agent
     cannot skip it, and no skill file offers an untailored copy."""
     pages = load_script("gen_moves_doc")
-    names = [name for name, (disabled, _, _) in pages.PAGES.items() if disabled == disabled_families(packet)]
+    names = [name for name, (disabled, _, _) in pages.PAGES.items() if disabled == disabled_moves(packet)]
     texts = [pages.page_path(name).read_text(encoding="utf-8") for name in names]
     (page,) = [text for text in inserted_texts(packet) if text in texts]
 
@@ -176,6 +185,10 @@ PACKET_TARGETS: dict[str, tuple[bool, ...]] = {
     "tactics-full": (True,),
     "tactics-full-manual-sync": (True,),
     "tactics-subagents": (True,),
+    "tactics-phases-structured": (False,),
+    "tactics-phases-cpu-offload": (False,),
+    "tactics-phases-gpu": (True,),
+    "tactics-phases-full-gpu": (True,),
 }
 
 
@@ -197,7 +210,7 @@ def test_the_skill_page_of_every_packet_names_the_kinds_its_session_offers_and_n
 
     for gpu in PACKET_TARGETS[packet]:
         offered = {
-            kind.kind for kind in kinds_offered(disabled_families(packet), gpu, phases_of(packet), pages.PAGE_BACKEND)
+            kind.kind for kind in kinds_offered(disabled_moves(packet), gpu, phases_of(packet), pages.PAGE_BACKEND)
         }
         assert named == offered, f"{packet} on {'GPU' if gpu else 'CPU'}"
 
@@ -205,7 +218,7 @@ def test_the_skill_page_of_every_packet_names_the_kinds_its_session_offers_and_n
 # Reproducer (never remove): the prefer-moves sentence told every packet to "Edit kernel code only for what no move
 # offers", also the arms without a kernels phase that sending_code_no_kernels.md forbids to edit code.
 def test_no_packet_without_write_kernel_is_told_to_edit_kernel_code(registered: None) -> None:
-    own = tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))["packets"]
+    own = yaml.safe_load((PLUGIN / "plugin.yaml").read_text(encoding="utf-8"))["packets"]
     without = [name for name in own if "write_kernel" not in packets.resolve(name, "cpp").tools]
 
     told = [name for name in without if any("Edit kernel code" in text for text in inserted_texts(name))]
@@ -213,3 +226,18 @@ def test_no_packet_without_write_kernel_is_told_to_edit_kernel_code(registered: 
     assert {"tactics-cpu-structured", "tactics-gpu", "tactics-cpu-offload"} <= set(without)
     assert told == []
     assert any("Prefer a move" in text for text in inserted_texts("tactics-gpu"))
+
+
+@pytest.mark.parametrize("packet", MANIFEST)
+def test_a_packets_agent_blocks_name_only_tools_it_serves(registered: None, packet: str) -> None:
+    """Reproducer (never remove): the pass baselines were told to use ``list_moves`` and the ``rollback`` move."""
+    blocks: dict[str, str] = {}
+    for overlay in prompt_build.overlays_for((), packet):
+        for name, edit in dict(overlay.agent.set).items():
+            blocks[name] = "" if edit.enabled is False else edit.text or blocks.get(name, "")
+        blocks |= {insert.block.id: insert.block.text for insert in overlay.agent.insert}
+    served = packets.resolve(packet, "cpp").tools
+    named = {word for text in blocks.values() for word in re.findall(r"`(\w+)", text)}
+
+    assert not named & set(TOOLS) - set(served)
+    assert "rollback" not in named or "apply_move" in served

@@ -7,6 +7,7 @@ whole array (#24): fusions and DaCe's schedule inference read them."""
 
 import dace
 import numpy as np
+from helpers import canonicalize_unfused
 
 from tactics.records import MoveStatus
 from tactics.session import Session
@@ -45,7 +46,7 @@ def assert_per_iteration(memlets: list[tuple[str, str]]) -> None:
 
 def test_the_nest_an_interchange_builds_gets_per_iteration_memlets() -> None:
     s = Session(row_recurrence.to_sdfg(simplify=True), targets=Targets(gpu=False), sizes={"N": SIZE})
-    s.canonicalize()
+    canonicalize_unfused(s)
     (move,) = s.list_moves("interchange-for-doall")
     assert s.apply_move(move.kind, move.labels).status is MoveStatus.APPLIED
     assert_per_iteration(nest_memlets(s.sdfg))

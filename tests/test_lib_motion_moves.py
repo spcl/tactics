@@ -19,11 +19,13 @@ from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.code import CodeLibraryNode
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.libraries.standard.nodes.sync import Sync, SyncScope
+from dace.sdfg.nodes import MapEntry
 from dace.sdfg.state import LoopRegion
 
 from tactics.ir.names import is_copy, is_copy_tasklet
 from tactics.records import MoveStatus
 from tactics.session import Session
+from tactics.stages.canonicalize import explicit_copies, structural_cleanup
 from tactics.stages.moves import plan_move
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -109,10 +111,28 @@ def copy_after_a_loop(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]
     d[:] = a
 
 
+@dace.program
+def copy_beside_doalls(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
+    for _ in range(TRIPS):
+        b[:] = a
+        for i in dace.map[1:N]:
+            c[i] = a[i - 1] + b[i]
+        for i in dace.map[1:N]:
+            a[i] = 0.5 * c[i]
+
+
 def session(program: DaceProgram, tmp_path: pathlib.Path) -> Session:
     sut = Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path))
     sut.canonicalize()
     return sut
+
+
+def unfused(program: DaceProgram, tmp_path: pathlib.Path) -> Session:
+    """A session on ``program`` before canonicalization, whose fusion joins a copy with the doall that reads it."""
+    sdfg = program.to_sdfg(simplify=True)
+    structural_cleanup(sdfg)
+    explicit_copies(sdfg)
+    return Session(sdfg, work_dir=str(tmp_path))
 
 
 def copy_rows(sut: Session) -> list[str]:
@@ -159,7 +179,7 @@ def test_a_copy_between_arrays_is_a_lib_copy_row_after_canonicalization(tmp_path
 
 
 def test_a_lib_copy_row_is_a_copy_edge_again_once_scopes_are_made_so_no_kernel_copies(tmp_path: Path) -> None:
-    sut = session(copied_chain, tmp_path)
+    sut = unfused(copied_chain, tmp_path)
     assert len(copy_rows(sut)) == 1
 
     sut.default_scopes()
@@ -170,7 +190,7 @@ def test_a_lib_copy_row_is_a_copy_edge_again_once_scopes_are_made_so_no_kernel_c
 
 
 def test_a_loop_invariant_copy_hoists_out_of_its_loop_and_runs_once(tmp_path: Path) -> None:
-    sut = session(snapshot_loop, tmp_path)
+    sut = unfused(snapshot_loop, tmp_path)
     expected = run(sut.sdfg, "abc", arrays(0, 3))
     copy, _ = copy_reading(sut.sdfg, "a")
     (loop,) = block_of(sut, LoopRegion)
@@ -184,7 +204,7 @@ def test_a_loop_invariant_copy_hoists_out_of_its_loop_and_runs_once(tmp_path: Pa
 
 
 def test_a_loop_whose_trip_count_is_not_proven_positive_keeps_its_copy(tmp_path: Path) -> None:
-    sut = session(snapshot_sized_loop, tmp_path)
+    sut = unfused(snapshot_sized_loop, tmp_path)
     (row,) = copy_rows(sut)
     (loop,) = block_of(sut, LoopRegion)
 
@@ -195,7 +215,7 @@ def test_a_loop_whose_trip_count_is_not_proven_positive_keeps_its_copy(tmp_path:
 
 
 def test_a_copy_of_an_array_the_loop_writes_is_not_hoisted(tmp_path: Path) -> None:
-    sut = session(snapshot_of_a_changing_array, tmp_path)
+    sut = unfused(snapshot_of_a_changing_array, tmp_path)
     (row,) = copy_rows(sut)
     (loop,) = block_of(sut, LoopRegion)
 
@@ -206,7 +226,7 @@ def test_a_copy_of_an_array_the_loop_writes_is_not_hoisted(tmp_path: Path) -> No
 
 
 def test_a_copy_read_in_its_loop_is_not_sunk_after_it(tmp_path: Path) -> None:
-    sut = session(snapshot_loop, tmp_path)
+    sut = unfused(snapshot_loop, tmp_path)
     (row,) = copy_rows(sut)
     (loop,) = block_of(sut, LoopRegion)
 
@@ -258,7 +278,9 @@ def test_a_copy_never_moves_into_a_block(tmp_path: Path) -> None:
 
 def test_a_copy_under_a_condition_does_not_leave_its_branch(tmp_path: Path) -> None:
     sut = session(guarded_copy, tmp_path)
-    (row,) = copy_rows(sut)
+    # the read of the condition's element is a copy too, outside the branch
+    branch = [state.label for state in copy_states(sut.sdfg) if state.parent_graph is not sut.sdfg]
+    (row,) = [label for label in copy_rows(sut) if (st := sut.row_index()[label][1]) is not None and st.label in branch]
     outer = next(label for label, (obj, st) in sut.row_index().items() if st is None and obj.parent_graph is sut.sdfg)
 
     result = sut.apply_move("lib-before", [row, outer])
@@ -479,3 +501,19 @@ def test_a_one_element_copy_is_a_copy_edge_again_once_scopes_are_made(tmp_path: 
 
     assert copy_rows(sut) == []
     assert all("copy" not in kernel.name for kernel in sut.list_kernels())
+
+
+def test_a_copy_the_split_takes_along_is_judged_in_its_new_state(tmp_path: Path) -> None:
+    # Reproducer (never remove): splitting the state at the doall moved the copy into the first part, and the move then
+    # looked it up in the second one, a KeyError.
+    sut = session(copy_beside_doalls, tmp_path)
+    (row,) = copy_rows(sut)
+    doalls = [name for name, (obj, _) in sut.row_index().items() if isinstance(obj, MapEntry)]
+    values = arrays(3, 3)
+    before = run(sut.sdfg, "abc", values)
+
+    done = sut.apply_move("lib-before", [row, doalls[0]])
+
+    assert done.status is MoveStatus.APPLIED, done
+    for got, want in zip(run(sut.sdfg, "abc", values), before, strict=True):
+        np.testing.assert_allclose(got, want)

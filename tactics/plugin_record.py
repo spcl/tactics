@@ -1,6 +1,6 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The plugin record of an episode (``docs/plugin-record.md``): its shape, written by the judge route for an agent and
+"""The plugin record of an episode (``docs/plugin-record.rst``): its shape, written by the judge route for an agent and
 by the tuner columns for themselves. No bench import: each writer passes the bench's own ``keep``."""
 
 import hashlib
@@ -11,8 +11,9 @@ import pydantic
 
 #: The record's file name in the episode's ``plugin_records`` folder, and the schema version of its shape.
 PLUGIN = "tactics"
-#: Schema v2 preserves monotonic labels across ``rewind`` (v1 reissued dropped labels on replay).
-SCHEMA = 2
+#: Schema v2 preserves monotonic labels across ``rewind`` (v1 reissued dropped labels on replay). Schema v3 records
+#: move categories.
+SCHEMA = 3
 #: The versions whose journals name labels as a rollback left them reissued.
 REISSUING_SCHEMAS = frozenset({1})
 
@@ -24,14 +25,14 @@ JOURNAL_LINE: pydantic.TypeAdapter[JournalCall] = pydantic.TypeAdapter(JournalCa
 
 
 class CallEntry(pydantic.BaseModel):
-    """One call as the record counts it, without its arguments (``docs/plugin-record.md``). A record written before a
+    """One call as the record counts it, without its arguments (``docs/plugin-record.rst``). A record written before a
     field existed lacks it: the field's default reads it."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
     tool: str
     kind: str | None = None
-    family: str | None = None
+    category: str | None = None
     status: str
     refusal: str = ""
     forced: bool = False
@@ -54,14 +55,14 @@ class Final(pydantic.BaseModel):
 
 
 class EpisodeRecord(pydantic.BaseModel):
-    """The record of an episode so far (``docs/plugin-record.md``). ``reference`` says whether the reference column
-    replayed reference moves, ``None`` for every other column. ``disabled_families`` are the move families the run
-    switched off. ``truncated`` is written only when true."""
+    """The record of an episode so far (``docs/plugin-record.rst``). ``reference`` says whether the reference column
+    replayed reference moves, ``None`` for every other column. ``disabled_moves`` is what the run switched
+    off. ``truncated`` is written only when true."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
     kernel: str
-    disabled_families: list[str]
+    disabled_moves: list[str]
     reference: bool | None
     calls: list[LoggedCall]
     journal: list[JournalCall]
@@ -92,12 +93,12 @@ def episode_record(
     journal: Sequence[JournalCall],
     kernels: int,
     reference: bool | None = None,
-    families: Sequence[str] = (),
+    disabled_moves: Sequence[str] = (),
 ) -> EpisodeRecord:
     """The record of an episode so far."""
     return EpisodeRecord(
         kernel=kernel,
-        disabled_families=sorted(families),
+        disabled_moves=sorted(disabled_moves),
         reference=reference,
         calls=list(calls),
         journal=list(journal),
@@ -107,9 +108,9 @@ def episode_record(
 
 
 def keep_capped(keep: Callable[[pydantic.JsonValue], object], record: EpisodeRecord) -> None:
-    """``keep(record)``; over the bench's cap, again without the calls that changed nothing, marked ``truncated``. The
-    journal is never shortened. The calls that changed something, applied or failed, stay: a truncated record still
-    replays the program.
+    """``keep(record)``. Over the bench's cap, again without the calls that changed nothing, marked ``truncated``. The
+    journal is never shortened and the calls that changed something stay, so a truncated record still replays the
+    program.
 
     :raises ValueError: The record is over the cap even so."""
     try:

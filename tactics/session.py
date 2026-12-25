@@ -1,10 +1,12 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Session: the one API over the seven stages, shared by the deterministic driver, humans and agents.
+""":class:`~tactics.session.Session`: the one API over the seven stages, shared by the deterministic driver, humans and
+agents.
 
-Callers name tree rows by their labels and kernels by name. A label stays on its row while the row lives; a change
+Callers name tree rows by their labels and kernels by name. A label stays on its row while the row lives. A change
 retires the labels of the rows it consumed and names what it made afresh, so a label read before it either still
-names the same row or is refused as unknown, never acting on a moved graph. Every stage has a deterministic default; the agent calls are the alternatives to it.
+names the same row or is refused as unknown, never acting on a moved graph. Every stage has a deterministic default. The
+agent calls are the alternatives to it.
 """
 
 from __future__ import annotations
@@ -13,13 +15,11 @@ import atexit
 import concurrent.futures
 import copy
 import dataclasses
-import enum
 import functools
 import re
 import shutil
 import tempfile
 import time
-import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -29,17 +29,36 @@ from typing import Any, Concatenate, Literal, cast, get_args
 
 import dace
 import numpy as np
-import pydantic
 from dace.codegen.common import get_gpu_backend
 from dace.libraries.standard.nodes.external_call import ExternalCall, data_name, external_calls
 from dace.sdfg import nodes
 from dace.sdfg.performance_evaluation.helpers import get_uuid
-from dace.sdfg.state import ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
-from dace.transformation.passes.megakernel.discovery import linear_chain
+from dace.sdfg.state import BreakBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
+from dace.sdfg.validation import InvalidSDFGError
+from dace.transformation.passes.megakernel.discovery import holds_jump, linear_chain
 from dace.transformation.passes.privatize_transients import privatize_transient
 from ordered_set import OrderedSet
-from relayout.ops import Operation
+from relayout.ops import Cast, Operation, Unzip
+from relayout.passes.sdfg.split_complex import complex_arrays
+from relayout.requests import parse_operation
 
+from tactics.answer_models import (
+    DEFAULT_ISA,
+    PROBE_PIPELINE_DEPTH,
+    PROBE_UNROLL,
+    BatchResult,
+    Legality,
+    Move,
+    MoveResult,
+    Performance,
+    PhaseStep,
+    ProgramReport,
+    Reach,
+    Restored,
+    TunedValue,
+    TunedValueStatus,
+    TuneResult,
+)
 from tactics.build.arena import TIMED_BUDGET_S, TIMED_REPS
 from tactics.build.isolation import one_spawned_child, run_limit, timeout_reached
 from tactics.build.pass_moves import (
@@ -93,17 +112,15 @@ from tactics.records import (
     KernelStatus,
     MoveOutcome,
     MoveStatus,
+    Name,
     Record,
     Refusal,
-    RefusalOutcome,
     Refused,
-    UnclassedRefusal,
-    refusal_of,
     spelled,
 )
+from tactics.run_settings import RunSettings
 from tactics.stages import feedback
 from tactics.stages.authored import (
-    AUTHORED_FAMILY,
     AuthoredMove,
     apply_authored,
     catalogue_dir,
@@ -121,6 +138,7 @@ from tactics.stages.canonicalize import (
     narrow_nested_memlets,
     skew_wavefronts,
 )
+from tactics.stages.categories import INVERSE, MOVES, Group, switched_off
 from tactics.stages.compress_indices import (
     NARROW_DTYPES,
     compress_index_arrays,
@@ -129,16 +147,6 @@ from tactics.stages.compress_indices import (
     narrow_index_arrays,
 )
 from tactics.stages.expand import implementations, in_doall, set_default_implementations, settle
-from tactics.stages.families import (
-    CUDA_ONLY,
-    DEFAULT_MOVES_FAMILY,
-    INVERSE,
-    LEGALITY,
-    WAVEFRONT_FAMILY,
-    Legality,
-    checked_families,
-    switched_off,
-)
 from tactics.stages.feedback import Evidence, Origin
 from tactics.stages.finalize import BenchTarget, Final, assemble
 from tactics.stages.kernel import (
@@ -163,32 +171,35 @@ from tactics.stages.kernel import (
     use_kernel_library,
 )
 from tactics.stages.layout import (
+    COMPLEX_TO_REAL,
     RELAYOUT,
     argument_layouts,
+    argument_operation,
+    complex_arguments,
+    judge_refusal,
     laid_out,
     layout_operation,
-    layout_refusal,
-    listed_operation,
     local_operation,
     locally_laid_out,
     names_locals,
     physical_inputs,
+    planar,
     requests_of,
+    transposes,
+    unzipped,
 )
 from tactics.stages.lib_motion import in_flight_refusal
 from tactics.stages.moves import (
     CHANGE_PRECISION,
     COMPRESS_INDICES,
     COMPRESS_INDICES_ASSUMED,
-    DEFAULT_ISA,
     DEVICE_KINDS,
+    EARLY_EXIT,
     FORCED_LOOP_TO_MAP,
     GPU_QUEUE_SCHEDULES,
     INLINE_LIBRARY,
     MOVE_SHAPES,
     PERSISTENT_KERNEL,
-    PROBE_PIPELINE_DEPTH,
-    PROBE_UNROLL,
     PROPAGATE_CONFIG,
     ROLLBACK,
     RUN_ON_CPU,
@@ -199,6 +210,7 @@ from tactics.stages.moves import (
     SCOPE_KINDS,
     SET_FP_MODE,
     SET_IMPLEMENTATION,
+    SET_PIPELINE_DEPTH,
     SET_SCHEDULE_CPU,
     SET_SCHEDULE_GPU,
     SINK_INVARIANT_CODE,
@@ -224,14 +236,7 @@ from tactics.stages.moves import (
     split_points,
     tree_label,
 )
-from tactics.stages.performance import (
-    Performance,
-    ProgramReport,
-    Reference,
-    kernel_reports,
-    offload_report,
-    time_program,
-)
+from tactics.stages.performance import Reference, kernel_reports, offload_report, time_program
 from tactics.stages.phases import PhaseName, checked_phases, phase_order
 from tactics.stages.placement import (
     Placement,
@@ -246,8 +251,10 @@ from tactics.stages.placement import (
     transfers,
 )
 from tactics.stages.precision import (
+    DTYPES,
     PRECISION_WARNING,
     fp_modes,
+    mixed_products,
     precision_candidates,
     precision_refusal,
     set_precision,
@@ -255,11 +262,11 @@ from tactics.stages.precision import (
 from tactics.stages.requests import Example, Request, RequestResult, example_refusal
 from tactics.stages.requests import refused as request_refused
 from tactics.stages.schedule import (
+    ASSUMED_KINDS,
     SCHEDULE_KINDS,
     ScheduleEdit,
     SyncMode,
     check_happens_before,
-    checked_sync_mode,
     violations_text,
 )
 from tactics.stages.scopes import (
@@ -283,12 +290,12 @@ from tactics.stages.storage import (
 from tactics.stages.stress import SerialRuns
 from tactics.stages.variants import Variant, VariantCell, build_workers, device_variants, select_variant
 from tactics.stages.vectorize import VECTORIZE_DOALL
-from tactics.wire import MeasureData
+from tactics.wire import MeasureData, Stage, VerifyMode
 
 #: Characters of a failed build's error text a caller gets back.
 ERROR_TAIL = 1500
 
-#: How many of the last moves and default move stages :meth:`Session.undo` can take back, each a copy of the program.
+#: How many of the last moves and default move stages :meth:`~tactics.session.Session.undo` can take back, each a copy of the program.
 UNDO_DEPTH = 8
 
 
@@ -304,7 +311,7 @@ class Stopped(BaseException):
 
 class Stopper:
     """Stops long measuring work between signals of the caller. Only an armed section stops at once, in the middle of a
-    build or a run; it holds no change to the program, so stopping there leaves the session whole."""
+    build or a run. It holds no change to the program, so stopping there leaves the session whole."""
 
     __slots__ = ("armed_now", "asked")
 
@@ -333,6 +340,12 @@ class Stopper:
             self.armed_now = before and not self.asked
 
 
+def copied_unit(unit: Path, folder: Path) -> Path:
+    """``unit`` copied into ``folder``, which is made."""
+    folder.mkdir(parents=True, exist_ok=True)
+    return Path(shutil.copy(unit, folder))
+
+
 def computed_symbols(src: KernelSource, sizes: Mapping[str, SymbolValue]) -> list[str]:
     """The symbols kernel ``src`` takes that ``sizes`` has no value for: ones only the running program computes."""
     return [s for s in src.boundary.symbols if s not in sizes]
@@ -353,12 +366,13 @@ def block_chain(region: ControlFlowRegion) -> list[ControlFlowBlock] | None:
 
 def persistent_runs(body: dace.SDFG) -> list[tuple[str, ...]]:
     """What ``persistent-kernel`` is offered on in a kernel's ``body``: each for loop holding doalls, and each longest
-    run of two or more blocks holding doalls in a region whose blocks follow one another; blocks without doalls between
+    run of two or more blocks holding doalls in a region whose blocks follow one another. Blocks without doalls between
     them are glue MegakernelLoops runs inside the persistent kernel."""
     runs: list[tuple[str, ...]] = []
     for region in body.all_control_flow_regions(recursive=True):
-        runs += [(b.label,) for b in region.nodes() if isinstance(b, LoopRegion) and b.loop_variable and holds_doall(b)]
-        with_doalls = [block.label for block in block_chain(region) or [] if holds_doall(block)]
+        blocks = [b for b in region.nodes() if not holds_jump(b)]  # MegakernelLoops runs no block with a jump
+        runs += [(b.label,) for b in blocks if isinstance(b, LoopRegion) and b.loop_variable and holds_doall(b)]
+        with_doalls = [b.label for b in block_chain(region) or [] if b in blocks and holds_doall(b)]
         if len(with_doalls) > 1:
             runs.append(tuple(with_doalls))
     return runs
@@ -388,6 +402,11 @@ def run_block(row: Row) -> ControlFlowBlock | Refused:
     obj, state = row
     if isinstance(obj, nodes.MapEntry) and state is not None:
         return state
+    if isinstance(obj, LoopRegion) and holds_jump(obj):
+        return Refused(
+            f"persistent-kernel runs no loop that leaves early: {tree_label(obj)!r} breaks, continues or returns.",
+            Refusal.WRONG_ROW_KIND,
+        )
     if isinstance(obj, SDFGState) or (isinstance(obj, LoopRegion) and obj.loop_variable):
         return obj
     return Refused(
@@ -398,7 +417,7 @@ def run_block(row: Row) -> ControlFlowBlock | Refused:
 
 def run_blocks(rows: Sequence[Row]) -> list[str] | Refused:
     """The labels of the blocks ``rows`` name, in program order without repeats: a for loop or a state itself, a doall
-    its state; or why they are no persistent run: a row of another kind, blocks of two regions, or a block between
+    its state, or why they are no persistent run: a row of another kind, blocks of two regions, or a block between
     them that holds doalls."""
     found: list[ControlFlowBlock] = []
     for row in rows:
@@ -458,8 +477,8 @@ def marked_persistent(tree: str, loops: frozenset[tuple[str, str]]) -> str:
     return "\n".join(marked(line) for line in tree.splitlines())
 
 
-#: The pass pipelines :meth:`Session.set_pipeline` builds through, by the IR they run on.
-#: The kind of :attr:`Session.pipeline` that holds the MLIR and LLVM agent's moves (:mod:`tactics.build.pass_moves`).
+#: The pass pipelines :meth:`~tactics.session.Session.set_pipeline` builds through, by the IR they run on.
+#: The kind of :attr:`~tactics.session.Session.pipeline` that holds the MLIR and LLVM agent's moves (:mod:`tactics.build.pass_moves`).
 PASS_MOVES = "moves"
 PIPELINES = {"llvm": build_llvm_pipeline, "mlir": build_mlir_pipeline, PASS_MOVES: build_pass_moves}
 #: The compiler of a pipeline build: its IR is LLVM's, so it is clang.
@@ -467,18 +486,6 @@ PIPELINE_COMPILER = "clang++"
 #: The FP mode a pipeline build is checked at: its passes decide the rounding, so the gate is the strict one.
 PIPELINE_FP_MODE = "strict-ieee"
 
-#: How the reason of a relayout of internal arrays ends, which :meth:`Session.relayout_refusal` reads.
-LOCAL_MARK = "(internal)"
-
-#: The kinds that change the whole program, never a kernel's body, and what each changes.
-PROGRAM_ONLY = {
-    CHANGE_PRECISION: "changes the whole program, not a kernel's body",
-    COMPRESS_INDICES: "compresses index arrays across the whole program, not a kernel's body",
-    COMPRESS_INDICES_ASSUMED: "compresses index arrays across the whole program, not a kernel's body",
-    RELAYOUT: "lays out the program's arguments, not a kernel's body",
-    PROPAGATE_CONFIG: "specializes the whole program, not a kernel's body",
-    SPECIALIZE_SYMBOL: "specializes the whole program, not a kernel's body",
-}
 
 #: What a forced move tells the agent.
 FORCED_WARNING = (
@@ -489,19 +496,19 @@ FORCED_WARNING = (
 DEFAULTS_PREFIX = "defaults-"
 
 
-#: The moves :meth:`Session.tune_move` tries at several sizes, each in the sizes argument it takes
-#: (:func:`~tactics.stages.moves.size_argument`): tile sizes, vector lanes, a GPU thread block.
-TUNABLE = frozenset({"tile-doall", "tile-for", VECTORIZE_DOALL, SET_SCHEDULE_GPU})
-#: The most values one :meth:`Session.tune_move` call tries.
+#: The moves :meth:`~tactics.session.Session.tune_move` tries at several sizes, each in the sizes argument it takes
+#: (:func:`~tactics.stages.moves.size_argument`): tile sizes or vector lanes.
+TUNABLE = frozenset({"tile-doall", "tile-for", VECTORIZE_DOALL})
+#: The most values one :meth:`~tactics.session.Session.tune_move` call tries.
 MAX_TUNED_VALUES = 4
 
-#: Early-stop slowdown factor for :meth:`Session.tune_move` trials to abort runaway configurations.
+#: Early-stop slowdown factor for :meth:`~tactics.session.Session.tune_move` trials to abort runaway configurations.
 TUNE_SLOWER_STOP = 5.0
 
 #: Seconds over its run a measured child gets for its init, its checked call and process start.
 TUNE_START_MARGIN_S = 30.0
 
-#: Seconds the sizes of one :meth:`Session.tune_move` call may take together; a size that would start later is skipped
+#: Seconds the sizes of one :meth:`~tactics.session.Session.tune_move` call may take together. A size that would start later is skipped
 #: and named, so the call answers with what it measured instead of running into the tool's own timeout.
 TUNE_BUDGET_S = 600.0
 
@@ -509,34 +516,9 @@ TUNE_BUDGET_S = 600.0
 US_PER_S = 1_000_000.0
 
 
-class TunedValueStatus(enum.StrEnum):
-    """What a tried size of :meth:`Session.tune_move` came to, as words of the answer."""
-
-    NOW = "now"
-    MEASURED = "measured"
-    KEPT = "kept"
-    STOPPED = "stopped"
-    FAILED = "failed"
-    SKIPPED = "skipped"
-    ILLEGAL = "illegal"
-    NOT_FOUND = "not_found"
-    APPLIED = "applied"
-
-
-class TunedValue(Record):
-    """One value :meth:`Session.tune_move` tried: the program's time with the move at it, or why it did not apply.
-    ``sizes`` are the move's sizes argument (tile sizes, lanes or a block); empty: the program as it stands."""
-
-    sizes: tuple[int, ...] = ()
-    status: TunedValueStatus
-    time_us: float | None = None
-    correct: bool | None = None
-    reason: str = ""
-
-
 def size_limit(now: TunedValue) -> float | None:
     """Seconds one measured child of a tuned size may run: its first call at :data:`TUNE_SLOWER_STOP` times the program
-    as it stands, then the timed calls (at most :data:`~tactics.build.arena.TIMED_BUDGET_S`) and a margin; ``None``
+    as it stands, then the timed calls (at most :data:`~tactics.build.arena.TIMED_BUDGET_S`) and a margin. ``None``
     (no limit of its own) when the program as it stands has no time to compare with."""
     if now.time_us is None or now.correct is not True:
         return None
@@ -571,47 +553,6 @@ def fastest_beating(tried: Sequence[TunedValue]) -> int | None:
     return index if time_us * GUARD_MARGIN < now.time_us else None
 
 
-class TuneResult(Record):
-    """What :meth:`Session.tune_move` measured. The value marked ``kept`` is applied; with none, the program is as it
-    was before the call."""
-
-    kind: str
-    labels: tuple[str, ...]
-    values: list[TunedValue]
-    #: After a kept value, the subtree it rewrote (or the whole tree), as :attr:`MoveResult.tree`.
-    tree: str = ""
-
-
-class MoveResult(Record):
-    """What a labeled call did; ``reason`` names what ran once ``applied``, else why nothing changed."""
-
-    status: MoveOutcome
-    kind: str
-    labels: tuple[str, ...]
-    reason: str
-    #: The kernel whose body the move rewrote; ``None`` for the program.
-    scope: str | None = None
-    #: Why nothing changed, as a class (:class:`~tactics.records.Refusal`); ``None`` once ``applied``.
-    refusal: RefusalOutcome | None = None
-    #: Whether the move was applied with ``force``, past a check that refused it.
-    forced: bool = False
-    #: What the agent should know about an applied move; ``None`` without anything to say.
-    warning: str | None = None
-    #: After an applied move, the subtree it rewrote (or the whole tree when the change reaches the top level).
-    tree: str = ""
-
-    @pydantic.model_validator(mode="before")
-    @classmethod
-    def classed(cls, data: Any) -> Any:
-        """A refused result takes the class its reason carries, unless one is given."""
-        if not isinstance(data, dict) or data.get("status") is MoveStatus.APPLIED or data.get("refusal") is not None:
-            return data
-        refusal = refusal_of(data.get("reason", ""))
-        if refusal is Refusal.OTHER:
-            warnings.warn(UnclassedRefusal(f"{data.get('kind')}: {data.get('reason')}"), stacklevel=2)
-        return {**data, "refusal": refusal}
-
-
 #: An MPI, NCCL or RCCL call or header in a kernel source: communication stays in the program's own rows.
 COMMUNICATION_SYMBOL = re.compile(r"\bP?MPI_\w+|\b[nr]ccl[A-Z]\w*|<(?:mpi|nccl|rccl)\.h>")
 
@@ -622,21 +563,24 @@ def illegal(kind: str, labels: tuple[str, ...], reason: str, status: MoveStatus 
 
 
 def stated_assumption[F: Callable[..., "MoveResult"]](apply: F) -> F:
-    """``apply`` (:meth:`Session.apply_move`) for a kind :data:`~tactics.stages.families.LEGALITY` marks assumed:
-    refused before anything changes when ``because`` is empty, and an applied one answers ``assumes: <because>``."""
+    """``apply`` (:meth:`~tactics.session.Session.apply_move`) for a kind :data:`~tactics.stages.categories.MOVES`
+    marks assumed: refused before anything changes when ``because`` is empty, and an applied one answers ``assumes:
+    <because>``. A kind that is checked or assumed by its arguments answers so when this application is assumed
+    (:meth:`~tactics.session.Session.commit_structured` refuses it without ``because``)."""
 
     @functools.wraps(apply)
     def run(
         session: Session, kind: str, labels: Sequence[str], *args: Any, because: str = "", **kwargs: Any
     ) -> MoveResult:
-        if LEGALITY.get(kind) is not Legality.ASSUMED:
+        legality = MOVES[kind].legality if kind in MOVES else Legality.CHECKED
+        if legality is Legality.CHECKED:
             return apply(session, kind, labels, *args, because=because, **kwargs)
         stated = because.strip()
-        if not stated:
+        if not stated and legality is Legality.ASSUMED:
             why = Refused(f"{kind} is an assumed move: say why it stays correct (because).", Refusal.ARGUMENT)
             return illegal(kind, tuple(labels), why)
         result = apply(session, kind, labels, *args, because=because, **kwargs)
-        if result.status is not MoveStatus.APPLIED:
+        if result.status is not MoveStatus.APPLIED or result.legality is not Legality.ASSUMED:
             return result
         assumes = f"assumes: {stated}"
         return result.model_copy(
@@ -671,63 +615,8 @@ def row_kind(obj: object) -> str:
     return "loop" if isinstance(obj, LoopRegion) else "block"
 
 
-class Move(Record):
-    """A legal move, exactly as :meth:`Session.apply_move` takes it back."""
-
-    kind: str
-    labels: tuple[str, ...]
-    #: For a tiling kind (``tile-doall``, ``tile-for``), the sizes it was checked at; the agent may pass its own.
-    tile_sizes: tuple[int, ...] = ()
-    #: For ``vectorize-doall``, the lanes per vectorized dimension it was checked at.
-    lanes: tuple[int, ...] = ()
-    #: For ``stage-loads-shared`` and ``set-schedule-gpu``, the thread block.
-    block: tuple[int, ...] = ()
-    #: For ``set-library-implementation``, the implementation it sets, and the one the call has now; for
-    #: ``set-schedule-cpu``, ``current`` is the doall's schedule now (``dynamic,16 threads=8``).
-    implementation: str | None = None
-    current: str | None = None
-    #: For ``unroll-for`` and ``unroll-doall``, the cap it was checked at; the agent may pass its own.
-    max_iterations: int = PROBE_UNROLL
-    #: For ``set-pipeline-depth``, the stages it was checked at; the agent may pass its own.
-    depth: int = PROBE_PIPELINE_DEPTH
-    #: For ``propagate-config``, the values it specializes for; listed without any, the agent passes them.
-    config_values: dict[str, list[int | float]] = {}
-    #: For ``specialize-symbol``, the argument or free symbol it fixes and its one value; listed without them, the agent
-    #: passes them.
-    symbol: str | None = None
-    value: int | float | None = None
-    #: For ``relayout``, the operation it applies; listed with :func:`~tactics.stages.layout.listed_operation`.
-    operation: dict[str, object] = {}
-    #: For ``split-doall``, the parameter it cuts and where (``{"i": "N - 1"}``); listed without one, the agent passes it.
-    at: dict[str, str] = {}
-    #: For ``vectorize-doall``, the ISA its tiles are for.
-    isa: str = DEFAULT_ISA
-    #: For ``for-to-doall``, whether it applies past a refused dependence check; a listed move never does.
-    force: bool = False
-    #: For ``set-schedule-cpu``, the OpenMP schedule (``static``, ``dynamic``, ``guided``, ``default``), its chunk,
-    #: and the team size; ``None``: no clause.
-    schedule: str | None = None
-    chunk: int | None = None
-    threads: int | None = None
-    #: For ``sink-invariant-code``, the temporary whose statements sink; for ``change-precision``, the array; for
-    #: ``lift-transient``, ``privatize-transient`` and ``set-lifetime``, the temporary.
-    container: str | None = None
-    #: For ``set-fp-mode``, the floating-point mode every kernel is built in.
-    fp_mode: str | None = None
-    #: For ``compress-indices`` and ``compress-indices-assumed``, the arrays that are narrowed.
-    containers: list[str] = []
-    #: For ``change-precision``, ``compress-indices`` and ``compress-indices-assumed``, the element type the array takes.
-    dtype: str | None = None
-    #: For ``set-lifetime``, when ``container`` is allocated: ``scope``, ``program`` or ``persistent``.
-    lifetime: str | None = None
-    #: The kernel whose body the move rewrites; ``None`` for the program.
-    scope: str | None = None
-    #: For an assumed kind, the fact about the inputs the move rests on; a listed move leaves it to the agent.
-    because: str = ""
-
-
 class KernelScope(Record):
-    """A kernel :meth:`Session.default_scopes` made, with the containers it reads and writes."""
+    """A kernel :meth:`~tactics.session.Session.default_scopes` made, with the containers it reads and writes."""
 
     name: str
     reads: tuple[str, ...]
@@ -744,7 +633,7 @@ KernelProgress = Literal["untouched", "edited", "done"]
 
 #: The suffix of a kernel scope's read-only contract file, beside its units (``<kernel>.contract.md``).
 CONTRACT_SUFFIX = ".contract.md"
-#: What ``advance_phase`` into the packet's ``requests_at`` phase asks first (:meth:`Session.requests_refusal`).
+#: What ``advance_phase`` into the packet's ``requests_at`` phase asks first (:meth:`~tactics.session.Session.requests_refusal`).
 REQUESTS_QUESTION = (
     "Which transformations did you need in the structured and scoped phases that no move offered? Ask with "
     "request_transformation (3+ small before/after pairs each), or pass no_requests with one line why."
@@ -769,8 +658,8 @@ class KernelInfo(Record):
 
 
 class KernelFocus(Record):
-    """What :meth:`Session.focus_kernel` answers: the kernel in focus and its files, one per translation unit (host
-    first) plus the ``read_only`` contract, which ``write_kernel`` refuses."""
+    """What :meth:`~tactics.session.Session.focus_kernel` answers: the kernel in focus and its files, one per
+    translation unit (host first) plus the ``read_only`` contract, which ``write_kernel`` refuses."""
 
     kernel: str
     files: dict[str, str]
@@ -778,8 +667,8 @@ class KernelFocus(Record):
 
 
 class KernelDone(Record):
-    """What :meth:`Session.done_kernel` answers: the kernel marked done, the next kernel no source was written for
-    (``None`` when none is left), and every kernel not done yet."""
+    """What :meth:`~tactics.session.Session.done_kernel` answers: the kernel marked done, the next kernel no source was
+    written for (``None`` when none is left), and every kernel not done yet."""
 
     kernel: str
     next: str | None
@@ -802,7 +691,7 @@ class PlaceResult(Record):
 
 
 class KernelLibrary(Record):
-    """What :meth:`Session.optimize_kernel` built and linked."""
+    """What :meth:`~tactics.session.Session.optimize_kernel` built and linked."""
 
     kernel: str
     symbol: str
@@ -817,8 +706,9 @@ class KernelLibrary(Record):
 
 
 class KernelOutcome(Record):
-    """What :meth:`Session.set_kernel_source` did, or what :meth:`Session.time_kernel` measured: ``time_us`` the
-    kernel's time, ``before_us`` its time before a ``write_kernel``, ``remaining`` the kernels not done besides it."""
+    """What :meth:`~tactics.session.Session.set_kernel_source` did, or what :meth:`~tactics.session.Session.time_kernel`
+    measured: ``time_us`` the kernel's time, ``before_us`` its time before a ``write_kernel``, ``remaining`` the kernels
+    not done besides it."""
 
     kernel: str
     status: KernelOutcomeStatus
@@ -857,16 +747,23 @@ class KernelBuild:
     archive: Path
     verdict: KernelVerdict | None = None
     remarks: str | None = None
-    #: Whether the agent wrote the source (``write_kernel``); a default or swept build is not.
+    #: Whether the agent wrote the source (``write_kernel``). A default or swept build is not.
     written: bool = False
 
 
 #: Why a rebuild's repeat links a kernel unchecked.
 REPEATED = "checked when the agent made it; repeated after the session restarted"
-#: How :meth:`Session.default_build` builds a kernel: stage 5's first configuration or stage 6's sweep winner.
-Codegen = Literal["first", "sweep"]
-#: What :meth:`Session.run_defaults` finishes.
-Stage = Literal["moves", "finish", "scopes", "placement", "round"]
+
+
+#: How :meth:`~tactics.session.Session.default_build` builds a kernel: stage 5's first configuration or stage 6's sweep winner.
+class Codegen(Name):
+    """How a kernel without a build of its own is built: stage 5's first configuration, or stage 6's sweep."""
+
+    FIRST = "first"
+    SWEEP = "sweep"
+
+
+#: What :meth:`~tactics.session.Session.run_defaults` finishes.
 #: The exact spellings ``measure`` takes: a value outside these is refused, never silently treated as ``correctness``.
 MEASURE_MODES: tuple[MeasureData, ...] = get_args(MeasureData)
 #: The measure that checks correctness at the check sizes without timing the program.
@@ -919,7 +816,7 @@ def scratch_dir() -> Path:
 def undone_on_failure[**Params, Answer](
     change: Callable[Concatenate[Session, Params], Answer],
 ) -> Callable[Concatenate[Session, Params], Answer]:
-    """``change``, a :class:`Session` method, under :meth:`Session.atomic`."""
+    """``change``, a :class:`~tactics.session.Session` method, under :meth:`~tactics.session.Session.atomic`."""
 
     @wraps(change)
     def guarded(session: Session, /, *args: Params.args, **kwargs: Params.kwargs) -> Answer:
@@ -934,43 +831,10 @@ def undone_on_failure[**Params, Answer](
 GUARD_MARGIN = 1.03
 
 
-class Restored(Record):
-    """What ``performance`` did about a program slower than the fastest version it measured: ``rolled_back``
-    changes taken back to reach that version (0: out of reach of :data:`UNDO_DEPTH` rollbacks, nothing changed)."""
-
-    fastest_us: float
-    now_us: float
-    rolled_back: int
-
-
 #: How often ``apply_moves`` checks the program: once for the batch, after every move, or not at all.
-VerifyMode = Literal["batch", "each", "none"]
 
 #: The exact spellings ``verify`` takes: a value outside these is refused, never silently treated as ``none``.
-VERIFY_MODES: tuple[str, ...] = get_args(VerifyMode)
-
-
-class BatchResult(Record):
-    """What ``apply_moves`` did: every move ``applied``, checked as ``verify`` asked; or ``refused``, the program as
-    before the batch. A refusal names the move (``failed_at``, from 0), the substep that failed (``apply``: the move
-    was refused; ``check``: the program it left computes wrong, or does not build or run, at the small check sizes) and
-    why. A contract refusal (``ValueError``, ``InvalidSDFGError``) and a failed build or run (``RuntimeError``) of a
-    move or check are refused. Any other exception rolls the batch back and propagates to the caller.
-    ``unchecked`` says why no numerical check ran (verify none or no reference)."""
-
-    status: Literal["applied", "refused"]
-    results: tuple[MoveResult, ...] = ()
-    failed_at: int | None = None
-    substep: Literal["apply", "check"] | None = None
-    reason: str = ""
-    unchecked: str = ""
-    #: Why the batch changed nothing, as the refused move's class (:class:`~tactics.records.Refusal`); ``None`` once
-    #: ``applied``, and for a program found wrong by the check, which no class names.
-    refusal: RefusalOutcome | None = None
-    #: Whether a move of the batch was applied with ``force``, past a check that refused it.
-    forced: bool = False
-    #: After an applied batch, the subtree it rewrote (or the whole tree), as :attr:`MoveResult.tree`.
-    tree: str = ""
+VERIFY_MODES: tuple[str, ...] = tuple(VerifyMode)
 
 
 @dataclass(frozen=True, slots=True)
@@ -980,20 +844,6 @@ class CheckData:
     inputs: dict[str, np.ndarray]
     reference: Reference | None
     sizes: dict[str, SymbolValue]
-
-
-class PhaseStep(Record):
-    """What a phase tool did: ``moved`` into ``phase``, or ``refused`` with the reason and the phase unchanged. ``ran``
-    names the defaults of the phases passed on the way (each with what it reported); ``undone``, the phases taken
-    back."""
-
-    status: Literal["moved", "refused"]
-    phase: str
-    reason: str = ""
-    ran: tuple[str, ...] = ()
-    undone: tuple[str, ...] = ()
-    #: Compact summary of moves and kernels from the exited phase for context handoff.
-    summary: str = ""
 
 
 def arrays_equal(first: Mapping[str, np.ndarray], second: Mapping[str, np.ndarray]) -> bool:
@@ -1029,7 +879,8 @@ def references_equal(first: Reference | None, second: Reference | None) -> bool:
 
 @dataclass(slots=True)
 class Checkpoint:
-    """What a change to the program can touch: :meth:`Session.atomic` puts it back when the change fails."""
+    """What a change to the program can touch: :meth:`~tactics.session.Session.atomic` puts it back when the change
+    fails."""
 
     sdfg: dace.SDFG
     unplaced: dace.SDFG | None
@@ -1072,7 +923,7 @@ class PublishingCache[K, V](dict[K, V]):
 
 
 class Session:
-    """Owner of one program SDFG, driven stage by stage."""
+    """Owner of one program SDFG, advanced stage by stage."""
 
     __slots__ = (
         "shown",
@@ -1129,7 +980,7 @@ class Session:
         "focus",
         "kernels_done",
         "kernel_times",
-        "disabled_families",
+        "disabled_moves",
         "authored",
         "agent_phases",
         "sync_mode",
@@ -1143,6 +994,7 @@ class Session:
         "requests",
         "requests_at",
         "requests_mark",
+        "settings",
     )
 
     def __init__(
@@ -1152,51 +1004,47 @@ class Session:
         name: str | None = None,
         work_dir: str | None = None,
         sizes: Mapping[str, SymbolValue] | None = None,
-        codegen: Codegen = "first",
+        codegen: Codegen = Codegen.FIRST,
         namer: Namer | None = None,
-        disabled_families: Iterable[str] = (),
+        settings: RunSettings | None = None,
         catalogue: Mapping[str, AuthoredMove] | None = None,
-        agent_phases: Iterable[str] = (),
-        requests_at: str = "",
-        sync_mode: str = "",
     ) -> None:
-        """:param sizes: Value of every symbol, used to validate and time kernels (stages 5 to 7).
+        """Open a session on ``sdfg``.
+
+        :param sizes: Value of every symbol, used to validate and time kernels (stages 5 to 7).
         :param codegen: How a kernel without a build of its own is built when the program is timed or finalized:
-            ``first``, stage 5's first configuration; ``sweep``, the fastest correct one of stage 6's sweep.
-        :param namer: The row names ``sdfg`` already carries (a copy of another session's); fresh by default.
-        :param disabled_families: Move families (:data:`~tactics.stages.families.FAMILIES`, or ``all``) this run
-            switches off: no listing offers their kinds, no call applies one, and no default runs one.
-        :param catalogue: The authored moves by kind (:mod:`~tactics.stages.authored`); the catalogue folder's by
-            default.
-        :param agent_phases: The phases the agent runs (:mod:`~tactics.stages.phases`); none named: every phase.
-            Every other phase runs its default when the agent passes it.
-        :param requests_at: The phase that ``advance_phase`` enters only after a transformation request, or a reason
-            for none, in the phase before it (``TACTICS_REQUESTS_AT``); empty: never asked.
-        :param sync_mode: ``auto`` (empty: the same) or ``manual`` (:mod:`~tactics.stages.schedule`): only the manual
-            mode has the ``schedule`` phase.
-        :raises ValueError: A name in ``disabled_families`` is no family or in ``agent_phases`` no phase, ``sync_mode``
-            no mode, or a catalogue entry does not load."""
-        #: How streams and synchronization are made; ``manual`` adds the ``schedule`` phase.
-        self.sync_mode = checked_sync_mode(sync_mode)
+            ``first``, stage 5's first configuration. ``sweep``, the fastest correct one of stage 6's sweep.
+        :param namer: The row names ``sdfg`` already carries (a copy of another session's). Fresh by default.
+        :param settings: What the run fixes: the moves switched off (no listing offers them, no call applies one, and
+            no default runs one), the phases its agent runs (every other phase runs its default when the agent passes
+            it), the synchronization mode, the phase requests are asked at and the folder of user moves. Nothing
+            switched off and every phase by default.
+        :param catalogue: The authored moves by kind (:mod:`~tactics.stages.authored`). The settings' catalogue
+            folder's by default, else the judge's.
+        :raises ValueError: A catalogue entry does not load."""
+        #: What the run fixes.
+        self.settings = settings if settings is not None else RunSettings()
+        #: How streams and synchronization are made. ``manual`` adds the ``schedule`` phase.
+        self.sync_mode = self.settings.sync_mode
         #: The schedule phase's edits of the kernels' scheduled bodies, in the order they were applied.
         self.schedule: tuple[ScheduleEdit, ...] = ()
         #: The serial schedule's runs at the check sizes, keyed by what they depend on
         #: (:func:`~tactics.schedule_phase.serial_key`): the stress check of every schedule move compares against them.
         self.serial_runs: SerialRuns | None = None
-        #: The phases the agent runs, in order; the session starts in the first (:meth:`enter_first_phase`).
-        self.agent_phases = checked_phases(agent_phases, self.sync_mode is SyncMode.MANUAL)
+        #: The phases the agent runs, in order. The session starts in the first (:meth:`enter_first_phase`).
+        self.agent_phases = self.settings.phases
         #: The phase the agent is in.
         self.phase: PhaseName = self.agent_phases[0]
         #: The program as the agent left each phase it left, for :meth:`prev_phase`.
         self.phase_exits: dict[PhaseName, Checkpoint] = {}
         #: Where each phase the agent entered starts in :attr:`applied`, for the summary of the phase it leaves.
         self.phase_starts: dict[PhaseName, int] = {}
-        #: The move families switched off for the whole run.
-        self.disabled_families = checked_families(disabled_families)
-        #: The authored moves this session offers, by kind (family ``authored``).
+        #: What is switched off for the whole run.
+        self.disabled_moves = self.settings.disabled
+        #: The authored moves this session offers, by kind (``authored``).
         # a copy: the caller may drop entries from its own catalogue, and the session's listing must not change with it
         self.authored: Mapping[str, AuthoredMove] = (
-            dict(catalogue) if catalogue is not None else load_catalogue(catalogue_dir())
+            dict(catalogue) if catalogue is not None else load_catalogue(self.settings.catalogue or catalogue_dir())
         )
         self.sdfg: dace.SDFG = sdfg
         self.targets = targets if targets is not None else Targets()
@@ -1207,17 +1055,17 @@ class Session:
         self.rows: dict[str, Row] | None = None
         #: Every call that changed the program, in order: moves, defaults, scopes and written kernels.
         self.applied: list[MoveResult] = []
-        #: The folder under which finalize builds a library the judge accepts; the shared folder when ``None``.
+        #: The folder under which finalize builds a library the judge accepts. The shared folder when ``None``.
         self.shared_root: str | None = None
         # labels whose content describe() shows, kept while their rows live, and the work and depth it prints
         self.expanded: dict[str, bool] = {}
         # the tree the agent last read whole, which a move's answer brings up to date with the subtree it rewrote
         self.shown: str | None = None
-        #: How :attr:`shown` was printed (``bodies``, ``deps``), so a move answers in the same print; never with costs,
+        #: How :attr:`shown` was printed (``bodies``, ``deps``), so a move answers in the same print. Never with costs,
         #: which take up to a minute per tree (a tree read with them is answered whole once).
         self.shown_options: tuple[bool, bool] = (False, False)
         #: Replaying a journal of plugin-record version 1, written when ``rewind`` reset the namer and so handed a
-        #: dropped label out again (``plugin_record.REISSUING_SCHEMAS``); never set for a live session.
+        #: dropped label out again (``plugin_record.REISSUING_SCHEMAS``). Never set for a live session.
         self.reissue_dropped_labels = False
         # labels whose leaf bodies describe() prints in another language than the row around them, kept while they live
         self.languages: dict[str, Language] = {}
@@ -1234,9 +1082,9 @@ class Session:
         # the program before its first kernel, its row names, what it holds and whether it is finished, so a new round
         # starts from it
         self.unscoped: tuple[dace.SDFG, Namer, list[MoveResult], bool] | None = None
-        # the program before its first relayout, which every relayout lays out again with all the operations so far
+        # the program before its first request, which every request rewrites again with all the operations so far
         self.unlaid: dace.SDFG | None = None
-        #: The relayout operations the program works on its arguments by, in order; the bench's ``requests``.
+        #: The layout and cast operations the program works on its arguments by, in order. The bench's ``requests``.
         self.layout: tuple[Operation, ...] = ()
         #: The arguments the bench splits over the ranks (its spec's ``mpi.arrays``): their layout is the bench's.
         self.distributed: frozenset[str] = frozenset()
@@ -1268,14 +1116,14 @@ class Session:
         self.bench_inputs: dict[tuple[tuple[str, tuple[int, ...]], ...], dict[str, np.ndarray]] = {}
         # :meth:`performance` of the current program, dropped by every change to it
         self.measured: Measured | None = None
-        #: Per GPU kernel, what set-schedule-gpu chose for its doalls, by label; set again after every placement.
+        #: Per GPU kernel, what set-schedule-gpu chose for its doalls, by label. Set again after every placement.
         self.gpu_choices: dict[str, dict[str, GpuChoice]] = {}
-        #: Per GPU kernel, the device moves made in its placed body, in order; made again after every placement.
+        #: Per GPU kernel, the device moves made in its placed body, in order. Made again after every placement.
         self.device_moves: dict[str, tuple[Move, ...]] = {}
-        #: ``(kernel, mode)``: the floating-point mode a kernel is built in (``set-fp-mode``); a kernel not here is
+        #: ``(kernel, mode)``: the floating-point mode a kernel is built in (``set-fp-mode``). A kernel not here is
         #: built in the mode its sweep picks.
         self.kernel_modes: frozenset[tuple[str, str]] = frozenset()
-        #: The agent's own pass pipeline every CPU kernel is built through (``ir``, pipeline); ``None``: Tactics'.
+        #: The agent's own pass pipeline every CPU kernel is built through (``ir``, pipeline). ``None``: Tactics'.
         self.pipeline: tuple[str, str] | None = None
         #: ``(kernel, block)``: the blocks of each kernel's body that run as its one persistent kernel.
         self.persistent: frozenset[tuple[str, str]] = frozenset()
@@ -1292,9 +1140,9 @@ class Session:
         self.program_version: int = 0
         #: :meth:`origins` as last listed, with :attr:`program_version` and :meth:`listing_state` at that time.
         self.offered_memo: tuple[int, tuple[object, ...], dict[str, Origin]] | None = None
-        #: The rows the last applied move made, with that move's index in :attr:`applied`; any later change voids it.
+        #: The rows the last applied move made, with that move's index in :attr:`applied`. Any later change voids it.
         self.made_by_last: tuple[int, frozenset[str]] = (-1, frozenset())
-        #: The kernel the agent's kernel work is scoped to (:meth:`focus_kernel`); ``None`` before the first.
+        #: The kernel the agent's kernel work is scoped to (:meth:`focus_kernel`). ``None`` before the first.
         self.focus: str | None = None
         #: The kernels the agent marked done (:meth:`done_kernel`) in this kernels phase.
         self.kernels_done: OrderedSet[str] = OrderedSet([])
@@ -1307,15 +1155,15 @@ class Session:
         self.fastest_half: tuple[float, list[MoveResult]] | None = None
         #: The transformations the agent asked for (:meth:`request_transformation`), recorded in order.
         self.requests: list[Request] = []
-        #: The phase entered only after a request or a reason for none (:meth:`requests_refusal`); ``None``: never.
-        self.requests_at: PhaseName | None = checked_phases([requests_at])[0] if requests_at else None
+        #: The phase entered only after a request or a reason for none (:meth:`requests_refusal`). ``None``: never.
+        self.requests_at = self.settings.requests_at
         #: How many :attr:`requests` there were when the agent entered its phase.
         self.requests_mark = 0
 
     @contextmanager
     def atomic(self) -> Iterator[None]:
-        """A failure or a stop inside the block leaves the session as it was: a rewrite in place cannot be undone, so the
-        block runs on the program while a copy waits to replace it. Calls nest; the outermost restores. A nested
+        """A failure or a stop inside the block leaves the session as it was: a rewrite in place cannot be undone, so
+        the block runs on the program while a copy waits to replace it. Calls nest. The outermost restores. A nested
         block still keeps its own program from before it as the checkpoint :meth:`remember` keeps for :meth:`undo`: the
         outer one's is the program before the whole call, and a change made after an undo would rewrite it in place
         (``tune_move`` and ``apply_moves`` run their moves nested under the server's block)."""
@@ -1408,7 +1256,7 @@ class Session:
         return Namer(counters, kept.retired | (handed.retired - set(live)))
 
     def remember(self) -> None:
-        """Keep the program as it was before the change :meth:`atomic` is running, for :meth:`undo`; the last
+        """Keep the program as it was before the change :meth:`atomic` is running, for :meth:`undo`. The last
         :data:`UNDO_DEPTH` changes are kept."""
         assert self.checkpoint is not None, "a change runs under atomic"
         self.history.append(self.checkpoint)
@@ -1418,23 +1266,41 @@ class Session:
         """``done`` on :attr:`applied`, and the program before it kept for :meth:`undo`.
 
         :raises ValueError: ``done`` is no schedule move and breaks one of :attr:`schedule` (the caller's
-            :meth:`atomic` block takes it back), so the refusal comes on the move that broke it, not at a later build."""
+            :meth:`atomic` block takes it back), so the refusal comes on the move that broke it and never at a later
+            build."""
         if self.schedule and done.kind not in SCHEDULE_KINDS:
             self.check_schedule(done.kind)
+        done = self.justified(done)
         self.applied.append(done)
         self.program_version += 1
         self.made_by_last = (-1, frozenset())
         self.remember()
         return done
 
+    def justified(self, done: MoveResult) -> MoveResult:
+        """The applied ``done`` with its legality: the planner's where it found one, else assumed for a forced move,
+        a schedule move and what the agent wrote, else the kind's own.
+
+        :raises ValueError: A kind that is checked or assumed by its arguments came without the planner's finding."""
+        if done.legality is not None:
+            return done
+        authored = done.kind in self.authored or done.kind == "write-kernel"
+        if done.forced or authored or done.kind in ASSUMED_KINDS:
+            legality = Legality.ASSUMED
+        else:
+            legality = MOVES[done.kind].legality if done.kind in MOVES else Legality.CHECKED
+        if legality is Legality.EITHER:
+            raise ValueError(f"{done.kind}: nothing says whether this application is checked or assumed")
+        return done.model_copy(update={"legality": legality})
+
     @undone_on_failure
     def undo(self) -> MoveResult:
         """Back to the program before the last move or default stage :meth:`remember` kept, its row labels and
-        :attr:`applied` included; a label handed out since is never handed out again. Always legal: with nothing kept, it
-        changes nothing."""
+        :attr:`applied` included. A label handed out since is never handed out again. Always legal: with nothing kept,
+        it changes nothing."""
         if not self.history:
             reason = f"nothing to roll back: no change was made, or the last {UNDO_DEPTH} are taken back; unchanged."
-            return MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=(), reason=reason)
+            return self.justified(MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=(), reason=reason))
         saved, counters = self.history.pop(), self.namer.counters
         undone = self.applied[min(len(saved.applied), len(self.applied) - 1)]
         viewed, languages = self.expanded, self.languages
@@ -1445,7 +1311,9 @@ class Session:
         self.expanded |= {label: shown for label, shown in viewed.items() if label in live}
         self.languages |= {label: lang for label, lang in languages.items() if label in live}
         self.namer.counters = {kind: max(n, saved.namer.counters.get(kind, 0)) for kind, n in counters.items()}
-        return MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=undone.labels, reason=f"undid {undone.kind}")
+        return self.justified(
+            MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=undone.labels, reason=f"undid {undone.kind}")
+        )
 
     def request_transformation(
         self,
@@ -1455,7 +1323,7 @@ class Session:
         examples: Sequence[Example | Mapping[str, str]],
         reference: str = "",
     ) -> RequestResult:
-        """Record a transformation no move offers, for the authoring step between rounds; the program is unchanged.
+        """Record a transformation no move offers, for the authoring step between rounds. The program is unchanged.
         Refused, with the reason, when a row is unknown or an example fails a check of
         :mod:`tactics.stages.requests` (``reference``: the task's reference source, which no example may copy)."""
         pairs = [Example.model_validate(example) for example in examples]
@@ -1470,7 +1338,7 @@ class Session:
 
     def keep_fastest(self, report: ProgramReport, measure: MeasureData = MEASURE_FULL) -> Restored | None:
         """After ``performance`` measured ``report`` with ``measure``: a correct program faster than every one before
-        becomes the fastest version; one slower by more than :data:`GUARD_MARGIN` is rolled back to it, when rollbacks
+        becomes the fastest version. One slower by more than :data:`GUARD_MARGIN` is rolled back to it, when rollbacks
         reach it. One rule per measure, no argument besides it: half times never compare with full ones, so no measured
         program is ever lost to a slower one measured the same way. A correctness measure carries no time and keeps
         nothing."""
@@ -1533,7 +1401,7 @@ class Session:
     def inherit_view(self, issued: Mapping[str, int], opened: bool, language: Language | None) -> None:
         """Give the rows a change made in place of the rows it consumed those rows' view: open when one of them was
         expanded, and their language when they shared one. A new row is one named after ``issued`` (the counters
-        before the change); only the outermost new rows take the view, the rows inside them follow it."""
+        before the change). Only the outermost new rows take the view, the rows inside them follow it."""
         if not opened and language is None:
             return
         rows = self.row_index()
@@ -1593,7 +1461,7 @@ class Session:
     # Stage 1: canonicalize
 
     def canonicalize(self) -> str:
-        """Canonicalize up to the fusion stage for the session's targets; returns the new tree."""
+        """Canonicalize for the session's targets, fusion included and nothing after it. Returns the new tree."""
         canonicalize(self.sdfg, self.targets)
         self.finished = False
         self.bump()
@@ -1602,10 +1470,10 @@ class Session:
     # Stage 2: moves
 
     def describe(self, bodies: bool = False, deps: bool = False, costs: bool = False) -> str:
-        """The program as a text tree; rows are named by the labels the labeled calls take.
+        """The program as a text tree. Rows are named by the labels the labeled calls take.
         Every loop and state is a row with what it reads and writes, and a state shows its kernels only once
         :meth:`expand` opened it. ``deps`` puts each kernel's :meth:`kernel_graph` line under its row. ``costs`` adds
-        each loop and map row's work and depth; without it they are :meth:`work_depth`'s, on request."""
+        each loop and map row's work and depth. Without it they are :meth:`work_depth`'s, on request."""
         if costs and self.costs is None:
             self.costs, self.costs_skipped = guarded_work_depth(self.sdfg)
         tree = describe_graph(
@@ -1624,7 +1492,7 @@ class Session:
 
     def work_depth(self, labels: Sequence[str] = (), formula: bool = False) -> str:
         """The work and depth of the rows ``labels`` name (every row with a cost when empty), one line each: under the
-        program's facts, and at the session's sizes unless ``formula``; DaCe's work-depth analysis, run once per
+        program's facts, and at the session's sizes unless ``formula``. DaCe's work-depth analysis, run once per
         program and kept until it changes."""
         rows = self.row_index()
         named = self.named_rows("get_work_depth", tuple(labels)) if labels else list(rows.values())
@@ -1645,12 +1513,14 @@ class Session:
                 lines.append(f"{label}  no work or depth (DaCe's analysis gives none for this row)")
         sizes = ", ".join(f"{name}={value}" for name, value in sorted(self.sizes.items()))
         note = "formulas in the sizes" if formula or not sizes else f"at {sizes}; formula=true for the formulas"
+        if any(isinstance(block, BreakBlock) for block in self.sdfg.all_control_flow_blocks(recursive=True)):
+            note += "; a loop with a break is costed at all its iterations"
         return "\n".join([f"work and depth ({note})", *lines])
 
     def expand(self, labels: Sequence[str]) -> str:
         """Show everything below the states and maps ``labels`` name (kernels, nested maps and leaf bodies, a map's
         nested states, all opened) while the row lives: a move inside it keeps it open, and the rows a move makes in
-        place of an open row open with them (:meth:`inherit_view`); returns what opened, or why nothing did."""
+        place of an open row open with them (:meth:`inherit_view`). Returns what opened, or why nothing did."""
         rows = self.named_rows("expand", tuple(labels))
         if isinstance(rows, MoveResult):
             return f"{spelled(rows.status)}: {rows.reason}"
@@ -1682,7 +1552,7 @@ class Session:
         root: str | None = None,
     ) -> str:
         """:meth:`expand`, :meth:`collapse`, then :meth:`set_language` for ``c`` and ``python``, so one call opens a
-        row, closes some inside it and picks how bodies print; the tree after them, each note first, or only the
+        row, closes some inside it and picks how bodies print. The tree after them, each note first, or only the
         subtree of the row ``root``. Only what is shown changes, never the program."""
         notes = [self.expand(expand)] if expand else []
         if collapse:
@@ -1713,7 +1583,7 @@ class Session:
 
     def changed_tree(self) -> str:
         """What changed in the tree since the agent last read it: the rewritten subtree under the rows around it, or
-        the whole tree; the agent holds the new tree after it."""
+        the whole tree. The agent holds the new tree after it."""
         bodies, deps = self.shown_options
         tree = self.describe(bodies=bodies, deps=deps)
         text = changed_view(self.shown, tree)
@@ -1721,9 +1591,9 @@ class Session:
         return text
 
     def set_language(self, labels: Sequence[str], language: Language) -> str:
-        """Print the leaf bodies below the rows ``labels`` name in ``language`` (Python by default; C shows C++
-        tasklets, intrinsics and inline assembly, as written), until they retire; a row inside one keeps its own
-        choice. Returns what changed, or why nothing did."""
+        """Print the leaf bodies below the rows ``labels`` name in ``language`` (Python by default, and C shows C++
+        tasklets, intrinsics and inline assembly, as written), until they retire. A row inside one keeps its own choice.
+        Returns what changed, or why nothing did."""
         rows = self.row_index()
         unknown = [label for label in labels if label not in rows]
         if unknown:
@@ -1736,9 +1606,9 @@ class Session:
         """Why the program computes wrong at the check sizes, or ``""``: built on a trial (the session is untouched)
         with stage 5's first configuration and run once against the reference.
 
-        :raises RuntimeError: The program does not build or run; that is no wrong result."""
+        :raises RuntimeError: The program does not build or run. That is no wrong result."""
         trial = self.trial()
-        trial.sizes, trial.codegen = dict(check.sizes), "first"
+        trial.sizes, trial.codegen = dict(check.sizes), Codegen.FIRST
         try:
             report = trial.check_program(check.inputs, check.reference)
         finally:
@@ -1754,13 +1624,13 @@ class Session:
         self,
         moves: Sequence[Mapping[str, Any]],
         check: CheckData | None = None,
-        verify: VerifyMode = "batch",
+        verify: VerifyMode = VerifyMode.BATCH,
     ) -> BatchResult:
         """Apply ``moves`` atomically (all or nothing, at most :data:`UNDO_DEPTH` moves) and optionally check
         correctness at check sizes.
 
-        :param verify: ``batch`` checks once at the end (scanning prefixes only on failure); ``each`` checks after
-            every move; ``none`` skips checking."""
+        :param verify: ``batch`` checks once at the end (scanning prefixes only on failure). ``each`` checks after
+            every move. ``none`` skips checking."""
         if verify not in VERIFY_MODES:
             return BatchResult(
                 status="refused",
@@ -1796,11 +1666,11 @@ class Session:
         saved: Checkpoint,
         history: list[Checkpoint],
     ) -> BatchResult:
-        """:meth:`apply_moves` past its argument checks; a refusal restores ``saved`` and ``history`` itself, and
+        """:meth:`apply_moves` past its argument checks. A refusal restores ``saved`` and ``history`` itself, and
         the caller restores them when this raises."""
         results: list[MoveResult] = []
         checked = check if verify != "none" and check is not None and check.reference is not None else None
-        if verify == "none":
+        if verify == VerifyMode.NONE:
             unchecked = "not checked (verify none): performance checks the program"
         elif check is None or check.reference is None:
             unchecked = "the bench has no reference here"
@@ -1837,7 +1707,7 @@ class Session:
             if result.status is not MoveStatus.APPLIED:
                 return refused(index, "apply", str(result.reason) or result.status.name.lower(), result.refusal)
             results.append(result)
-            if checked is not None and verify == "each":
+            if checked is not None and verify == VerifyMode.EACH:
                 try:
                     wrong = self.check_numerics(checked)
                 except RuntimeError as err:
@@ -1846,7 +1716,7 @@ class Session:
                     return refused(index, "check", wrong)
             elif checked is not None and index < len(moves) - 1:
                 after.append(self.saved())
-        if checked is not None and verify == "batch":
+        if checked is not None and verify == VerifyMode.BATCH:
             try:
                 wrong = self.check_numerics(checked)
             except RuntimeError as err:  # the program the whole batch leaves: the check after its last move
@@ -1862,7 +1732,7 @@ class Session:
         )
 
     def first_wrong(self, after: Sequence[Checkpoint], check: CheckData, last_wrong: str) -> tuple[int, str]:
-        """The first wrong move of a failed batch; a later move may repair a wrong prefix, so prefixes are not
+        """The first wrong move of a failed batch. A later move may repair a wrong prefix, so prefixes are not
         monotone and only a forward scan can name the first. The caller restores the pre-batch program afterwards."""
         for index, checkpoint in enumerate(after):
             self.restore(checkpoint)
@@ -1880,7 +1750,7 @@ class Session:
         """Run the default of ``phase``, which the agent does not run, and say what it did."""
         match phase:
             case PhaseName.STRUCTURED:
-                self.run_defaults("moves")
+                self.run_defaults(Stage.MOVES)
                 return f"{phase}: the default moves"
             case PhaseName.SCOPES:
                 kernels = self.default_scopes()
@@ -1895,17 +1765,18 @@ class Session:
         """What leaving ``phase`` does: leaving the scopes places every kernel (what no scope covers gets its default
         scope first)."""
         if phase is PhaseName.SCOPES:
-            self.run_defaults("placement")
+            self.run_defaults(Stage.PLACEMENT)
             return "placement: every kernel placed"
         return None
 
     def pass_phase(self, phase: PhaseName) -> list[str]:
-        """Run ``phase``, which the agent passes, by its default and leave it; what each step did."""
+        """Run ``phase``, which the agent passes, by its default and leave it. What each step did."""
         ran = [self.phase_default(phase)]
         return [*ran, closed] if (closed := self.close_phase(phase)) else ran
 
     def enter_first_phase(self) -> tuple[str, ...]:
-        """Run the defaults of the phases before the agent's first; what they did. Called once, after canonicalization."""
+        """Run the defaults of the phases before the agent's first. What they did. Called once, after
+        canonicalization."""
         order = phase_order(self.sync_mode is SyncMode.MANUAL)
         ran = [line for phase in order[: order.index(self.phase)] for line in self.pass_phase(phase)]
         self.history.clear()
@@ -1937,7 +1808,7 @@ class Session:
 
     def requests_refusal(self, no_requests: str | None) -> str | None:
         """Why ``advance_phase`` waits: it enters :attr:`requests_at`, and since entering its phase the agent neither
-        asked for a transformation nor gave ``no_requests``, one line why it needs none; ``None`` when it may go."""
+        asked for a transformation nor gave ``no_requests``, one line why it needs none. ``None`` when it may go."""
         position = self.agent_phases.index(self.phase) + 1
         entering = self.agent_phases[position] if position < len(self.agent_phases) else None
         if (
@@ -1978,7 +1849,7 @@ class Session:
         return PhaseStep(status="moved", phase=target, undone=(undone,))
 
     def goto_phase(self, phase: str) -> PhaseStep:
-        """Back to the earlier phase ``phase``, every phase after it taken back (:meth:`prev_phase` until there); for
+        """Back to the earlier phase ``phase``, every phase after it taken back (:meth:`prev_phase` until there). For
         a later phase, ``advance_phase``."""
         try:
             (wanted,) = checked_phases([phase], self.sync_mode is SyncMode.MANUAL)
@@ -2003,27 +1874,27 @@ class Session:
         done: object
         changed: object
         match stage:
-            case "moves":
+            case Stage.MOVES:
                 done = changed = self.default_moves()
-            case "finish":
+            case Stage.FINISH:
                 done = changed = self.finish_moves()
-            case "scopes":
+            case Stage.SCOPES:
                 self.keep_unscoped()
                 done = changed = self.default_scopes()
-            case "placement":
+            case Stage.PLACEMENT:
                 self.keep_unscoped()
                 scoped = self.default_scopes() if self.unplaced is None else []
                 placed = self.default_placement()
                 changed = scoped or placed is not None
                 done = placed or PlaceResult(status=MoveStatus.ILLEGAL, reason="the kernels are placed already.")
-            case "round":
+            case Stage.ROUND:
                 return self.rewind()
         if changed:
             self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=f"{DEFAULTS_PREFIX}{stage}", labels=(), reason=""))
         return done
 
     def collapse(self, labels: Sequence[str]) -> str:
-        """Hide the content of the open states and maps ``labels`` name, also one opened with a row around it; returns
+        """Hide the content of the open states and maps ``labels`` name, also one opened with a row around it. Returns
         what closed, and which labels were not open."""
         rows = self.row_index()
         closed = [label for label in labels if label in rows and self.is_open(label)]
@@ -2042,8 +1913,8 @@ class Session:
     def list_moves(
         self, kind: str | None = None, scope: str | None = None, labels: Sequence[str] | None = None
     ) -> list[Move]:
-        """Every legal move right now, of ``kind`` or of every kind, in the program or inside the kernel ``scope``;
-        none when ``scope`` names no kernel. With ``labels``, only the moves whose rows hold every one of them.
+        """Every legal move right now, of ``kind`` or of every kind, in the program or inside the kernel ``scope``.
+        None when ``scope`` names no kernel. With ``labels``, only the moves whose rows hold every one of them.
 
         :raises ValueError: A label names no row of the program or of ``scope``'s body."""
         if scope is not None and scope not in self.kernels():
@@ -2070,10 +1941,16 @@ class Session:
         return [
             move
             for move in moves
-            if switched_off(move.kind, self.disabled_families) is None
-            and (move.kind not in CUDA_ONLY or get_gpu_backend() == "cuda")
+            # an authored kind has no row of the table: authored_moves already left it out when switched off
+            if (move.kind not in MOVES or self.runs_here(move.kind))
+            and (scope is None or move.kind not in MOVES or MOVES[move.kind].reach is not Reach.PROGRAM)
             and wanted <= OrderedSet(move.labels)
         ]
+
+    def runs_here(self, kind: str) -> bool:
+        """Whether the built-in ``kind`` is switched on and this machine's GPU backend has its hardware."""
+        backend = MOVES[kind].backend
+        return switched_off(kind, self.disabled_moves) is None and (backend is None or backend == get_gpu_backend())
 
     def unstaged(self, moves: list[Move], scope: str | None) -> list[Move]:
         """``moves`` without the device moves that would clash with what the GPU kernel ``scope`` holds: staging sets
@@ -2095,9 +1972,9 @@ class Session:
         return found + [m for k in sorted(DEVICE_KINDS) if kind in (None, k) for m in legal_moves(device, k, target)]
 
     def authored_moves(self, kind: str | None, structured: dace.SDFG, scope: str | None) -> list[Move]:
-        """The authored moves of ``kind`` (every kind when ``None``) that match rows of ``structured``; none while
-        their family is off."""
-        if AUTHORED_FAMILY in self.disabled_families:
+        """The authored moves of ``kind`` (every kind when ``None``) that match rows of ``structured``. None while
+        they are switched off."""
+        if Group.AUTHORED in self.disabled_moves:
             return []
         # set only inside a kernel: an answer carries the fields set, and apply_move takes no scope
         scoped: dict[str, str] = {} if scope is None else {"scope": scope}
@@ -2170,6 +2047,7 @@ class Session:
             moves += [
                 Move(kind=CHANGE_PRECISION, labels=(), container=name, dtype="float32")
                 for name in precision_candidates(self.sdfg)
+                if self.sdfg.arrays[name].transient or self.castable(name, "float32")
             ]
         indices = index_candidates(self.sdfg)
         if indices and program_wide:
@@ -2188,9 +2066,13 @@ class Session:
                 for name, lifetime in lifetime_options(self.sdfg)
             ]
         if kind in (None, RELAYOUT) and program_wide and self.relayout_refusal() is None:
-            listed = listed_operation(self.unlaid if self.unlaid is not None else self.sdfg, self.distributed)
-            if listed is not None:
-                moves.append(Move(kind=RELAYOUT, labels=(), operation=listed))
+            unlaid = self.unlaid if self.unlaid is not None else self.sdfg
+            for listed in transposes(unlaid, self.distributed):
+                if self.undeliverable((*self.layout, layout_operation(listed, unlaid, self.distributed))) is None:
+                    moves.append(Move(kind=RELAYOUT, labels=(), operation=listed))
+                    break
+        if kind in (None, COMPLEX_TO_REAL) and program_wide and complex_arrays(self.sdfg):
+            moves.append(Move(kind=COMPLEX_TO_REAL, labels=()))
         if kind in (None, ROLLBACK) and not external_calls(self.sdfg):  # moves close at the first kernel
             moves.append(Move(kind=ROLLBACK, labels=()))
         return moves
@@ -2277,23 +2159,36 @@ class Session:
     def program_change(
         self, kind: str, reason: str, change: Callable[[], None], warning: str | None = None
     ) -> MoveResult:
-        """Apply ``change``, a setting of the whole program, as one change of ``kind``, undone by ``rollback``: every
-        kernel is rendered and built again. ``warning``: what the answer tells the agent besides."""
+        """Apply ``change``, a setting of the kernels, as one change of ``kind``, undone by ``rollback``: every kernel
+        is rendered and built again where it is placed. ``warning``: what the answer tells the agent besides."""
         with self.atomic():
             change()
-            self.unplaced, self.sources, self.builds, self.measured = None, {}, {}, None
+            self.sources, self.builds, self.measured = {}, {}, None
             self.kernel_times = {}
             return self.recorded(
                 MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=(), reason=reason, warning=warning)
             )
 
+    def program_rewrite(
+        self, kind: str, reason: str, rewrite: Callable[[], None], warning: str | None = None
+    ) -> MoveResult:
+        """Apply ``rewrite`` of the whole program as one :meth:`program_change`; a placement of the program before it
+        no longer holds."""
+
+        def change() -> None:
+            rewrite()
+            self.unplaced = None
+            self.bump()
+            self.sdfg.validate()
+
+        return self.program_change(kind, reason, change, warning)
+
     def apply_authored_move(self, move: AuthoredMove, names: tuple[str, ...], scope: str | None) -> MoveResult:
-        """Apply the authored ``move`` on the rows ``names`` (of kernel ``scope``'s body, or the program); refused,
-        with nothing changed, when its family is off, a label is unknown, or the transformation does not apply."""
-        if AUTHORED_FAMILY in self.disabled_families:
+        """Apply the authored ``move`` on the rows ``names`` (of kernel ``scope``'s body, or the program). Refused,
+        with nothing changed, when authored moves are off, a label is unknown, or the transformation does not apply."""
+        if Group.AUTHORED in self.disabled_moves:
             reason = Refused(
-                f"{move.kind} belongs to the family {AUTHORED_FAMILY}, which this run has switched off.",
-                Refusal.FAMILY_OFF,
+                f"{move.kind} belongs to {Group.AUTHORED}, which this run has switched off.", Refusal.CATEGORY_OFF
             )
             return illegal(move.kind, names, reason)
         if len(names) != len(move.rows):
@@ -2306,9 +2201,14 @@ class Session:
             why = apply_authored(program, move, [obj for obj, _ in rows])
             if why is not None:
                 return illegal(move.kind, names, Refused(why, Refusal.WRONG_ROW_KIND))
+            if scope is None:
+                self.unplaced = None
+            elif self.unplaced is not None:
+                self.keep_valid_gpu_choices(scope)
+                self.lower_again()
             self.bump()
             program.validate()
-            self.unplaced, self.sources, self.builds, self.measured = None, {}, {}, None
+            self.sources, self.builds, self.measured = {}, {}, None
             self.kernel_times = {}
             return self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=move.kind, labels=names, reason=move.text))
 
@@ -2321,8 +2221,8 @@ class Session:
         return block is not None and block.label in blocks
 
     def make_persistent(self, names: tuple[str, ...], scope: str | None) -> MoveResult:
-        """Run the rows ``names`` of kernel ``scope`` (for loops, states, doalls for their states; consecutive in one
-        region) as one persistent kernel from now on; refused, before anything changes, when MegakernelLoops fuses
+        """Run the rows ``names`` of kernel ``scope`` (for loops, states, doalls for their states, consecutive in one
+        region) as one persistent kernel from now on. Refused, before anything changes, when MegakernelLoops fuses
         nothing of them in the scheduled body, or the kernel holds a persistent run already."""
         kernels = self.kernels()
         if scope is None:
@@ -2358,8 +2258,8 @@ class Session:
 
     def list_scope_moves(self, kind: str | None = None, scope: str | None = None) -> list[Move]:
         """The moves of the scopes phase legal now, of ``kind`` or every kind: where kernels run (``run-on-*``, every
-        kernel and every run of consecutive kernels), and with ``scope`` the schedules and persistent runs inside it;
-        none when ``scope`` names no kernel."""
+        kernel and every run of consecutive kernels), and with ``scope`` the schedules and persistent runs inside it.
+        None when ``scope`` names no kernel."""
         if scope is not None and scope not in self.kernels():
             return []
         inside = (
@@ -2412,9 +2312,9 @@ class Session:
         return runs
 
     def run_on(self, kind: str, names: tuple[str, ...]) -> MoveResult:
-        """Place the kernels ``names`` on the device ``kind`` names, every other kernel keeping its device; a
+        """Place the kernels ``names`` on the device ``kind`` names, every other kernel keeping its device. A
         ``-persistent`` kind first merges them into one kernel (when several) and runs its longest run of blocks with
-        doalls as one persistent kernel. One change for ``rollback``; refused, with nothing changed, when a name is no
+        doalls as one persistent kernel. One change for ``rollback``. Refused, with nothing changed, when a name is no
         kernel, the GPU is no target, or the kernels cannot run as one."""
         device = "gpu" if kind in (RUN_ON_GPU, RUN_ON_GPU_PERSISTENT) else "cpu"
         kernels = self.kernels()
@@ -2475,7 +2375,7 @@ class Session:
         return merged
 
     def merge_kernels(self, names: tuple[str, ...]) -> str | Refused:
-        """The kernels ``names`` inlined and scoped again as one kernel, its name; or why not: they sit in different
+        """The kernels ``names`` inlined and scoped again as one kernel, its name, or why not: they sit in different
         regions, a block between them holds a doall or another kernel, or their states hold work besides them."""
         homes = [find_state_of_node(self.sdfg, self.kernel(name)) for name in names]
         refused = consecutive_refusal(names, homes)
@@ -2496,7 +2396,7 @@ class Session:
         return str(scoped.reason)
 
     def set_fp_mode(self, scope: str | None, fp_mode: str | None) -> MoveResult:
-        """Build kernel ``scope`` in ``fp_mode`` only, from now on; refused for an unknown kernel or a mode the target
+        """Build kernel ``scope`` in ``fp_mode`` only, from now on. Refused for an unknown kernel or a mode the target
         has no build of."""
         kernels = sorted(self.kernels())
         offered = fp_modes(self.targets.gpu)
@@ -2519,19 +2419,37 @@ class Session:
         return self.program_change(SET_FP_MODE, f"{scope} builds in {fp_mode}", change, PRECISION_WARNING)
 
     def change_precision(self, container: str | None, dtype: str | None) -> MoveResult:
-        """Store the internal array ``container`` as ``dtype``; refused with the reason
-        :func:`~tactics.stages.precision.precision_refusal` gives."""
-        refused = precision_refusal(self.sdfg, container, dtype)
+        """Store the array ``container`` as ``dtype``: an internal one in place, an argument by a ``cast`` request
+        (:meth:`request`). Refused with the reason :func:`~tactics.stages.precision.precision_refusal` gives."""
+        refused = precision_refusal(self.sdfg, container, dtype, self.targets.gpu)
         if refused is not None:
             return illegal(CHANGE_PRECISION, (), refused)
         assert container is not None and dtype is not None, "precision_refusal requires both"
+        stored = f"{container} stored as {dtype}"
+        if not self.sdfg.arrays[container].transient:
+            cast_to = Cast(array=container, to=DTYPES[dtype])
+            done = self.request(
+                CHANGE_PRECISION,
+                stored,
+                lambda unlaid: argument_operation(cast_to, unlaid, self.distributed),
+                PRECISION_WARNING,
+            )
+        else:
 
-        def change() -> None:
-            set_precision(self.sdfg, container, dtype)
-            self.bump()
-            self.sdfg.validate()
+            def rewrite() -> None:
+                set_precision(self.sdfg, container, dtype)
 
-        return self.program_change(CHANGE_PRECISION, f"{container} stored as {dtype}", change, PRECISION_WARNING)
+            done = self.program_rewrite(CHANGE_PRECISION, stored, rewrite, PRECISION_WARNING)
+        mixed = mixed_products(self.sdfg) if done.status is MoveStatus.APPLIED else []
+        if not mixed:
+            return done
+        build = f"arrays of two types now meet in {', '.join(mixed)}, which does not build before {INLINE_LIBRARY}"
+        return done.model_copy(update={"warning": f"{done.warning}; {build}"})
+
+    def castable(self, name: str, dtype: str) -> bool:
+        """Whether a cast of argument ``name`` to ``dtype`` is taken now, for ``list_moves``."""
+        cast_to = Cast(array=name, to=DTYPES[dtype])
+        return self.relayout_refusal() is None and self.undeliverable((*self.layout, cast_to)) is None
 
     def compress_indices(self, kind: str, containers: Sequence[str], dtype: str | None) -> MoveResult:
         """Narrow the integer index arrays ``containers`` to ``dtype``: ``compress-indices`` keeps the original body
@@ -2543,13 +2461,11 @@ class Session:
         target_dtype, _, _ = NARROW_DTYPES[dtype]
         narrow = compress_index_arrays if kind == COMPRESS_INDICES else narrow_index_arrays
 
-        def change() -> None:
+        def rewrite() -> None:
             narrow(self.sdfg, containers, target_dtype)
-            self.bump()
-            self.sdfg.validate()
 
         how = "first-call range check" if kind == COMPRESS_INDICES else "no check"
-        return self.program_change(kind, f"{', '.join(containers)} as {dtype} ({how})", change)
+        return self.program_rewrite(kind, f"{', '.join(containers)} as {dtype} ({how})", rewrite)
 
     def privatize_transient(self, container: str | None) -> MoveResult:
         """Move the program's temporary ``container`` into the one doall body that uses it."""
@@ -2558,41 +2474,69 @@ class Session:
             return illegal(PRIVATIZE_TRANSIENT, (), refused)
         assert container is not None, "privatization_refusal requires one"
 
-        def change() -> None:
+        def rewrite() -> None:
             privatize_transient(self.sdfg, container)
-            self.bump()
-            self.sdfg.validate()
 
-        return self.program_change(PRIVATIZE_TRANSIENT, f"{container} moved into the doall that uses it", change)
+        return self.program_rewrite(PRIVATIZE_TRANSIENT, f"{container} moved into the doall that uses it", rewrite)
 
     def set_lifetime(self, container: str | None, lifetime: str | None) -> MoveResult:
-        """Allocate the temporary ``container`` per ``lifetime``; refused with :func:`lifetime_refusal`'s reason."""
+        """Allocate the temporary ``container`` per ``lifetime``. Refused with :func:`lifetime_refusal`'s reason."""
         refused = lifetime_refusal(self.sdfg, container, lifetime)
         if refused is not None:
             return illegal(SET_LIFETIME, (), refused)
         assert container is not None and lifetime is not None, "lifetime_refusal requires both"
 
-        def change() -> None:
+        def rewrite() -> None:
             change_lifetime(self.sdfg, container, lifetime)
-            self.bump()
-            self.sdfg.validate()
 
-        return self.program_change(SET_LIFETIME, f"{container} has lifetime {lifetime}", change)
+        return self.program_rewrite(SET_LIFETIME, f"{container} has lifetime {lifetime}", rewrite)
+
+    def complex_to_real(self) -> MoveResult:
+        """Store every complex array as a real and an imaginary array, the program computing in real arithmetic and
+        every complex product as real ones (:func:`~tactics.stages.layout.planar`). Before any other change than a
+        relayout, a complex argument the judge takes an ``unzip`` of is passed as its two parts."""
+        if not complex_arrays(self.sdfg):
+            return illegal(COMPLEX_TO_REAL, (), Refused("the program holds no complex array.", Refusal.ARGUMENT))
+        unlaid = self.unlaid if self.unlaid is not None else self.sdfg
+        passed: list[Unzip] = []
+        if self.bench is not None and self.relayout_refusal() is None:
+            for op in complex_arguments(unlaid, self.layout):
+                if self.undeliverable((*self.layout, *passed, op)) is None:
+                    passed.append(op)
+        try:
+            split = planar(self.sdfg, passed)
+        except ValueError as err:  # relayout's refusal, naming what has no split form
+            return illegal(COMPLEX_TO_REAL, (), Refused(str(err), Refusal.ARGUMENT))
+
+        def rewrite() -> None:
+            if passed:
+                self.unlaid, self.layout = unlaid, (*self.layout, *passed)
+            self.sdfg = split
+
+        parts = f"; the call passes {[op.array for op in passed]} as two arrays each" if passed else ""
+        return self.program_rewrite(COMPLEX_TO_REAL, f"complex data stored as real parts{parts}", rewrite)
 
     def relayout_refusal(self) -> str | None:
-        """Why no argument can be laid out now, or None: the layouts come first, before every other change."""
-        # an internal array's layout counts as another change: laying the arguments out again from the program before
-        # the first layout would drop it
-        others = sorted(
-            {move.kind for move in self.applied if move.kind != RELAYOUT or move.reason.endswith(LOCAL_MARK)}
-        )
+        """Why no argument can be laid out or cast now, or None: the requests come first, before every other
+        change."""
+        # each request added one layout operation and one applied move, ahead of every other move: laying the
+        # arguments out again from the program before the first one would drop the rest. complex-to-real adds one move
+        # and as many operations as arguments it splits, so nothing follows it
+        split = [move.kind for move in self.applied if move.kind == COMPLEX_TO_REAL]
+        others = split or sorted({move.kind for move in self.applied[len(self.layout) :]})
         if others:
             return Refused(
-                f"lay the arguments out before any other change; {others} came first (roll them back, or keep the "
-                "layout as it is).",
+                f"lay out or cast the arguments before any other change; {others} came first (roll them back, or keep "
+                "the arguments as they are).",
                 Refusal.ARGUMENT,
             )
         return None
+
+    def undeliverable(self, operations: Sequence[Operation]) -> str | None:
+        """Why no submission of a bench kernel can carry the argument requests ``operations``, or None."""
+        if self.bench is None:
+            return None
+        return judge_refusal(self.bench, operations)
 
     def relayout_local(self, operation: Mapping[str, object]) -> MoveResult:
         """Lay out arrays the program makes itself by ``operation``, in place: no caller sees them, so nothing is
@@ -2603,36 +2547,54 @@ class Session:
         except ValueError as err:  # relayout's refusal, naming what it cannot lay out
             return illegal(RELAYOUT, (), Refused(str(err), Refusal.ARGUMENT))
 
-        def change() -> None:
+        def rewrite() -> None:
             self.sdfg = laid
-            self.bump()
-            self.sdfg.validate()
 
-        return self.program_change(RELAYOUT, f"relayout {op.action.value} {LOCAL_MARK}", change)
+        return self.program_rewrite(RELAYOUT, f"relayout {op.action.value} (internal)", rewrite)
 
     def relayout(self, operation: Mapping[str, object]) -> MoveResult:
-        """Lay one argument out by ``operation`` (one relayout operation, as the bench's ``requests`` take it): the
-        program before its first relayout is laid out again with every operation so far and this one, so each names
-        the digits the ones before it left, as the harness reads the list. An operation on arrays the program makes
-        itself lays them out in place instead, at any point (:meth:`relayout_local`)."""
+        """Lay one argument out by ``operation`` (one relayout operation, as the bench's ``requests`` take it) as a
+        request (:meth:`request`). An operation on arrays the program makes itself lays them out in place instead, at
+        any point (:meth:`relayout_local`)."""
         if names_locals(operation, self.sdfg):
             return self.relayout_local(operation)
+        try:
+            action = parse_operation(dict(operation), "operation").action
+        except ValueError as err:
+            return illegal(RELAYOUT, (), Refused(str(err), Refusal.ARGUMENT))
+        return self.request(
+            RELAYOUT, f"relayout {action.value}", lambda unlaid: layout_operation(operation, unlaid, self.distributed)
+        )
+
+    def request(
+        self,
+        kind: str,
+        reason: str,
+        operation: Callable[[dace.SDFG], Operation],
+        warning: str | None = None,
+    ) -> MoveResult:
+        """Take the argument request ``operation`` builds on the program before its first one: that program is laid
+        out again with every request so far and this one, so each names the digits the ones before it left, as the
+        harness reads the list."""
         refused = self.relayout_refusal()
         if refused is not None:
-            return illegal(RELAYOUT, (), refused)
+            return illegal(kind, (), refused)
         unlaid = self.unlaid if self.unlaid is not None else self.sdfg
         try:
-            op = layout_operation(operation, unlaid, self.distributed)
+            op = operation(unlaid)
+            undeliverable = self.undeliverable((*self.layout, op))
+            if undeliverable is not None:
+                raise ValueError(undeliverable)
             laid = laid_out(unlaid, (*self.layout, op))
-        except ValueError as err:  # relayout's refusal, naming what it cannot lay out
-            return illegal(RELAYOUT, (), Refused(str(err), Refusal.ARGUMENT))
+            laid.validate()
+        # relayout's or the judge's refusal, or a library node that takes one element type only
+        except (ValueError, InvalidSDFGError) as err:
+            return illegal(kind, (), Refused(str(err), Refusal.ARGUMENT))
 
-        def change() -> None:
+        def rewrite() -> None:
             self.unlaid, self.layout, self.sdfg = unlaid, (*self.layout, op), laid
-            self.bump()
-            self.sdfg.validate()
 
-        return self.program_change(RELAYOUT, f"relayout {op.action.value}", change)
+        return self.program_rewrite(kind, reason, rewrite, warning)
 
     @stated_assumption
     def apply_move(
@@ -2662,54 +2624,60 @@ class Session:
         at: Mapping[str, str] | None = None,
         because: str = "",
         lifetime: str | None = None,
+        condition: str | None = None,
+        tolerance: float | None = None,
+        every: int = 1,
     ) -> MoveResult:
-        """Apply one fusion, fission or interchange to the tree rows ``labels`` name; their labels retire, and the rows
+        """Apply one fusion, fission or interchange to the tree rows ``labels`` name. Their labels retire, and the rows
         the move makes are named afresh. Inside a kernel (``scope``), a structured move rewrites its body before
-        placement, which is placed again; a device move (``stage-loads-shared``) rewrites the body as placed, and a
+        placement, which is placed again. A device move (``stage-loads-shared``) rewrites the body as placed, and a
         later placement drops it.
 
         :param kind: A key of :data:`~tactics.stages.moves.MOVE_SHAPES`.
         :param labels: Tree labels in the order the kind takes them: first then second for a fusion, outer then inner
             for an interchange, the map then the body block to cut after for ``subgraph-fission``.
-        :param tile_sizes: For ``tile-doall``, one positive size per dimension of the kernel; for ``tile-for``, one; for
+        :param tile_sizes: For ``tile-doall``, one positive size per dimension of the kernel. For ``tile-for``, one. For
             ``skew-wavefront``, two extents.
         :param implementation: For ``set-library-implementation``, one :meth:`list_moves` offers for the row.
         :param max_iterations: For ``unroll-for`` and ``unroll-doall``, the largest trip count to unroll.
         :param config_values: For ``propagate-config``, the run-time values of scalar arguments and free symbols, a list
-            per name; the program becomes a dispatch between the program specialized for each combination of them and
+            per name. The program becomes a dispatch between the program specialized for each combination of them and
             the program as it was.
         :param symbol: For ``specialize-symbol``, the scalar argument or free symbol to fix.
         :param value: For ``specialize-symbol``, the one value ``symbol`` has on every call.
-        :param scope: The kernel whose body holds the rows, as :meth:`list_kernels` names it; ``None``: the program.
+        :param scope: The kernel whose body holds the rows, as :meth:`list_kernels` names it. ``None``: the program.
         :param operation: For ``relayout``, one relayout operation on an argument (:meth:`relayout`).
         :param lanes: For ``vectorize-doall``, the lanes per vectorized dimension, innermost last.
         :param block: For ``stage-loads-shared`` and ``set-schedule-gpu`` on a kernel doall, the thread block, one size
             per dimension (at most three).
         :param isa: For ``vectorize-doall``, the ISA the tiles are for.
         :param force: For ``for-to-doall``, apply past a refused dependence check: the caller vouches for the arrays.
-        :param schedule: For ``set-schedule-cpu``, the OpenMP schedule; ``chunk`` and ``threads`` go with it.
-        :param container: For ``sink-invariant-code``, the temporary whose statements sink into the row; for
+        :param schedule: For ``set-schedule-cpu``, the OpenMP schedule. ``chunk`` and ``threads`` go with it.
+        :param container: For ``sink-invariant-code``, the temporary whose statements sink into the row. For
             ``lift-transient``, ``privatize-transient`` and ``set-lifetime``, the temporary.
         :param containers: For ``compress-indices`` and ``compress-indices-assumed``, the read-only integer arrays to
-            narrow to ``dtype``.
+            narrow to ``dtype``. For ``exit-on-convergence``, the arrays watched, none for all the loop carries.
+        :param tolerance: For ``exit-on-convergence``, the largest change of an element that counts as none.
+        :param every: For ``exit-on-convergence``, compare in each every-th iteration.
         :param lifetime: For ``set-lifetime``: ``scope``, ``program`` or ``persistent``.
         :param depth: For ``set-pipeline-depth``, the stages of the loop's pipeline (2 or more).
         :param at: For ``split-doall``, the parameter to cut and the expression it is cut at, e.g. ``{"i": "2"}``.
-        :param because: For an assumed kind, the fact about the inputs the move rests on; :func:`stated_assumption`
-            refuses the move without one and repeats it in the answer.
-        :returns: The outcome; nothing but ``applied`` touches the program, and a move that raises leaves it as it was.
+        :param condition: For ``early-exit``, the test after each iteration that leaves the loop.
+        :param because: For an assumed kind, the fact about the inputs the move rests on. :func:`stated_assumption`
+            refuses the move without one and repeats it in the answer. A kind checked or assumed by its arguments
+            needs one only when it is not proven.
+        :returns: The outcome. Nothing but ``applied`` touches the program, and a move that raises leaves it as it was.
         :raises ValueError: ``kind`` is unknown or ``labels`` has the wrong count.
         """
-        del because  # checked and repeated by stated_assumption
         names = tuple(labels)
         if kind in self.authored:
             missing = self.unknown_scope(kind, names, scope)
             if missing is not None:
                 return missing
             return self.apply_authored_move(self.authored[kind], names, scope)
-        family_off = self.call_refusal(kind, names)
-        if family_off is not None:
-            return illegal(kind, names, family_off)
+        off = self.call_refusal(kind, names)
+        if off is not None:
+            return illegal(kind, names, off)
         missing = self.unknown_scope(kind, names, scope)
         if missing is not None:
             return missing
@@ -2754,11 +2722,17 @@ class Session:
                 container=container,
                 depth=depth,
                 at=dict(at or {}),
+                condition=condition,
+                containers=list(containers),
+                tolerance=tolerance,
+                every=every,
+                because=because,
             )
         )
 
     def unknown_scope(self, kind: str, names: tuple[str, ...], scope: str | None) -> MoveResult | None:
-        """``not-found`` when ``scope`` names no kernel of the program, else ``None``: a scoped move names its kernel."""
+        """``not-found`` when ``scope`` names no kernel of the program, else ``None``: a scoped move names its
+        kernel."""
         if scope is not None and scope not in self.kernels():
             return illegal(kind, names, unknown_kernel((scope,), self.kernels()), MoveStatus.NOT_FOUND)
         return None
@@ -2788,6 +2762,8 @@ class Session:
             return self.compress_indices(kind, containers, dtype)
         if kind == RELAYOUT:
             return self.relayout(operation or {})
+        if kind == COMPLEX_TO_REAL:
+            return self.complex_to_real()
         if kind == PRIVATIZE_TRANSIENT:
             return self.privatize_transient(container)
         if kind == SET_LIFETIME:
@@ -2796,7 +2772,7 @@ class Session:
 
     def commit_structured(self, move: Move) -> MoveResult:
         """The rows ``move`` names rewritten by its kind inside its scope (the program when ``None``), brought back
-        to canonical form, named afresh and recorded; a device move is kept per kernel for the next placement."""
+        to canonical form, named afresh and recorded. A device move is kept per kernel for the next placement."""
         kind, names, scope = move.kind, move.labels, move.scope
         structured, device = self.move_programs(scope)
         target = device if kind in DEVICE_KINDS else structured
@@ -2822,6 +2798,10 @@ class Session:
             at=move.at or None,
             symbol=move.symbol,
             value=move.value,
+            condition=move.condition,
+            containers=move.containers,
+            tolerance=move.tolerance,
+            every=move.every,
             in_persistent=kind == SET_SCHEDULE_CPU and self.in_persistent_run(scope, rows[0][1], target),
         )
         if kind == SET_IMPLEMENTATION and isinstance(plan, Rewrite):
@@ -2832,8 +2812,13 @@ class Session:
                     f"{names[0]} takes one of {list(offered)} on this target; not {move.implementation!r}.",
                     Refusal.ARGUMENT,
                 )
+        if kind == EARLY_EXIT and scope is not None and isinstance(plan, Rewrite):
+            plan = self.persistent_exit_refusal(scope, cast(LoopRegion, rows[0][0])) or plan
         if not isinstance(plan, Rewrite):
             return illegal(kind, names, plan)
+        if plan.unproven and not move.because.strip():
+            why = f"{kind} is not proven here: {plan.unproven}. Say why it stays correct (because)."
+            return illegal(kind, names, Refused(why, Refusal.ARGUMENT))
         done = self.committed(kind, names, plan, scope, target)
         if kind in DEVICE_KINDS and scope is not None and done.status is MoveStatus.APPLIED:
             made = Move(
@@ -2841,6 +2826,27 @@ class Session:
             )
             self.device_moves = {**self.device_moves, scope: (*self.device_moves.get(scope, ()), made)}
         return done
+
+    def persistent_exit_refusal(self, scope: str, loop: LoopRegion) -> Refused | None:
+        """Why ``loop`` of kernel ``scope`` takes no early exit: it runs inside the kernel's persistent run or is
+        pipelined, and neither takes a break."""
+        held = {block for kernel, block in self.persistent if kernel == scope}
+        held |= {
+            label
+            for move in self.device_moves.get(scope, ())
+            if move.kind == SET_PIPELINE_DEPTH
+            for label in move.labels
+        }
+        block: ControlFlowBlock | None = loop
+        while block is not None and not isinstance(block, dace.SDFG):
+            if block.label in held:
+                return Refused(
+                    f"{loop.label} is in the persistent run or the pipeline of {scope}, which take no break: roll that "
+                    "move back first.",
+                    Refusal.ARGUMENT,
+                )
+            block = block.parent_graph
+        return None
 
     def committed(
         self, kind: str, names: tuple[str, ...], plan: Rewrite, scope: str | None, target: dace.SDFG
@@ -2900,15 +2906,16 @@ class Session:
                 reason=plan.name,
                 scope=scope,
                 forced=forced,
+                legality=plan.legality,
                 warning=FORCED_WARNING if forced else None,
             )
-            self.recorded(done)
+            done = self.recorded(done)
             self.made_by_last = (len(self.applied) - 1, frozenset(self.labels_in(scope, target) - labels_now))
         return done
 
     def comm_refusal(self, before: Skeleton | None) -> str | None:
         """Which invariant of a program that communicates the change just made breaks, as what it would do
-        (``docs/design/comm-nodes.md``, section 4): I1 the skeleton changes, I3 a row leaves its own state, I2 a block
+        (``docs/design/comm-nodes.rst``, section 4): I1 the skeleton changes, I3 a row leaves its own state, I2 a block
         between a start and its wait touches what is in flight, I4 a kernel holds a row. ``None``: all four hold."""
         reason = (
             skeleton_difference(before, skeleton(self.sdfg))
@@ -2924,7 +2931,7 @@ class Session:
         return None
 
     def call_refusal(self, kind: str, names: tuple[str, ...]) -> str | None:
-        """Why a call of the built-in ``kind`` changes nothing: its family is off; ``None`` when it may go on.
+        """Why a call of the built-in ``kind`` changes nothing: it is switched off. ``None`` when it may go on.
 
         :raises ValueError: ``kind`` is unknown or ``names`` has the wrong count."""
         shape = MOVE_SHAPES[check_kind(kind)]
@@ -2932,16 +2939,19 @@ class Session:
             raise ValueError(f"{kind} takes one label or more; got none")
         if kind not in VARIADIC and len(names) != len(shape):
             raise ValueError(f"{kind} takes {len(shape)} label(s); got {len(names)}")
-        family = switched_off(kind, self.disabled_families)
-        if family is None:
+        off = switched_off(kind, self.disabled_moves)
+        if off is None:
             return None
-        return Refused(f"{kind} belongs to the family {family}, which this run has switched off.", Refusal.FAMILY_OFF)
+        what = (
+            f"{kind} is switched off" if off == kind else f"{kind} belongs to the category {off}, which is switched off"
+        )
+        return Refused(f"{what} for this run.", Refusal.CATEGORY_OFF)
 
     def where_refusal(self, kind: str, scope: str | None) -> str | None:
         """Why ``kind`` does not apply where the call names (kernel ``scope``'s body, or the program): a move of the
         whole program inside a kernel, a schedule on the wrong device, or one that clashes with staging."""
-        if scope is not None and kind in PROGRAM_ONLY:
-            return Refused(f"{kind} {PROGRAM_ONLY[kind]}: name no scope.", Refusal.ARGUMENT)
+        if scope is not None and MOVES[kind].reach is Reach.PROGRAM:
+            return Refused(f"{kind} acts on the whole program, not a kernel's body: name no scope.", Refusal.ARGUMENT)
         refusal = self.scope_refusal(kind, scope)
         if refusal is not None or scope is None or (kind != SET_SCHEDULE_GPU and kind not in DEVICE_KINDS):
             return refusal
@@ -2954,7 +2964,7 @@ class Session:
         values: Sequence[Sequence[int]],
         inputs: dict[str, np.ndarray],
         reference: Reference | None,
-        codegen: Codegen = "first",
+        codegen: Codegen = Codegen.FIRST,
         scope: str | None = None,
     ) -> TuneResult:
         """Measure the program with the move ``kind`` on ``labels`` (in kernel ``scope``, as :meth:`apply_move`) at
@@ -2962,7 +2972,7 @@ class Session:
         stands: each value is applied, measured at the full size (as ``get_performance`` with measure full), and taken
         back. A value the move refuses, or whose program fails validation, is reported and the others still run. The
         fastest correct value that beats the program as it stands by more than :data:`GUARD_MARGIN` is then applied
-        again and marked ``kept``; with none, the program ends as it was. Either way the labels are those a session
+        again and marked ``kept``. With none, the program ends as it was. Either way the labels are those a session
         that applies only the kept value hands out, and the rollback history is the agent's own.
 
         :raises RuntimeError: The kept value, which applied and was taken back, does not apply again."""
@@ -3028,7 +3038,7 @@ class Session:
     def tuned_value(
         self, sizes: Sequence[int], report: ProgramReport, limit: float, now: TunedValue, *, budget_bound: bool
     ) -> TunedValue:
-        """What one tuned size measured; a run its :func:`run_limit` cut is ``stopped``, not ``failed``."""
+        """What one tuned size measured. A run its :func:`run_limit` cut is ``stopped`` and never ``failed``."""
         stopped = timeout_reached(report.error, limit)
         status = (
             TunedValueStatus.STOPPED
@@ -3046,10 +3056,10 @@ class Session:
         )
 
     def forget_stopped_verdicts(self, limit: float) -> None:
-        """Drop the kernel verdicts the :func:`run_limit` of ``limit`` seconds cut short: the builds are shared with every
-        trial, and a later measurement under the full limit must check those kernels again, not read the timeout.
-        Checkpoints hold their own copies of the builds, so their stale timeouts go too: a later ``undo`` must not
-        resurrect a verdict this call dropped."""
+        """Drop the kernel verdicts the :func:`run_limit` of ``limit`` seconds cut short: the builds are shared with
+        every trial, and a later measurement under the full limit must check those kernels again and never read the
+        timeout. Checkpoints hold their own copies of the builds, so their stale timeouts go too: a later ``undo`` must
+        not resurrect a verdict this call dropped."""
         for build in [*self.builds.values(), *self.first_builds.values()]:
             if build.verdict is not None and timeout_reached(build.verdict.error, limit):
                 build.verdict = None
@@ -3064,8 +3074,8 @@ class Session:
 
     def inverse_of_last(self, kind: str, names: tuple[str, ...], scope: str | None, force: bool) -> MoveResult | None:
         """``kind`` on ``names`` answered by :meth:`undo`, when it exactly takes back the last change: the inverse
-        (:data:`~tactics.stages.families.INVERSE`) of the last applied move, in its scope, on rows that move made, and
-        on all the rows the inverse takes (a part of a listed inverse's rows is not the inverse); else ``None``. A sized
+        (:data:`~tactics.stages.categories.INVERSE`) of the last applied move, in its scope, on rows that move made, and
+        on all the rows the inverse takes (a part of a listed inverse's rows is not the inverse), else ``None``. A sized
         inverse (a tile after an untile) is never one: its size makes another program."""
         index, made = self.made_by_last
         if force or not self.history or index != len(self.applied) - 1 or not set(names) <= made:
@@ -3080,7 +3090,9 @@ class Session:
         reason = (
             f"rollback: {kind} on the rows {last.kind} made takes it back; the program and its labels are as before it"
         )
-        return MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=names, reason=reason, scope=scope)
+        return self.justified(
+            MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=names, reason=reason, scope=scope)
+        )
 
     def metrics(self, label: str) -> str:
         """Symbolic work and depth of a top-level map, a top-level loop or a kernel, by DaCe's analyses."""
@@ -3102,10 +3114,10 @@ class Session:
     @undone_on_failure
     def default_moves(self) -> str:
         """Stage 2 default: the wavefronts canonicalization left to the moves, then canonicalization's fusion stage and
-        the stages after it, each unless its family is switched off."""
-        if not self.targets.wavefront and WAVEFRONT_FAMILY not in self.disabled_families:
+        the stages after it, each unless its move (``skew-wavefront``, ``doall-fusion``) is switched off."""
+        if not self.targets.wavefront and switched_off("skew-wavefront", self.disabled_moves) is None:
             skew_wavefronts(self.sdfg, self.targets)
-        if DEFAULT_MOVES_FAMILY in self.disabled_families:
+        if switched_off("doall-fusion", self.disabled_moves) is not None:
             return self.finish_moves()
         fuse_and_finish(self.sdfg, self.targets)
         self.unplaced, self.finished = None, True
@@ -3135,7 +3147,7 @@ class Session:
 
     def rewind(self) -> str:
         """Back to the program before its first kernel, row labels and :attr:`applied` included, so the moves work on
-        it again; the scopes, the placement and every kernel's code are dropped. Without a kept program this changes
+        it again. The scopes, the placement and every kernel's code are dropped. Without a kept program this changes
         nothing."""
         if self.unscoped is not None:
             # a copy: a failure puts the kept program back through :meth:`atomic`
@@ -3153,7 +3165,7 @@ class Session:
     @undone_on_failure
     def default_scopes(self) -> list[KernelScope]:
         """Stage 3 default (:func:`~tactics.stages.scopes.default_units`): parallel maps, loops and conditionals of
-        the program by its rules, large maps split first; returns the new kernels."""
+        the program by its rules, large maps split first. Returns the new kernels."""
         self.end_moves()
         lowered = lower_default_scopes(self.sdfg, self.targets)
         if lowered:
@@ -3174,7 +3186,7 @@ class Session:
     @undone_on_failure
     def persist_temporaries(self, min_bytes: int = PERSISTENT_MIN_BYTES) -> MoveResult:
         """Option, any time after the moves: allocate each large temporary of the program once, at init, instead of on
-        every call (:func:`~tactics.build.sdfg.make_persistent`). It changes no loop; it saves the page faults of
+        every call (:func:`~tactics.build.sdfg.make_persistent`). It changes no loop. It saves the page faults of
         fresh memory on each call. Needs :attr:`sizes`, to know which temporaries are large.
 
         :param min_bytes: Smallest temporary, in bytes at :attr:`sizes`, that is kept.
@@ -3228,7 +3240,7 @@ class Session:
     @undone_on_failure
     def unset_scope(self, name: str) -> MoveResult:
         """Inline the kernel ``name`` back into the program: the inverse of :meth:`set_scope`. A placement is
-        dropped first, as a new :meth:`place` would; its kernel source and tuning are dropped with the kernel.
+        dropped first, as a new :meth:`place` would. Its kernel source and tuning are dropped with the kernel.
 
         :returns: ``applied`` with ``name`` as ``reason``, or why nothing changed.
         """
@@ -3304,7 +3316,7 @@ class Session:
     def place(self, devices: dict[str, str] | None = None) -> PlaceResult:
         """Run each kernel on a device. Kernels ``devices`` leaves out keep the default: parallel kernels on the GPU
         when it is a target, the rest on the CPU. A GPU kernel is offloaded inside its call, copying its arguments at
-        its own boundary; :meth:`insert_copies` moves those copies into the program. A later call starts again from
+        its own boundary. :meth:`insert_copies` moves those copies into the program. A later call starts again from
         the program before the first placement.
 
         :param devices: Kernel name -> ``cpu`` or ``gpu``.
@@ -3350,7 +3362,7 @@ class Session:
         interfaces: dict[str, tuple[object, ...]],
         builds: dict[str, KernelBuild],
     ) -> PlaceResult:
-        """Bump the program after a placement; a build stays linked while its kernel's ``interfaces`` entry holds."""
+        """Bump the program after a placement. A build stays linked while its kernel's ``interfaces`` entry holds."""
         set_gpu_choices(self.sdfg, self.gpu_choices)
         self.restage()
         self.bump()
@@ -3372,7 +3384,7 @@ class Session:
         self.restage()
 
     def restage(self) -> None:
-        """Make each GPU kernel's device moves again on its placed body, which a placement lowers afresh; a move the
+        """Make each GPU kernel's device moves again on its placed body, which a placement lowers afresh. A move the
         body no longer takes (its kernel left the GPU, or a move inside it changed its rows) is dropped."""
         devices = self.devices()
         kept: dict[str, tuple[Move, ...]] = {}
@@ -3407,7 +3419,7 @@ class Session:
     def finalize_scope(self) -> PlaceResult:
         """The end of the scopes phase's work: what no run-on move placed gets its default device, and the GPU kernels'
         host/device copies move into the program (:meth:`default_placement`). From here the program is the one the
-        later phases build, so a measurement is worth taking; the answer says so."""
+        later phases build, so a measurement is worth taking. The answer says so."""
         done = self.default_placement()
         result = done if done is not None else PlaceResult(status=MoveStatus.APPLIED, devices=self.devices())
         if result.status is not MoveStatus.APPLIED:
@@ -3417,7 +3429,7 @@ class Session:
 
     def default_placement(self) -> PlaceResult | None:
         """Stage 4 default: :meth:`place` unless placed, then :meth:`insert_copies` while a GPU kernel copies inside
-        its call; ``None`` when both are done."""
+        its call. ``None`` when both are done."""
         done = self.place() if self.unplaced is None else None
         if "gpu" in self.devices().values() and not has_device_memory(self.sdfg):
             done = self.insert_copies()
@@ -3537,7 +3549,7 @@ class Session:
             PIPELINES[ir]([unit], compiler, pipeline, archive, [*src.link, *cpu_runtime_libraries(compiler)])
         return Variant(compiler, PIPELINE_FP_MODE, ir, (pipeline,), f"{ir}-pipeline"), archive
 
-    # The kernel phase: one kernel in focus at a time (docs/phases.md)
+    # The kernel phase: one kernel in focus at a time (docs/phases.rst)
 
     def focus_kernel(self, name: str) -> KernelFocus:
         """Scope the kernel work to the kernel ``name``, reopening it when it was done: its files, one per
@@ -3632,9 +3644,9 @@ class Session:
         return "\n".join(lines) + "\n"
 
     def write_kernel(self, files: Mapping[str, str], reps: int = TIMED_REPS, checked: bool = True) -> KernelOutcome:
-        """Replace units of the kernel in focus by ``files`` (file name -> whole unit; a unit left out keeps its
-        text) and link them when they match its oracle (:meth:`set_kernel_source`). The answer adds the kernel's
-        time before, measured now when no call measured it yet, and the kernels not done besides it.
+        """Replace units of the kernel in focus by ``files`` (file name -> whole unit, and a unit left out keeps its
+        text) and link them when they match its oracle (:meth:`set_kernel_source`). The answer adds the kernel's time
+        before, measured now when no call measured it yet, and the kernels not done besides it.
 
         :param checked: False for a rebuild's repeat: built and linked unchecked, nothing timed.
         :raises ValueError: No kernel is in focus."""
@@ -3682,7 +3694,7 @@ class Session:
         return KernelOutcome(kernel=name, status=KernelStatus.OK, time_us=verdict.time_us)
 
     def done_kernel(self) -> KernelDone:
-        """Mark the kernel in focus done and clear the focus; the answer names the next kernel no source was written
+        """Mark the kernel in focus done and clear the focus. The answer names the next kernel no source was written
         for.
 
         :raises ValueError: No kernel is in focus."""
@@ -3702,12 +3714,12 @@ class Session:
         :param source: A translation unit defining ``extern "C" void <name>(...)`` with the parameters, in order, of
             the default unit (:meth:`kernel_source` before any change). A GPU kernel may be two units, host then
             device, split by the line ``DEVICE_UNIT_MARKER``, as :meth:`kernel_source` returns it.
-        :param language: ``cpp`` (C++ with OpenMP) for a CPU kernel; for a GPU kernel ``cuda`` or ``hip``, the
+        :param language: ``cpp`` (C++ with OpenMP) for a CPU kernel. For a GPU kernel ``cuda`` or ``hip``, the
             dialect of this machine's GPU backend.
         :param checked: False for a rebuild's repeat: the source matched its oracle when it was written, so it is
             built and linked unchecked.
-        :returns: The outcome; ``ok`` and ``unchecked`` change the kernel's library. ``unchecked`` had no oracle to match
-            (:func:`~tactics.stages.kernel.measure_kernel`), so the whole program checks the kernel.
+        :returns: The outcome. ``ok`` and ``unchecked`` change the kernel's library. ``unchecked`` had no oracle to
+            match (:func:`~tactics.stages.kernel.measure_kernel`), so the whole program checks the kernel.
         """
         named = COMMUNICATION_SYMBOL.search(source)
         if named is not None:
@@ -3778,8 +3790,8 @@ class Session:
     def set_pipeline(self, ir: str, pipeline: str) -> MoveResult:
         """Build every kernel through the agent's own pass ``pipeline`` from now on (``ir``: ``llvm`` for ``opt
         -passes``, ``mlir`` for ``polygeist-opt --pass-pipeline``): the LLVM and MLIR agents' one setting, undone by
-        ``rollback``. The pipeline's syntax is checked now; each build is checked by the reference at
-        ``performance``, not proven."""
+        ``rollback``. The pipeline's syntax is checked now. Each build is checked by the reference at ``performance``
+        and never proven."""
         kind = f"{ir}-pipeline"
         compiler = shutil.which(PIPELINE_COMPILER)
         reason = (
@@ -3798,7 +3810,7 @@ class Session:
 
         return self.program_change(kind, f"every kernel builds through {pipeline}", change)
 
-    # The MLIR and LLVM agent (docs/design/mlir-llvm-agent.md): passes as moves, kept as the "moves" pipeline
+    # The MLIR and LLVM agent (docs/design/mlir-llvm-agent.rst): passes as moves, kept as the "moves" pipeline
 
     def pass_program(self) -> PassProgram:
         """The MLIR and LLVM moves applied so far and the agent's phase."""
@@ -3806,17 +3818,22 @@ class Session:
             return parsed(self.pipeline[1])
         return PassProgram()
 
-    def pass_units(self) -> dict[str, Path]:
-        """Each CPU kernel's CPF unit, as the moves start from it: on a trial when the program has no kernels yet."""
+    def pass_units(self, folder: Path) -> dict[str, Path]:
+        """A copy in ``folder`` of each CPU kernel's CPF unit, as the moves start from it: made on a trial when the
+        program has no kernels yet."""
         session = self
         if not self.kernels():
             session = self.trial()
             session.default_scopes()
-        return {
-            name: session.default_kernel(name).unit
-            for name, ext in session.kernels().items()
-            if kernel_device(ext) == "cpu"
-        }
+        try:
+            return {
+                name: copied_unit(session.default_kernel(name).unit, folder / name)
+                for name, ext in session.kernels().items()
+                if kernel_device(ext) == "cpu"
+            }
+        finally:
+            if session is not self:
+                shutil.rmtree(session.work_dir, ignore_errors=True)
 
     def pass_ir(self, program: PassProgram, folder: Path) -> dict[str, str]:
         """Each CPU kernel's IR after ``program``'s moves, MLIR in the MLIR phase, LLVM after: built in ``folder``.
@@ -3824,10 +3841,7 @@ class Session:
         :raises PipelineError: A step failed, with its output."""
         compiler = shutil.which(PIPELINE_COMPILER) or PIPELINE_COMPILER
         out: dict[str, str] = {}
-        for name, unit in self.pass_units().items():
-            copy_of = folder / name / unit.name
-            copy_of.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(unit, copy_of)
+        for name, copy_of in self.pass_units(folder).items():
             if program.phase == "mlir":
                 out[name] = mlir_after(copy_of, compiler, program.of("mlir")).read_text()
             else:
@@ -3872,7 +3886,7 @@ class Session:
         return self.program_change(f"{program.phase}-{kind}", f"{move.text()} {' '.join(move.knobs())}".strip(), change)
 
     def advance_pass_phase(self) -> MoveResult:
-        """From the MLIR moves to the LLVM moves; the MLIR moves are closed after it."""
+        """From the MLIR moves to the LLVM moves. The MLIR moves are closed after it."""
         program = self.pass_program()
         if program.phase == "llvm":
             return illegal("advance-pass-phase", (), Refused("the LLVM phase is the last one", Refusal.ARGUMENT))
@@ -3913,20 +3927,20 @@ class Session:
         return measure_kernel(archive, src, self.kernel_probe(name, src), reps, fp_mode)
 
     def prepare_kernel(self, name: str) -> Prepared:
-        """The kernel's NumPy oracle, from the boundary its source was rendered from. Not the node's: binding a library
-        sets the node's ``abi_order`` to the built entry's parameters, which drop a symbol the body never reads
-        (``NSUB`` of a nest inside the substep loop), and the oracle would no longer take what validation passes."""
+        """The kernel's NumPy oracle, from the boundary its source was rendered from. Binding a library sets the node's
+        ``abi_order`` to the built entry's parameters, which drop a symbol the body never reads, so the node's boundary
+        would no longer take what validation passes."""
         if name not in self.prepared:
             self.prepared[name] = prepare(self.default_kernel(name).boundary, name)
         return self.prepared[name]
 
     def keep_bench_inputs(self, inputs: Mapping[str, np.ndarray]) -> None:
-        """Keep the bench's data ``inputs`` for kernel probes; a draw at the same shapes replaces the one before."""
+        """Keep the bench's data ``inputs`` for kernel probes. A draw at the same shapes replaces the one before."""
         key = tuple(sorted((name, np.shape(value)) for name, value in inputs.items()))
         self.bench_inputs[key] = {name: np.asarray(value) for name, value in inputs.items()}
 
     def kernel_probe(self, name: str, src: KernelSource) -> Probe:
-        """What builds of the kernel are measured on; without :attr:`check_sizes` the oracle runs at the kernel's sizes
+        """What builds of the kernel are measured on. Without :attr:`check_sizes` the oracle runs at the kernel's sizes
         however long it takes."""
         prep, sizes = self.prepare_kernel(name), self.kernel_sizes(name)
         bench = list(self.bench_inputs.values())
@@ -3948,8 +3962,8 @@ class Session:
         return self.sizes
 
     def kernel_sizes(self, name: str) -> dict[str, SymbolValue]:
-        """The sizes plus, for a kernel inside a sequential loop, a middle value of each loop iterator it takes;
-        a value given in ``sizes`` wins."""
+        """The sizes plus, for a kernel inside a sequential loop, a middle value of each loop iterator it takes.
+        A value given in ``sizes`` wins."""
         sizes = self.need_sizes()
         return {**self.loop_values(name, sizes), **sizes}
 
@@ -3961,10 +3975,10 @@ class Session:
 
     def sweep(self, name: str, reps: int = TIMED_REPS, compilers: list[str] | None = None) -> Sweep:
         """Build and time the kernel's current source under every configuration of its device, link the fastest
-        correct one, and summarize the sweep; ``config`` is the winner's compiler, FP mode, cost model, flags, time.
+        correct one, and summarize the sweep. ``config`` is the winner's compiler, FP mode, cost model, flags, time.
 
-        :param compilers: Toolchain names to keep (``gcc``, ``clang``, ``nvcc``, ``nvcc-13.1``, ``hipcc``, ...); every one
-            discovered for the kernel's device when ``None``.
+        :param compilers: Toolchain names to keep (``gcc``, ``clang``, ``nvcc``, ``nvcc-13.1``, ``hipcc``, ...). Every
+            one discovered for the kernel's device when ``None``.
         """
         build = self.builds.get(name)
         src = build.source if build is not None else self.default_kernel(name)
@@ -4008,10 +4022,10 @@ class Session:
 
     def default_build(self, name: str) -> None:
         """Build and link a kernel that has no build: stage 5's first configuration, or under ``codegen="sweep"``
-        the winner of stage 6's sweep (one swept before for the same source and sizes is relinked, not swept again;
-        a sweep without a correct winner falls back to the first configuration, and so does a kernel taking a symbol
+        the winner of stage 6's sweep (one swept before for the same source and sizes is relinked and never swept again.
+        A sweep without a correct winner falls back to the first configuration, and so does a kernel taking a symbol
         only the running program computes, or one without a NumPy oracle: nothing checks its variants)."""
-        if self.codegen == "first" or self.pipeline is not None:
+        if self.codegen == Codegen.FIRST or self.pipeline is not None:
             self.first_build(name)
             return
         src = self.default_kernel(name)
@@ -4053,10 +4067,10 @@ class Session:
         Under ``codegen="first"`` without a pass pipeline, each kernel is looked up in :attr:`first_builds` and
         rendered one after another (Python), then every kernel not built before is compiled in a thread pool of
         :func:`build_workers` (the compiler runs outside the interpreter), then each is linked in the order of
-        ``names``. The result is the serial one's: the same units, variants and archives, bound in the same order; a
+        ``names``. The result is the serial one's: the same units, variants and archives, bound in the same order. A
         failed build raises once the kernels before it are linked. Any other codegen builds one after another."""
         todo = [name for name in dict.fromkeys(names) if name not in self.builds]
-        if self.codegen != "first" or self.pipeline is not None:
+        if self.codegen != Codegen.FIRST or self.pipeline is not None:
             for name in todo:
                 self.default_build(name)
             return
@@ -4096,16 +4110,16 @@ class Session:
     # Stage 7: feedback
 
     def last_change(self) -> str:
-        """The change applied last, as a hint names it (``<kind> on <labels>``); empty before any."""
+        """The change applied last, as a hint names it (``<kind> on <labels>``). Empty before any."""
         if not self.applied:
             return ""
         done = self.applied[-1]
         return f"{done.kind} on {', '.join(done.labels)}" if done.labels else done.kind
 
     def origins(self) -> dict[str, Origin]:
-        """Every row of the program by label: what it is and the kinds of the moves offered on it (issue #88). Listed
+        """Every row of the program by label: what it is and the kinds of the moves offered on it. Listed
         again only when :attr:`program_version` or anything in :meth:`listing_state` changed: on a large program the
-        listing is most of a ``get_performance`` call (fv3_dycore: 46 s of about 72 s at M)."""
+        listing is most of a ``get_performance`` call."""
         state = self.listing_state()
         memo = self.offered_memo
         if memo is not None and memo[0] == self.program_version and same_objects(memo[1], state):
@@ -4138,7 +4152,7 @@ class Session:
             self.persistent,
             self.applied,
             self.authored,
-            self.disabled_families,
+            self.disabled_moves,
         )
 
     def feedback(self, reps: int = TIMED_REPS) -> str:
@@ -4192,13 +4206,10 @@ class Session:
         (:meth:`default_build`), then the program is rendered in the bench C ABI and built, each kernel linked from
         its own archive. A sweep's winner is kept in :attr:`swept`, so an unchanged program is not swept again.
 
-        :param out_dir: Where the library is built; ``<work_dir>/final`` when ``None``.
+        :param out_dir: Where the library is built. ``<work_dir>/final`` when ``None``.
         """
         if self.bench is None:
             raise ValueError("this session was not started from a bench kernel; set Session.bench to finalize")
-        refused = layout_refusal(self.layout)
-        if refused is not None:
-            raise ValueError(refused)
         # all of it on a trial, so a stop anywhere changes nothing and keeps the session and its sweeps
         with self.stopper.armed():
             trial = self.trial()
@@ -4210,26 +4221,26 @@ class Session:
                 trial.default_builds(ext.name for ext in external_calls(trial.sdfg))
                 variants = {name: build.variant.label for name, build in trial.builds.items()}
                 final_dir = out_dir or self.work_dir / "final"
-                return assemble(trial.sdfg, self.bench, variants, final_dir, requests_of(self.layout))
+                return assemble(trial.sdfg, self.bench, variants, final_dir, requests_of(self.layout, self.bench.names))
             finally:
                 # the library holds the kernels' archives; a long session would otherwise keep every trial until it exits
                 shutil.rmtree(trial.work_dir, ignore_errors=True)
 
-    def trial(self) -> Session:
-        """A copy of this session in its own work directory, at the same stage, for defaults that must not stick."""
+    def trial(self, sizes: Mapping[str, SymbolValue] | None = None) -> Session:
+        """A copy of this session in its own work directory, at the same stage, for defaults that must not stick.
+
+        :param sizes: The sizes the copy measures at, where no time taken at the session's holds; the session's own
+            when ``None``."""
         # same labels, same namer state: what was read on this session names the same rows of the copy
         copied = Session(
             copy.deepcopy(self.sdfg),
             self.targets,
             self.name,
-            sizes=self.sizes,
+            sizes=self.sizes if sizes is None else dict(sizes),
             codegen=self.codegen,
             namer=copy.deepcopy(self.namer),
             catalogue=self.authored,
-            agent_phases=self.agent_phases,
-            disabled_families=self.disabled_families,
-            requests_at=self.requests_at or "",
-            sync_mode=self.sync_mode,
+            settings=self.settings,
         )
         # a winner or first build the trial makes is keyed by its source and sizes, so it also serves the session
         copied.swept, copied.swept_dir = PublishingCache(self.swept), self.swept_dir
@@ -4245,6 +4256,10 @@ class Session:
         copied.schedule = self.schedule
         # the copied kernels link this session's libraries, so the trial measures them instead of rebuilding defaults
         copied.sources, copied.builds = dict(self.sources), dict(self.builds)
+        if sizes is not None:
+            copied.builds = {name: dataclasses.replace(build, verdict=None) for name, build in self.builds.items()}
+        # a placement of the copy lowers the kernels afresh and sets these again
+        copied.gpu_choices, copied.device_moves = self.gpu_choices, self.device_moves
         return copied
 
     def performance(
@@ -4260,9 +4275,9 @@ class Session:
         the whole program (checked against ``reference`` when given), its offloading and each kernel are timed. Reused
         for the same arguments until the program changes.
 
-        :param codegen: How the kernels without a build of their own are built for this measurement; the session's
+        :param codegen: How the kernels without a build of their own are built for this measurement. The session's
             own ``codegen`` when ``None``.
-        :param sizes: The sizes to measure at; the session's own when ``None`` (a half measure passes half of
+        :param sizes: The sizes to measure at. The session's own when ``None`` (a half measure passes half of
             them)."""
         codegen = codegen if codegen is not None else self.codegen
         cached = self.measured
@@ -4277,10 +4292,8 @@ class Session:
             return cached[4]
         with self.stopper.armed():
             origins = self.origins()  # the rows as the agent sees them, before the trial cuts them into kernels
-            trial = self.trial()
+            trial = self.trial(sizes)
             trial.codegen = codegen
-            if sizes is not None:
-                trial.sizes = dict(sizes)
             try:
                 measured = trial.measure(inputs, reference, reps, origins, self.last_change())
             finally:
@@ -4307,13 +4320,15 @@ class Session:
             assert self.unlaid is not None, "a laid-out program keeps the program before its layout"
             layouts = argument_layouts(self.unlaid, self.layout)
             sizes = {name: int(value) for name, value in self.sizes.items()}
-            inputs = physical_inputs(inputs, layouts, sizes)
+            parts = unzipped(self.layout)
+            inputs = physical_inputs(inputs, layouts, sizes, parts)
             if reference is not None:
-                reference = dataclasses.replace(reference, layouts=layouts, sizes=sizes)
+                reference = dataclasses.replace(reference, layouts=layouts, sizes=sizes, parts=parts)
         return devices, moves, inputs, reference
 
     def check_program(self, inputs: dict[str, np.ndarray], reference: Reference | None) -> ProgramReport:
-        """Build and run the whole program once against ``reference`` without per-kernel evidence or compiler remarks."""
+        """Build and run the whole program once against ``reference`` without per-kernel evidence or compiler
+        remarks."""
         devices, _, inputs, reference = self.whole_program_run(inputs, reference)
         self.default_builds(ext.name for ext in external_calls(self.sdfg))
         return time_program(
@@ -4329,11 +4344,12 @@ class Session:
         """Whether the whole program is correct at ``sizes``, without timing it: on a :meth:`trial`, the default
         scopes when none is defined, the default placement when none is chosen and the default kernel builds, then the
         program built and run once against ``reference``. The structured report carries the verdict but no time, and
-        there are no kernel times or hints: a check says whether the program is right, not how fast it is."""
+        there are no kernel times or hints: a check says whether the program is right and says nothing about its
+        speed."""
         with self.stopper.armed():
             trial = self.trial()
             # stage 5's first configuration, as check_numerics builds it: a check builds once, never sweeps
-            trial.codegen = "first"
+            trial.codegen = Codegen.FIRST
             trial.sizes = dict(sizes)
             try:
                 devices, moves, run_inputs, run_reference = trial.whole_program_run(inputs, reference)
@@ -4365,7 +4381,7 @@ class Session:
         origins: Mapping[str, Origin] | None = None,
         last: str = "",
     ) -> Performance:
-        """The feedback of :meth:`performance` on this session, a self; ``origins`` are the rows the hints name
+        """The feedback of :meth:`performance` on this session, a self. ``origins`` are the rows the hints name
         (:meth:`origins` of the session this is a trial of)."""
         devices, moves, inputs, reference = self.whole_program_run(inputs, reference)
         evidence = self.kernel_evidence(reps)

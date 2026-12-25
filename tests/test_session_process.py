@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A session process that stops answering is ended after the call's timeout, one that died says so, and a measuring
 call stops when asked and leaves its session answering; it starts in the bench's llvm OpenMP context, whose libomp is
@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from bench_run import SetConfig
 from hpcagent_agent import plugins as agent_plugins
 from hpcagent_bench import plugins
 from hpcagent_bench.harness.judge_scheduler import DeviceSlot
@@ -259,11 +260,10 @@ def placement() -> dict[str, Any]:
 
 
 def test_a_slot_pins_what_the_call_starts_and_the_next_call_starts_from_the_whole_mask(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, run_config: SetConfig
 ) -> None:
     monkeypatch.setenv("OMP_NUM_THREADS", "96")
-    monkeypatch.setenv("HPCAGENT_BENCH_JUDGE_GPUS_PER_NODE", "0")
-    monkeypatch.setenv("HPCAGENT_BENCH_JUDGE_CPU_SLOTS_PER_NODE", "2")
+    run_config({"judge.gpus_per_node": 0, "judge.cpu_slots_per_node": 2})
     session = SessionProcess(SETUP, target=report_pin)
 
     unpinned = session.call("view_tree", {}).result[0]
@@ -311,12 +311,11 @@ def report_memory(connection: Connection, setup: Setup) -> None:
 
 @pytest.mark.skipif(not pathlib.Path("/proc/self/numa_maps").exists(), reason="this kernel has no NUMA policies")
 def test_a_slot_binds_the_memory_of_the_children_a_call_starts_and_never_the_session(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, run_config: SetConfig
 ) -> None:
     """Only isolated children bind to the slot's NUMA node; the long-lived session process stays unbound."""
     monkeypatch.setenv("OMP_NUM_THREADS", "96")
-    monkeypatch.setenv("HPCAGENT_BENCH_JUDGE_GPUS_PER_NODE", "0")
-    monkeypatch.setenv("HPCAGENT_BENCH_JUDGE_CPU_SLOTS_PER_NODE", "2")
+    run_config({"judge.gpus_per_node": 0, "judge.cpu_slots_per_node": 2})
     session = SessionProcess(SETUP, target=report_memory)
 
     slotted = session.call("get_performance", {}, slot=DeviceSlot("cpu", 0)).result
@@ -387,11 +386,11 @@ def test_a_session_that_died_reports_its_exit_and_is_not_alive() -> None:
 
 
 def test_the_session_starts_in_the_llvm_openmp_context_and_the_caller_keeps_its_own(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_config: SetConfig
 ) -> None:
     lib = tmp_path / "llvm" / "lib"
     lib.mkdir(parents=True)
-    monkeypatch.setenv("HPCAGENT_BENCH_RUNTIME_OMP_CONTEXT_ROOT", str(tmp_path))
+    run_config({"runtime.omp_context_root": str(tmp_path)})
     monkeypatch.setattr(plugins, "register", lambda: agent_plugins.find([REPO_ROOT / "plugin" / "tactics"]))
     before = os.environ.get("LD_LIBRARY_PATH")
     session = SessionProcess(SETUP, target=ready_then_report_library_path)

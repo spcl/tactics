@@ -5,12 +5,14 @@
 
 import enum
 import os
-import tomllib
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 import pydantic
+import yaml
+
+from tactics.records import Name
 
 __all__ = [
     "AGENT_PHASES_ENV",
@@ -45,7 +47,7 @@ ROUTE = "tactics"
 #: The judge path, ``/tactics/mcp``, that serves the same tools over MCP (JSON-RPC in a POST body).
 MCP_PATH = "mcp"
 
-#: Body fields the transport adds to every request; never a tool argument.
+#: Body fields the transport adds to every request. Never a tool argument.
 IDENTITY = frozenset(
     {
         "kernel",
@@ -53,7 +55,7 @@ IDENTITY = frozenset(
         "episode_id",
         "optimizer",
         "tokens",
-        "disabled_families",
+        "disabled_moves",
         "agent_phases",
         "tool_texts",
         "phase_guides",
@@ -63,7 +65,7 @@ IDENTITY = frozenset(
         "sync_mode",
     }
 )
-#: What ``http_json.post_judge`` adds to every body beside the identity; a route strips it before validation, never
+#: What ``http_json.post_judge`` adds to every body beside the identity. A route strips it before validation, never
 #: validating it as a tool's argument.
 CALL_REPORT = frozenset(
     {
@@ -76,41 +78,41 @@ CALL_REPORT = frozenset(
         "start_source_hash",
     }
 )
-#: The packet setting naming the phases its agent runs, comma-separated; unset, every phase. Like the families, a
+#: The packet setting naming the phases its agent runs, comma-separated. Unset, every phase. Like the disabled moves, a
 #: packet's ``env`` reaches only the agent's side, so every call carries it to the judge, which fixes it at the first.
 AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
 #: The packet setting choosing how streams and synchronization are made: ``auto`` (unset: DaCe's scheduler) or
 #: ``manual`` (the agent's ``schedule`` phase). Every call carries it, and the judge fixes it at the first, as the phases.
 SYNC_MODE_ENV = "TACTICS_SYNC_MODE"
-#: Optional TOML file overriding MCP tool (and argument) descriptions served by ``tools/list``. The judge lists them from
-#: its own environment, since the bench sends no packet setting with ``tools/list``; every call carries the packet's
-#: value as ``_meta.tool_texts``, and the judge refuses one that differs (``plugin/tactics/mcp_endpoint.py``).
+#: Optional YAML file overriding MCP tool (and argument) descriptions served by ``tools/list``, relative
+#: to the plugin's folder. The request carries the packet's value as ``_meta.tool_texts``, and the judge refuses a file
+#: outside that folder (``plugin/tactics/mcp_endpoint.py``).
 TOOL_TEXTS_ENV = "TACTICS_TOOL_TEXTS"
 
-#: The pipeline stages ``set-pipeline-depth`` applies when ``depth`` is not given; mirrors ``PROBE_PIPELINE_DEPTH``.
+#: The pipeline stages ``set-pipeline-depth`` applies when ``depth`` is not given. Mirrors ``PROBE_PIPELINE_DEPTH``.
 DEFAULT_PIPELINE_DEPTH = 2
-#: The largest trip count an unroll applies with when ``max_iterations`` is not given; mirrors ``PROBE_UNROLL``.
+#: The largest trip count an unroll applies with when ``max_iterations`` is not given. Mirrors ``PROBE_UNROLL``.
 DEFAULT_UNROLL_CAP = 16
-#: How many of the last changes ``rollback`` can take back, and the most moves one ``apply_moves`` takes; mirrors
+#: How many of the last changes ``rollback`` can take back, and the most moves one ``apply_moves`` takes. Mirrors
 #: :data:`tactics.session.UNDO_DEPTH`.
 ROLLBACK_WINDOW = 8
 #: How many percent slower than the fastest measured program a program must be before ``get_performance`` rolls it back.
 ROLLBACK_SLOWDOWN = 3
-#: The fewest and most sizes one ``tune_move`` call tries; the most mirrors :data:`tactics.session.MAX_TUNED_VALUES`.
+#: The fewest and most sizes one ``tune_move`` call tries. The most mirrors :data:`tactics.session.MAX_TUNED_VALUES`.
 TUNE_SIZES_MIN = 1
 TUNE_SIZES_MAX = 4
-#: How many GPU streams the schedule phase assigns, 0 to this minus one; the manual mode builds with as many
+#: How many GPU streams the schedule phase assigns, 0 to this minus one. The manual mode builds with as many
 #: concurrent streams (DaCe's ``compiler.cuda.max_concurrent_streams``).
 SCHEDULE_STREAMS = 4
-#: How often verify stress runs the program with a manual schedule; each run must match the serial schedule bit
+#: How often verify stress runs the program with a manual schedule. Each run must match the serial schedule bit
 #: for bit.
 STRESS_RUNS = 5
-#: The fewest before/after program pairs a transformation request shows; mirrors :data:`tactics.stages.requests.MIN_EXAMPLES`.
+#: The fewest before/after program pairs a transformation request shows. Mirrors :data:`tactics.stages.requests.MIN_EXAMPLES`.
 EXAMPLES_MIN = 3
 
 
 class Phase(enum.StrEnum):
-    """A tool's phase: the id of its ``[phases.<id>]`` in plugin.toml, or any phase."""
+    """A tool's phase: the id of its ``phases.<id>`` in plugin.yaml, or any phase."""
 
     STRUCTURED = "structured"
     SCOPES = "scopes"
@@ -118,6 +120,31 @@ class Phase(enum.StrEnum):
     SCOPED = "scoped"
     KERNELS = "kernels"
     ANY = "any"
+
+
+class VerifyMode(Name):
+    """When ``apply_moves`` checks: after the last move, after every move, or not at all."""
+
+    BATCH = "batch"
+    EACH = "each"
+    NONE = "none"
+
+
+class Stage(Name):
+    """The default a ``run_defaults`` runs. ``round`` is the rounds' own, no argument of the tool."""
+
+    MOVES = "moves"
+    FINISH = "finish"
+    SCOPES = "scopes"
+    PLACEMENT = "placement"
+    ROUND = "round"
+
+
+class StressMode(Name):
+    """Whether a schedule move is stress-run besides the static check."""
+
+    STRESS = "stress"
+    NONE = "none"
 
 
 class Args(pydantic.BaseModel):
@@ -173,6 +200,11 @@ class KindFilter(Args):
 
 
 class ListMoves(KindFilter):
+    scope: str | None = pydantic.Field(
+        default=None,
+        description="Only the moves inside this kernel, as list_kernels names it (the phase scoped). None: every move "
+        "of the whole program in the phase structured, and of every kernel in the phase scoped.",
+    )
     labels: list[str] | None = pydantic.Field(
         default=None,
         description="Only moves whose rows include every one of these tree labels, e.g. [map1] or [map1, map2].",
@@ -184,17 +216,15 @@ class Labeled(Args):
 
 
 class TuneMove(Labeled):
-    kind: Literal["tile-doall", "tile-for", "vectorize-doall", "set-schedule-gpu"] = pydantic.Field(
-        description="The move to try sizes of: tile sizes (tiling), lanes (vectorize-doall), block (set-schedule-gpu)."
+    kind: Literal["tile-doall", "tile-for", "vectorize-doall"] = pydantic.Field(
+        description="The move to try sizes of: tile sizes (tiling) or lanes (vectorize-doall)."
     )
     values: list[list[int]] = pydantic.Field(
         min_length=TUNE_SIZES_MIN,
         max_length=TUNE_SIZES_MAX,
         description="1 to 4 values of the kind's sizes, each as apply_move takes them, e.g. [[64], [128], [256]].",
     )
-    scope: str | None = pydantic.Field(
-        default=None, description="The kernel, as apply_move takes it. set-schedule-gpu needs one."
-    )
+    scope: str | None = pydantic.Field(default=None, description="The kernel, as apply_move takes it.")
 
 
 class ExamplePair(Args):
@@ -257,8 +287,8 @@ class ApplyMoves(Args):
         description=f"1 to {ROLLBACK_WINDOW} moves in order, each as apply_move takes it (labels as the tree has them "
         "then), so rollback reaches every one.",
     )
-    verify: Literal["batch", "each", "none"] = pydantic.Field(
-        default="batch",
+    verify: Literal[VerifyMode.BATCH, VerifyMode.EACH, VerifyMode.NONE] = pydantic.Field(
+        default=VerifyMode.BATCH,
         description=(
             "How often the program is built and run against the reference at the small check sizes: batch (once, "
             "after the last move, and only if that is wrong, checks from the first prefix find the first wrong "
@@ -350,13 +380,14 @@ class ApplyMove(Labeled, InScope):
     container: str | None = pydantic.Field(
         default=None,
         description="sink-invariant-code: the temporary whose statements move into the loop or doall. "
-        "change-precision: the internal float array. "
+        "change-precision: a float array, internal or an argument. "
         "lift-transient: the temporary of the doall's body. privatize-transient, set-lifetime (labels []): the "
         "temporary.",
     )
     containers: list[str] = pydantic.Field(
         default_factory=list,
-        description="compress-indices and compress-indices-assumed (labels [], dtype): the read-only integer index "
+        description="exit-on-convergence: the arrays watched, none for everything the loop carries. "
+        "compress-indices and compress-indices-assumed (labels [], dtype): the read-only integer index "
         "arrays to narrow, all to dtype. compress-indices checks on the first call that every value fits and keeps "
         "the original body when one does not. That check runs again only when an array's extent changes, so an array "
         "of the same extent that holds new values later is not checked. compress-indices-assumed checks nothing and "
@@ -372,25 +403,43 @@ class ApplyMove(Labeled, InScope):
     )
     dtype: str | None = pydantic.Field(
         default=None,
-        description="change-precision (labels [], container): float32 or float64. "
+        description="change-precision (labels [], container): float64, float32 or float16 (float16 on a CPU target "
+        "only). An argument is cast as a request of the bench: before any other change, and only where the setup "
+        "allows it. The statements that read it compute in dtype. "
         "compress-indices and compress-indices-assumed (labels [], containers): uint8, uint16, int8 or int16.",
     )
     at: dict[str, str] = pydantic.Field(
         default_factory=dict,
         description='split-doall: the parameter to cut and where, e.g. {"i": "2"} or {"i": "N - 1"}. The doall over '
-        "[lo, at) stays, the doall over [at, hi] follows in a new state.",
+        "[lo, at) stays, and one over [at, hi] joins it in the same state.",
+    )
+    condition: str | None = pydantic.Field(
+        default=None,
+        description="early-exit: the test that leaves the loop, over scalars, symbols and array elements that have a "
+        'value when an iteration ends, e.g. "err < bound" or "changed[0] == 0". One comparison per pair, and, or, '
+        "not, + - * and abs, no division. It is tested after every iteration.",
+    )
+    tolerance: float | None = pydantic.Field(
+        default=None,
+        description="exit-on-convergence: the largest change of one element that counts as none. None: elements must "
+        "be equal, which alone can be proven.",
+    )
+    every: int = pydantic.Field(
+        default=1,
+        description="exit-on-convergence: compare in each every-th iteration only. A comparison costs a copy and a "
+        "sweep of the watched arrays.",
     )
     operation: dict[str, Any] = pydantic.Field(
         default_factory=dict,
-        description="relayout (labels []): one operation of the bench's requests on an array argument, as relayout "
+        description="relayout (labels []): one layout operation of the bench's requests on an array argument, as relayout "
         'reads it, e.g. {"action": "permute", "array": "A", "order": ["i1", "i0"]} or {"action": "block", '
         '"array": "A", "digit": "i1", "factor": "8", "into": ["ib", "ii"]}. Digits are named i0, i1, ... before any '
         "operation renames them.",
     )
     because: str = pydantic.Field(
         default="",
-        description="Required for an assumed move (list_move_kinds marks it): the fact about the inputs it rests on, "
-        "which you assert. The answer repeats it as assumes: <because>.",
+        description="Required for an assumed move (list_move_kinds marks it), and for a checked|assumed one that is "
+        "not proven: the fact about the inputs it rests on, which you assert. The answer repeats it as assumes: <because>.",
     )
     # list_moves' note on a listed move, so the move is sent back as listed; never passed to the session
     current: str | None = pydantic.Field(
@@ -404,7 +453,7 @@ class ListScopeMoves(KindFilter, InScope):
     pass
 
 
-#: The value each optional ``apply_move`` argument takes when not given; a listed move prints only the others.
+#: The value each optional ``apply_move`` argument takes when not given. A listed move prints only the others.
 MOVE_DEFAULTS: dict[str, object] = {
     name: field.get_default(call_default_factory=True)
     for name, field in ApplyMove.model_fields.items()
@@ -413,7 +462,7 @@ MOVE_DEFAULTS: dict[str, object] = {
 
 
 class RunDefaults(Args):
-    stage: Literal["moves", "finish", "scopes", "placement"] = pydantic.Field(
+    stage: Literal[Stage.MOVES, Stage.FINISH, Stage.SCOPES, Stage.PLACEMENT] = pydantic.Field(
         description="moves: default fusion and the stages after it. finish: the stages after your own moves. "
         "scopes: the default kernels (parallel maps, sequential and mixed loops whole). placement: fixes the kernels "
         "(what no scope covers gets its default scope) and puts parallel kernels on the GPU when it is a target."
@@ -473,7 +522,7 @@ class GotoPhase(Args):
 
 
 class ListScheduleMoves(Args):
-    kind: Literal["assign-stream", "insert-sync", "remove-sync", "mark-nowait"] | None = pydantic.Field(
+    kind: Literal["assign-stream", "insert-sync", "remove-sync"] | None = pydantic.Field(
         default=None, description="Only moves of this kind."
     )
     scope: str | None = pydantic.Field(
@@ -482,11 +531,11 @@ class ListScheduleMoves(Args):
 
 
 class ApplyScheduleMove(Args):
-    kind: Literal["assign-stream", "insert-sync", "remove-sync", "mark-nowait", "rollback"] = pydantic.Field(
+    kind: Literal["assign-stream", "insert-sync", "remove-sync", "rollback"] = pydantic.Field(
         description="A move list_schedule_moves listed, or rollback (labels []) to take the last change back."
     )
     labels: list[str] = pydantic.Field(
-        description="One label list_schedule_moves printed: a doall (assign-stream, mark-nowait), an edge "
+        description="One label list_schedule_moves printed: a doall (assign-stream), an edge "
         "(insert-sync) or a sync (remove-sync). None for rollback."
     )
     scope: str | None = pydantic.Field(default=None, description="The kernel the label belongs to. None for rollback.")
@@ -507,8 +556,8 @@ class ApplyScheduleMove(Args):
         description="Required for every move but rollback: why the ordering stays correct, which you assert (the "
         "static check refuses only what it proves wrong). The answer repeats it as assumes: <because>.",
     )
-    verify: Literal["stress", "none"] = pydantic.Field(
-        default="stress",
+    verify: Literal[StressMode.STRESS, StressMode.NONE] = pydantic.Field(
+        default=StressMode.STRESS,
         description=f"stress (default): besides the static happens-before check, build the program, run it {STRESS_RUNS} "
         "times at the small check sizes and compare every output with the serial schedule, which runs twice: bit for bit "
         "when its two runs agree bit for bit, else within the task's oracle tolerance. The answer names the comparison. "
@@ -578,15 +627,16 @@ TOOLS: dict[str, ToolDef] = {
     "list_move_kinds": ToolDef(
         phases(Phase.ANY),
         NoArgs,
-        "Every move kind, user moves (family authored) included, one line each: the tree rows it takes, its arguments, "
-        "family, checked or assumed, inverse, and what it does.",
+        "Every move kind, user moves (authored) included, one line each: the tree rows it takes, its arguments, "
+        "category, device, reach, checked or assumed, inverse, and what it does.",
         Effect.READ,
     ),
     "list_moves": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
         ListMoves,
-        "Every legal move right now: fusion, fission, interchange, tiling, unrolling, library expansion and "
-        "implementation. Pass labels to list only the moves on those rows.",
+        "Every legal move right now, of every kind list_move_kinds names: in the whole program (the phase structured) "
+        "or in every kernel (the phase scoped). Pass scope, labels or kind to list only the moves of that kernel, on "
+        "those rows or of that kind.",
         Effect.READ,
     ),
     "apply_moves": ToolDef(
@@ -614,7 +664,7 @@ TOOLS: dict[str, ToolDef] = {
     "tune_move": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
         TuneMove,
-        "Try a tiling, vectorize-doall or set-schedule-gpu move at several sizes in one call. Each size is applied, "
+        "Try a tiling or vectorize-doall move at several sizes in one call. Each size is applied, "
         "timed at this run's full sizes (as get_performance with measure full: a build and a timed run per size, "
         "minutes on a GPU) and taken back. The fastest correct size more than "
         f"{ROLLBACK_SLOWDOWN}% faster than the program now is kept (status kept) and the answer carries the subtree it "
@@ -711,8 +761,9 @@ TOOLS: dict[str, ToolDef] = {
         phases(Phase.SCHEDULE),
         ListScheduleMoves,
         "The schedule move candidates, per kernel: assign-stream on a GPU doall, insert-sync on an edge whose ends may "
-        "race, remove-sync on a sync, mark-nowait on a doall of a persistent CPU kernel. Each names the doall, edge or "
-        "sync by a label of this listing, and says what it orders.",
+        "race, remove-sync on a sync. A persistent CPU kernel with a grid sync places every barrier itself, so each of its "
+        "doalls ends without its implicit one (nowait). Each names the doall, edge or sync by a label of this listing, "
+        "and says what it orders.",
         Effect.READ,
     ),
     "apply_schedule_move": ToolDef(
@@ -808,20 +859,19 @@ TOOL_TEXTS_FILE: pydantic.TypeAdapter[dict[str, str | ToolText]] = pydantic.Type
 
 
 def load_tool_texts(path: Path) -> dict[str, ToolText]:
-    """Read tool description overrides from ``path`` (TOML).
+    """Read tool description overrides from ``path`` (YAML).
 
     :raises FileNotFoundError: ``path`` does not exist.
     :raises ValueError: The file names an unknown tool or holds an entry of another shape."""
     if not path.is_file():
         raise FileNotFoundError(f"{TOOL_TEXTS_ENV}: {path} does not exist")
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
-    unknown = sorted(set(data) - set(TOOLS))
-    if unknown:
-        raise ValueError(f"{TOOL_TEXTS_ENV}: unknown tool {unknown}; tools: {sorted(TOOLS)}")
     try:
-        entries = TOOL_TEXTS_FILE.validate_python(data)
+        entries = TOOL_TEXTS_FILE.validate_python(yaml.safe_load(path.read_text(encoding="utf-8")))
     except pydantic.ValidationError as err:
         raise ValueError(f"{TOOL_TEXTS_ENV}: {path}: {err}") from err
+    unknown = sorted(set(entries) - set(TOOLS))
+    if unknown:
+        raise ValueError(f"{TOOL_TEXTS_ENV}: unknown tool {unknown}; tools: {sorted(TOOLS)}")
     return {name: ToolText(description=entry) if isinstance(entry, str) else entry for name, entry in entries.items()}
 
 
@@ -830,9 +880,8 @@ def tool_texts_file() -> str:
     return os.environ.get(TOOL_TEXTS_ENV, "").strip()
 
 
-def tool_texts() -> dict[str, ToolText]:
-    """Tool description overrides named by :data:`TOOL_TEXTS_ENV`, or empty when unset."""
-    configured = tool_texts_file()
+def tool_texts(configured: str) -> dict[str, ToolText]:
+    """Tool description overrides of the file ``configured``, or empty when it is ``""``."""
     return load_tool_texts(Path(configured)) if configured else {}
 
 
@@ -867,10 +916,11 @@ def overridden_schema(name: str, tool: ToolDef, arg_texts: dict[str, str]) -> di
     return schema
 
 
-def mcp_tools(served: Collection[str]) -> list[dict[str, Any]]:
+def mcp_tools(served: Collection[str], texts: str | None = None) -> list[dict[str, Any]]:
     """The tools of ``served`` as MCP lists them: the input schema from the arguments' pydantic model, the hints from
-    the effect. Every call reaches only the caller's own session, so no tool is open-world."""
-    overrides = tool_texts()
+    the effect. Every call reaches only the caller's own session, so no tool is open-world. ``texts`` is the file of
+    description overrides (``""``: none), by default the one this process's :data:`TOOL_TEXTS_ENV` names."""
+    overrides = tool_texts(tool_texts_file() if texts is None else texts)
     listed: list[dict[str, Any]] = []
     for name, tool in TOOLS.items():
         if name not in served:

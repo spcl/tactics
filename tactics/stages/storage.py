@@ -3,7 +3,7 @@
 """Where a temporary lives: ``lift-transient`` moves a doall body's temporary out to the program the doall is in (one
 slab per iteration), ``privatize-transient`` moves it back, and ``set-lifetime`` sets when a temporary is allocated.
 Each wraps a dace-extended pass (``lift_transients``, ``privatize_transients``, ``set_lifetime``) and runs its
-legality check first; all three are checked moves."""
+legality check first. All three are checked moves."""
 
 from collections.abc import Iterator
 from typing import cast
@@ -26,14 +26,15 @@ from ordered_set import OrderedSet
 
 from tactics.ir.introspect import Row
 from tactics.records import Refusal, Refused
+from tactics.stages.categories import MoveName
 
 # Checked moves: lift-transient, privatize-transient, set-lifetime. Inverse pair: lift-transient <-> privatize-transient.
 #: The move, on a doall, that lifts one temporary its body declares (``container``) to the program around the doall.
-LIFT_TRANSIENT = "lift-transient"
+LIFT_TRANSIENT = MoveName.LIFT_TRANSIENT
 #: The move, on no row, that moves the program's temporary ``container`` into the one doall body that uses it.
-PRIVATIZE_TRANSIENT = "privatize-transient"
-#: The move, on no row, that sets when temporary ``container`` is allocated; it takes ``lifetime``.
-SET_LIFETIME = "set-lifetime"
+PRIVATIZE_TRANSIENT = MoveName.PRIVATIZE_TRANSIENT
+#: The move, on no row, that sets when temporary ``container`` is allocated. It takes ``lifetime``.
+SET_LIFETIME = MoveName.SET_LIFETIME
 
 
 def body_nests(state: SDFGState, entry: nodes.MapEntry) -> list[nodes.NestedSDFG]:
@@ -132,7 +133,7 @@ def privatization_refusal(sdfg: dace.SDFG, container: str | None) -> Refused | N
 
 
 def lifetime_refusals(sdfg: dace.SDFG, container: str, lifetime: str, reasons: dict[str, str] | None) -> list[str]:
-    """Why each temporary named ``container`` in ``sdfg`` or its nests cannot take ``lifetime``; empty when all can.
+    """Why each temporary named ``container`` in ``sdfg`` or its nests cannot take ``lifetime``. Empty when all can.
     A nest's argument of that name is the temporary passed in, which its caller allocates. ``reasons``:
     :func:`shape_symbol_reasons` of ``sdfg``, ``None`` for ``scope``, which checks no shape."""
     target = LIFETIMES[lifetime]
@@ -157,7 +158,7 @@ def lifetime_refusal(sdfg: dace.SDFG, container: str | None, lifetime: str | Non
 
 
 def change_lifetime(sdfg: dace.SDFG, container: str, lifetime: str) -> None:
-    """Set the lifetime of every temporary named ``container``; :func:`lifetime_refusal` has accepted it. The pass
+    """Set the lifetime of every temporary named ``container``. :func:`lifetime_refusal` has accepted it. The pass
     refuses the nests' arguments of that name, which are the temporary passed in."""
     report = set_lifetime(sdfg, cast(LifetimeName, lifetime), [container])
     arguments = OrderedSet(

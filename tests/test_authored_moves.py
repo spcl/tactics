@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""Authored moves: a catalogue folder of DaCe pattern transformations that sessions load as the family ``authored``.
+"""Authored moves: a catalogue folder of DaCe pattern transformations that sessions load as ``authored``.
 A session offers an authored move where DaCe's matcher finds it, applies it, and rolls it back like any move."""
 
 from pathlib import Path
@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from tactics.records import MoveStatus, Refusal
+from tactics.run_settings import RunSettings
 from tactics.server import CALLS
 from tactics.session import CheckData, Session
 from tactics.stages.authored import CatalogueError, load_catalogue
@@ -51,7 +52,7 @@ def session(tmp_path: Path, disabled: tuple[str, ...] = ()) -> Session:
         work_dir=str(tmp_path),
         sizes={"N": SIZE},
         catalogue=moves,
-        disabled_families=disabled,
+        settings=RunSettings.model_validate({"disabled": disabled}),
     )
     sut.canonicalize()
     return sut
@@ -84,7 +85,7 @@ def test_the_kinds_listing_names_an_authored_move_and_its_row(tmp_path: Path) ->
     assert kinds["expand-doall"].rows == ("doall",) and kinds["expand-doall"].runs == "MapExpansion"
 
 
-def test_a_row_the_transformation_rejects_and_a_switched_off_family_are_refused(tmp_path: Path) -> None:
+def test_a_row_the_transformation_rejects_and_switched_off_authored_moves_are_refused(tmp_path: Path) -> None:
     sut = session(tmp_path)
     (offered,) = sut.list_moves("expand-doall")
     one_dimensional = next(
@@ -98,7 +99,7 @@ def test_a_row_the_transformation_rejects_and_a_switched_off_family_are_refused(
     switched = off.apply_move("expand-doall", list(offered.labels))
 
     assert (rejected.status, rejected.refusal) == (MoveStatus.ILLEGAL, Refusal.WRONG_ROW_KIND)
-    assert (switched.status, switched.refusal) == (MoveStatus.ILLEGAL, Refusal.FAMILY_OFF)
+    assert (switched.status, switched.refusal) == (MoveStatus.ILLEGAL, Refusal.CATEGORY_OFF)
     assert off.list_moves("expand-doall") == []
 
 
@@ -131,3 +132,21 @@ def test_broken_user_move_names_the_entry(tmp_path: Path) -> None:
 
     with pytest.raises(CatalogueError, match=r"half-written: move.py does not run: ImportError"):
         load_catalogue(folder)
+
+
+# Reproducer (never remove): on a placed program an authored move inside a kernel answered applied and changed nothing:
+# it rewrote the program kept from before the placement, which was then dropped (0.2.4).
+def test_an_authored_move_inside_a_placed_kernel_changes_that_kernel(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    (doall,) = sut.list_moves("expand-doall")
+    scope = sut.set_scope(list(doall.labels)).reason
+    sut.place({scope: "cpu"})
+    body = sut.kernel(scope).standalone_sdfg
+    before = sum(isinstance(n, dace.nodes.MapEntry) for n, _ in body.all_nodes_recursive())
+    (move,) = sut.list_moves("expand-doall", scope=scope)
+
+    done = sut.apply_move("expand-doall", move.labels, scope=scope)
+
+    assert done.status is MoveStatus.APPLIED, done
+    body = sut.kernel(scope).standalone_sdfg
+    assert sum(isinstance(n, dace.nodes.MapEntry) for n, _ in body.all_nodes_recursive()) == before + 1

@@ -19,9 +19,10 @@ from comm_rank_programs import FIXTURES, LENGTH, ROWS
 from dace.libraries.comm.nodes.node import CommNode
 from dace.sdfg import nodes
 
+from tactics.answer_models import Move
 from tactics.ir.comm import CommClass, comm_class
 from tactics.records import MoveStatus
-from tactics.session import Move, Session
+from tactics.session import Session
 from tactics.stages.lib_motion import LIB_AFTER, LIB_BEFORE, SPLIT_BLOCKING
 from tactics.stages.moves import SPLIT_DOALL
 

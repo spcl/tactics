@@ -9,6 +9,7 @@ CONFIGS = (Context("cpu", 72, "M"),)
 
 
 def solve(s: Script, ctx: Context) -> None:
+    s.apply(s.pick("doall-fission"))  # the canonical form fuses the halves' inner loops
     s.apply(s.pick("for-fission"))
     s.apply(s.pick("interchange-for-doall", writes=["aa"]))
     s.apply(s.pick("interchange-for-doall", writes=["bb"]))

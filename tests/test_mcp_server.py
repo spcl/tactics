@@ -67,7 +67,9 @@ async def over_mcp(setup: Setup) -> tuple[list[str], types.CallToolResult, types
 
 @pytest.mark.integration
 def test_a_client_lists_the_tools_and_lists_moves_of_a_real_kernel(tmp_path: Path) -> None:
-    names, moves, wrong = anyio.run(over_mcp, Setup("tsvc_2_s231", "S", "float64", False, str(tmp_path)))
+    names, moves, wrong = anyio.run(
+        over_mcp, Setup(kernel="tsvc_2_s231", preset="S", datatype="float64", gpu=False, shared_root=str(tmp_path))
+    )
 
     assert "apply_move" in names
     assert not moves.is_error and moves.structured_content is not None

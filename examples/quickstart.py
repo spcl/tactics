@@ -8,15 +8,15 @@ plugin (``plugin/tactics``).
 neighbours, so it shows two kernels and the dependency carried between them."""
 
 import argparse
-import json
 import shutil
 from pathlib import Path
 
 import dace
+import pydantic
 
 from tactics.build.sdfg import generate_program
 from tactics.corpus.bench import iter_dace_kernels, preset_sizes
-from tactics.session import Session
+from tactics.session import Config, Session
 from tactics.stages.canonicalize import Targets
 
 KERNELS = {
@@ -27,6 +27,8 @@ PRESET = "S"
 
 #: Spaces per level of the saved JSON.
 JSON_INDENT = 2
+#: Writes each kernel's winning configuration.
+VARIANTS: pydantic.TypeAdapter[dict[str, Config]] = pydantic.TypeAdapter(dict[str, Config])
 
 
 def save(session: Session, out: Path, label: str) -> None:
@@ -96,14 +98,14 @@ def main() -> None:
     (out / "program").mkdir(exist_ok=True)
     for source in sorted(generate_program(session.sdfg, work / "program").folder.glob("src/*/*")):
         shutil.copy2(source, out / "program" / source.name)
-    configs: dict[str, dict[str, object]] = {}
+    configs: dict[str, Config] = {}
     for kernel_info in session.list_kernels():
         result = session.sweep(kernel_info.name)
         if result.config is None:
             raise SystemExit(f"stage 6 found no configuration of {result.kernel} that matches its oracle")
-        configs[result.kernel] = result.config.model_dump(mode="json")
+        configs[result.kernel] = result.config
         print(f"6 variants    {result.kernel}: {result.cells} cells, winner {result.winner}")
-    (out / "6-variants.json").write_text(json.dumps(configs, indent=JSON_INDENT) + "\n")
+    (out / "6-variants.json").write_bytes(VARIANTS.dump_json(configs, indent=JSON_INDENT) + b"\n")
     report = session.feedback()
     (out / "7-feedback.txt").write_text(report + "\n")
     print("7 feedback\n" + "\n".join(f"  {line}" for line in report.splitlines()))

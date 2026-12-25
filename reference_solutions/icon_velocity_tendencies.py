@@ -1,8 +1,8 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""icon_velocity_tendencies: one 64-wide column tile around the edge phase.
+"""icon_velocity_tendencies: the ICON VT recipe on the GPU, one 64-wide column tile around the edge phase on the CPU.
 
-``default_moves`` strip-mines each nest on its own, so the next sweep of ``vn`` and ``vt`` reloads them.
+On the CPU, ``default_moves`` strip-mines each nest on its own, so the next sweep of ``vn`` and ``vt`` reloads them.
 The edge states become one kernel, and that kernel is rewritten as one OpenMP loop over tiles of 64
 columns, with the level loops inside the tile. No menu move expresses the tile. ``place`` runs before the
 source is bound, because a later ``place`` would drop the library.
@@ -10,16 +10,16 @@ source is bound, because a later ``place`` would drop the library.
 
 from __future__ import annotations
 
-import os
 import re
 import sys
-from pathlib import Path
 
 from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg.state import ControlFlowBlock
 
 from tactics.ir.names import in_order
+from tactics.recipes.icon_vt import apply_icon_vt_recipe
 from tactics.replay import Context, ReplayError, Script
+from tactics.wire import Stage
 
 KERNEL = "icon_velocity_tendencies"
 CI_SKIP = "a full application: its replay takes 7 to 17 minutes on a CI runner; the replay job covers the moves on smaller kernels"
@@ -32,12 +32,6 @@ _POWERS = (16, 32, 64, 128, 256, 512, 1024, 2048, 4096)
 
 class FuseError(Exception):
     """The outlined source is not a sequence of ``__dace_tile`` loops this rewrite understands."""
-
-
-def _dump(name: str, text: str) -> None:
-    folder = os.environ.get("VT_DUMP")
-    if folder:
-        Path(folder, name).write_text(text)
 
 
 def _brace_end(text: str, open_at: int) -> int:
@@ -393,7 +387,13 @@ def _bind(session: Script, name: str, source: str) -> None:
 
 def solve(script: Script, ctx: Context) -> None:
     session = script.session
-    session.run_defaults("moves")
+    if ctx.device == "gpu":
+        placement = apply_icon_vt_recipe(session).steps[-1]
+        if placement.status != "applied":
+            raise ReplayError(f"{placement.name}: {placement.detail}")
+        script.finished = True
+        return
+    session.run_defaults(Stage.MOVES)
     refusals: list[str] = []
     tried = 0
     # an unset kernel comes back under new labels, so the pieces are read again after each refusal, in the same order
@@ -413,7 +413,6 @@ def solve(script: Script, ctx: Context) -> None:
             source = session.kernel_source(name)
             rewrite_kernel(source)
         except (FuseError, KeyError, RuntimeError, ValueError) as err:
-            _dump("original.cpp", source)
             refusals.append(f"{list(labels)} outlined {name}, rewrite refused: {err}")
             session.unset_scope(name)
             continue
@@ -425,12 +424,10 @@ def solve(script: Script, ctx: Context) -> None:
         if name not in {ext.name for ext in external_calls(session.sdfg)}:
             raise ReplayError(f"{name} is gone after placement")
         source = session.kernel_source(name)
-        _dump("original.cpp", source)
         try:
             rewritten = rewrite_kernel(source)
         except FuseError as err:
             raise ReplayError(f"{name}: rewrite after placement failed: {err}") from err
-        _dump("rewritten.cpp", rewritten)
         _bind(script, name, rewritten)
         _remember(script, labels, name)
         script.finished = True

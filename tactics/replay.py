@@ -25,14 +25,15 @@ from typing import TYPE_CHECKING
 from dace.sdfg.state import ControlFlowBlock
 from pydantic import BaseModel, ConfigDict
 
+from tactics.answer_models import Move
 from tactics.ir.introspect import Row, nest_reads_writes
 from tactics.paths import REPO_ROOT
 from tactics.records import MoveStatus, Record
 from tactics.server import Setup, start
-from tactics.session import Move, Session
+from tactics.session import Codegen, Session
 from tactics.settings import TacticsSettings
-from tactics.stages.moves import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL
 from tactics.stages.performance import Reference
+from tactics.wire import Stage
 
 if TYPE_CHECKING:
     import numpy as np
@@ -45,7 +46,7 @@ US_PER_MS = 1e3
 DEFAULT_REPS = 5
 #: The datatype the bench oracle grades.
 DATATYPE = "float64"
-#: Where the records go, one folder per kernel; kept out of the repository like quickstart's runs.
+#: Where the records go, one folder per kernel. Kept out of the repository like quickstart's runs.
 REPLAY_DIR = REPO_ROOT / "experiments" / "replay"
 #: Thread placement of every timed run, as the benchmark records were measured.
 OMP_PLACEMENT = {"OMP_PROC_BIND": "close", "OMP_PLACES": "cores"}
@@ -75,7 +76,7 @@ class ReplayError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class Context:
-    """One configuration a solution is measured on; ``solve`` may branch on it."""
+    """One configuration a solution is measured on. ``solve`` may branch on it."""
 
     device: str
     threads: int = 1
@@ -102,50 +103,15 @@ class Context:
         return cls(parts[0], threads, parts[2])
 
 
-class AppliedMove(Record):
+class AppliedMove(Move):
     """A move a script applied, with the labels it had on this run."""
 
-    kind: str
-    labels: tuple[str, ...]
     reason: str
-    tile_sizes: tuple[int, ...] = ()
-    #: For ``vectorize-doall``, the lanes per vectorized dimension it was checked at.
-    lanes: tuple[int, ...] = ()
-    #: For ``stage-loads-shared`` and ``set-schedule-gpu``, the thread block.
-    block: tuple[int, ...] = ()
-    implementation: str | None = None
-    max_iterations: int = PROBE_UNROLL
-    #: For ``set-pipeline-depth``, the stages it was checked at; the agent may pass its own.
-    depth: int = PROBE_PIPELINE_DEPTH
-    config_values: dict[str, list[int | float]] = {}
-    symbol: str | None = None
-    value: int | float | None = None
-    operation: dict[str, object] = {}
-    #: For ``split-doall``, the parameter it cuts and where (``{"i": "N - 1"}``); listed without one.
-    at: dict[str, str] = {}
-    isa: str = DEFAULT_ISA
-    force: bool = False
-    schedule: str | None = None
-    chunk: int | None = None
-    threads: int | None = None
-    container: str | None = None
-    #: For ``set-fp-mode``, the floating-point mode every kernel is built in.
-    fp_mode: str | None = None
-    #: For ``change-precision``, the element type the array takes.
-    dtype: str | None = None
-    #: For ``set-lifetime``, when the temporary is allocated.
-    lifetime: str | None = None
-    #: For ``compress-indices`` and ``compress-indices-assumed``, the arrays narrowed.
-    containers: list[str] = []
-    #: The kernel whose body the move rewrites (``set-schedule-*`` take one); ``None`` for the program.
-    scope: str | None = None
-    #: For an assumed kind, the fact about the inputs the move rests on.
-    because: str = ""
 
 
 #: The fields of a listed move a script passes on to ``apply_move``: every :class:`Move` field but ``current``,
 #: which names what the call had, not what it should apply, plus the run's own ``reason`` on :class:`AppliedMove`.
-#: A ``set`` (not ``frozenset``): pydantic's ``model_dump(include=...)`` takes a ``set``; order is irrelevant here,
+#: A ``set`` (not ``frozenset``): pydantic's ``model_dump(include=...)`` takes a ``set``. Order is irrelevant here,
 #: it only filters fields.
 REPLAYED: set[str] = set(Move.model_fields) - {"current"}
 
@@ -184,7 +150,7 @@ def offer_text(rows: Sequence[Row], labels: Sequence[str]) -> str:
 
 @dataclass(slots=True)
 class Script:
-    """What a solution script drives: a session's stage 2, by moves picked without labels."""
+    """What a solution script operates on: a session's stage 2, by moves picked without labels."""
 
     session: Session
     applied: list[AppliedMove] = field(default_factory=list)
@@ -200,9 +166,9 @@ class Script:
         scope: str | None = None,
     ) -> Move:
         """The one legal move of ``kind`` whose rows read ``reads`` and write ``writes`` (all of them) and satisfy
-        ``where``; with ``scope``, a move inside that kernel's body (``set-schedule-*``).
+        ``where``. With ``scope``, a move inside that kernel's body (``set-schedule-*``).
 
-        :raises ReplayError: No move or several moves match; the message lists what is offered and the tree.
+        :raises ReplayError: No move or several moves match. The message lists what is offered and the tree.
         """
         rows = self.session.move_rows(kind, scope)
         offered = self.session.list_moves(kind, scope)
@@ -217,7 +183,7 @@ class Script:
         )
 
     def apply(self, move: Move, *, scope: str | None = None) -> AppliedMove:
-        """Apply ``move``, inside kernel ``scope`` when :meth:`pick` took it from there; raises :class:`ReplayError`
+        """Apply ``move``, inside kernel ``scope`` when :meth:`pick` took it from there. Raises :class:`ReplayError`
         unless it applied. A move inside a kernel follows the scopes, so it applies after :meth:`finish` too."""
         if self.finished and scope is None:
             raise ReplayError(f"{move.kind} after finish(): stage 2 is closed")
@@ -237,7 +203,8 @@ class Script:
         where: Callable[[Sequence[Row]], bool] | None = None,
     ) -> AppliedMove:
         """Stage 3: make one kernel of the one top-level block (a loop or a branch of the program) that reads ``reads``,
-        writes ``writes`` and satisfies ``where`` (:meth:`Session.set_scope`). Works after :meth:`defaults` or
+        writes ``writes`` and satisfies ``where`` (:meth:`~tactics.session.Session.set_scope`). Works after
+        :meth:`defaults` or
         :meth:`finish`, because the default scopes leave a block that already is a kernel alone.
 
         :raises ReplayError: No block or several match, or the scope was not made.
@@ -262,12 +229,12 @@ class Script:
     def finish(self) -> None:
         """Close stage 2 after hand-picked moves, as the agent's ``run_defaults`` does (a change ``rollback`` takes
         back)."""
-        self.session.run_defaults("finish")
+        self.session.run_defaults(Stage.FINISH)
         self.finished = True
 
     def defaults(self) -> None:
         """Close stage 2 with its default, as the agent's ``run_defaults`` does and the baseline does."""
-        self.session.run_defaults("moves")
+        self.session.run_defaults(Stage.MOVES)
         self.finished = True
 
 
@@ -356,8 +323,8 @@ def run_variant(
     reps: int,
 ) -> VariantRecord:
     """``steps`` on a copy of the canonicalized session, then timed and checked: ``finish`` closes stage 2 unless the
-    script did, and :meth:`Session.performance` takes the program through the default scopes, placement and builds on
-    its own trial. The recorded tree is the stage 2 program, before those defaults."""
+    script did, and :meth:`~tactics.session.Session.performance` takes the program through the default scopes, placement
+    and builds on its own trial. The recorded tree is the stage 2 program, before those defaults."""
     try:
         script = Script(session.trial())
     except Exception as err:  # noqa: BLE001 -- one variant failing is its record, the others still run
@@ -452,7 +419,9 @@ def replay(solution: Solution, ctx: Context, reps: int = DEFAULT_REPS) -> Replay
 def started(solution: Solution, ctx: Context) -> tuple[Session, dict[str, np.ndarray], Reference | None]:
     """The canonicalized session of ``solution``'s kernel on ``ctx`` and its data."""
     # the first configuration per kernel: a replay compares moves, not compiler sweeps
-    return start(Setup(solution.kernel, ctx.preset, DATATYPE, ctx.device == "gpu"), "first")
+    return start(
+        Setup(kernel=solution.kernel, preset=ctx.preset, datatype=DATATYPE, gpu=ctx.device == "gpu"), Codegen.FIRST
+    )
 
 
 def replay_started(
@@ -461,7 +430,7 @@ def replay_started(
     canonical: tuple[Session, dict[str, np.ndarray], Reference | None],
     reps: int = DEFAULT_REPS,
 ) -> ReplayReport:
-    """:func:`replay` on the session and data :func:`started` gave; each variant copies the session and leaves it."""
+    """:func:`replay` on the session and data :func:`started` gave. Each variant copies the session and leaves it."""
     session, inputs, reference = canonical
     steps: dict[str, Steps] = {"baseline": baseline, "reference": solution.solve}
     variants = [run_variant(session, ctx, name, fn, (inputs, reference), reps) for name, fn in steps.items()]
@@ -494,7 +463,7 @@ def read_reports(folder: Path) -> list[ReplayReport]:
 
 
 def short(commit: str) -> str:
-    """A full commit SHA cut to :data:`SHORT_SHA` digits; any other spelling (a version, a label) kept whole."""
+    """A full commit SHA cut to :data:`SHORT_SHA` digits. Any other spelling (a version, a label) kept whole."""
     core = commit.removesuffix(DIRTY_SUFFIX)
     return core[:SHORT_SHA] if len(core) == FULL_SHA and all(c in HEX_DIGITS for c in core) else commit
 
@@ -562,7 +531,7 @@ def full_stack() -> bool:
 
 
 def raise_stack() -> None:
-    """The stack limit up to its hard limit, as ``ulimit -s "$(ulimit -H -s)"`` does; run in the child before exec."""
+    """The stack limit up to its hard limit, as ``ulimit -s "$(ulimit -H -s)"`` does. Run in the child before exec."""
     hard = resource.getrlimit(resource.RLIMIT_STACK)[1]
     resource.setrlimit(resource.RLIMIT_STACK, (hard, hard))
 

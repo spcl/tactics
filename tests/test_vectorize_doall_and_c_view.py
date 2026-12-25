@@ -15,7 +15,7 @@ from dace.libraries.tileops.dispatch import widest_function_isa
 
 from tactics.ir.emit_c import body_c
 from tactics.records import MoveStatus
-from tactics.session import Session
+from tactics.session import Codegen, Session
 from tactics.stages.performance import Reference
 from tactics.stages.vectorize import DEFAULT_LANES, VECTORIZE_DOALL, tile_lanes, vectorize_config
 
@@ -109,7 +109,7 @@ def correct(sut: Session) -> bool:
     x, y = np.arange(1.0, SIZE + 1), np.full(SIZE, 0.5)
     y_out = 2.0 * x + y
     expected = Reference({"y": y_out, "z": 3.0 * y_out[::-1]}, 1e-14, 0.0)
-    report = sut.performance({"x": x, "y": y, "z": np.zeros(SIZE)}, expected, codegen="first")
+    report = sut.performance({"x": x, "y": y, "z": np.zeros(SIZE)}, expected, codegen=Codegen.FIRST)
     assert report.structured.error == "", report.structured
     return report.structured.correct is True
 
@@ -293,7 +293,9 @@ def test_a_doall_whose_body_branches_vectorizes_and_stays_correct(tmp_path: Path
     assert (result.status, result.reason) == (MoveStatus.APPLIED, "VectorizeMap"), result
     assert tile_calls(sut.sdfg) > 0
     x = np.linspace(-1.0, 1.0, SIZE)
-    report = sut.performance({"x": x, "y": np.zeros(SIZE)}, Reference({"y": np.abs(x)}, 0.0, 0.0), codegen="first")
+    report = sut.performance(
+        {"x": x, "y": np.zeros(SIZE)}, Reference({"y": np.abs(x)}, 0.0, 0.0), codegen=Codegen.FIRST
+    )
     assert report.structured.error == "" and report.structured.correct is True, report.structured
 
 

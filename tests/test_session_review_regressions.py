@@ -25,7 +25,7 @@ from test_bench_plugin import (  # noqa: F401 -- the route tests' fixtures
 from tactics.corpus.bench import CorpusKernel
 from tactics.replay import Context, run_variant
 from tactics.server import Setup, bench_data
-from tactics.session import Session
+from tactics.session import Codegen, Session
 from tactics.stages.performance import Reference
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -85,11 +85,11 @@ def test_performance_measures_again_for_other_arguments(tmp_path: Path) -> None:
     inputs, expected = scaled_sum_data()
     right, wrong = Reference({"c": expected}, 0.0, 0.0), Reference({"c": expected + 1.0}, 0.0, 0.0)
 
-    first = session.performance(inputs, right, reps=1, codegen="first")
-    second = session.performance(inputs, wrong, reps=1, codegen="first")
+    first = session.performance(inputs, right, reps=1, codegen=Codegen.FIRST)
+    second = session.performance(inputs, wrong, reps=1, codegen=Codegen.FIRST)
 
     assert first.structured.correct is True and second.structured.correct is False
-    assert session.performance(inputs, wrong, reps=1, codegen="first") is second, "the same arguments reuse it"
+    assert session.performance(inputs, wrong, reps=1, codegen=Codegen.FIRST) is second, "the same arguments reuse it"
 
 
 def test_a_complex_scalar_of_the_bench_reaches_the_program(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -99,7 +99,7 @@ def test_a_complex_scalar_of_the_bench_reaches_the_program(monkeypatch: pytest.M
     monkeypatch.setattr(Benchmark, "get_data", lambda self, **kw: {**drawn(self, **kw), "shift": 1.0 + 2.0j})
     monkeypatch.setattr("hpcagent_bench.numerical_oracle.compiled_reference", lambda spec, data: {})
 
-    inputs, _ = bench_data(Setup("tsvc_2_s000", "S", "float64", False))
+    inputs, _ = bench_data(Setup(kernel="tsvc_2_s000", preset="S", datatype="float64", gpu=False))
 
     assert inputs["shift"] == 1.0 + 2.0j
 

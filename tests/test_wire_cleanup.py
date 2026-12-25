@@ -3,9 +3,9 @@
 """tactics.wire: the agent contract pins the session's probe defaults; excluded fields stay out of MOVE_DEFAULTS."""
 
 import tactics.wire as wire
+from tactics.answer_models import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL
 from tactics.mcp_server import checked_call
 from tactics.session import MAX_TUNED_VALUES
-from tactics.stages.moves import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL
 from tactics.wire import TOOLS, ApplyMove, TuneMove
 
 

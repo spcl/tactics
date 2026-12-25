@@ -11,6 +11,7 @@ from pathlib import Path
 import dace
 import numpy as np
 from dace.libraries.standard.nodes.external_call import external_calls
+from helpers import canonicalize_unfused
 
 from tactics.records import MoveStatus
 from tactics.session import CheckData, Session
@@ -66,7 +67,7 @@ def scoped(
 ) -> tuple[Session, list[str]]:
     """A session with each top-level time loop its own kernel, and the kernels' names in program order."""
     sut = Session(program.to_sdfg(simplify=True), Targets(gpu=gpu), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     sut.describe()
     loops = [label for label in sut.row_index() if label.startswith("for")]
     names = [str(sut.set_scope([loop]).reason) for loop in loops if sut.row_index().get(loop)]

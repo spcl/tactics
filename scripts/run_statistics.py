@@ -1,7 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """One row per Tactics episode of a results DB, from the plugin record its last graded submission kept
-(docs/plugin-record.md) and the episode's token columns: calls, refusals by class, attempts that failed
+(docs/plugin-record.rst) and the episode's token columns: calls, refusals by class, attempts that failed
 to build or were wrong, and the tokens spent before and after the first ``write_kernel``.
 
     python scripts/run_statistics.py results.db --setup tactics- --out stats.csv
@@ -20,13 +20,13 @@ from tactics.plugin_record import EpisodeRecord, LoggedCall
 
 #: The plugin whose records this script reads, and the record schema it understands.
 PLUGIN = "tactics"
-#: The record versions this script reads; version 2 changed what labels a journal names, not the shape.
-SCHEMAS = frozenset({1, 2})
+#: The record versions this script reads: the earlier ones name move families.
+SCHEMAS = frozenset({3})
 #: Every refusal class (``tactics.records.Refusal``), spelled as the record stores it.
 REFUSALS = (
     "unknown-label",
     "wrong-row-kind",
-    "family-off",
+    "category-off",
     "dependence",
     "effects",
     "communication",

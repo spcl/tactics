@@ -17,8 +17,9 @@ from tactics import server
 from tactics import session as session_module
 from tactics.records import MoveStatus
 from tactics.server import answer
-from tactics.session import Session, Stage
+from tactics.session import Session
 from tactics.stages import scopes
+from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 16
@@ -90,11 +91,11 @@ def test_default_scopes_that_fail_partway_leave_no_half_outlined_nest(
     with monkeypatch.context() as patch:
         patch.setattr(scopes, "prepare", fail)
         with pytest.raises(KeyError, match="injected"):
-            sut.run_defaults("scopes")
+            sut.run_defaults(Stage.SCOPES)
 
     assert program(sut) == before
     assert sut.describe() == tree
-    kernels = sut.run_defaults("scopes")
+    kernels = sut.run_defaults(Stage.SCOPES)
     assert isinstance(kernels, list)
     assert [kernel.name for kernel in kernels]
 
@@ -182,5 +183,5 @@ def test_a_refused_scope_leaves_the_program_a_new_round_returns_to() -> None:
     first, _, last = doalls(refused)
     assert refused.set_scope([first, last]).status is MoveStatus.ILLEGAL
 
-    assert refused.run_defaults("round") == repeated.run_defaults("round")
+    assert refused.run_defaults(Stage.ROUND) == repeated.run_defaults(Stage.ROUND)
     assert refused.applied == repeated.applied

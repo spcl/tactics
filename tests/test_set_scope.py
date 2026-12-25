@@ -16,15 +16,16 @@ import pytest
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion, SDFGState
-from helpers import content_of, session_and_reference
+from helpers import canonicalize_unfused, content_of, session_and_reference
 from test_fusion_fuzz import load_program
 from test_placement import chain
 
 from tactics.records import MoveStatus
 from tactics.server import Setup, started_session
-from tactics.session import Session
+from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.scopes import kernel_arguments, parallel_top_level_maps
+from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 9
@@ -430,7 +431,7 @@ def test_unsetting_a_kernel_whose_body_stays_nested_leaves_a_valid_program(tmp_p
     inlined; the nested SDFG that stays keeps its arguments, named as the connectors (``_out_...``), non-transient."""
     program, _ = load_program(tmp_path, 1702)
     session = Session(program.to_sdfg(simplify=True), targets=Targets(gpu=False), work_dir=str(tmp_path / "work"))
-    session.canonicalize()
+    canonicalize_unfused(session)
     session.describe()
     doalls = [label for label, (obj, _) in session.row_index().items() if isinstance(obj, nodes.MapEntry)]
     kernel = session.set_scope(doalls[1:2]).reason
@@ -443,7 +444,7 @@ def test_naming_an_empty_state_is_refused_and_changes_nothing(tmp_path: Path) ->
     """Inlining a kernel leaves its state empty, and the tree still names it; scoping it crashed in DaCe's
     ``nest_state_subgraph`` with ``KeyError: -1`` (the placement sequence fuzz, seed 1)."""
     session = Session(chain.to_sdfg(simplify=True), targets=Targets(gpu=False), work_dir=str(tmp_path))
-    session.canonicalize()
+    canonicalize_unfused(session)
     for kernel in session.default_scopes():
         assert session.unset_scope(kernel.name).status is MoveStatus.APPLIED
     session.describe()
@@ -462,8 +463,10 @@ def test_naming_an_empty_state_is_refused_and_changes_nothing(tmp_path: Path) ->
 def test_a_scoped_state_keeps_the_scalar_the_convergence_test_after_it_reads(tmp_path: Path) -> None:
     """spcl/tactics#111: ``cg``'s step state writes ``sqrt_rsnew`` and the edge after it tests it; the kernel the state
     becomes still writes it where the edge reads it, so the program validates after the scopes are finalized."""
-    sut = started_session(Setup("cg", "S", "float64", True, str(tmp_path)), codegen="first")
-    sut.run_defaults("moves")
+    sut = started_session(
+        Setup(kernel="cg", preset="S", datatype="float64", gpu=True, shared_root=str(tmp_path)), codegen=Codegen.FIRST
+    )
+    sut.run_defaults(Stage.MOVES)
     (label,) = [
         label
         for label, (obj, parent) in sut.row_index().items()
@@ -473,7 +476,7 @@ def test_a_scoped_state_keeps_the_scalar_the_convergence_test_after_it_reads(tmp
     ]
 
     result = sut.set_scope([label])
-    sut.run_defaults("scopes")
+    sut.run_defaults(Stage.SCOPES)
     finalized = sut.finalize_scope()
 
     assert (result.status, finalized.status) == (MoveStatus.APPLIED, MoveStatus.APPLIED), (result, finalized)

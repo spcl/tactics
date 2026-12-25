@@ -7,28 +7,58 @@
 
 ### Added
 
-- **`specialize-symbol`**: assumed move (`specialize` family) fixing one scalar argument or free symbol to a constant
+- **`exit-on-convergence`**: move (`algorithmic`) and DaCe transformation `ExitOnConvergence` that leaves a sequential
+  loop once an iteration changes nothing it watches. Checked for an exact comparison of everything the loop carries,
+  else assumed (`containers`, `tolerance`, `every`). `MoveResult` says per application whether it was `checked` or
+  `assumed`.
+- **`interchange-for-for`**: swaps two sequential loops, one alone in the other, when no dependence runs backward along
+  the inner one. A nest whose inner loop starts at a rising function of the outer iterator gets new bounds.
+- **`early-exit`**: assumed move (`algorithmic`) that leaves a sequential loop once the agent's `condition` holds at
+  the end of an iteration. `lib-after` and `lib-before` no longer move a call across a break, `persistent-kernel` refuses
+  a loop with a jump, and work and depth count a loop with a break at all its iterations.
+- **`tactics-phases-*` packets**: one packet per setup, with its prompt, tool texts and phase guides
+  (`plugin/tactics/guides`), since HPCAgent-Bench 1.2.1 takes no `TACTICS_*` settings in a site file.
+- **`specialize-symbol`**: assumed move (`algorithmic`) fixing one scalar argument or free symbol to a constant
   value via DaCe's `specialize_variant` (requires `because`; refused for written containers or once kernels exist).
-
-### Fixed
-
-- **Toolchain probe caching**: cache failed compiler probes per `PATH` so broken compilers are not re-probed on every
-  kernel build.
-- **`compress-indices` nested-SDFG scoping**: rename cloned containers with DaCe's `replace_dict` instead of text
-  replacement so unrelated nested arrays sharing a name are not narrowed.
-- **`compress-indices` / `compress-indices-assumed` kernel guard**: refuse narrowing once kernels exist or on device
-  arrays, directing callers to `rewind`.
-- **No `copy-to-tma` on HIP**: mark `copy-to-tma` as CUDA-only (`CUDA_ONLY`) so HIP sessions and generated skill pages
-  omit it.
-- **Accumulation fallback**: match HPCAgent-Bench's `largest_input_extent` by excluding outputs and scratch arrays.
+- **Argument casts** *(breaking)*: `change-precision` also casts a program argument (float64, float32, float16 on a CPU
+  target) as a request of the bench, and `finalize` declares the entry at the cast types. `relayout` takes no `cast`.
+- **`complex-to-real`**: layout move that stores every complex array as a real and an imaginary array and runs every
+  complex product as real BLAS products. An argument the judge takes an `unzip` of is passed as its two arrays.
 
 ### Changed
 
+- **Move catalogue in the prompt**: the page an agent reads once lists every move of its setup with what it does.
+- **Typed answers**: the answers an agent reads are rendered from typed models (`tactics.answer_models`, moved from the
+  session and stages). A judge answer that does not fit its model raises with the tool's name.
+- **Move categories** *(breaking)*: eight categories with a device and reach per move replace the move families. Rename
+  `disabled_families` to `disabled_moves` and `TACTICS_DISABLED_FAMILIES` to `TACTICS_DISABLED_MOVES`. One-node bench
+  sessions offer no communication move, and plugin records use schema 3.
+- **Typed settings** *(breaking)*: `Session` and `Setup` take one `RunSettings` model in place of `disabled_moves`,
+  `agent_phases`, `requests_at`, `sync_mode` and the catalogue folder. `Setup` takes keywords only. Stages, codegen,
+  verify modes and the ICON VT target are string enums. A `requests_at` of `schedule` now works in the manual mode.
+- **Install** *(breaking)*: `pip install "dace-tactics[dace-extended]"` is the one supported way. Without the extra, or
+  with spcl's `dace`, `import tactics` raises an error that names it.
+- **Plugin API 2**: `plugin.yaml` declares `api: 2`, which HPCAgent-Bench 1.2.1 requires.
+- **ICON VT recipe**: on the GPU each doall over the levels around doalls over blocks or cells becomes one doall over all
+  of them, through `flatten-doalls`, `interchange-doall-for` and `doall-fission`.
+- **GPU libraries work on the caller's device arrays**: `finalize` drops the buffer placement made for an argument, and
+  the copies into and out of it on every call, where the kernels can use the argument itself.
+- **Every agent starts from the fused program**: stage 1 runs DaCe's canonicalization with its fusion stage and nothing
+  after it, so nothing is finalized or specialized. It stopped before fusion.
+- **dace-extended v1.2.0**: Tactics builds on the v1.2.0 passes (guard hoisting, vectorization, megakernel, staging)
+  and its non-mutating legality checks (untile, config propagation, specialization). It needs `dace-extended>=1.2.0`,
+  `hpcagent-bench>=1.2.1` and `hpcagent-agent>=1.2.1`. It reads DaCe's new default array lifetime,
+  `Automatic`, where it read `Scope`.
+- **YAML manifests**: `plugin/tactics/plugin.toml` and the setups' `tools.toml` files are now `plugin.yaml` and
+  `tools.yaml`, matching HPCAgent-Bench v1.2.0. `TACTICS_TOOL_TEXTS` names a YAML file.
+
+- **User moves in a judge**: a judge loads a packet's `TACTICS_CATALOGUE` only from below its own
+  `TACTICS_CATALOGUE_ROOT`, since the files run in the judge.
 - **Default scopes**: descend all conditionals and loops so every top-level parallel map becomes its own kernel; only
   loops with no parallel maps stay whole. Removed `OPEN_DEPTH` / `open_block` heuristics.
 - **Loop lifting**: use DaCe's `ParallelizeLoops` in the ICON VT recipe and blocked-FP preparation; emit `break`
   directly for inlined returns.
-- **Dependencies**: require `dace-relayout>=0.5.0`; declare all direct imports with current minimum floors; use
+- **Dependencies**: require `dace-relayout>=0.6.0`; declare all direct imports with current minimum floors; use
   `OrderedSet` and `networkx` for reachability.
 - **`get_performance` `measure` argument** *(breaking, replaces `timing`)*: `correctness|half|full` (`MeasureData`).
   `half` delegates size scaling to `numerical_oracle.scaled_sizes` and caches half-size draws/references per session.
@@ -38,10 +68,63 @@
   run the range check once per array extent on the first call (`guard` argument removed).
 - **`propagate-config`**: accept lists of values per symbol (`{name: [values]}`).
 
+- **`flatten-doalls`** also takes two doalls with an array handed on between their ends, and a doall whose body is one
+  nested program with one doall. **`doall-fission`** splits a doall over several nests, and **`sink-invariant-guard`**
+  takes a condition the doall's body computes first.
+- **GPU reductions** into few results (a size stated small) run one reduction on all threads per result.
+
 ### Removed
 
+- **`mark-nowait`**: DaCe v1.2.0 derives `nowait` from the team's barriers, so a persistent CPU kernel with a team
+  barrier runs its worksharing loops without implicit barriers.
 - Dead abort/symbolic-guard compression path (`fold_index_accesses`, `append_abort_check`, `ensure_check_state`,
   `IndexConstraint`).
+
+### Fixed
+
+- **`lib-before`, `lib-after`**: a call that shares its state with the target doall moves. It raised a `KeyError`.
+- **`list_moves` in the phase `scoped`** takes the `scope` its guide names, and without one lists the moves of every
+  kernel. It refused both, so an agent could list no move inside a kernel.
+- **Prompt examples** name no argument of a graded kernel, and a test keeps it so.
+- **Explicit errors**: an unknown `TACTICS_*` variable, a packet setting that is no list, phase guides outside the plugin's
+  folder and a library without a file raise an error that names them. They fell back to a default before.
+- **`flatten-doalls`**: refused where the inner doall hands one array on through two nodes, which left an invalid program.
+- **Argument layouts**: `relayout` asks the judge's own check first, so a layout the setup does not allow, a cast or an
+  index array is refused at the move. It applied before and failed at `score`. Requests name renamed arguments as the bench
+  does, one-node tasks take layouts on arguments that only a distributed grade splits, the reference column submits its
+  requests, and `profile` says why a laid-out program has none.
+- **ICON VT recipe**: `lextra_diffu` is no longer fixed to 1, which the bench never passes, so the tuned version runs there.
+- **Study prompts and answers**: `score`'s cell table keeps every field that differs between cells, packets sharing one
+  judge each list their own tool texts (read only from the plugin's folder), and a packet's prompt names only the tools
+  it serves.
+- GCC builds a kernel with `-fno-predictive-commoning`. With that optimization GCC 12 to 16 loses writes of correct
+  OpenMP loops in rare runs, so a correct kernel could give a wrong value.
+- A GPU program that returns early copies what it wrote back to the caller's arrays.
+- `optimize_icon_vt_sdfg` maps and reduces only the loops DaCe proves independent.
+- **Toolchain probe caching**: cache failed compiler probes per `PATH` so broken compilers are not re-probed on every
+  kernel build.
+- **`compress-indices` nested-SDFG scoping**: rename cloned containers with DaCe's `replace_dict` instead of text
+  replacement so unrelated nested arrays sharing a name are not narrowed.
+- **`compress-indices` / `compress-indices-assumed` kernel guard**: refuse narrowing once kernels exist or on device
+  arrays, directing callers to `rewind`.
+- **No `copy-to-tma` on HIP**: mark `copy-to-tma` as CUDA-only (`CUDA_ONLY`) so HIP sessions and generated skill pages
+  omit it.
+- **Accumulation fallback**: match HPCAgent-Bench's `largest_input_extent` by excluding outputs and scratch arrays.
+- A kernel setting (`set-fp-mode`, `persistent-kernel`, a pass pipeline) keeps the placement. It was forgotten, so
+  `finalize` placed every kernel by default and a kernel set on the CPU ran on the GPU.
+- Measuring and finalizing build the GPU schedules and staging moves the agent set before the copies were inserted.
+- A session rebuilt after a crash repeats `run_defaults` for moves and scopes.
+- A measurement at half the sizes times every kernel at those sizes.
+- An authored move inside a placed kernel changes that kernel.
+- `lib-into` an earlier state runs the call after the loops that still read what it overwrites.
+- Communication motion counts an array a transition or condition reads as read whole.
+- `split-blocking` keeps the communicator of a `Send` or `Recv`.
+- `compress-indices` leaves an array already named like its narrow copy alone.
+- A GPU program keeps an argument that only a branch or loop condition reads in host memory.
+- A library rebuilt at the same path runs its new code.
+- A sweep builds in folders no stopped sweep still writes, and an output the kernel leaves undefined adds nothing to
+  `maxdiff`.
+- `tune_move` no longer offers `set-schedule-gpu`, which it always refused.
 
 ## 0.2.4 (2026-12-16)
 

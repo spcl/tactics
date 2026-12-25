@@ -1,0 +1,12 @@
+# Copyright 2026 ETH Zurich and the Tactics authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Prompt overlay of the setup with structured moves on the CPU, then Tactics' default scopes and code.
+agent:
+  set:
+    tactics: {text: "file:about.md"}
+    tactics_phase: {text: "file:phases/structured.md"}
+    sending_code: {text: "file:../../prompt/agent/sending_code_no_kernels.md"}
+task:
+  set:
+    tactics: {text: "file:about.md"}
+    delivery: {text: "file:../../prompt/agent/sending_code_no_kernels.md"}

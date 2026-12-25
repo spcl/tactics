@@ -6,7 +6,6 @@
 nothing is checked or timed, so a check near its tolerance cannot end the episode."""
 
 from pathlib import Path
-from typing import Any
 
 import dace
 import numpy as np
@@ -38,10 +37,6 @@ def one_kernel_session(tmp_path: Path) -> tuple[Session, str]:
     return sut, kernel.name
 
 
-def never(*args: Any, **kwargs: Any) -> None:
-    raise AssertionError("a repeat checks or times nothing")
-
-
 def test_a_journaled_kernel_source_is_linked_again_even_where_its_check_would_now_fail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -52,7 +47,7 @@ def test_a_journaled_kernel_source_is_linked_again_even_where_its_check_would_no
 
     reply = answer(sut, "write_kernel", repeat, NO_DATA, timed=False)
 
-    assert applied(reply), reply
+    assert applied("write_kernel", reply), reply
     assert (reply.result.status, reply.result.reason) == (KernelStatus.UNCHECKED, REPEATED)
     assert sut.kernel_source(name) == source
     assert [move.kind for move in sut.applied] == ["write-kernel"]

@@ -4,7 +4,7 @@
 # pyright: reportGeneralTypeIssues=false
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""The emitter contract of docs/oracle.md: the caller allocates every buffer, the Python signature matches the
+"""The emitter contract of docs/oracle.rst: the caller allocates every buffer, the Python signature matches the
 manifest, and the caller sizes scratch the way the emitter widened it."""
 
 import dace

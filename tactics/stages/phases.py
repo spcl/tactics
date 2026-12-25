@@ -1,12 +1,12 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Ordered optimization phases owned by Tactics (``docs/phases.md``): ``structured``, ``scopes``, optional
-``schedule`` (``TACTICS_SYNC_MODE=manual``), ``scoped``, and ``kernels``."""
+"""The ordered phases: ``structured``, ``scopes``, optional ``schedule`` (``TACTICS_SYNC_MODE=manual``), ``scoped``,
+``kernels``."""
 
 import enum
 from collections.abc import Iterable
 
-from tactics.stages.families import partition_known
+from tactics.stages.categories import partition_known
 
 
 class PhaseName(enum.StrEnum):
@@ -21,18 +21,17 @@ class PhaseName(enum.StrEnum):
 
 #: Every phase in order, ``schedule`` included.
 PHASE_ORDER: tuple[PhaseName, ...] = tuple(PhaseName)
-#: The phases of the automatic synchronization mode (``TACTICS_SYNC_MODE=auto``, the default): no ``schedule``.
+#: The phases of the default automatic synchronization mode: no ``schedule``.
 AUTO_PHASE_ORDER: tuple[PhaseName, ...] = tuple(p for p in PHASE_ORDER if p is not PhaseName.SCHEDULE)
 
 
 def phase_order(manual: bool) -> tuple[PhaseName, ...]:
-    """The phases of a run in order: :data:`PHASE_ORDER` in the manual synchronization mode, else
-    :data:`AUTO_PHASE_ORDER`."""
+    """The phases of a run in order: :data:`PHASE_ORDER` when ``manual``, else :data:`AUTO_PHASE_ORDER`."""
     return PHASE_ORDER if manual else AUTO_PHASE_ORDER
 
 
 def checked_phases(names: Iterable[str], manual: bool = False) -> tuple[PhaseName, ...]:
-    """``names`` as phases in their order; none named: every phase of the mode (:func:`phase_order`).
+    """``names`` as phases in their order. None named: every phase of the mode (:func:`phase_order`).
 
     :raises ValueError: A name is no phase, or names ``schedule`` outside the manual synchronization mode."""
     order = phase_order(manual)

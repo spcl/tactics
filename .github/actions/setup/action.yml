@@ -31,7 +31,7 @@ runs:
       run: |
         knob=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
         if [ -e "$knob" ]; then echo 0 | sudo tee "$knob" > /dev/null; fi
-    - run: uv pip install -e '.[bench]' --group dev
+    - run: uv pip install -e '.[dace-extended,bench]' --group dev
       shell: bash
     # The bench emits each kernel's _dace.py once; its per-kernel caches restore them by fingerprint, so a warm runner
     # checks fingerprints instead of emitting the corpus (keyed by pyproject.toml, bench source included).

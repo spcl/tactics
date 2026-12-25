@@ -27,14 +27,15 @@ import tiktoken
 from hpcagent_agent import plugins as agent_plugins
 from hpcagent_bench import plugins
 from hpcagent_bench.harness.judge_wire import JudgeAnswer
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from tokenizers import Tokenizer
 
+from tactics.answer_models import Performance
 from tactics.build.grading import DEFAULT_DATATYPE
 from tactics.paths import REPO_ROOT
 from tactics.plugin_record import JOURNAL_LINE
 from tactics.server import CALLS, TIMED, Reply, Setup, answer, session_data, started_session
-from tactics.stages.performance import Performance
+from tactics.session import Codegen
 from tactics.wire import MOVE_DEFAULTS, TOOLS
 
 
@@ -149,13 +150,17 @@ def tool_name(name: str) -> str:
     return name.rsplit("__", 1)[-1] if name.startswith(MCP_PREFIX) else name
 
 
+#: Reads one line of a transcript.
+TRANSCRIPT_LINE: TypeAdapter[dict[str, Any]] = TypeAdapter(dict[str, Any])
+
+
 def transcript_calls(lines: Iterable[str]) -> Iterator[tuple[str, dict[str, Any]]]:
     """The Tactics calls of an agent transcript (Claude Code's JSONL), in order, each tool use once."""
     seen: set[str] = set()
     for line in lines:
         if not line.strip(PADDING):
             continue
-        record = json.loads(line)
+        record = TRANSCRIPT_LINE.validate_json(line)
         if record.get("type") != "assistant":
             continue
         for block in record.get("message", {}).get("content", []):
@@ -201,7 +206,7 @@ def recorded_calls(lines: Iterable[str]) -> Iterator[Recorded]:
     for line in lines:
         if not line.strip(PADDING):
             continue
-        record = json.loads(line)
+        record = TRANSCRIPT_LINE.validate_json(line)
         for block in (
             record.get("message", {}).get("content", []) if record.get("type") in ("assistant", "user") else []
         ):
@@ -408,8 +413,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error(f"unknown format(s) {unknown}; known: {sorted(RENDERERS)}")
     lines = (args.calls or args.transcript).read_text().splitlines()
     calls = journal_calls(lines) if args.calls else transcript_calls(lines)
-    session = started_session(Setup(args.kernel, args.preset, args.datatype, False), codegen="first")
-    data = session_data(Setup(args.kernel, args.preset, args.datatype, False), session) if args.measure else None
+    session = started_session(
+        Setup(kernel=args.kernel, preset=args.preset, datatype=args.datatype, gpu=False), codegen=Codegen.FIRST
+    )
+    data = (
+        session_data(Setup(kernel=args.kernel, preset=args.preset, datatype=args.datatype, gpu=False), session)
+        if args.measure
+        else None
+    )
 
     def run(tool: str, arguments: dict[str, Any]) -> Reply:
         invalid = invalid_arguments(tool, arguments)

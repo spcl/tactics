@@ -49,7 +49,7 @@ def lifetimes(sdfg: dace.SDFG) -> dict[str, dace.AllocationLifetime]:
 def test_large_temporary_becomes_persistent() -> None:
     session, _ = fresh_session({"N": SIZE})
     assert lifetimes(session.sdfg), "the program has no temporary of N doubles"
-    assert set(lifetimes(session.sdfg).values()) == {dace.AllocationLifetime.Scope}
+    assert set(lifetimes(session.sdfg).values()) == {dace.AllocationLifetime.Automatic}
     done = session.persist_temporaries(min_bytes=TEMP_BYTES)
     assert done.status is MoveStatus.APPLIED
     assert done.kind == "persist-temporaries"
@@ -62,7 +62,7 @@ def test_below_the_threshold_nothing_changes() -> None:
     session, _ = fresh_session({"N": SIZE})
     done = session.persist_temporaries(min_bytes=TEMP_BYTES + 1)
     assert done.status is MoveStatus.ILLEGAL
-    assert set(lifetimes(session.sdfg).values()) == {dace.AllocationLifetime.Scope}
+    assert set(lifetimes(session.sdfg).values()) == {dace.AllocationLifetime.Automatic}
     assert session.applied == []
 
 
@@ -71,7 +71,7 @@ def test_without_sizes_nothing_changes() -> None:
     done = session.persist_temporaries()
     assert done.status is MoveStatus.ILLEGAL
     assert "sizes" in done.reason
-    assert set(lifetimes(session.sdfg).values()) == {dace.AllocationLifetime.Scope}
+    assert set(lifetimes(session.sdfg).values()) == {dace.AllocationLifetime.Automatic}
 
 
 def test_a_symbol_the_sizes_lack_is_left_alone() -> None:

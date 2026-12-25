@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 1: DaCe canonicalization to the canonical parallel form, split at its ``fuse`` stage so stage 2 owns
 the fusion decisions."""
@@ -68,17 +68,21 @@ def stage_labels_checked(target: str) -> list[str]:
 
 
 def canonicalize(sdfg: dace.SDFG, targets: Targets) -> dace.SDFG:
-    """Canonicalize ``sdfg`` in place up to, excluding, the fusion stage, then run DaCe's structural cleanup."""
+    """Canonicalize ``sdfg`` in place up to and including the fusion stage, then run DaCe's structural cleanup:
+    the program every agent starts from. No later stage runs, so nothing is finalized or specialized."""
+    labels = stage_labels_checked(targets.canon_target)
+    return canonicalize_stages(sdfg, targets, labels[: labels.index(FUSE_STAGE) + 1])
+
+
+def canonicalize_stages(sdfg: dace.SDFG, targets: Targets, stages: list[str]) -> dace.SDFG:
+    """Run ``stages`` of DaCe's canonicalization, its first ones, on ``sdfg`` in place, then the structural cleanup."""
     # the frontend binds derived loop bounds to fresh interstate symbols that extraction cannot pass in
     SymbolPropagation().apply_pass(sdfg, {})
-    labels = stage_labels_checked(targets.canon_target)
-    dace_canonicalize(
-        sdfg, target=targets.canon_target, stages=labels[: labels.index(FUSE_STAGE)], wavefront=targets.wavefront
-    )
+    dace_canonicalize(sdfg, target=targets.canon_target, stages=stages, wavefront=targets.wavefront)
     copy_maps_to_copies(sdfg)
     # the moves and the tree reach no nested SDFG at the top of a state: what canonicalization left there is inlined
     inline_top_level_nsdfgs(sdfg)
-    structural_cleanup(sdfg)  # no stage after fusion runs, so nothing specializes
+    structural_cleanup(sdfg)
     narrow_nested_memlets(sdfg)
     # after the cleanup, which folds the copies it can: the ones left are rows
     explicit_copies(sdfg)
@@ -90,8 +94,8 @@ def canonicalize(sdfg: dace.SDFG, targets: Targets) -> dace.SDFG:
 def copy_maps_to_copies(sdfg: dace.SDFG) -> None:
     """Every top-level map whose body is one copy tasklet becomes a copy library node again (the lift admits a pure
     element-wise copy only). DaCe's canonicalization
-    expands each copy of more than one element to a map before fusion (``ExpandFillCopy``), so fusion can join it;
-    Tactics stops before fusion, and a copy is a row the ``lib-*`` moves place. A map that also computes stays."""
+    expands each copy of more than one element to a map before fusion (``ExpandFillCopy``), so fusion can join it.
+    One fusion left alone is a row the ``lib-*`` moves place. A map that also computes stays."""
     lift = AssignmentAndCopyKernelToMemsetAndMemcpy()
     for state in sdfg.states():
         copies = [
@@ -111,8 +115,8 @@ def one_to_one_tasklet(node: nodes.Node) -> bool:
 
 
 def skew_wavefronts(sdfg: dace.SDFG, targets: Targets) -> int:
-    """Skew every loop nest that is a wavefront, innermost first, as canonicalization does with ``wavefront`` on;
-    the number skewed."""
+    """Skew every loop nest that is a wavefront, innermost first, as canonicalization does with ``wavefront`` on.
+    The number skewed."""
     return WavefrontSkew(target=targets.canon_target).apply_pass(sdfg, {}) or 0
 
 
@@ -140,7 +144,7 @@ def move_cleanup(sdfg: dace.SDFG, normalize_bodies: bool = True) -> None:
 
 def explicit_copies(sdfg: dace.SDFG) -> None:
     """Every copy between two access nodes outside a map, in ``sdfg`` itself, becomes a ``CopyLibraryNode``: a
-    ``lib_copy`` row the moves take (codegen's ``InsertExplicitCopies``, run early); :func:`implicit_copies` is the
+    ``lib_copy`` row the moves take (codegen's ``InsertExplicitCopies``, run early). :func:`implicit_copies` is the
     inverse."""
     InsertExplicitCopies(only=lambda state, edge: state.sdfg is sdfg and state.entry_node(edge.src) is None).apply_pass(
         sdfg, {}
@@ -157,7 +161,7 @@ def carrying_edges(state: SDFGState, node: nodes.Node) -> Iterator[MultiConnecto
 def implicit_copies(sdfg: dace.SDFG) -> int:
     """Every copy of ``sdfg`` itself outside a map (a ``CopyLibraryNode`` or a one-element copy's tasklet, ``is_copy``)
     between access nodes of two arrays of one element type becomes a copy edge again, its ordering edges kept on the
-    access nodes, so canonicalization's copy folding sees it and a scope does not make it a kernel; returns how many."""
+    access nodes, so canonicalization's copy folding sees it and a scope does not make it a kernel. Returns how many."""
     count = 0
     for state in sdfg.states():
         for node in [n for n in state.nodes() if is_copy(n) and state.entry_node(n) is None]:
@@ -167,7 +171,7 @@ def implicit_copies(sdfg: dace.SDFG) -> int:
 
 def copy_edge_again(state: SDFGState, node: nodes.Node) -> bool:
     """Turn the copy ``node`` between access nodes of two arrays of one element type into a copy edge, its ordering
-    edges kept on the access nodes; whether it did."""
+    edges kept on the access nodes. Whether it did."""
     ins = [edge for edge in carrying_edges(state, node) if edge.dst is node]
     outs = [edge for edge in carrying_edges(state, node) if edge.src is node]
     if len(ins) != 1 or len(outs) != 1:
@@ -190,7 +194,9 @@ def copy_edge_again(state: SDFGState, node: nodes.Node) -> bool:
 
 
 def innermost_bodies(state: SDFGState) -> list[list[nodes.Node]]:
-    """The bodies of ``state``'s innermost maps that are not one nested SDFG alone."""
+    """The bodies of ``state``'s innermost maps that are not one nested SDFG alone. One nested SDFG and access nodes
+    beside it stay: they name arrays used outside the map, so nesting leaves them beside the new nest too, one level
+    deeper after every move."""
     bodies = []
     for entry, children in state.scope_children().items():
         if not isinstance(entry, nodes.MapEntry):
@@ -199,7 +205,7 @@ def innermost_bodies(state: SDFGState) -> list[list[nodes.Node]]:
         body = [n for n in children if n is not exit_node and not reduces_into(state, n, exit_node)]
         if not body or any(isinstance(n, nodes.EntryNode) for n in body):  # only the reduction's access node
             continue
-        if [type(n) for n in body] != [nodes.NestedSDFG]:
+        if [type(n) for n in body if not isinstance(n, nodes.AccessNode)] != [nodes.NestedSDFG]:
             bodies.append(body)
     return bodies
 
@@ -212,7 +218,7 @@ def reduces_into(state: SDFGState, node: nodes.Node, exit_node: nodes.MapExit) -
 def normalize_map_bodies(sdfg: dace.SDFG) -> None:
     """Every innermost map body becomes one nested SDFG (its states are where ``subgraph-fission`` cuts), and a
     reduction leaves it through an access node: ``map { nested SDFG } -> access node -wcr->``. Siblings a fusion left
-    under one map merge into one body; a map whose body holds maps keeps them, so map-map interchange still sees
+    under one map merge into one body. A map whose body holds maps keeps them, so map-map interchange still sees
     the nest."""
     NormalizeWCR().apply_pass(sdfg, {})  # also sources each reduction from an access node
     NormalizeMapBody().apply_pass(sdfg, {})
@@ -223,7 +229,7 @@ def normalize_map_bodies(sdfg: dace.SDFG) -> None:
 
 
 def narrow_nested_memlets(sdfg: dace.SDFG) -> None:
-    """A nest in a map takes whole arrays, and canonicalization leaves its outer memlets whole; narrowed to what one
+    """A nest in a map takes whole arrays, and canonicalization leaves its outer memlets whole. Narrowed to what one
     iteration touches, a fusion across the map sees the per-iteration access instead of the whole array."""
     for state in sdfg.states():
         nests = [n for n in state.nodes() if isinstance(n, nodes.NestedSDFG) and state.entry_node(n) is not None]
@@ -242,7 +248,7 @@ def finish_with(sdfg: dace.SDFG, targets: Targets, stages: list[str], lifts: boo
     """The lifts (when ``lifts``) and cleanup closing each fusion round, then ``stages`` of canonicalization."""
     implicit_copies(sdfg)
     if lifts:
-        for unit in prepared(after_fusion_units(lift=True, lift_copy=True, target=targets.canon_target)):
+        for unit in prepared(after_fusion_units(targets.canon_target)):
             unit.apply_pass(sdfg, {})
     dace_canonicalize(sdfg, target=targets.canon_target, stages=stages)
     explicit_copies(sdfg)

@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compile DaCe-generated code with a chosen compiler and flags and call it through ctypes, instead of
 ``dace.compile()``, whose ``__call__`` re-marshals arguments on every call."""
@@ -24,7 +24,7 @@ from dace.codegen import compiler as dace_compiler
 from dace.data import Array
 from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg.scope import is_devicelevel_gpu
-from dace.transformation.passes.canonicalize.finalize import force_map_scoped_registers
+from dace.transformation.passes.finalize.finalize import force_map_scoped_registers
 from dace.transformation.passes.persistent_transients import MakeTransientsPersistent, persistent_size_symbols
 
 from tactics.build.toolchain import (
@@ -33,6 +33,7 @@ from tactics.build.toolchain import (
     DEFAULT_COMPILER,
     DEFAULT_FLAGS,
     LIBOMP,
+    NO_LOST_WRITES_FLAG,
     Param,
     SymbolValue,
     archive_commands,
@@ -108,7 +109,7 @@ class BuiltSDFG:
 
     def bind(self, buffers: dict[str, np.ndarray], sizes: Mapping[str, SymbolValue]) -> Callable[[], None]:
         """``__program_N(handle, args...)`` with its arguments bound once, for repeated in-place calls (init must
-        have run; ``buffers`` must keep their memory)."""
+        have run. ``buffers`` must keep their memory)."""
         fn = self.function(f"__program_{self.name}", None, [ctypes.c_void_p] + [p.ctype for p in self.prog_params])
         args = [bind_argument(p.name, p.ctype, buffers, sizes) for p in self.prog_params]
         return functools.partial(fn, self.handle, *args)
@@ -125,7 +126,7 @@ class BuiltSDFG:
             self.lib = None
 
     def close(self) -> None:
-        """Run ``__dace_exit`` on the open handle, if any; call it before :meth:`unload`."""
+        """Run ``__dace_exit`` on the open handle, if any. Call it before :meth:`unload`."""
         if self.handle is None:
             return
         handle, self.handle = self.handle, None
@@ -171,9 +172,7 @@ def stack_candidates(sdfg: dace.SDFG, *, scope_default: bool) -> Iterator[Array]
             continue
         storage = desc.storage
         unforced = storage == dace.StorageType.Register and not storage.force
-        scoped = (
-            scope_default and storage == dace.StorageType.Default and desc.lifetime == dace.AllocationLifetime.Scope
-        )
+        scoped = scope_default and storage == dace.StorageType.Default and desc.lifetime.is_automatic
         if unforced or scoped:
             yield desc
 
@@ -237,7 +236,7 @@ def persistent_candidates(
         promoted = promoted_names(promotable, owned, allowed, unit_extents)
         for name, desc in owned.arrays.items():
             heap = desc.storage in (dace.StorageType.Default, dace.StorageType.CPU_Heap)
-            scoped = desc.lifetime == dace.AllocationLifetime.Scope
+            scoped = desc.lifetime.is_automatic
             if name in promoted and type(desc) is Array and desc.transient and heap and scoped:
                 size = array_bytes(desc, sizes)
                 if size is not None and size >= min_bytes:
@@ -247,7 +246,7 @@ def persistent_candidates(
 def make_persistent(
     sdfg: dace.SDFG, sizes: Mapping[str, SymbolValue], min_bytes: int = PERSISTENT_MIN_BYTES
 ) -> list[str]:
-    """Allocate each candidate (:func:`persistent_candidates`) once at init instead of on every program call; returns
+    """Allocate each candidate (:func:`persistent_candidates`) once at init instead of on every program call. Returns
     their ``sdfg.array`` names. A transient is written before it is read, so a call never reads what the last left."""
     found = list(persistent_candidates(sdfg, sizes, min_bytes))
     for qualified_name, desc in found:
@@ -264,7 +263,7 @@ def on_device(sdfg: dace.SDFG) -> bool:
 def force_register_arrays(sdfg: dace.SDFG, kernels: bool = True) -> int:
     """Settle where every array headed for registers lives: unforced register arrays, scope-lived arrays inside a map
     (DaCe's rule), and, with ``kernels``, a host kernel's scope-lived arrays. Map-scoped arrays and arrays of a
-    constant size are pinned to ``Register(force=True)``, so they stay on the stack; a host array whose size names a
+    constant size are pinned to ``Register(force=True)``, so they stay on the stack. A host array whose size names a
     symbol is a heap allocation, never a variable-length array of the problem's size (CloudSC's kernels held
     megabytes of them). Returns how many."""
     pinned: int = force_map_scoped_registers(sdfg)
@@ -333,14 +332,14 @@ def build_commands(folder: Path | None, opts: BuildOptions) -> BuildCommands:
     omp = opts.openmp and lib_linkable(LIBOMP, compiler)
     if opts.openmp and not omp:
         raise RuntimeError(f"{Path(compiler).name} cannot link libomp: install it or build with openmp=False")
-    quiet = list(LLVM_QUIET_FLAGS) if compiler_family(compiler) == "llvm" else []
+    family_flags = LLVM_QUIET_FLAGS if compiler_family(compiler) == "llvm" else (NO_LOST_WRITES_FLAG,)
     omp_c = openmp_compile_flags(compiler) if omp else []
     omp_l = openmp_link_flags(compiler) if omp else []
     includes = [f"-I{folder / 'include'}", f"-I{dace_runtime_include()}"] if folder is not None else []
     return BuildCommands(
         compiler=compiler,
         cflags=[f for f in opts.resolved_flags() if f != "-shared"],
-        compile_extra=[*omp_c, *quiet, *includes],
+        compile_extra=[*omp_c, *family_flags, *includes],
         # icx links libsvml/libimf from off the loader path without a RUNPATH
         link_libs=[*opts.libraries, *omp_l, *support_rpath_flags(compiler)],
     )
@@ -476,7 +475,7 @@ def compile_linked_program(sdfg: dace.SDFG, build_folder: Path) -> Any:
 
 @dataclass(slots=True)
 class GeneratedProgram:
-    """Generated program source, not yet compiled."""
+    """Generated program source before compilation."""
 
     frame: Path
     name: str

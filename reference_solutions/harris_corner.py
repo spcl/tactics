@@ -7,8 +7,9 @@ from collections.abc import Callable
 
 from dace.sdfg import nodes
 
+from tactics.answer_models import Move
 from tactics.replay import Context, Script, row_containers
-from tactics.session import Move, Session
+from tactics.session import Session
 
 KERNEL = "harris_corner"
 CONFIGS = (Context("gpu", 1, "M"),)

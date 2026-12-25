@@ -1,6 +1,6 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``scripts/attribute_moves.py`` replays a journal one call at a time and names each call's family; it stops at the
+"""``scripts/attribute_moves.py`` replays a journal one call at a time and names each call's category; it stops at the
 first written kernel, whose source the record keeps only as a hash."""
 
 import json
@@ -14,16 +14,18 @@ from tactics.stages.moves import journaled_arguments
 
 pytestmark = pytest.mark.e2e
 
-#: Two moves of two families on jacobi_1d's canonical form as the route journals them, then a written kernel; each
+#: Two moves of two categories on jacobi_1d's canonical form as the route journals them, then a written kernel; each
 #: replayed call builds and times the program, so the journal stays short.
 JOURNAL = [
-    ["apply_move", {"kind": "doall-fusion", "labels": ["doall9", "doall10"]}],
-    ["apply_move", {"kind": "tile-doall", "labels": ["doall6"], "tile_sizes": [32]}],
+    ["apply_move", {"kind": "tile-for", "labels": ["for0"], "tile_sizes": [4]}],
+    ["apply_move", {"kind": "vectorize-doall", "labels": ["doall6"], "lanes": [8]}],
     ["write_kernel", {"files": {"kernel_0.cpp": "sha256:00"}}],
 ]
 
 
-def test_each_replayed_call_is_timed_and_named_by_family_up_to_the_first_written_kernel(tmp_path: pathlib.Path) -> None:
+def test_each_replayed_call_is_timed_and_named_by_category_up_to_the_first_written_kernel(
+    tmp_path: pathlib.Path,
+) -> None:
     journal, out = tmp_path / "journal.jsonl", tmp_path / "attribution.json"
     journal.write_text("".join(json.dumps(call) + "\n" for call in JOURNAL))
 
@@ -33,10 +35,10 @@ def test_each_replayed_call_is_timed_and_named_by_family_up_to_the_first_written
     )  # fmt: skip
 
     result = json.loads(out.read_text())
-    assert [(row["index"], row["family"]) for row in result["rows"]] == [(0, "fusion"), (1, "tiling")]
+    assert [(row["index"], row["category"]) for row in result["rows"]] == [(0, "locality"), (1, "isa")]
     assert all(row["time_us"] > 0 and row["ratio"] > 0 for row in result["rows"])
     assert (result["replayed"], result["unreplayed"]) == (2, {"kernel code": 1})
-    assert set(result["log_share_per_family"]) == {"fusion", "tiling"}
+    assert set(result["log_share_per_category"]) == {"locality", "isa"}
 
 
 def test_a_journal_from_before_the_renames_replays_under_the_current_names() -> None:

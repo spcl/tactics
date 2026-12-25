@@ -1,16 +1,27 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Repo-wide pytest setup. With ``TACTICS_CI_NO_SKIP`` set, as in CI's unit job, a skipped or xfailed test fails
 the run."""
 
 import os
+import tempfile
 from collections.abc import Iterator
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import dace
 import pytest
+from hpcagent_agent import judge_key
 
 from tactics.corpus.bench import materialize_dace_corpus
+
+# The suite grades on the bench's published development key; a deployment sets its own. A judge refuses the key in its
+# environment, which a graded library can read, so it is a file here, for this process and every one it starts.
+SECRETS = tempfile.TemporaryDirectory(prefix="tactics-judge-key-")
+Path(SECRETS.name, judge_key.JUDGE_KEY_ENV.lower()).write_text(judge_key.PUBLIC_DEV_KEY)
+os.environ.pop(judge_key.JUDGE_KEY_ENV, None)
+os.environ[judge_key.SECRETS_DIR_ENV] = SECRETS.name
+judge_key.SECRETS_DIR = Path(SECRETS.name)
 
 if TYPE_CHECKING:
     import numpy as np

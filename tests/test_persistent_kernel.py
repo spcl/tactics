@@ -16,9 +16,10 @@ from dace.libraries.standard.nodes.external_call import external_calls
 
 from tactics.records import MoveStatus, Refusal
 from tactics.server import Setup, started_session
-from tactics.session import Session
+from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.performance import Reference
+from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
 T = dace.symbol("T", dtype=dace.int64)
@@ -218,10 +219,13 @@ def test_a_persistent_gpu_time_loop_computes_the_reference_on_both_sides_of_its_
 def test_a_persistent_gpu_time_loop_of_2d_doalls_renders_as_one_megakernel(tmp_path: Path) -> None:
     """spcl/tactics#113: ``jacobi_2d``'s time loop on the GPU, persistent: its 2-D doalls take the megakernel's 1-D
     block, so the GPU tiling makes no 16x16 thread blocks that conflict with the megakernel's launch."""
-    sut = started_session(Setup("jacobi_2d", "S", "float64", True, str(tmp_path)), codegen="first")
-    sut.run_defaults("moves")
+    sut = started_session(
+        Setup(kernel="jacobi_2d", preset="S", datatype="float64", gpu=True, shared_root=str(tmp_path)),
+        codegen=Codegen.FIRST,
+    )
+    sut.run_defaults(Stage.MOVES)
     kernel = sut.set_scope(["for0"]).reason
-    sut.run_defaults("scopes")
+    sut.run_defaults(Stage.SCOPES)
 
     done = sut.apply_move("run-on-gpu-persistent", [kernel])
     sut.finalize_scope()

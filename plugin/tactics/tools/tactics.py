@@ -1,11 +1,11 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The agent side of Tactics: submit, score and profile. The other tools come from the judge's ``POST /tactics/mcp``
-([judge_mcp] in plugin.toml); these three finalize the session's program first, so they stay here."""
+(judge_mcp in plugin.yaml); these three finalize the session's program first, so they stay here."""
 
 import dataclasses
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import pydantic
@@ -28,9 +28,9 @@ class NoArgs(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
 
-#: The packet setting naming the move families a run switches off, comma-separated (``all``: every family). A
-#: packet's ``env`` reaches only this side, so every call carries it to the judge, which fixes it at the first.
-DISABLED_FAMILIES_ENV = "TACTICS_DISABLED_FAMILIES"
+#: The packet setting naming what a run switches off, comma-separated: move categories, move kinds, ``authored`` or
+#: ``all``. A packet's ``env`` reaches only this side, so every call carries it to the judge, which fixes it at the first.
+DISABLED_MOVES_ENV = "TACTICS_DISABLED_MOVES"
 #: The packet settings every call carries the same way: the folder of user moves, and the phase entered only after a
 #: transformation request (``tactics.stages.authored.CATALOGUE_ENV``, ``tactics.session.Session.requests_at``).
 CATALOGUE_ENV = "TACTICS_CATALOGUE"
@@ -39,17 +39,39 @@ REQUESTS_AT_ENV = "TACTICS_REQUESTS_AT"
 SYNC_MODE_ENV = "TACTICS_SYNC_MODE"
 
 
+#: Every ``TACTICS_*`` variable there is: the packet settings, then what the judge, the reports and CI read.
+KNOWN_ENV = frozenset(
+    {
+        *(DISABLED_MOVES_ENV, AGENT_PHASES_ENV, CATALOGUE_ENV, REQUESTS_AT_ENV, SYNC_MODE_ENV),
+        *("TACTICS_TOOL_TEXTS", "TACTICS_PHASE_GUIDES"),
+        *("TACTICS_CATALOGUE_ROOT", "TACTICS_COMMIT", "TACTICS_SEAL_KEEP", "TACTICS_CI_NO_SKIP"),
+    }
+)
+
+
+def check_environment(environ: Mapping[str, str]) -> None:
+    """Refuse a ``TACTICS_*`` variable nothing reads: a misspelt or renamed setting would leave its default in force.
+
+    :raises ValueError: One is set."""
+    unknown = sorted(name for name in environ if name.startswith("TACTICS_") and name not in KNOWN_ENV)
+    if unknown:
+        raise ValueError(f"unknown Tactics settings {unknown}; the settings are {sorted(KNOWN_ENV)}")
+
+
+check_environment(os.environ)
+
+
 def csv_env(var: str) -> list[str]:
     """Comma-separated ``var`` as names, without blanks."""
     return [name.strip() for name in os.environ.get(var, "").split(",") if name.strip()]
 
 
-def disabled_families() -> list[str]:
-    return csv_env(DISABLED_FAMILIES_ENV)
+def disabled_moves() -> list[str]:
+    return csv_env(DISABLED_MOVES_ENV)
 
 
 def agent_phases() -> list[str]:
-    """The packet's phases for the agent (``TACTICS_AGENT_PHASES``), which every call carries like the families."""
+    """The packet's phases for the agent (``TACTICS_AGENT_PHASES``), which every call carries like the disabled moves."""
     return csv_env(AGENT_PHASES_ENV)
 
 
@@ -69,7 +91,7 @@ def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, A
             {
                 **payload,
                 "kernel": kernel,
-                "disabled_families": disabled_families(),
+                "disabled_moves": disabled_moves(),
                 "agent_phases": agent_phases(),
                 "catalogue": csv_env(CATALOGUE_ENV),
                 "requests_at": csv_env(REQUESTS_AT_ENV),
@@ -165,7 +187,14 @@ def profile_spec(setup: Setup) -> Spec:
 
 
 def profile_run(payload: dict[str, Any]) -> dict[str, Any]:
-    """The bench's ``/profile`` body, with ``ranks`` when the agent sent it."""
+    """The bench's ``/profile`` body, with ``ranks`` when the agent sent it. The judge profiles on the kernel's arrays
+    as they are, so a program that works on laid-out or cast arguments has no profile."""
+    if payload.get("requests"):
+        return {
+            "ok": False,
+            "error": "profile runs on the arguments as the kernel declares them, and this program's requests (relayout, "
+            "change-precision, complex-to-real) change them; get_performance times this program",
+        }
     body = profile_tool.profile_body(payload)
     if payload.get("ranks"):
         body["ranks"] = payload["ranks"]

@@ -60,7 +60,7 @@ class Evidence:
 
 @dataclass(frozen=True, slots=True)
 class Origin:
-    """The tree row a kernel was cut from, in the agent's words (issue #88): its label, what it is, and the kinds of
+    """The tree row a kernel was cut from, in the agent's words: its label, what it is, and the kinds of
     the moves offered on it."""
 
     label: str
@@ -69,7 +69,7 @@ class Origin:
 
 
 def kernel_label(kernel: str, labels: Mapping[str, object]) -> str | None:
-    """The label of the row ``kernel`` was cut from, among ``labels``; ``None`` for a kernel no row names. A split
+    """The label of the row ``kernel`` was cut from, among ``labels``. ``None`` for a kernel no row names. A split
     piece's name carries ``_<n>`` suffixes after the label, one per split."""
     if not kernel.startswith(KERNEL_PREFIX):
         return None
@@ -96,7 +96,7 @@ def remark_flags(compiler: str) -> list[str]:
 
 
 def compiler_remarks(src: KernelSource, compiler: str, flags: list[str]) -> str:
-    """The remarks of one extra compile of each of the kernel's units, to objects that are thrown away; the build
+    """The remarks of one extra compile of each of the kernel's units, to objects that are thrown away. The build
     error text when one does not compile. A GPU kernel's register use and spills are in its device unit."""
     extra = [] if src.device == "gpu" else openmp_compile_flags(compiler)
     kept = [f for f in flags if f != "-shared"]
@@ -113,7 +113,7 @@ def compiler_remarks(src: KernelSource, compiler: str, flags: list[str]) -> str:
 
 
 def vectorizer_reasons(remarks: str) -> list[str]:
-    """Distinct reasons gcc or clang gave for a loop it did not vectorize; the cost model's own verdict is left to
+    """Distinct reasons gcc or clang gave for a loop it did not vectorize. The cost model's own verdict is left to
     stage 6, which sweeps the cost model."""
     found = re.findall(r"not vectorized: ([^\[\n]+)", remarks)
     reasons = (reason.strip().rstrip(".") for reason in found)
@@ -140,7 +140,7 @@ def spills(remarks: str) -> tuple[int, str]:
 
 
 def failed_hint(kernel: str, error: str, origin: Origin | None, last: str) -> str:
-    """A failed kernel's hint, naming the row it was cut from and the change that came last (issue #88 item 2), so
+    """A failed kernel's hint, naming the row it was cut from and the change that came last, so
     the agent knows which move to take back and which row to look at."""
     where = f" (cut from {origin.label}, {origin.kind})" if origin is not None else ""
     after = f" after {last}" if last else ""
@@ -150,7 +150,7 @@ def failed_hint(kernel: str, error: str, origin: Origin | None, last: str) -> st
 
 
 def hints(ev: Evidence, share: float, origin: Origin | None = None, last: str = "") -> list[tuple[int, str]]:
-    """``(rank, text)`` for every rule ``ev`` triggers; a lower rank is more important."""
+    """``(rank, text)`` for every rule ``ev`` triggers. A lower rank is more important."""
     k, verdict = ev.kernel, ev.verdict
     if verdict.error:
         return [(FAILED, failed_hint(k, verdict.error, origin, last))]
@@ -171,7 +171,7 @@ def hints(ev: Evidence, share: float, origin: Origin | None = None, last: str = 
 
 
 def no_times_head(evidence: list[Evidence]) -> str:
-    """The first line of a report with no kernel timed: a failure only when some kernel failed or computed wrong; when
+    """The first line of a report with no kernel timed: a failure only when some kernel failed or computed wrong. When
     every kernel was only not checkable alone, the whole program checks them, which is not a failure."""
     if not evidence:
         return "no kernels to time: the report has no evidence, so there is nothing to hint at"
@@ -187,7 +187,7 @@ def report(
     last: str = "",
 ) -> str:
     """The hints of every kernel, most important first, at most ``limit`` lines. ``origins`` holds the rows of the
-    program by label; a kernel cut from one gets a line in its words, and a failed one names its row and ``last``,
+    program by label. A kernel cut from one gets a line in its words, and a failed one names its row and ``last``,
     the change applied last."""
     origins = origins if origins is not None else {}
     total = sum(ev.verdict.time_us for ev in evidence if ev.verdict.ok)

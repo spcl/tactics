@@ -1,4 +1,4 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Grade kernel outputs against Python oracles and whole programs against benchmark references using HPCAgent-Bench's
 ``compare_arrays`` / ``grade_outputs`` and SDFG-derived accumulation lengths (:mod:`tactics.ir.accumulation`).
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from hpcagent_bench.spec import BenchSpec
 
 
-#: The graded datatype the bench oracle grades, by default; shared by the scripts that start a session.
+#: The graded datatype the bench oracle grades, by default. Shared by the scripts that start a session.
 DEFAULT_DATATYPE = "float64"
 
 
@@ -34,9 +34,9 @@ class Expected:
 
 
 class Grade(Result):
-    """One kernel's outputs against :class:`Expected`. ``error`` is the bench's max relative error over every output;
-    ``detail`` says which outputs fail and why; ``ungradeable`` is set when the bench refuses the band at an output's
-    length (``eps_acc * sqrt(l) >= rtol``), which leaves the kernel to the whole program's check."""
+    """One kernel's outputs against :class:`Expected`. ``error`` is the bench's max relative error over every output,
+    and ``detail`` says which outputs fail. ``ungradeable`` is set when the bench refuses the band at an output's
+    length, which leaves the kernel to the whole program's check."""
 
     ok: bool
     error: float
@@ -45,7 +45,7 @@ class Grade(Result):
 
 
 def output_precision(array: np.ndarray) -> Precision:
-    """The bench ``Precision`` an output is graded at: its float format (a complex output's component's); fp64 for an
+    """The bench ``Precision`` an output is graded at: its float format (a complex output's component's). fp64 for an
     integer or bool output, which compares exactly whatever the band."""
     from hpcagent_bench.precision import Precision, precision_from_datatype
 
@@ -60,10 +60,10 @@ def output_precision(array: np.ndarray) -> Precision:
 
 
 def grade_kernel(expected: Expected, outputs: Mapping[str, np.ndarray]) -> Grade:
-    """``outputs`` graded against ``expected`` by the bench's rule; a missing output, and a comparison of no
+    """``outputs`` graded against ``expected`` by the bench's rule. A missing output, and a comparison of no
     elements at all, fail.
 
-    :param expected: The oracle's outputs and their accumulation lengths; an output with no length takes the bench's
+    :param expected: The oracle's outputs and their accumulation lengths. An output with no length takes the bench's
         default, its own size.
     :param outputs: The kernel's outputs, by name."""
     from hpcagent_bench import config
@@ -123,8 +123,8 @@ def grade_program(
     rtol: float,
     atol: float,
 ) -> tuple[list[str], str]:
-    """The program outputs the bench's ``grade_outputs`` fails, and its detail for each (the error it measured).
-    The bench reports only its first failure, so each output is graded alone, on the spec restricted to it.
+    """The program outputs the bench's ``grade_outputs`` fails, with the error it measured for each. Each output is
+    graded alone.
 
     :param rule: The kernel's grading rule (:func:`tactics.server.bench_data` builds it).
     :param expected: The reference outputs, by program name.

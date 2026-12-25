@@ -21,8 +21,10 @@ from tactics.ir.depends import KernelGraph, kernel_dependencies
 from tactics.records import MoveStatus
 from tactics.session import PlaceResult, Session
 from tactics.stages.canonicalize import Targets
+from tactics.stages.kernel import with_default_blocks
 from tactics.stages.placement import OffloadKernels, Transfer, device_copies, transfers
 from tactics.stages.scopes import lower_nests_to_external_call
+from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -207,6 +209,13 @@ def test_gpu_placement_transfers_name_the_containers_its_copies_move(tmp_path: P
     assert sorted(move.arg for move in result.transfers if move.direction == "to_host") == to_host
 
 
+def run_placed(session: Session, **arguments: object) -> None:
+    """Run the placed program as DaCe compiles it, each GPU body with the blocks a render gives it."""
+    for ext in external_calls(session.sdfg):
+        with_default_blocks(ext.standalone_sdfg)
+    session.sdfg(**arguments)
+
+
 @pytest.mark.gpu
 def test_placed_program_computes_on_the_gpu_what_numpy_computes(tmp_path: Path) -> None:
     session = kernel_session(True, tmp_path)
@@ -214,7 +223,7 @@ def test_placed_program_computes_on_the_gpu_what_numpy_computes(tmp_path: Path) 
     rng = np.random.default_rng(0)
     a, b, c = rng.random(256), rng.random(256), np.zeros(256)
 
-    session.sdfg(a=a, b=b, c=c, N=256)
+    run_placed(session, a=a, b=b, c=c, N=256)
 
     np.testing.assert_allclose(c, 2.0 * a + b, rtol=1e-15, atol=0)
 
@@ -231,7 +240,7 @@ def calls_doubled(a: dace.float64[N], b: dace.float64[N]) -> None:
 
 
 def test_gpu_offloading_places_a_nested_sdfg_at_the_top_level_of_a_state() -> None:
-    """DaCe places a host-level nested SDFG with a fresh ``type(self)(taskloop_overrides, host_maps)``, so
+    """DaCe places a host-level nested SDFG with a fresh ``type(self)()``, so
     ``OffloadKernels`` must build from DaCe's arguments alone (H1 `cloudsc_solver_carry`'s GPU reference raised
     a missing-argument ``TypeError`` there)."""
     sdfg = calls_doubled.to_sdfg(simplify=False)
@@ -349,11 +358,11 @@ def test_inserting_copies_before_any_placement_changes_nothing(tmp_path: Path) -
 def test_default_placement_keeps_the_agents_devices_and_inserts_the_copies(tmp_path: Path) -> None:
     session = kernel_session(True, tmp_path)
     session.place({"extcall_doall0": "cpu"})
-    refused = session.run_defaults("placement")
+    refused = session.run_defaults(Stage.PLACEMENT)
     assert isinstance(refused, PlaceResult) and refused.status is MoveStatus.ILLEGAL  # placed, nothing to copy
 
     session.place({"extcall_doall0": "gpu"})
-    done = session.run_defaults("placement")
+    done = session.run_defaults(Stage.PLACEMENT)
 
     assert isinstance(done, PlaceResult)
     assert done.devices == {"extcall_doall0": "gpu"} and done.copies
@@ -369,7 +378,7 @@ def test_a_gpu_scope_with_a_device_temporary_computes_what_numpy_computes(tmp_pa
         session.insert_copies()
     a, b = np.random.default_rng(0).random(64), np.zeros(64)
 
-    session.sdfg(a=a, b=b, N=64)
+    run_placed(session, a=a, b=b, N=64)
 
     np.testing.assert_allclose(b, a[::-1] * 2.0 + 1.0, rtol=1e-15, atol=0)
 

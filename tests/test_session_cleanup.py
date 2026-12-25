@@ -11,22 +11,15 @@ from typing import Any, cast
 import dace
 import numpy as np
 import pytest
+from helpers import canonicalize_unfused
 
+from tactics.answer_models import MoveResult, Performance, TunedValue, TunedValueStatus
 from tactics.ir.introspect import C
 from tactics.records import MoveStatus, Refusal
-from tactics.session import (
-    VERIFY_MODES,
-    MoveResult,
-    Session,
-    TunedValue,
-    TunedValueStatus,
-    VerifyMode,
-    arrays_equal,
-    references_equal,
-    stopped_reason,
-)
+from tactics.session import VERIFY_MODES, Session, arrays_equal, references_equal, stopped_reason
 from tactics.stages.kernel import failed_verdict
-from tactics.stages.performance import Performance, Reference
+from tactics.stages.performance import Reference
+from tactics.wire import VerifyMode
 
 #: Why the assumed precision moves of these tests keep results correct.
 ROUNDING = "the outputs stay within the check tolerance"
@@ -49,7 +42,7 @@ def three_stages(A: dace.float64[N], C: dace.float64[N]) -> None:
 
 def session(tmp_path: Path) -> Session:
     sut = Session(three_stages.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
+    canonicalize_unfused(sut)
     return sut
 
 
@@ -113,12 +106,12 @@ def test_moves_without_a_scope_stay_argument_refusals(tmp_path: Path) -> None:
 # Reproducer: a refused batch dropped the rows-made-by-last-move marker instead of restoring it
 def test_a_refused_batch_restores_made_by_last(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    applied = sut.apply_moves([first_fusion(sut)], verify="none")
+    applied = sut.apply_moves([first_fusion(sut)], verify=VerifyMode.NONE)
     assert applied.status == "applied"
     before = sut.made_by_last
     assert before[0] == len(sut.applied) - 1 and len(before[1]) > 0
 
-    refused = sut.apply_moves([{"kind": "doall-fusion", "labels": ["no_such_row", "doall0"]}], verify="none")
+    refused = sut.apply_moves([{"kind": "doall-fusion", "labels": ["no_such_row", "doall0"]}], verify=VerifyMode.NONE)
 
     assert refused.status == "refused"
     assert sut.made_by_last == before

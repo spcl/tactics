@@ -13,6 +13,7 @@ from hpcagent_bench.categories import Language
 from hpcagent_bench.harness.agent import starting_source
 
 from tactics.records import Refusal
+from tactics.run_settings import RunSettings
 from tactics.server import answer, applied, request_named_transformation
 from tactics.session import REQUESTS_QUESTION, Session
 from tactics.stages.finalize import BenchTarget
@@ -117,7 +118,7 @@ def test_an_example_copied_from_the_printed_tree_is_refused(tmp_path: Path) -> N
 
 def test_an_example_copied_from_the_staged_c_reference_is_refused(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    sut.bench = BenchTarget(kernel="jacobi_1d", datatype="float64", gpu=False)
+    sut.bench = BenchTarget(kernel="jacobi_1d", datatype="float64", gpu=False, names={})
     staged = starting_source("jacobi_1d", Language.C)
     examples = [*c_division_by_reciprocal()[:4], Example(before=staged, after=c_loop("0"), language="c")]
 
@@ -179,8 +180,7 @@ def before_kernels(tmp_path: Path, requests_at: str = "kernels") -> Session:
         doubled.to_sdfg(simplify=True),
         work_dir=str(tmp_path),
         sizes={"N": 64},
-        agent_phases=("scoped", "kernels"),
-        requests_at=requests_at,
+        settings=RunSettings.model_validate({"phases": ("scoped", "kernels"), "requests_at": requests_at}),
     )
     sut.canonicalize()
     sut.enter_first_phase()
@@ -247,6 +247,7 @@ def test_a_session_rebuilt_from_a_journaled_request_holds_it_and_passes_the_gate
     repeated = answer(rebuilt, "request_transformation", arguments, None, timed=False)
     moved = answer(rebuilt, "advance_phase", {}, None)
 
-    assert applied(asked) and applied(repeated), "a recorded request is a change the journal repeats"
+    kept = [applied("request_transformation", reply) for reply in (asked, repeated)]
+    assert kept == [True, True], "a recorded request is a change the journal repeats"
     assert rebuilt.requests == sut.requests
     assert (moved.error, rebuilt.phase) == ("", "kernels")
