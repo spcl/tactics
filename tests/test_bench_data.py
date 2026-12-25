@@ -105,3 +105,11 @@ def test_a_session_of_a_fuzzed_judge_keeps_the_anchor_rung() -> None:
     finally:
         config.clear_override("fuzz.anchor")
         config.clear_override(fuzz.PRESET_SEED_KEY)
+
+
+# Reproducer (never remove): a float32 judge got a session on the float64 program, and only finalize failed, in g++.
+def test_a_kernel_graded_in_another_datatype_starts_no_session() -> None:
+    setup = Setup(kernel="gemm", preset="S", datatype="float32", gpu=False)
+
+    with pytest.raises(LookupError, match="grades 'gemm' in float32, and Tactics starts from its float64 program"):
+        started_session(setup, codegen=Codegen.FIRST)

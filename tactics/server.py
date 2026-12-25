@@ -50,7 +50,7 @@ from tactics.answer_models import (
 from tactics.build.grading import ProgramRule
 from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, apply_offload_env, bind_children_memory, restrict_cpus
 from tactics.build.toolchain import SymbolValue
-from tactics.corpus.bench import CorpusKernel, corpus_kernel, preset_sizes
+from tactics.corpus.bench import CORPUS_DATATYPE, CorpusKernel, corpus_kernel, preset_sizes
 from tactics.records import CRASHES, KernelStatus, MoveStatus, Record
 from tactics.run_settings import RunSettings
 from tactics.schedule_phase import apply_schedule_move, list_schedule_moves
@@ -582,12 +582,21 @@ def start(setup: Setup, codegen: Codegen = Codegen.SWEEP) -> tuple[Session, dict
 
 def started_session(setup: Setup, codegen: Codegen = Codegen.SWEEP) -> Session:
     """The canonicalized session of ``setup``'s kernel, before any data. The agent chooses the moves. Scopes, placement
-    and code generation (``codegen``, the stage 6 sweep by default) run on their defaults."""
+    and code generation (``codegen``, the stage 6 sweep by default) run on their defaults.
+
+    :raises LookupError: Tactics has no program of the kernel, or none in the datatype the judge grades it in."""
     from hpcagent_bench import config
+    from hpcagent_bench.support.bindings.contract import graded_datatype
 
     kernel = corpus_kernel(setup.kernel)
     if kernel is None:
         raise LookupError(f"{setup.kernel!r} has no DaCe program Tactics can start from")
+    graded = graded_datatype(kernel.spec, setup.datatype)
+    if graded != graded_datatype(kernel.spec, CORPUS_DATATYPE):  # the programs are built in it (CorpusKernel.program)
+        raise LookupError(
+            f"the judge grades {setup.kernel!r} in {graded}, and Tactics starts from its {CORPUS_DATATYPE} program; "
+            f"set the bench's service.datatype to {CORPUS_DATATYPE}"
+        )
     session = Session(
         kernel.to_sdfg(),
         Targets(gpu=setup.gpu),

@@ -31,6 +31,10 @@ RENAMES = "__hpcagent_bench_renames__"
 DACE_TRACKS = ("loop_level_reasoning", "scientific_computing", "machine_learning")
 
 
+#: The datatype every program of the corpus is built in, whatever the bench is configured to grade in.
+CORPUS_DATATYPE = "float64"
+
+
 @dataclass(slots=True)
 class CorpusKernel:
     """One corpus kernel with a ``@dace.program`` implementation."""
