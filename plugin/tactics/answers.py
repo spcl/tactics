@@ -351,8 +351,7 @@ def batch_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None =
     if none did, then one result line per move it applied."""
     del defaults
     got = parsed(answer, Answer[BatchResult])
-    # a batch the judge sent no results with (refused before its moves were kept) reaches the agent as it came
-    if got is None or "results" not in got.result.model_fields_set:
+    if got is None:
         return answer
     batch = got.result
     head = [

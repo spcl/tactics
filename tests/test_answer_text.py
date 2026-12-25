@@ -332,6 +332,15 @@ def test_a_refused_batch_names_the_move_and_substep_first_then_each_result(answe
     assert rest == [answers.result_line(MoveResult.model_validate(applied))]
 
 
+# Reproducer (never remove): the server names no results on a refused batch, and the agent read that answer as raw JSON.
+def test_a_refused_batch_without_results_is_text_as_well(answers: ModuleType) -> None:
+    batch = {"status": "refused", "failed_at": 0, "substep": "apply", "reason": "no such row"}
+    answer = answers.batch_answer({"tool": "apply_moves", "result": batch})
+    assert set(answer) == {"text"}
+    head, _, reason = answer["text"].partition(": ")
+    assert head.split() == ["refused", "failed_at=0", "substep=apply"] and reason == "no such row"
+
+
 def test_a_batch_refused_at_its_first_move_says_so_and_says_why_nothing_was_checked(answers: ModuleType) -> None:
     batch = {"status": "refused", "results": [], "failed_at": 0, "substep": "apply", "reason": "no such row"}
     head = answers.batch_answer({"tool": "apply_moves", "result": batch})["text"].splitlines()[0]
