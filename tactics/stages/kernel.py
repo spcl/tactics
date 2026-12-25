@@ -592,9 +592,11 @@ def kernel_runtime_libraries(src: KernelSource, compiler: str) -> list[str]:
 
 def use_kernel_library(ext: ExternalCall, lib_path: Path, src: KernelSource, runtime_libraries: Sequence[str]) -> None:
     """Point ``ext`` at a built library and the runtimes it needs, and select the extern-call expansion. The
-    prototype is the unit's own parameter list: the parent's symbol types may be narrower than the entry's."""
+    prototype is the unit's own parameter list: the parent's symbol types may be narrower than the entry's. A half
+    is declared by DaCe's name for it: the program passes ``dace::float16`` and CPF lowers that name back to the
+    unit's ``_Float16``."""
     ext.lib_path, ext.symbol, ext.abi_order = str(lib_path), src.symbol, list(src.abi_order)
-    ext.signature = raw_signature(src.unit.read_text(), src.symbol)
+    ext.signature = re.sub(r"\b_Float16\b", dace.float16.ctype, raw_signature(src.unit.read_text(), src.symbol))
     ext.link_flags = list(runtime_libraries)
     ext.implementation = "ExternCall"
 

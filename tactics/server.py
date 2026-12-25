@@ -10,7 +10,6 @@ it already built and measured, so the same call goes on from there."""
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import functools
 import hashlib
 import multiprocessing
@@ -671,7 +670,7 @@ def session_data(setup: Setup, session: Session) -> tuple[dict[str, np.ndarray],
 
 def keep_check_rung_inputs(setup: Setup, session: Session) -> None:
     """Keep the bench's inputs at :data:`CHECK_RUNG` on ``session``, where kernel probes check (no reference runs)."""
-    kernel, _, inputs = bench_draw(dataclasses.replace(setup, preset=CHECK_RUNG))
+    kernel, _, inputs = bench_draw(setup.model_copy(update={"preset": CHECK_RUNG}))
     session.keep_bench_inputs(inputs | closure_inputs(kernel.program(), session.sdfg))
 
 
@@ -680,7 +679,7 @@ def check_data(setup: Setup, session: Session) -> CheckData:
     The draw and its reference are made once per session (:attr:`~tactics.session.Session.check_draw`). The closure
     arrays and the sizes follow the program."""
     if session.check_draw is None:
-        session.check_draw = bench_data(dataclasses.replace(setup, preset=CHECK_RUNG))
+        session.check_draw = bench_data(setup.model_copy(update={"preset": CHECK_RUNG}))
     inputs, reference = with_closure(setup, session, session.check_draw)
     kernel = corpus_kernel(setup.kernel)
     if kernel is None:

@@ -1303,6 +1303,7 @@ def spawned_judge(
     run_config: SetConfig,
     packet: str = "",
     allow: Sequence[str] = ("load",),
+    precisions: Sequence[str] = (),
 ) -> Iterator[str]:
     """A judge in a spawned process, grading at S as the bench's own suite does. Not a thread of this one: a GPU
     grade initializes the device runtime in the judge's process, and a later test forking this one dies with it."""
@@ -1310,7 +1311,13 @@ def spawned_judge(
     monkeypatch.setenv("HPCAGENT_BENCH_SHARED_DIR", str(tmp_path))
     # The session writes its library into the shared root itself: no per-agent folder.
     run_config(
-        {**SMALL_GRADES, "record.packet": packet, "grading.require_agent_folders": False, "requests.allow": [*allow]}
+        {
+            **SMALL_GRADES,
+            "record.packet": packet,
+            "grading.require_agent_folders": False,
+            "requests.allow": [*allow],
+            "requests.precisions": [*precisions],
+        }
     )
     spawn = multiprocessing.get_context("spawn")
     ports: multiprocessing.Queue[int] = spawn.Queue()
@@ -1332,6 +1339,12 @@ def judge_url(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_confi
 def layout_judge(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig) -> Iterator[str]:
     """A judge of a setup that allows layout requests."""
     yield from spawned_judge(monkeypatch, tmp_path, run_config, allow=["layout"])
+
+
+@pytest.fixture
+def cast_judge(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig) -> Iterator[str]:
+    """A judge of a setup that allows layout requests and casts to fp32."""
+    yield from spawned_judge(monkeypatch, tmp_path, run_config, allow=["layout", "cast"], precisions=["fp32"])
 
 
 @pytest.fixture
@@ -1715,6 +1728,71 @@ def test_the_judge_lays_the_arguments_out_as_the_program_s_requests_say(loaded: 
     assert final["requests"] == {"operations": [permute, block]}
     assert grade.build_ok is True and grade.correct is True, grade.detail
     assert without.correct is not True, "the grade does not depend on the requests"
+
+
+def cast(episode: str, kernel: str, array: str) -> None:
+    """``array`` of ``kernel`` cast to float32 in ``episode``."""
+    moved = post(
+        "apply_move",
+        episode,
+        kernel,
+        kind="change-precision",
+        labels=[],
+        container=array,
+        dtype="float32",
+        because="the grade says",
+    ).answer["result"]
+    assert moved["status"] == "applied", moved
+
+
+# Reproducer (never remove): finalize refused every cast, as its entry declared the argument at the kernel's precision.
+# viterbi answers a path of state indices, which rounding its log probabilities to float32 leaves as it is.
+@pytest.mark.judge
+def test_the_judge_passes_a_cast_library_the_narrow_type_its_requests_say(loaded: None, cast_judge: str) -> None:
+    episode, kernel = "episode-cast", "viterbi"
+    permute = {"action": "permute", "array": "log_trans", "order": ["i1", "i0"]}
+    cast(episode, kernel, "log_trans")
+    moved = post("apply_move", episode, kernel, kind="relayout", labels=[], operation=permute).answer["result"]
+    assert moved["status"] == "applied", moved
+
+    final = post("finalize", episode, kernel).answer["result"]
+    grade = graded(cast_judge, kernel, final)
+    without = graded(cast_judge, kernel, {**final, "requests": {}})
+
+    assert final["requests"] == {"operations": [{"action": "cast", "array": "log_trans", "to": "fp32"}, permute]}
+    assert "const float *__restrict__ log_trans" in final["source"], final["source"]
+    assert grade.build_ok is True and grade.correct is True, grade.detail
+    assert without.correct is not True, "the grade does not depend on the requests"
+
+
+# jacobi_2d updates A in place: rounded to float32 it misses the float64 band, and the agent reads that before it
+# submits.
+@pytest.mark.judge
+def test_a_cast_too_coarse_for_the_band_is_wrong_before_the_judge_says_so(loaded: None, cast_judge: str) -> None:
+    episode, kernel = "episode-too-coarse", "jacobi_2d"
+    cast(episode, kernel, "A")
+
+    measured = post("get_performance", episode, kernel).answer["performance"]
+    final = post("finalize", episode, kernel).answer["result"]
+    grade = graded(cast_judge, kernel, final)
+
+    assert measured["structured"]["correct"] is False, measured
+    assert "float *__restrict__ A" in final["source"], final["source"]
+    assert grade.build_ok is True and grade.correct is False, grade.detail
+
+
+@pytest.mark.gpu
+def test_the_entry_of_a_gpu_unit_takes_a_cast_argument_at_its_narrow_type(
+    loaded: None, monkeypatch: pytest.MonkeyPatch, run_config: SetConfig
+) -> None:
+    monkeypatch.setenv("LANGUAGE", get_gpu_backend())
+    run_config({"requests.allow": ["cast"], "requests.precisions": ["fp32"]})
+    cast("episode-cast-gpu", "jacobi_2d", "A")
+
+    final = post("finalize", "episode-cast-gpu", "jacobi_2d").answer["result"]
+
+    assert "float *__restrict__ A" in final["source"], final["source"]
+    assert "double *__restrict__ A" not in final["source"], final["source"]
 
 
 @pytest.mark.judge

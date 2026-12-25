@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""``relayout``: the agent lays an argument out with one operation of the bench's requests; the program works on it
-laid out, is timed on data laid out as the harness lays it out, and hands the operations to the bench."""
+"""The bench's requests: ``relayout`` lays an argument out and ``change-precision`` casts one. The program works on
+it as requested, is timed on data as the harness passes it, and hands the operations to the bench."""
 
 import json
 from pathlib import Path
@@ -15,16 +15,26 @@ from bench_run import SetConfig
 from relayout.ops import Permute, Requests
 from relayout.requests import requests_json
 
-from tactics.records import MoveStatus
-from tactics.session import Codegen, Session
+from tactics.records import MoveStatus, Refusal
+from tactics.session import Codegen, MoveResult, Session
+from tactics.stages.categories import Category
 from tactics.stages.finalize import BenchTarget, Final
-from tactics.stages.layout import RELAYOUT, judge_refusal, layout_operation, layout_refusal, requests_of
+from tactics.stages.layout import (
+    RELAYOUT,
+    argument_layouts,
+    judge_refusal,
+    layout_operation,
+    logical_outputs,
+    requests_of,
+)
 from tactics.stages.performance import Reference
 
 N = dace.symbol("N", dace.int64, positive=True)
 M = dace.symbol("M", dace.int64, positive=True)
 SIZES = {"N": 6, "M": 5}
 PERMUTE_A = {"action": "permute", "array": "A", "order": ["i1", "i0"]}
+CAST_A = {"action": "cast", "array": "A", "to": "fp32"}
+ROUNDING = "the outputs stay within the check tolerance"
 
 
 @dace.program
@@ -105,21 +115,77 @@ def test_a_block_after_the_permute_names_the_digits_the_permute_left(tmp_path: P
     assert correct(sut)
 
 
-def test_a_cast_argument_is_taken_at_its_new_precision_and_refused_at_finalize(tmp_path: Path) -> None:
-    sut = session(tmp_path)
-    cast = {"action": "cast", "array": "A", "to": "fp32"}
+def cast_argument(sut: Session, name: str, dtype: str = "float32") -> MoveResult:
+    return sut.apply_move("change-precision", [], container=name, dtype=dtype, because=ROUNDING)
 
-    result = sut.apply_move(RELAYOUT, [], operation=cast)
+
+def graded_at(sut: Session, rtol: float) -> bool:
+    """Whether the program computes ``B = 2 A^T`` within ``rtol`` on values no float32 holds."""
+    a = np.arange(1.0, 31.0).reshape(6, 5) / 3.0
+    report = sut.performance(
+        {"A": a, "B": np.zeros((5, 6))}, Reference({"B": 2.0 * a.T}, rtol, 0.0), codegen=Codegen.FIRST
+    )
+    assert report.structured.error == "", report.structured
+    return report.structured.correct is True
+
+
+def test_a_cast_argument_is_taken_at_its_new_precision_and_graded_at_the_declared_one(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+
+    result = cast_argument(sut, "A")
 
     assert result.status is MoveStatus.APPLIED, result
     assert sut.sdfg.arrays["A"].dtype == dace.float32
-    a = np.arange(30.0).reshape(6, 5)
-    report = sut.performance(
-        {"A": a, "B": np.zeros((5, 6))}, Reference({"B": 2.0 * a.T}, 1e-6, 0.0), codegen=Codegen.FIRST
-    )
-    assert report.structured.error == "" and report.structured.correct is True, report.structured
-    refusal = layout_refusal(sut.layout)
-    assert refusal is not None and "cast" in refusal
+    assert requests_json(requests_of(sut.layout, {})) == {"operations": [CAST_A]}
+    assert graded_at(sut, 1e-6)
+    assert not graded_at(sut, 1e-12)
+
+
+# A cast output is read back into float64 before the grade: the bench picks the band by the output's type, so a float32
+# one would be graded looser than the judge grades it.
+def test_a_cast_output_is_read_back_at_its_declared_type(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    cast_argument(sut, "B")
+    layouts = argument_layouts(sut.unlaid, sut.layout)
+
+    (read,) = logical_outputs({"B": np.ones(30, np.float32)}, layouts, SIZES).values()
+
+    assert read.dtype == np.float64 and read.shape == (5, 6)
+
+
+def test_a_cast_and_a_permute_of_one_argument_keep_the_order_the_agent_gave(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+
+    cast_argument(sut, "A")
+    result = sut.apply_move(RELAYOUT, [], operation=PERMUTE_A)
+
+    assert result.status is MoveStatus.APPLIED, result
+    assert sut.sdfg.arrays["A"].dtype == dace.float32 and extents(sut, "A") == [5, 6]
+    assert requests_json(requests_of(sut.layout, {})) == {"operations": [CAST_A, PERMUTE_A]}
+    assert graded_at(sut, 1e-6)
+
+
+def test_relayout_takes_no_cast_and_names_the_move_that_does(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+
+    refused = sut.apply_move(RELAYOUT, [], operation=CAST_A)
+
+    assert refused.status is MoveStatus.ILLEGAL and "change-precision" in refused.reason, refused
+    assert sut.layout == ()
+
+
+# Numerics switched off hides and refuses a cast, though the layout moves stay.
+def test_without_numerics_an_argument_takes_a_layout_and_no_cast(tmp_path: Path) -> None:
+    sut = session(tmp_path)
+    sut.disabled_moves = frozenset({Category.NUMERICS})
+
+    refused = cast_argument(sut, "A")
+    through_relayout = sut.apply_move(RELAYOUT, [], operation=CAST_A)
+
+    assert refused.status is MoveStatus.ILLEGAL and refused.refusal is Refusal.CATEGORY_OFF, refused
+    assert through_relayout.status is MoveStatus.ILLEGAL, through_relayout
+    assert sut.list_moves("change-precision") == []
+    assert sut.apply_move(RELAYOUT, [], operation=PERMUTE_A).status is MoveStatus.APPLIED
 
 
 def test_relayout_is_listed_until_another_move_and_refused_after_it(tmp_path: Path) -> None:
@@ -175,6 +241,41 @@ def test_the_listed_relayout_applies_as_listed_and_none_is_listed_without_a_two_
     assert flat.list_moves(RELAYOUT) == []
 
 
+@pytest.mark.parametrize(
+    ("settings", "kernel", "array", "refusal"),
+    [
+        ({"requests.allow": ["layout"]}, "atax", "A", "does not allow precision requests"),
+        ({"requests.allow": ["cast"], "requests.precisions": ["fp16"]}, "atax", "A", "allows casts to"),
+        ({"requests.allow": ["cast"], "requests.precisions": ["fp32"]}, "distribution_search", "x", "fp64 only"),
+        (
+            {"requests.allow": ["cast"], "requests.precisions": ["fp32"]},
+            "indirect_gather_3nbr",
+            "idx",
+            "not a floating dense array",
+        ),
+    ],
+)
+def test_a_cast_the_judge_would_refuse_is_neither_applied_nor_listed(
+    tmp_path: Path, run_config: SetConfig, settings: dict[str, object], kernel: str, array: str, refusal: str
+) -> None:
+    sdfg = dace.SDFG("arguments")
+    sdfg.add_array(array, [N], dace.float64)
+    state = sdfg.add_state()
+    state.add_nedge(
+        state.add_read(array),
+        state.add_write(sdfg.add_transient("t", [N], dace.float64)[0]),
+        dace.Memlet(f"{array}[0:N]"),
+    )
+    sut = Session(sdfg, work_dir=str(tmp_path), sizes=SIZES)
+    sut.bench = BenchTarget(kernel, "float64", gpu=False, names={})
+    run_config(settings)
+
+    refused = cast_argument(sut, array)
+
+    assert refused.status is MoveStatus.ILLEGAL and refusal in refused.reason, refused
+    assert sut.layout == () and sut.list_moves("change-precision") == []
+
+
 # Reproducer (never remove): relayout applied where the setup allows no layout request, so the agent learned it at
 # score, and after a phase change no rollback was left: that episode could not submit any more.
 def test_a_layout_the_judge_would_refuse_is_neither_applied_nor_listed(tmp_path: Path, run_config: SetConfig) -> None:
@@ -184,13 +285,11 @@ def test_a_layout_the_judge_would_refuse_is_neither_applied_nor_listed(tmp_path:
     run_config({"requests.allow": []})
     refused = sut.apply_move(RELAYOUT, [], operation=PERMUTE_A)
     listed = sut.list_moves(RELAYOUT)
-    run_config({"requests.allow": ["layout", "cast"], "requests.precisions": ["fp32"]})
-    cast = sut.apply_move(RELAYOUT, [], operation={"action": "cast", "array": "A", "to": "fp32"})
+    run_config({"requests.allow": ["layout"]})
     allowed = sut.apply_move(RELAYOUT, [], operation=PERMUTE_A)
 
     assert refused.status is MoveStatus.ILLEGAL and "does not allow layout requests" in refused.reason, refused
     assert listed == []
-    assert cast.status is MoveStatus.ILLEGAL and "element type" in cast.reason, cast
     assert allowed.status is MoveStatus.APPLIED and len(sut.layout) == 1, allowed
 
 

@@ -15,7 +15,6 @@ from pathlib import Path
 
 import dace
 import numpy as np
-from relayout.layout import IndexMap
 
 from tactics.build.arena import US_PER_S, reps_within_budget, rewind
 from tactics.build.grading import ProgramRule, grade_program
@@ -25,7 +24,7 @@ from tactics.build.sdfg import array_bytes as built_array_bytes
 from tactics.build.toolchain import SymbolValue, parse_params, signature
 from tactics.records import Record
 from tactics.stages.feedback import Evidence
-from tactics.stages.layout import logical_outputs
+from tactics.stages.layout import ArgumentLayout, logical_outputs
 from tactics.stages.placement import Transfer
 
 
@@ -100,9 +99,9 @@ class Reference:
     outputs: dict[str, np.ndarray]
     rtol: float
     atol: float
-    #: The arguments the program takes laid out (:func:`~tactics.stages.layout.argument_layouts`), read back into
-    #: their logical shape at ``sizes`` before the comparison, as the harness reads them.
-    layouts: Mapping[str, tuple[IndexMap, np.dtype]] = field(default_factory=dict)
+    #: The arguments the program takes laid out or cast (:func:`~tactics.stages.layout.argument_layouts`), read back
+    #: into their logical shape and type at ``sizes`` before the comparison, as the harness reads them.
+    layouts: Mapping[str, ArgumentLayout] = field(default_factory=dict)
     sizes: Mapping[str, int] = field(default_factory=dict)
     #: How the bench grades this kernel's program. ``None`` for a reference no bench kernel stands behind.
     rule: ProgramRule | None = None

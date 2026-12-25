@@ -11,6 +11,8 @@
   guides, since HPCAgent-Bench 1.2.1 takes no `TACTICS_*` settings in a site file.
 - **`specialize-symbol`**: assumed move (`algorithmic`) fixing one scalar argument or free symbol to a constant
   value via DaCe's `specialize_variant` (requires `because`; refused for written containers or once kernels exist).
+- **Argument casts** *(breaking)*: `change-precision` also casts a program argument (float64, float32, float16 on a CPU
+  target) as a request of the bench, and `finalize` declares the entry at the cast types. `relayout` takes no `cast`.
 
 ### Changed
 

@@ -2709,8 +2709,8 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
         "as run-on-cpu-persistent, on the GPU.",
     ),
     CHANGE_PRECISION: (
-        "a new element type of one internal array (container; dtype: float32, float64)",
-        "an internal array is stored, read and written in dtype.",
+        "a new element type of one array (container; dtype: float64, float32, float16): an internal one, or an argument",
+        "the array is stored, read and written in dtype.",
     ),
     LIFT_TRANSIENT: (
         "lift_one of LiftTransients (container: the temporary of the doall's body)",
@@ -2725,7 +2725,7 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
         "the temporary is allocated per scope, once per call, or once across calls.",
     ),
     RELAYOUT: (
-        "relayout's apply_requests (operation: one operation of the bench's requests on an array argument)",
+        "relayout's apply_requests (operation: one layout operation of the bench's requests on an array argument)",
         "the program works on the argument as the operation lays it out.",
     ),
     SET_PIPELINE_DEPTH: (
