@@ -1974,3 +1974,22 @@ def test_a_request_made_in_scoped_survives_a_rebuild_from_the_journal(loaded: No
     requests = [arguments for tool, arguments in journal if tool == "request_transformation"]
     assert [(request["name"], request["rows"]) for request in requests] == [("reciprocal-division", rows[:1])]
     assert moved.code == HTTPStatus.OK and moved.answer["result"]["phase"] == "kernels", moved.answer
+
+
+# Reproducer (never remove): a split argument is called through a binding the bench's renderer does not make.
+@pytest.mark.judge
+def test_the_judge_calls_a_complex_to_real_program_through_the_two_arrays_of_each_argument(
+    loaded: None, layout_judge: str
+) -> None:
+    episode, kernel = "episode-real-parts", "omen_batched_gemm"
+    moved = post("apply_move", episode, kernel, kind="complex-to-real", labels=[]).answer["result"]
+    assert moved["status"] == "applied", moved
+
+    final = post("finalize", episode, kernel).answer["result"]
+    grade = graded(layout_judge, kernel, final)
+
+    assert [op["action"] for op in final["requests"]["operations"]] == ["unzip"] * 3, final["requests"]
+    entry = re.search(r"void omen_batched_gemm_fp64\(([^)]*)\)", str(final["source"]))
+    assert entry is not None and "*__restrict__ Gb_re" in entry[1] and "*__restrict__ Gb_im" in entry[1], entry
+    assert "cblas_dgemm" in str(final["source"]) and "zgemm" not in str(final["source"])
+    assert grade.build_ok is True and grade.correct is True, grade.detail

@@ -38,7 +38,8 @@ from dace.sdfg.validation import InvalidSDFGError
 from dace.transformation.passes.megakernel.discovery import holds_jump, linear_chain
 from dace.transformation.passes.privatize_transients import privatize_transient
 from ordered_set import OrderedSet
-from relayout.ops import Cast, Operation
+from relayout.ops import Cast, Operation, Unzip
+from relayout.passes.sdfg.split_complex import complex_arrays
 from relayout.requests import parse_operation
 
 from tactics.answer_models import (
@@ -170,9 +171,11 @@ from tactics.stages.kernel import (
     use_kernel_library,
 )
 from tactics.stages.layout import (
+    COMPLEX_TO_REAL,
     RELAYOUT,
     argument_layouts,
     argument_operation,
+    complex_arguments,
     judge_refusal,
     laid_out,
     layout_operation,
@@ -180,8 +183,10 @@ from tactics.stages.layout import (
     locally_laid_out,
     names_locals,
     physical_inputs,
+    planar,
     requests_of,
     transposes,
+    unzipped,
 )
 from tactics.stages.lib_motion import in_flight_refusal
 from tactics.stages.moves import (
@@ -2041,6 +2046,8 @@ class Session:
                 if self.undeliverable((*self.layout, layout_operation(listed, unlaid, self.distributed))) is None:
                     moves.append(Move(kind=RELAYOUT, labels=(), operation=listed))
                     break
+        if kind in (None, COMPLEX_TO_REAL) and program_wide and complex_arrays(self.sdfg):
+            moves.append(Move(kind=COMPLEX_TO_REAL, labels=()))
         if kind in (None, ROLLBACK) and not external_calls(self.sdfg):  # moves close at the first kernel
             moves.append(Move(kind=ROLLBACK, labels=()))
         return moves
@@ -2453,12 +2460,39 @@ class Session:
 
         return self.program_rewrite(SET_LIFETIME, f"{container} has lifetime {lifetime}", rewrite)
 
+    def complex_to_real(self) -> MoveResult:
+        """Store every complex array as a real and an imaginary array, the program computing in real arithmetic and
+        every complex product as real ones (:func:`~tactics.stages.layout.planar`). Before any other change than a
+        relayout, a complex argument the judge takes an ``unzip`` of is passed as its two parts."""
+        if not complex_arrays(self.sdfg):
+            return illegal(COMPLEX_TO_REAL, (), Refused("the program holds no complex array.", Refusal.ARGUMENT))
+        unlaid = self.unlaid if self.unlaid is not None else self.sdfg
+        passed: list[Unzip] = []
+        if self.bench is not None and self.relayout_refusal() is None:
+            for op in complex_arguments(unlaid, self.layout):
+                if self.undeliverable((*self.layout, *passed, op)) is None:
+                    passed.append(op)
+        try:
+            split = planar(self.sdfg, passed)
+        except ValueError as err:  # relayout's refusal, naming what has no split form
+            return illegal(COMPLEX_TO_REAL, (), Refused(str(err), Refusal.ARGUMENT))
+
+        def rewrite() -> None:
+            if passed:
+                self.unlaid, self.layout = unlaid, (*self.layout, *passed)
+            self.sdfg = split
+
+        parts = f"; the call passes {[op.array for op in passed]} as two arrays each" if passed else ""
+        return self.program_rewrite(COMPLEX_TO_REAL, f"complex data stored as real parts{parts}", rewrite)
+
     def relayout_refusal(self) -> str | None:
         """Why no argument can be laid out or cast now, or None: the requests come first, before every other
         change."""
         # each request added one layout operation and one applied move, ahead of every other move: laying the
-        # arguments out again from the program before the first one would drop the rest
-        others = sorted({move.kind for move in self.applied[len(self.layout) :]})
+        # arguments out again from the program before the first one would drop the rest. complex-to-real adds one move
+        # and as many operations as arguments it splits, so nothing follows it
+        split = [move.kind for move in self.applied if move.kind == COMPLEX_TO_REAL]
+        others = split or sorted({move.kind for move in self.applied[len(self.layout) :]})
         if others:
             return Refused(
                 f"lay out or cast the arguments before any other change; {others} came first (roll them back, or keep "
@@ -2689,6 +2723,8 @@ class Session:
             return self.compress_indices(kind, containers, dtype)
         if kind == RELAYOUT:
             return self.relayout(operation or {})
+        if kind == COMPLEX_TO_REAL:
+            return self.complex_to_real()
         if kind == PRIVATIZE_TRANSIENT:
             return self.privatize_transient(container)
         if kind == SET_LIFETIME:
@@ -4236,9 +4272,10 @@ class Session:
             assert self.unlaid is not None, "a laid-out program keeps the program before its layout"
             layouts = argument_layouts(self.unlaid, self.layout)
             sizes = {name: int(value) for name, value in self.sizes.items()}
-            inputs = physical_inputs(inputs, layouts, sizes)
+            parts = unzipped(self.layout)
+            inputs = physical_inputs(inputs, layouts, sizes, parts)
             if reference is not None:
-                reference = dataclasses.replace(reference, layouts=layouts, sizes=sizes)
+                reference = dataclasses.replace(reference, layouts=layouts, sizes=sizes, parts=parts)
         return devices, moves, inputs, reference
 
     def check_program(self, inputs: dict[str, np.ndarray], reference: Reference | None) -> ProgramReport:

@@ -149,7 +149,7 @@ def test_a_cast_output_is_read_back_at_its_declared_type(tmp_path: Path) -> None
     cast_argument(sut, "B")
     layouts = argument_layouts(sut.unlaid, sut.layout)
 
-    (read,) = logical_outputs({"B": np.ones(30, np.float32)}, layouts, SIZES).values()
+    (read,) = logical_outputs({"B": np.ones(30, np.float32)}, layouts, SIZES, {}).values()
 
     assert read.dtype == np.float64 and read.shape == (5, 6)
 

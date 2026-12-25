@@ -16,6 +16,8 @@
   value via DaCe's `specialize_variant` (requires `because`; refused for written containers or once kernels exist).
 - **Argument casts** *(breaking)*: `change-precision` also casts a program argument (float64, float32, float16 on a CPU
   target) as a request of the bench, and `finalize` declares the entry at the cast types. `relayout` takes no `cast`.
+- **`complex-to-real`**: layout move that stores every complex array as a real and an imaginary array and runs every
+  complex product as real BLAS products. An argument the judge takes an `unzip` of is passed as its two arrays.
 
 ### Changed
 

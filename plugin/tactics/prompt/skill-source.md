@@ -98,6 +98,7 @@ Every move keeps the program's results: it changes only how loops run.
 | iterations of uneven cost, in a CPU kernel | `set-schedule-cpu` with `dynamic` or `guided` |
 | a hot leaf doall whose hint says `loop not vectorized` | `vectorize-doall`, last (lanes: `tune_move`) |
 | an argument read with a stride no move can change (`trans[i, j]` with `i` inner, a matrix used transposed) | `relayout`, first |
+| complex matrix products, or complex data no move vectorizes | `complex-to-real`, before other changes |
 
 ## Moves
 

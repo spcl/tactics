@@ -1,10 +1,13 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The bench's ``requests``: what a program asks of its arguments, as relayout's operations. ``relayout`` lays an
-argument out, and ``change-precision`` casts one. The program is rewritten to work on the argument as requested
-(relayout's ``apply_requests``, converting nothing), and the operations go to the bench as the submission's
-``requests``: the harness converts every such argument before the call and reads the outputs back after it, as
-Tactics does when it times the program."""
+argument out, ``change-precision`` casts one and ``complex-to-real`` splits a complex one into its real and imaginary
+array (``unzip``). The program is rewritten to work on the argument as requested, and the operations go to the bench as
+the submission's ``requests``: the harness converts every such argument before the call and reads the outputs back after
+it, as Tactics does when it times the program.
+
+``complex-to-real`` stores every complex array so (relayout's ``split_complex``). A complex argument the judge takes no
+``unzip`` of keeps its complex buffer at the call, and the program copies it into the parts and back."""
 
 import copy
 from collections.abc import Iterator, Mapping, Sequence
@@ -15,11 +18,14 @@ import dace
 import numpy as np
 from dace import data
 from dace.codegen.common import get_gpu_backend
+from dace.libraries.blas.nodes.einsum import Einsum
+from dace.sdfg.state import SDFGState
 from relayout.convert import from_layout, to_layout
 from relayout.expr import eval_index
 from relayout.layout import IndexMap
-from relayout.ops import Action, ArraySpec, Operation, Requests
+from relayout.ops import Action, ArraySpec, Operation, Requests, Unzip, complex_parts
 from relayout.passes.sdfg.apply_requests import apply_requests
+from relayout.passes.sdfg.split_complex import complex_arrays, split_complex, with_copies
 from relayout.passes.single_node import unapplied
 from relayout.requests import parse_operation
 
@@ -28,15 +34,18 @@ from tactics.stages.finalize import BenchTarget
 from tactics.stages.fp_arena import cast_array
 
 __all__ = [
+    "COMPLEX_TO_REAL",
     "LAYOUT_ACTIONS",
     "LOCAL_ACTIONS",
     "RELAYOUT",
     "ArgumentLayout",
+    "complex_arguments",
     "argument_layouts",
     "argument_operation",
     "judge_refusal",
     "laid_out",
     "layout_operation",
+    "planar",
     "local_operation",
     "locally_laid_out",
     "names_locals",
@@ -44,10 +53,13 @@ __all__ = [
     "physical_inputs",
     "requests_of",
     "transposes",
+    "unzipped",
 ]
 
 #: The move kind, on no row, that lays an argument out. It takes ``operation``.
 RELAYOUT = MoveName.RELAYOUT
+#: The move kind, on no row, that stores every complex array as real parts.
+COMPLEX_TO_REAL = MoveName.COMPLEX_TO_REAL
 
 #: The operations the move takes: every single-node operation relayout rewrites a program's digits for, except ``zip``
 #: and ``unzip``, which change the argument list (``format``, ``distribute``, ``replicate`` and ``place`` are the
@@ -176,6 +188,56 @@ def laid_out(program: dace.SDFG, operations: Sequence[Operation]) -> dace.SDFG:
     return apply(program, operations)
 
 
+def complex_arguments(program: dace.SDFG, operations: Sequence[Operation]) -> list[Unzip]:
+    """The ``unzip`` of each complex array argument of ``program`` that ``operations`` leave as it is."""
+    args = arguments(program)
+    named = Requests(operations=tuple(operations)).named()
+    return [Unzip(name, complex_parts(name)) for name in complex_arrays(program) if name in args and name not in named]
+
+
+def complex_einsums(program: dace.SDFG) -> list[tuple[Einsum, SDFGState]]:
+    """Every einsum of ``program``, at any depth, with a complex operand."""
+    return [
+        (node, state)
+        for node, state in program.all_nodes_recursive()
+        if isinstance(node, Einsum) and {e.data.data for e in state.all_edges(node)} & set(complex_arrays(state.sdfg))
+    ]
+
+
+def lower_einsums(program: dace.SDFG) -> None:
+    """Expand every complex einsum of ``program`` into the products it lowers to, which have split forms; an expansion
+    may leave einsums of its own.
+
+    :raises ValueError: an einsum's expansion leaves it as it was."""
+    left = complex_einsums(program)
+    while left:
+        for node, state in left:
+            node.expand(state, "specialize")
+        again = complex_einsums(program)
+        if {id(n) for n, _ in again} & {id(n) for n, _ in left}:
+            raise ValueError(f"einsum {again[0][0].einsum_str!r} on complex values has no lowering to real products")
+        left = again
+
+
+def planar(program: dace.SDFG, passed: Sequence[Unzip]) -> dace.SDFG:
+    """A copy of ``program`` with every complex container stored as its real and its imaginary part, computing in
+    real arithmetic, every complex product as real ones. The caller passes the parts of each argument ``passed``
+    names; another complex argument is copied into its parts and back.
+
+    :raises ValueError: a use of complex data has no split form, with the reason."""
+    split = copy.deepcopy(program)
+    lower_einsums(split)
+    into = with_copies(split, {name: complex_parts(name) for name in complex_arrays(split)})
+    split_complex(split, into, passed=tuple(op.array for op in passed))
+    split.validate()
+    return split
+
+
+def unzipped(operations: Sequence[Operation]) -> dict[str, tuple[str, ...]]:
+    """Each argument ``operations`` split into real parts, with the parts' names."""
+    return {op.array: op.into for op in operations if isinstance(op, Unzip)}
+
+
 @dataclass(frozen=True, slots=True)
 class ArgumentLayout:
     """How the harness passes one argument the program's requests name: laid out as ``index``, its elements as
@@ -187,7 +249,9 @@ class ArgumentLayout:
 
 
 def argument_layouts(program: dace.SDFG, operations: Sequence[Operation]) -> dict[str, ArgumentLayout]:
-    """Each argument ``operations`` touch, of ``program`` before its first request: how the harness passes it."""
+    """Each argument a digit operation or a cast of ``operations`` touches, of ``program`` before its first
+    request: how the harness passes it. An argument split into parts is :func:`unzipped`."""
+    operations = [op for op in operations if not isinstance(op, Unzip)]
     args = arguments(program)
     specs = [ArraySpec(n, len(d.shape), element=np.dtype(d.dtype.as_numpy_dtype()).name) for n, d in args.items()]
     requests = Requests(operations=tuple(operations))
@@ -203,23 +267,38 @@ def argument_layouts(program: dace.SDFG, operations: Sequence[Operation]) -> dic
 
 
 def physical_inputs(
-    inputs: Mapping[str, np.ndarray], layouts: Mapping[str, ArgumentLayout], sizes: Mapping[str, int]
+    inputs: Mapping[str, np.ndarray],
+    layouts: Mapping[str, ArgumentLayout],
+    sizes: Mapping[str, int],
+    parts: Mapping[str, Sequence[str]],
 ) -> dict[str, np.ndarray]:
-    """``inputs`` as the harness passes them: every requested argument laid out and cast."""
-    return {
-        name: to_layout(np.asarray(value), layouts[name].index, sizes, layouts[name].stored)
-        if name in layouts
-        else value
-        for name, value in inputs.items()
-    }
+    """``inputs`` as the harness passes them: every requested argument laid out and cast, every argument of ``parts``
+    as its real and its imaginary array."""
+    out: dict[str, np.ndarray] = {}
+    for name, value in inputs.items():
+        if name in parts:
+            re, im = parts[name]
+            out[re], out[im] = np.real(value).copy(), np.imag(value).copy()
+        elif name in layouts:
+            out[name] = to_layout(np.asarray(value), layouts[name].index, sizes, layouts[name].stored)
+        else:
+            out[name] = value
+    return out
 
 
 def logical_outputs(
-    buffers: Mapping[str, np.ndarray], layouts: Mapping[str, ArgumentLayout], sizes: Mapping[str, int]
+    buffers: Mapping[str, np.ndarray],
+    layouts: Mapping[str, ArgumentLayout],
+    sizes: Mapping[str, int],
+    parts: Mapping[str, Sequence[str]],
 ) -> dict[str, np.ndarray]:
-    """The flat ``buffers`` a run left, every requested argument read back into its logical shape and declared type:
-    the judge grades at the declared type's band, whatever narrower type the program computed in."""
+    """The flat ``buffers`` a run left, every requested argument read back into its logical shape and declared type, and
+    every argument of ``parts`` joined: the judge grades at the declared type's band, whatever narrower type the program
+    computed in."""
     out = dict(buffers)
+    for name, (re, im) in parts.items():
+        if re in out:
+            out[name] = out.pop(re) + 1j * out.pop(im)
     for name, held in layouts.items():
         if name in out:
             shape = tuple(eval_index(extent, sizes, f"array {name!r}") for extent in held.index.extents())

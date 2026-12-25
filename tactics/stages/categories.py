@@ -42,6 +42,7 @@ class MoveName(Name):
     SET_FP_MODE = "set-fp-mode"
     CHANGE_PRECISION = "change-precision"
     RELAYOUT = "relayout"
+    COMPLEX_TO_REAL = "complex-to-real"
     LIFT_TRANSIENT = "lift-transient"
     PRIVATIZE_TRANSIENT = "privatize-transient"
     SET_LIFETIME = "set-lifetime"
@@ -179,6 +180,7 @@ CATEGORIES: tuple[MoveCategory, ...] = MoveTable(
             changes="How data is stored",
             moves=(
                 MoveTraits(kind=MoveName.RELAYOUT, reach=Reach.PROGRAM),
+                MoveTraits(kind=MoveName.COMPLEX_TO_REAL, reach=Reach.PROGRAM),
                 MoveTraits(kind=MoveName.LIFT_TRANSIENT),
                 MoveTraits(kind=MoveName.PRIVATIZE_TRANSIENT),
                 MoveTraits(kind=MoveName.SET_LIFETIME),
