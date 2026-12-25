@@ -19,9 +19,9 @@ from tactics.answer_models import Move, MoveResult
 from tactics.paths import REPO_ROOT
 from tactics.stages.moves import move_kinds
 
-#: The most characters ``list_move_kinds`` answers with every move on and a GPU target: today's 7137 (categories, device
-#: and reach added) and a little headroom. A new kind raises it in the same change, so the answer never grows unnoticed.
-KINDS_ANSWER_MAX_CHARS = 7350
+#: The most characters ``list_move_kinds`` answers with every move on and a GPU target: today's 7573 (early-exit,
+#: complex-to-real and interchange-for-for added) and a little headroom. A new kind raises it in the same change, so the answer never grows unnoticed.
+KINDS_ANSWER_MAX_CHARS = 7750
 
 
 @pytest.fixture(scope="module")

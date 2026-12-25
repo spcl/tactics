@@ -118,6 +118,7 @@ from tactics.stages.lib_motion import (
     split_blocking_refusal,
     split_refusal,
 )
+from tactics.stages.loop_interchange import interchange_refusal, swap
 from tactics.stages.sinking import (
     SinkPlan,
     match_if_over_maps,
@@ -262,6 +263,7 @@ MOVE_SHAPES: dict[str, tuple[type | tuple[type, ...], ...]] = {
     "interchange-for-doall": (LoopRegion, nodes.MapEntry),
     "interchange-doall-for": (nodes.MapEntry, LoopRegion),
     "interchange-doall-doall": (nodes.MapEntry, nodes.MapEntry),
+    "interchange-for-for": (LoopRegion, LoopRegion),
     INLINE_LIBRARY: (nodes.LibraryNode,),
     SET_IMPLEMENTATION: (nodes.LibraryNode,),
     "tile-doall": (nodes.MapEntry,),
@@ -1147,6 +1149,21 @@ def loop_map_refusal(loop: LoopRegion, inside: list[nodes.MapEntry]) -> str:
         if lanes.refusal is not None:
             return Refused(f"blocked by MoveLoopIntoMap: {lanes.refusal}", Refusal.DEPENDENCE)
     return LOOP_INTO_MAP_REFUSED
+
+
+def plan_loop_loop(outer_row: Row, inner_row: Row) -> Rewrite | str:
+    """``for i: for j: B`` -> ``for j: for i: B`` (:mod:`tactics.stages.loop_interchange`)."""
+    outer, inner = cast(LoopRegion, outer_row[0]), cast(LoopRegion, inner_row[0])
+    refused = interchange_refusal(outer, inner)
+    if refused is not None:
+        return refused
+
+    def rewrite() -> None:
+        if not swap(outer, inner):
+            raise RuntimeError(f"{outer.label} and {inner.label} did not swap, which planning showed they do")
+        propagate_memlets_sdfg(outer.sdfg.root_sdfg)
+
+    return region_rewrite("interchange-for-for", outer.sdfg, rewrite)
 
 
 def plan_loop_map(loop_row: Row, map_row: Row) -> Rewrite | str:
@@ -2491,6 +2508,7 @@ PLANNERS: dict[str, Callable[..., Rewrite | str]] = {
     "interchange-for-doall": plan_loop_map,
     "interchange-doall-for": plan_map_loop,
     "interchange-doall-doall": plan_map_map,
+    "interchange-for-for": plan_loop_loop,
     INLINE_LIBRARY: plan_inline_library,
     SET_IMPLEMENTATION: plan_set_implementation,
     "tile-doall": plan_tile_doall,
@@ -2568,6 +2586,10 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
     "interchange-doall-doall": (
         "MapInterchange",
         "swap a map with the map directly inside it.",
+    ),
+    "interchange-for-for": (
+        "the header swap of MinimizeAccessStrides, judged by the exact dependences of WavefrontSkew",
+        "for i: for j: B becomes for j: for i: B.",
     ),
     INLINE_LIBRARY: (
         "LibraryNode.expand (pure, else specialize), then canonicalization",
@@ -3118,6 +3140,14 @@ def body_map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
             yield (entry, state), (inside[0], inner_state)
 
 
+def perfect_loop_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
+    """Every loop that holds one other loop alone, with that loop."""
+    for outer in every_region_block(sdfg, LoopRegion):
+        inside = outer.nodes()
+        if len(inside) == 1 and isinstance(inside[0], LoopRegion):
+            yield (outer, None), (inside[0], None)
+
+
 def interchange_map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     yield from nested_map_pairs(sdfg)
     yield from body_map_pairs(sdfg)
@@ -3148,6 +3178,7 @@ CANDIDATES: dict[str, Callable[[dace.SDFG], Iterator[tuple[Row, ...]]]] = {
     "interchange-for-doall": loop_map_pairs,
     "interchange-doall-for": map_loop_pairs,
     "interchange-doall-doall": interchange_map_pairs,
+    "interchange-for-for": perfect_loop_pairs,
     INLINE_LIBRARY: library_rows,
     SET_IMPLEMENTATION: library_rows,
     "tile-doall": doall_rows,

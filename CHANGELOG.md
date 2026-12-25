@@ -7,6 +7,8 @@
 
 ### Added
 
+- **`interchange-for-for`**: swaps two sequential loops, one alone in the other, when no dependence runs backward along
+  the inner one. A nest whose inner loop starts at a rising function of the outer iterator gets new bounds.
 - **`early-exit`**: assumed move (`algorithmic`) that leaves a sequential loop once the agent's `condition` holds at
   the end of an iteration. `lib-after` and `lib-before` no longer move a call across a break, `persistent-kernel` refuses
   a loop with a jump, and work and depth count a loop with a break at all its iterations.

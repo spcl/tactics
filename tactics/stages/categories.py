@@ -62,6 +62,7 @@ class MoveName(Name):
     INTERCHANGE_DOALL_DOALL = "interchange-doall-doall"
     INTERCHANGE_DOALL_FOR = "interchange-doall-for"
     INTERCHANGE_FOR_DOALL = "interchange-for-doall"
+    INTERCHANGE_FOR_FOR = "interchange-for-for"
     SKEW_WAVEFRONT = "skew-wavefront"
     FOR_TO_DOALL = "for-to-doall"
     DOALL_TO_FOR = "doall-to-for"
@@ -213,6 +214,7 @@ CATEGORIES: tuple[MoveCategory, ...] = MoveTable(
                 MoveTraits(kind=MoveName.INTERCHANGE_DOALL_DOALL),
                 MoveTraits(kind=MoveName.INTERCHANGE_DOALL_FOR),
                 MoveTraits(kind=MoveName.INTERCHANGE_FOR_DOALL),
+                MoveTraits(kind=MoveName.INTERCHANGE_FOR_FOR),
                 MoveTraits(kind=MoveName.SKEW_WAVEFRONT),
                 # force=true skips the write checks with a warning; the kind is checked without it
                 MoveTraits(kind=MoveName.FOR_TO_DOALL),

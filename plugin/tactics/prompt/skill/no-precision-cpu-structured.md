@@ -74,6 +74,7 @@ Every move keeps the program's results: it changes only how loops run.
 | `doall-fusion` refused: one doall reads a slice (`a[:, k]`) the other writes | `snapshot-reads`, then `doall-fusion` |
 | `for t: doall i` with a short body | `interchange-for-doall` |
 | a doall nest whose inner parameter is not the last subscript (`A[j, i]`, `j` inner) | `interchange-doall-doall` |
+| the same in two sequential loops, one alone in the other | `interchange-for-for` |
 | a doall over data far larger than the cache, reread | `tile-doall` (sizes: `tune_move`) |
 | a loop whose iterations each read the previous along two axes (a stencil that reads values the same sweep updated) | `skew-wavefront` |
 | a doall mixing a parallel part with a part that blocks a move | `doall-fission` |
@@ -110,6 +111,7 @@ subgraph-fission(doall,state) [locality] checked
 interchange-for-doall(for,doall) [schedule] checked inverse=interchange-doall-for
 interchange-doall-for(doall,for) [schedule] checked inverse=interchange-for-doall
 interchange-doall-doall(doall,doall) [schedule] checked inverse=interchange-doall-doall
+interchange-for-for(for,for) [schedule] checked
 inline-library(lib_<family>) [algorithmic] checked
 set-library-implementation(lib_<family>) implementation [algorithmic] checked
 tile-doall(doall) tile_sizes [locality] checked inverse=untile-doall
