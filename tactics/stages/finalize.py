@@ -6,7 +6,7 @@ library submission (``source_mode any``) hands the judge. Each kernel keeps the 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import dace
@@ -34,7 +34,7 @@ class BenchTarget:
     datatype: str
     gpu: bool
     #: Program argument name -> the bench's, for each argument the bench's generator renamed.
-    names: Mapping[str, str] = field(default_factory=dict)
+    names: Mapping[str, str]
 
 
 class Final(Record):

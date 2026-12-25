@@ -5,7 +5,7 @@
 
 import dataclasses
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import pydantic
@@ -29,8 +29,7 @@ class NoArgs(pydantic.BaseModel):
 
 
 #: The packet setting naming what a run switches off, comma-separated: move categories, move kinds, ``authored`` or
-#: ``all``. A
-#: packet's ``env`` reaches only this side, so every call carries it to the judge, which fixes it at the first.
+#: ``all``. A packet's ``env`` reaches only this side, so every call carries it to the judge, which fixes it at the first.
 DISABLED_MOVES_ENV = "TACTICS_DISABLED_MOVES"
 #: The packet settings every call carries the same way: the folder of user moves, and the phase entered only after a
 #: transformation request (``tactics.stages.authored.CATALOGUE_ENV``, ``tactics.session.Session.requests_at``).
@@ -38,6 +37,28 @@ CATALOGUE_ENV = "TACTICS_CATALOGUE"
 REQUESTS_AT_ENV = "TACTICS_REQUESTS_AT"
 #: The packet setting choosing how streams and syncs are made (``tactics.wire.SYNC_MODE_ENV``).
 SYNC_MODE_ENV = "TACTICS_SYNC_MODE"
+
+
+#: Every ``TACTICS_*`` variable there is: the packet settings, then what the judge, the reports and CI read.
+KNOWN_ENV = frozenset(
+    {
+        *(DISABLED_MOVES_ENV, AGENT_PHASES_ENV, CATALOGUE_ENV, REQUESTS_AT_ENV, SYNC_MODE_ENV),
+        *("TACTICS_TOOL_TEXTS", "TACTICS_PHASE_GUIDES"),
+        *("TACTICS_CATALOGUE_ROOT", "TACTICS_COMMIT", "TACTICS_SEAL_KEEP", "TACTICS_CI_NO_SKIP"),
+    }
+)
+
+
+def check_environment(environ: Mapping[str, str]) -> None:
+    """Refuse a ``TACTICS_*`` variable nothing reads: a misspelt or renamed setting would leave its default in force.
+
+    :raises ValueError: One is set."""
+    unknown = sorted(name for name in environ if name.startswith("TACTICS_") and name not in KNOWN_ENV)
+    if unknown:
+        raise ValueError(f"unknown Tactics settings {unknown}; the settings are {sorted(KNOWN_ENV)}")
+
+
+check_environment(os.environ)
 
 
 def csv_env(var: str) -> list[str]:

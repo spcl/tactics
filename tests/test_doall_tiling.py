@@ -122,6 +122,42 @@ def test_an_expanded_doall_collapses_back_into_one_parallel_space(tmp_path: Path
     computes_scale_add(sut)
 
 
+def written_twice() -> dace.SDFG:
+    """doall i: doall j, whose exit hands two halves of ``A`` on through two access nodes."""
+    sdfg = dace.SDFG("written_twice")
+    sdfg.add_array("A", [4, 6], dace.float64)
+    state = sdfg.add_state()
+    outer, outer_exit = state.add_map("outer", {"i": "0:4"})
+    inner, inner_exit = state.add_map("inner", {"j": "0:3"})
+    body = state.add_tasklet("body", {}, {"x", "y"}, "x = 1.0; y = 2.0")
+    state.add_nedge(outer, inner, dace.Memlet())
+    state.add_nedge(inner, body, dace.Memlet())
+    after = state.add_write("A")
+    for half, (out, first) in enumerate((("x", 0), ("y", 3))):
+        node = state.add_access("A")
+        for exit_node in (inner_exit, outer_exit):
+            exit_node.add_in_connector(f"IN_{half}")
+            exit_node.add_out_connector(f"OUT_{half}")
+        state.add_edge(body, out, inner_exit, f"IN_{half}", dace.Memlet(f"A[i, j + {first}]"))
+        state.add_edge(inner_exit, f"OUT_{half}", node, None, dace.Memlet(f"A[i, {first}:{first + 3}]"))
+        state.add_edge(node, None, outer_exit, f"IN_{half}", dace.Memlet(f"A[i, {first}:{first + 3}]"))
+        state.add_edge(outer_exit, f"OUT_{half}", after, None, dace.Memlet(f"A[0:4, {first}:{first + 3}]"))
+    sdfg.validate()
+    return sdfg
+
+
+# Reproducer (never remove): the outer edges were kept by array name, so flattening lost one of the two and left an
+# invalid program.
+def test_two_doalls_that_hand_one_array_on_through_two_nodes_stay_nested(tmp_path: Path) -> None:
+    sut = Session(written_twice(), work_dir=str(tmp_path))
+    labels = doall_labels(sut)
+
+    refused = sut.apply_move("flatten-doalls", labels)
+
+    assert len(labels) == 2 and refused.status is MoveStatus.ILLEGAL, refused
+    sut.sdfg.validate()
+
+
 def filled_then_summed(filled: str) -> dace.SDFG:
     """``out[i, j] = sum of a[i, j, :]`` over a doall in a doall, as fusing the zero fill into the sum leaves it: both
     writes pass an access node between the exits, one node for both (``together``) or one each

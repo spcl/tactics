@@ -1506,6 +1506,8 @@ def forwarded_outputs(state: SDFGState, outer: nodes.MapEntry, inner: nodes.MapE
     ]
     handing = [node for node in written if len(handed_out(state, node)) == 1]
     arrays = {node.data for node in handing}
+    if len(arrays) < len(handing):  # bypass_outputs could not tell which outer edge a fill of the array belongs to
+        return []
     return handing + [node for node in written if not handed_out(state, node) and node.data in arrays]
 
 

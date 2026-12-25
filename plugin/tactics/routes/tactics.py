@@ -54,13 +54,14 @@ from tactics.server import (
     SessionProcess,
     Setup,
     applied,
+    bench_disabled_moves,
     move_text,
     session_preset,
 )
 from tactics.session import Restored, TuneResult
 from tactics.settings import TacticsSettings
 from tactics.stages.authored import load_catalogue
-from tactics.stages.categories import category_of, checked_moves
+from tactics.stages.categories import category_of
 from tactics.stages.moves import ROLLBACK, size_argument
 from tactics.stages.performance import Performance
 from tactics.stages.phases import checked_phases
@@ -276,7 +277,7 @@ def fix_first_call(episode: Episode, body: Mapping[str, object]) -> str | None:
     refused first call fixes none. A later call naming other settings than the first did is refused: a packet fixes
     them for the whole run."""
     try:
-        moves = tuple(sorted(checked_moves(str(name) for name in first_call(body.get("disabled_moves")))))
+        moves = bench_disabled_moves(str(name) for name in first_call(body.get("disabled_moves")))
         sync_mode = sent_sync_mode(body.get("sync_mode"))
         manual = sync_mode == SyncMode.MANUAL  # the phases and the requests phase depend on the mode
         named = (str(name) for name in first_call(body.get("agent_phases")))
@@ -301,8 +302,14 @@ def fix_first_call(episode: Episode, body: Mapping[str, object]) -> str | None:
 
 
 def first_call(sent: object) -> list[object]:
-    """The disabled moves or phases a call says it runs (``sent``): a list as sent, else none."""
-    return sent if isinstance(sent, list) else []
+    """The names a call sent for one packet setting: the list as sent, none when the call has no such field.
+
+    :raises ValueError: It is no list."""
+    if sent is None:
+        return []
+    if not isinstance(sent, list):
+        raise ValueError(f"a packet setting is a list of names, got {sent!r}")
+    return sent
 
 
 def record(episode_id: str, kernel: str, call: Call) -> None:

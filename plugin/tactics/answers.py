@@ -450,10 +450,15 @@ PHASE_TOOLS = frozenset({"advance_phase", "undo_phase", "return_to_phase"})
 
 def phase_guides_dir(configured: str) -> Path:
     """The phase-guide folder ``configured`` (a packet's :data:`PHASE_GUIDES_ENV`, relative to the plugin's folder), or
-    the shipped :data:`PHASE_GUIDES` when it is empty."""
+    the shipped :data:`PHASE_GUIDES` when it is empty.
+
+    :raises ValueError: It lies outside the plugin's folder: a call names it, and the judge reads it.
+    :raises FileNotFoundError: It is no folder."""
     if not configured:
         return PHASE_GUIDES
-    directory = PLUGIN_ROOT / configured
+    directory = (PLUGIN_ROOT / configured).resolve()
+    if not directory.is_relative_to(PLUGIN_ROOT):
+        raise ValueError(f"the packet's {PHASE_GUIDES_ENV} {configured} is not below the plugin's folder")
     if not directory.is_dir():
         raise FileNotFoundError(f"{PHASE_GUIDES_ENV}: {directory} is not a directory")
     return directory

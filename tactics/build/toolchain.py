@@ -306,14 +306,10 @@ def cached_cdll(key: tuple[str, int]) -> ctypes.CDLL:
 
 def entry(so: str | Path, symbol: str, argtypes: list[CType]) -> Any:
     """The C function ``symbol`` of library ``so``, typed with ``argtypes`` and returning nothing. One ``CDLL``
-    per library file, so repeated measurements stop paying a ``dlopen`` per call. A path with no file to key on
-    (a stubbed ``CDLL`` in tests) is loaded uncached."""
-    try:
-        key = cdll_key(so)
-    except OSError:
-        fn = ctypes.CDLL(str(so))[symbol]  # CDLL indexing, not getattr: any symbol name binds
-    else:
-        fn = cached_cdll(key)[symbol]
+    per library file, so repeated measurements stop paying a ``dlopen`` per call.
+
+    :raises FileNotFoundError: There is no file ``so``."""
+    fn = cached_cdll(cdll_key(so))[symbol]  # CDLL indexing, not getattr: any symbol name binds
     fn.argtypes = argtypes
     fn.restype = None
     return fn

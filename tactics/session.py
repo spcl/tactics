@@ -487,8 +487,8 @@ DEFAULTS_PREFIX = "defaults-"
 
 
 #: The moves :meth:`~tactics.session.Session.tune_move` tries at several sizes, each in the sizes argument it takes
-#: (:func:`~tactics.stages.moves.size_argument`): tile sizes, vector lanes, a GPU thread block.
-TUNABLE = frozenset({"tile-doall", "tile-for", VECTORIZE_DOALL, SET_SCHEDULE_GPU})
+#: (:func:`~tactics.stages.moves.size_argument`): tile sizes or vector lanes.
+TUNABLE = frozenset({"tile-doall", "tile-for", VECTORIZE_DOALL})
 #: The most values one :meth:`~tactics.session.Session.tune_move` call tries.
 MAX_TUNED_VALUES = 4
 

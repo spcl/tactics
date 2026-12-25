@@ -800,6 +800,8 @@ def test_an_episode_switches_moves_off_at_its_first_call_for_its_whole_length(st
 
 def test_an_unknown_move_name_is_refused_at_the_first_call(stub: Stub) -> None:
     judge = post("view_tree", "episode-unknown-move", disabled_moves=["fusions"])
+    text = post("view_tree", "episode-text-move", disabled_moves="numerics")
+    assert text.code == HTTPStatus.BAD_REQUEST, "a setting that is no list was read as nothing switched off"
 
     assert judge.code == HTTPStatus.BAD_REQUEST and "no move category or kind" in judge.answer["error"]
     assert not stub.started, "no session starts for a run that names no move"
@@ -883,7 +885,7 @@ def test_a_read_and_a_move_take_no_device_slot_and_what_runs_code_takes_one(stub
 
 
 def test_only_the_finalize_of_a_submission_queues_as_the_submission_does(
-    stub: Stub, over_mcp: None, monkeypatch: pytest.MonkeyPatch
+    stub: Stub, over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     calls: list[str] = []
 
@@ -892,6 +894,7 @@ def test_only_the_finalize_of_a_submission_queues_as_the_submission_does(
         return {"result": {"library": "/shared/lib.so", "workspace_bytes": "0"}}
 
     monkeypatch.setattr(http_json, "post_judge", judge)
+    monkeypatch.setattr(submit, "SPENT_MARKER", tmp_path / "submission-spent")
     setup = registry.Setup.read({"LANGUAGE": "cpp", registry.PACKET_TOOLS_ENV: ",".join(PACKETS["tactics"].tools)})
     registry.served(setup)["submit"].run({})
     registry.served(setup)["score"].run({})

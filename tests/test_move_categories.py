@@ -5,7 +5,6 @@
 """The move table: every move kind has one row, and a run that switches a category or a kind off is offered none of
 its moves, is refused each by name, and runs none of them by default."""
 
-from pathlib import Path
 from typing import cast
 
 import dace
@@ -16,7 +15,7 @@ from helpers import dace_gpu_backend
 from hpcagent_bench import config
 
 from tactics.records import MoveStatus, Refusal
-from tactics.server import CALLS, Setup, kind_phases, started_session
+from tactics.server import CALLS, bench_disabled_moves, kind_phases
 from tactics.session import Move, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.categories import (
@@ -180,11 +179,12 @@ def test_device_and_backend_agree_with_what_a_cpu_a_hip_and_a_cuda_session_list(
 
 
 @pytest.mark.parametrize("distributed", [False, True])
-def test_only_a_distributed_bench_session_offers_communication_moves(distributed: bool, tmp_path: Path) -> None:
+def test_only_a_distributed_bench_episode_offers_communication_moves(distributed: bool) -> None:
     with config.overridden("mpi.grade_distributed", distributed):
-        sut = started_session(Setup("jacobi_2d", "S", "float64", False, str(tmp_path)), codegen="first")
+        off = bench_disabled_moves(["numerics"])
 
-    assert ("split-blocking" in listed(sut)) is distributed
+    assert off == (("numerics",) if distributed else ("communication", "numerics"))
+    assert ("split-blocking" in listed(canonical(off))) is distributed
 
 
 def phased(*phases: str, gpu: bool = False) -> Session:

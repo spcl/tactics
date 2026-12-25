@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from helpers import signature_order
 
-from tactics.build import arena, flags
+from tactics.build import arena, flags, toolchain
 from tactics.build.toolchain import CType, Toolchain
 from tactics.ir.extract import Boundary
 
@@ -103,7 +103,8 @@ def call_native_on_stub(
     compiled entry is faked. ``read_write`` marks ``a`` as an in-place buffer, whose per-rep restore decides what
     the timing measures."""
     fn = fn if fn is not None else FakeKernel()
-    monkeypatch.setattr(ctypes, "CDLL", lambda path: {"k_fp64": fn})
+    monkeypatch.setattr(toolchain, "cdll_key", lambda so: (str(so), 0))
+    monkeypatch.setattr(toolchain, "cached_cdll", lambda key: {"k_fp64": fn})
     buf = np.zeros(4, dtype=np.float64).view(CountingArray)
     inputs: dict[str, np.ndarray] = {"a": buf}
     argtypes: list[CType] = [ctypes.POINTER(ctypes.c_double), ctypes.c_int64]
@@ -159,7 +160,8 @@ def test_call_native_restores_an_in_place_buffer_before_every_timed_rep(monkeypa
     ranking compares how fast candidates decayed."""
     restored: list[np.ndarray] = []
     fn = FakeKernel()
-    monkeypatch.setattr(ctypes, "CDLL", lambda path: {"k_fp64": fn})
+    monkeypatch.setattr(toolchain, "cdll_key", lambda so: (str(so), 0))
+    monkeypatch.setattr(toolchain, "cached_cdll", lambda key: {"k_fp64": fn})
     buf = np.zeros(4, dtype=np.float64)
 
     class Recorder(np.ndarray):
@@ -239,3 +241,10 @@ def test_the_two_family_vocabularies_stay_apart() -> None:
 
     assert compiler_family("icx") == "llvm"  # an Intel compiler classified llvm: the ABI, not the FP family
     assert toolchain_labelled("intel", "icx").fp_family == "intel"
+
+
+# Reproducer (never remove): a library with no file was opened by its bare name, which the loader's search path may
+# answer with another library.
+def test_a_library_without_a_file_is_an_error() -> None:
+    with pytest.raises(FileNotFoundError):
+        toolchain.entry("libm.so.6", "cos", [ctypes.c_double])

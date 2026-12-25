@@ -82,9 +82,9 @@ AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
 #: The packet setting choosing how streams and synchronization are made: ``auto`` (unset: DaCe's scheduler) or
 #: ``manual`` (the agent's ``schedule`` phase). Every call carries it, and the judge fixes it at the first, as the phases.
 SYNC_MODE_ENV = "TACTICS_SYNC_MODE"
-#: Optional YAML file overriding MCP tool (and argument) descriptions served by ``tools/list``. The judge lists them from
-#: its own environment, since the bench sends no packet setting with ``tools/list``. Every call carries the packet's
-#: value as ``_meta.tool_texts``, and the judge refuses one that differs (``plugin/tactics/mcp_endpoint.py``).
+#: Optional YAML file overriding MCP tool (and argument) descriptions served by ``tools/list``, relative
+#: to the plugin's folder. The request carries the packet's value as ``_meta.tool_texts``, and the judge refuses a file
+#: outside that folder (``plugin/tactics/mcp_endpoint.py``).
 TOOL_TEXTS_ENV = "TACTICS_TOOL_TEXTS"
 
 #: The pipeline stages ``set-pipeline-depth`` applies when ``depth`` is not given. Mirrors ``PROBE_PIPELINE_DEPTH``.
@@ -612,7 +612,7 @@ TOOLS: dict[str, ToolDef] = {
     "tune_move": ToolDef(
         phases(Phase.STRUCTURED, Phase.SCOPED),
         TuneMove,
-        "Try a tiling, vectorize-doall or set-schedule-gpu move at several sizes in one call. Each size is applied, "
+        "Try a tiling or vectorize-doall move at several sizes in one call. Each size is applied, "
         "timed at this run's full sizes (as get_performance with measure full: a build and a timed run per size, "
         "minutes on a GPU) and taken back. The fastest correct size more than "
         f"{ROLLBACK_SLOWDOWN}% faster than the program now is kept (status kept) and the answer carries the subtree it "

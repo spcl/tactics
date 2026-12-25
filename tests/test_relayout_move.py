@@ -55,7 +55,7 @@ def test_a_permuted_argument_is_taken_laid_out_and_the_program_stays_correct(tmp
 
     assert (result.status, result.reason) == (MoveStatus.APPLIED, "relayout permute"), result
     assert extents(sut, "A") == [5, 6]
-    assert requests_of(sut.layout) == {"operations": [PERMUTE_A]}
+    assert requests_of(sut.layout, {}) == {"operations": [PERMUTE_A]}
     assert correct(sut)
 
 
@@ -80,7 +80,7 @@ def test_a_block_after_the_permute_names_the_digits_the_permute_left(tmp_path: P
     assert result.status is MoveStatus.APPLIED, result
     # i0 (N = 6, cut into 2 blocks of 4 with dead cells) is the inner axis after the permute: M, then the blocks
     assert extents(sut, "A") == [5, 2, 4]
-    assert requests_of(sut.layout) == {"operations": [PERMUTE_A, block]}
+    assert requests_of(sut.layout, {}) == {"operations": [PERMUTE_A, block]}
     assert correct(sut)
 
 
@@ -156,7 +156,7 @@ def test_the_listed_relayout_applies_as_listed_and_none_is_listed_without_a_two_
 # score, and after a phase change no rollback was left: that episode could not submit any more.
 def test_a_layout_the_judge_would_refuse_is_neither_applied_nor_listed(tmp_path: Path, run_config: SetConfig) -> None:
     sut = session(tmp_path)
-    sut.bench = BenchTarget("gemm", "float64", gpu=False)
+    sut.bench = BenchTarget("gemm", "float64", gpu=False, names={})
 
     run_config({"requests.allow": []})
     refused = sut.apply_move(RELAYOUT, [], operation=PERMUTE_A)

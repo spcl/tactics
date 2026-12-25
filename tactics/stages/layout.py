@@ -7,7 +7,6 @@ argument out before the call and reads the outputs back after it, as Tactics doe
 
 import copy
 from collections.abc import Iterator, Mapping, Sequence
-from types import MappingProxyType
 from typing import Any
 
 import dace
@@ -220,7 +219,7 @@ def layout_refusal(operations: Sequence[Operation]) -> str | None:
     return None
 
 
-def requests_of(operations: Sequence[Operation], names: Mapping[str, str] = MappingProxyType({})) -> dict[str, object]:
+def requests_of(operations: Sequence[Operation], names: Mapping[str, str]) -> dict[str, object]:
     """The submission's ``requests`` for ``operations`` (``{}``: none), each argument by its name in ``names`` (the
     program's -> the bench's) where it has one."""
     requests: dict[str, Any] = requests_json(Requests(operations=tuple(operations)))

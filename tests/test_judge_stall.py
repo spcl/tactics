@@ -639,7 +639,7 @@ def test_a_stop_in_an_outer_section_leaves_its_cleanup_to_finish() -> None:
 def finalizing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, assembling: object) -> tuple[Session, list[Session]]:
     """A bench session whose assembly runs ``assembling``, and every trial it makes."""
     sut = session_of(scaled, tmp_path)
-    sut.bench = BenchTarget("jacobi_1d", "float64", False)
+    sut.bench = BenchTarget("jacobi_1d", "float64", False, names={})
     sut.codegen = "first"
     trials: list[Session] = []
     trial = Session.trial

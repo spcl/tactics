@@ -24,7 +24,7 @@ def bench_session(codegen: Codegen) -> Session:
     kernel = corpus_kernel(KERNEL)
     assert kernel is not None, f"{KERNEL} is in the corpus"
     session = Session(kernel.to_sdfg(), Targets(gpu=False), sizes=preset_sizes(kernel, PRESET), codegen=codegen)
-    session.bench = BenchTarget(kernel.short_name, "float64", False)
+    session.bench = BenchTarget(kernel.short_name, "float64", False, names={})
     session.canonicalize()
     return session
 

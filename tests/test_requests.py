@@ -117,7 +117,7 @@ def test_an_example_copied_from_the_printed_tree_is_refused(tmp_path: Path) -> N
 
 def test_an_example_copied_from_the_staged_c_reference_is_refused(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    sut.bench = BenchTarget(kernel="jacobi_1d", datatype="float64", gpu=False)
+    sut.bench = BenchTarget(kernel="jacobi_1d", datatype="float64", gpu=False, names={})
     staged = starting_source("jacobi_1d", Language.C)
     examples = [*c_division_by_reciprocal()[:4], Example(before=staged, after=c_loop("0"), language="c")]
 

@@ -28,6 +28,8 @@ dependencies = [
     "pydantic>=2.14.4",
     # tactics.settings: the TACTICS_* and TOOLCHAIN_* environment variables as typed settings.
     "pydantic-settings>=2.16.4",
+    # tactics.wire reads the tool texts of a packet.
+    "pyyaml>=6.0.5",
     "sympy>=1.14.0",
     # OrderedSet for deterministic sets (never dace.ordered).
     "ordered-set>=4.1.0",
@@ -45,7 +47,7 @@ tactics-mcp = "tactics.mcp_server:main"
 [project.optional-dependencies]
 # The one supported install is dace-tactics[dace-extended]: the extra names the DaCe Tactics works on (import dace).
 # spcl's PyPI `dace` installs the same package and lacks its passes, so there is no extra for it.
-dace-extended = ["dace-extended>=1.1.13"]
+dace-extended = ["dace-extended>=1.2.0"]
 # Tactics supplies the SDFG cast callback it injects into relayout's `apply_requests`, and the blocked-FP
 # composition over FP-Arena's lowering (DaCe comes with the dace-extended extra).
 fparena = ["fp-arena>=0.4.0"]
@@ -61,8 +63,6 @@ dev = [
     "mypy>=2.4.1",
     "pyright[nodejs]",
     "types-networkx",
-    # tests/helpers.py reads YAML; the package itself does not.
-    "pyyaml>=6.0.5",
     "types-PyYAML",
     "pytest>=9.2.0",
     # tests/test_bench_plugin.py drives the bench's Anthropic runner against a stub client.

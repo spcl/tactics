@@ -21,7 +21,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.util import Finalize
@@ -72,6 +72,7 @@ from tactics.stages.categories import (
     Device,
     Legality,
     Reach,
+    checked_moves,
     switched_off,
 )
 from tactics.stages.finalize import BenchTarget, Final
@@ -593,22 +594,31 @@ def start(setup: Setup, codegen: Codegen = "sweep") -> tuple[Session, dict[str, 
     return session, *session_data(setup, session)
 
 
+def bench_disabled_moves(names: Iterable[str]) -> tuple[str, ...]:
+    """What an episode switches off, sorted: ``names``, and communication unless the bench grades distributed. The
+    episode's record lists all of it.
+
+    :raises ValueError: As :func:`~tactics.stages.categories.checked_moves`."""
+    from hpcagent_bench import config
+
+    one_node = not config.current().mpi.grade_distributed
+    return tuple(sorted(checked_moves(names) | ({Category.COMMUNICATION.value} if one_node else set())))
+
+
 def started_session(setup: Setup, codegen: Codegen = "sweep") -> Session:
     """The canonicalized session of ``setup``'s kernel, before any data. The agent chooses the moves. Scopes, placement
-    and code generation (``codegen``, the stage 6 sweep by default) run on their defaults. Communication moves are
-    off unless the bench grades distributed."""
+    and code generation (``codegen``, the stage 6 sweep by default) run on their defaults."""
     from hpcagent_bench import config
 
     kernel = corpus_kernel(setup.kernel)
     if kernel is None:
         raise LookupError(f"{setup.kernel!r} has no DaCe program Tactics can start from")
-    distributed = config.current().mpi.grade_distributed
     session = Session(
         kernel.to_sdfg(),
         Targets(gpu=setup.gpu),
         sizes=preset_sizes(kernel, size_rung(setup.preset)),
         codegen=codegen,
-        disabled_moves=setup.disabled_moves if distributed else (*setup.disabled_moves, Category.COMMUNICATION),
+        disabled_moves=setup.disabled_moves,
         agent_phases=setup.agent_phases,
         catalogue=load_catalogue(Path(setup.catalogue)) if setup.catalogue else None,
         requests_at=setup.requests_at,
@@ -617,7 +627,7 @@ def started_session(setup: Setup, codegen: Codegen = "sweep") -> Session:
     session.bench = BenchTarget(
         kernel.short_name, setup.datatype, setup.gpu, {ours: bench for bench, ours in kernel.renames().items()}
     )
-    if distributed:
+    if config.current().mpi.grade_distributed:
         session.distributed = distributed_arguments(kernel.short_name)
     session.shared_root = setup.shared_root
     session.canonicalize()

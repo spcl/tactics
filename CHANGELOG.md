@@ -63,6 +63,9 @@
 
 ### Fixed
 
+- **Explicit errors**: an unknown `TACTICS_*` variable, a packet setting that is no list, phase guides outside the plugin's
+  folder and a library without a file raise an error that names them. They fell back to a default before.
+- **`flatten-doalls`**: refused where the inner doall hands one array on through two nodes, which left an invalid program.
 - **Argument layouts**: `relayout` asks the judge's own check first, so a layout the setup does not allow, a cast or an
   index array is refused at the move. It applied before and failed at `score`. Requests name renamed arguments as the bench
   does, one-node tasks take layouts on arguments that only a distributed grade splits, the reference column submits its

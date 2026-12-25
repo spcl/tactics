@@ -16,6 +16,7 @@ from hpcagent_bench import packets, prompt_build
 from hpcagent_bench.harness.routes import RouteRequest
 from hpcagent_bench.packets import PACKET_TOOLS_ENV
 from hpcagent_bench.plugin_api import Judge, JudgeAnswer
+from hpcagent_bench.vocabulary import PACKETS
 
 from tactics import wire
 from tactics.paths import REPO_ROOT
@@ -218,6 +219,28 @@ def test_the_judge_reads_no_tool_texts_from_outside_the_plugin(
         error = listing[1].to_json()["error"]
         assert error["code"] == -32602 and "not below the plugin's folder" in error["message"]
         assert "seed_of_a_kernel" not in error["message"] and "4711" not in error["message"]
+
+
+# Reproducer (never remove): a call could name any folder of the judge, which returned its <phase>.md to the agent.
+def test_phase_guides_outside_the_plugin_are_refused(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> None:
+    from hpcagent_bench_plugins.tactics.answers import guide_text
+
+    (tmp_path / "scopes.md").write_text("held out", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="not below the plugin's folder"):
+        guide_text("scopes", str(tmp_path))
+
+
+# Reproducer (never remove): TACTICS_DISABLED_FAMILIES, renamed, left every numerics move on without a word.
+def test_an_unknown_tactics_variable_is_refused_by_name(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench_plugins.tactics.tools.tactics import KNOWN_ENV, check_environment
+
+    check_environment(dict.fromkeys(KNOWN_ENV, "x") | {"PATH": "x"})
+    with pytest.raises(ValueError, match="TACTICS_DISABLED_FAMILIES"):
+        check_environment({"TACTICS_DISABLED_FAMILIES": "precision"})
+    for name in PACKETS:
+        if name.startswith("tactics"):
+            check_environment(packet_env(name))
 
 
 def test_study_guides_reach_advance_phase(tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch) -> None:

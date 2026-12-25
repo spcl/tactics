@@ -377,7 +377,7 @@ def test_finalize_on_a_gpu_target_keeps_a_written_kernel_placement_leaves_on_the
 ) -> None:
     """finalize places a never-placed GPU program; a kernel that stays on the CPU keeps the source the agent wrote."""
     session = Session(running_sum.to_sdfg(simplify=True), Targets(gpu=True), work_dir=str(tmp_path), sizes={"N": 64})
-    session.bench = BenchTarget("running_sum", "float64", True)
+    session.bench = BenchTarget("running_sum", "float64", True, names={})
     session.default_scopes()
     (kernel,) = session.list_kernels()
     assert kernel.device == "cpu" and not kernel.parallel, "a recurrence stays on the CPU"
