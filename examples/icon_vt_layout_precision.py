@@ -9,7 +9,6 @@
 import argparse
 import contextlib
 import itertools
-import json
 import pathlib
 import socket
 import traceback
@@ -19,6 +18,7 @@ from typing import Any
 import dace
 import icon_one_loop
 import numpy as np
+import pydantic
 from dace import symbolic
 from dace.transformation.passes.canonicalize.pipeline import canonicalize
 from dace.transformation.passes.finalize.finalize import finalize_for_target, offload_to_gpu
@@ -38,6 +38,10 @@ PRECISIONS = {"fp64": dace.float64, "fp32": dace.float32, "fp16": dace.float16}
 TOLERANCE = {"fp64": 1e-12, "fp32": 1e-5, "fp16": 1e-2}
 
 FIELDS = ("vn", "vt", "wgtfac_e", "vn_ie", "zkh")
+#: Writes the measurements, a NaN error included.
+DOCUMENT: pydantic.TypeAdapter[dict[str, Any]] = pydantic.TypeAdapter(
+    dict[str, Any], config=pydantic.ConfigDict(ser_json_inf_nan="constants")
+)
 
 
 def order_of(config: str) -> dict[str, tuple[str, ...]]:
@@ -159,7 +163,7 @@ def run(args: argparse.Namespace) -> list[dict[str, Any]]:
             traceback.print_exc()
             row["failed"] = f"{type(failure).__name__}: {failure}"
         rows.append(row)
-        print(json.dumps(row), flush=True)
+        print(DOCUMENT.dump_json(row).decode(), flush=True)
     return rows
 
 
@@ -218,10 +222,10 @@ def main() -> None:
         "created_utc": datetime.now(UTC).isoformat(),
         "host": socket.gethostname(),
         "ranks": 1,
-        "arguments": vars(args) | {"out": str(args.out)},
+        "arguments": vars(args),
         "rows": rows,
     }
-    args.out.write_text(json.dumps(document, indent=1, default=str) + "\n")
+    args.out.write_bytes(DOCUMENT.dump_json(document, indent=1) + b"\n")
     print(markdown(rows))
     print(f"wrote {args.out}")
 

@@ -8,8 +8,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated
 
 import dace
+import pydantic
 from dace import dtypes
 from dace.codegen.common import get_gpu_backend
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
@@ -19,6 +21,8 @@ from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import ControlFlowBlock, ReturnBlock, SDFGState
 from dace.subsets import Range
 from dace.transformation.passes.analysis import StateReachability
+from relayout.ops import Requests
+from relayout.requests import requests_json
 
 from tactics.records import Record
 from tactics.stages.canonicalize import carrying_edges
@@ -37,6 +41,12 @@ class BenchTarget:
     names: Mapping[str, str]
 
 
+#: relayout's request, written as the JSON relayout reads.
+SubmittedRequests = Annotated[
+    pydantic.InstanceOf[Requests], pydantic.PlainSerializer(requests_json, return_type=dict[str, object])
+]
+
+
 class Final(Record):
     """An assembled program: the library to submit with the scratch bytes it needs (``"0"``: none), the entry source
     (and device unit) it was built from and what it links."""
@@ -49,7 +59,7 @@ class Final(Record):
     link: tuple[str, ...]
     kernels: dict[str, str]
     #: The submission's ``requests``: the argument layouts the program works on (``{}``: none).
-    requests: dict[str, object] = {}
+    requests: SubmittedRequests = Requests()
 
 
 def host_touched(sdfg: dace.SDFG, name: str) -> bool:
@@ -216,7 +226,7 @@ def assemble(
     bench: BenchTarget,
     kernels: dict[str, str],
     out_dir: Path,
-    requests: dict[str, object] | None = None,
+    requests: Requests | None = None,
 ) -> Final:
     """Render ``sdfg`` (every kernel already bound to its archive) by CPF in the bench C ABI and build it into
     ``out_dir``. On a GPU target with device code the form is a C++ host unit and a device unit in the GPU backend's
@@ -267,5 +277,5 @@ def assemble(
         device_source=form.device_code,
         link=tuple(form.link),
         kernels=kernels,
-        requests=requests or {},
+        requests=requests or Requests(),
     )

@@ -7,7 +7,8 @@ argument out before the call and reads the outputs back after it, as Tactics doe
 
 import copy
 from collections.abc import Iterator, Mapping, Sequence
-from typing import Any
+from dataclasses import replace
+from typing import Any, cast
 
 import dace
 import numpy as np
@@ -19,7 +20,7 @@ from relayout.layout import IndexMap
 from relayout.ops import Action, ArraySpec, Cast, Operation, Requests
 from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.passes.single_node import unapplied
-from relayout.requests import parse_operation, requests_json
+from relayout.requests import parse_operation
 
 from tactics.stages.categories import MoveName
 from tactics.stages.finalize import BenchTarget
@@ -220,13 +221,12 @@ def layout_refusal(operations: Sequence[Operation]) -> str | None:
     return None
 
 
-def requests_of(operations: Sequence[Operation], names: Mapping[str, str]) -> dict[str, object]:
-    """The submission's ``requests`` for ``operations`` (``{}``: none), each argument by its name in ``names`` (the
-    program's -> the bench's) where it has one."""
-    requests: dict[str, Any] = requests_json(Requests(operations=tuple(operations)))
+def requests_of(operations: Sequence[Operation], names: Mapping[str, str]) -> Requests:
+    """The submission's ``requests`` for ``operations``, each argument by its name in ``names`` (the program's -> the
+    bench's) where it has one."""
     # every operation an argument takes names one array (LAYOUT_ACTIONS)
-    named = [{**op, "array": names.get(op["array"], op["array"])} for op in requests.get("operations", ())]
-    return {**requests, "operations": named} if named else requests
+    laid = cast("Sequence[Any]", operations)
+    return Requests(operations=tuple(replace(op, array=names.get(op.array, op.array)) for op in laid))
 
 
 def judge_refusal(bench: BenchTarget, operations: Sequence[Operation]) -> str | None:

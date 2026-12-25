@@ -5,16 +5,19 @@
 """``relayout``: the agent lays an argument out with one operation of the bench's requests; the program works on it
 laid out, is timed on data laid out as the harness lays it out, and hands the operations to the bench."""
 
+import json
 from pathlib import Path
 
 import dace
 import numpy as np
 import pytest
 from bench_run import SetConfig
+from relayout.ops import Permute, Requests
+from relayout.requests import requests_json
 
 from tactics.records import MoveStatus
 from tactics.session import Codegen, Session
-from tactics.stages.finalize import BenchTarget
+from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.layout import RELAYOUT, judge_refusal, layout_operation, layout_refusal, requests_of
 from tactics.stages.performance import Reference
 
@@ -28,6 +31,22 @@ PERMUTE_A = {"action": "permute", "array": "A", "order": ["i1", "i0"]}
 def scaled_transpose(A: dace.float64[N, M], B: dace.float64[M, N]) -> None:  # noqa: N803
     for i, j in dace.map[0:M, 0:N]:
         B[i, j] = 2.0 * A[j, i]
+
+
+@pytest.mark.parametrize(
+    ("requests", "written"),
+    [
+        (Requests(), {}),
+        (Requests(operations=(Permute(array="A", order=("i1", "i0")),)), {"operations": [PERMUTE_A]}),
+    ],
+)
+def test_the_json_of_an_assembled_program_holds_its_requests_as_relayout_reads_them(
+    requests: Requests, written: dict[str, object]
+) -> None:
+    sut = Final(library=Path("lib.so"), workspace_bytes="0", source="", link=(), kernels={}, requests=requests)
+
+    assert sut.model_dump(mode="json")["requests"] == written
+    assert f'"requests":{json.dumps(written, separators=(",", ":"))}' in sut.model_dump_json()
 
 
 def session(tmp_path: Path) -> Session:
@@ -57,7 +76,7 @@ def test_a_permuted_argument_is_taken_laid_out_and_the_program_stays_correct(tmp
 
     assert (result.status, result.reason) == (MoveStatus.APPLIED, "relayout permute"), result
     assert extents(sut, "A") == [5, 6]
-    assert requests_of(sut.layout, {}) == {"operations": [PERMUTE_A]}
+    assert requests_json(requests_of(sut.layout, {})) == {"operations": [PERMUTE_A]}
     assert correct(sut)
 
 
@@ -82,7 +101,7 @@ def test_a_block_after_the_permute_names_the_digits_the_permute_left(tmp_path: P
     assert result.status is MoveStatus.APPLIED, result
     # i0 (N = 6, cut into 2 blocks of 4 with dead cells) is the inner axis after the permute: M, then the blocks
     assert extents(sut, "A") == [5, 2, 4]
-    assert requests_of(sut.layout, {}) == {"operations": [PERMUTE_A, block]}
+    assert requests_json(requests_of(sut.layout, {})) == {"operations": [PERMUTE_A, block]}
     assert correct(sut)
 
 
@@ -195,4 +214,6 @@ def test_the_judge_s_own_check_reads_the_request_by_the_bench_s_names(
     found = judge_refusal(BenchTarget(kernel, "float64", gpu=False, names=names), (operation,))
 
     assert found is None if refusal is None else found is not None and refusal in found, found
-    assert requests_of((operation,), names) == {"operations": [{**PERMUTE_A, "array": names.get(array, array)}]}
+    assert requests_json(requests_of((operation,), names)) == {
+        "operations": [{**PERMUTE_A, "array": names.get(array, array)}]
+    }

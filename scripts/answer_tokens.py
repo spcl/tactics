@@ -27,7 +27,7 @@ import tiktoken
 from hpcagent_agent import plugins as agent_plugins
 from hpcagent_bench import plugins
 from hpcagent_bench.harness.judge_wire import JudgeAnswer
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from tokenizers import Tokenizer
 
 from tactics.build.grading import DEFAULT_DATATYPE
@@ -150,13 +150,17 @@ def tool_name(name: str) -> str:
     return name.rsplit("__", 1)[-1] if name.startswith(MCP_PREFIX) else name
 
 
+#: Reads one line of a transcript.
+TRANSCRIPT_LINE: TypeAdapter[dict[str, Any]] = TypeAdapter(dict[str, Any])
+
+
 def transcript_calls(lines: Iterable[str]) -> Iterator[tuple[str, dict[str, Any]]]:
     """The Tactics calls of an agent transcript (Claude Code's JSONL), in order, each tool use once."""
     seen: set[str] = set()
     for line in lines:
         if not line.strip(PADDING):
             continue
-        record = json.loads(line)
+        record = TRANSCRIPT_LINE.validate_json(line)
         if record.get("type") != "assistant":
             continue
         for block in record.get("message", {}).get("content", []):
@@ -202,7 +206,7 @@ def recorded_calls(lines: Iterable[str]) -> Iterator[Recorded]:
     for line in lines:
         if not line.strip(PADDING):
             continue
-        record = json.loads(line)
+        record = TRANSCRIPT_LINE.validate_json(line)
         for block in (
             record.get("message", {}).get("content", []) if record.get("type") in ("assistant", "user") else []
         ):

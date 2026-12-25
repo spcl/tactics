@@ -8,7 +8,6 @@ when the kernel has none, and scopes, placement and code generation run on the s
 A package of its own beside ``tactics``: it imports HPCAgent-Bench, which no ``tactics`` module may."""
 
 import hashlib
-import json
 import pathlib
 import random
 import re
@@ -19,6 +18,7 @@ import weakref
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
+import pydantic
 from hpcagent_agent.tools import http_json
 from hpcagent_bench import config
 from hpcagent_bench.flags import ncores
@@ -147,6 +147,9 @@ class NoWaveOptimizer(DefaultOptimizer):
     settings: ClassVar[RunSettings] = RunSettings(disabled=frozenset({Group.ALL}))
 
 
+#: Reads a judge answer's JSON.
+ANSWER: pydantic.TypeAdapter[dict[str, Any]] = pydantic.TypeAdapter(dict[str, Any])
+
 #: Moves the stub agent applies at most.
 STUB_MOVES = 3
 
@@ -156,8 +159,7 @@ def tool(name: str, kernel: str, /, **args: object) -> dict[str, Any]:
     Raises with the judge's error."""
     # the bench's own client: it proves this process to the judge, by the episode's token or the harness's key
     client = JudgeClient(rank=http_json.judge_rank(), timeout=http_json.judge_timeout())
-    answer: dict[str, Any] = json.loads(client.post(f"/tactics/{name}", {**args, "kernel": kernel}))
-    return answer
+    return ANSWER.validate_json(client.post(f"/tactics/{name}", {**args, "kernel": kernel}))
 
 
 def advance_phase(kernel: str, phase: str) -> None:
