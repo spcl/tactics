@@ -17,6 +17,7 @@ import pytest
 from pydantic import ValidationError
 
 from tactics import server
+from tactics.answer_models import OffloadReport, Performance, ProgramReport
 from tactics.corpus.bench import corpus_kernel
 from tactics.server import FEEDBACK_CODEGEN, HALF_REPS, HalfBundle, Setup, timed_call
 from tactics.session import (
@@ -32,7 +33,7 @@ from tactics.session import (
 )
 from tactics.stages.authored import AuthoredMove
 from tactics.stages.canonicalize import Targets
-from tactics.stages.performance import OffloadReport, Performance, ProgramReport, Reference
+from tactics.stages.performance import Reference
 from tactics.wire import TOOLS, GetPerformance, MeasureData
 
 N = dace.symbol("N", dtype=dace.int64)

@@ -19,10 +19,11 @@ from hpcagent_bench.plugin_api import Judge, JudgeAnswer
 from hpcagent_bench.vocabulary import PACKETS
 
 from tactics import wire
+from tactics.answer_models import Device
 from tactics.paths import REPO_ROOT
 from tactics.run_settings import RunSettings
 from tactics.server import kind_phases, kinds_offered
-from tactics.stages.categories import MOVES, Device
+from tactics.stages.categories import MOVES
 from tactics.stages.moves import MOVE_SHAPES
 from tactics.stages.phases import AUTO_PHASE_ORDER, PhaseName
 
@@ -125,22 +126,32 @@ def test_a_study_folder_supplies_every_phase_guide(
     folder = STUDIES_DIR / setup / "phases"
     for phase in phases:
         expected = (folder / f"{phase}.md").read_text(encoding="utf-8")
-        answered = plugin_answers.with_guide({"result": {"status": "moved", "phase": phase}}, str(folder))
-        assert answered["guide"] == expected
+        moved = {"tool": "advance_phase", "result": {"status": "moved", "phase": phase}}
+        answered = plugin_answers.phase_answer(moved, guides=str(folder))
+        assert answered["text"].endswith(expected)
 
 
-def test_a_missing_study_folder_raises(plugin_answers: ModuleType, tmp_path: Path) -> None:
+def test_a_missing_study_folder_raises(
+    plugin_answers: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(plugin_answers, "PLUGIN_ROOT", tmp_path)
+
     with pytest.raises(FileNotFoundError, match="is not a directory"):
-        plugin_answers.guide_text("scopes", str(tmp_path / "no-such-dir"))
+        plugin_answers.guide_text("scopes", "no-such-dir")
 
 
 # Reproducer (never remove): a study folder without a phase's guide showed the shipped guide in its place
 # (plugin/tactics/answers.py guide_text).
-def test_a_study_without_a_phase_guide_raises(plugin_answers: ModuleType, tmp_path: Path) -> None:
-    (tmp_path / "structured.md").write_text("## Phase: structured\n", encoding="utf-8")
+def test_a_study_without_a_phase_guide_raises(
+    plugin_answers: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(plugin_answers, "PLUGIN_ROOT", tmp_path)
+    study = tmp_path / "study"
+    study.mkdir()
+    (study / "structured.md").write_text("## Phase: structured\n", encoding="utf-8")
 
     with pytest.raises(FileNotFoundError, match="no guide of the phase kernels"):
-        plugin_answers.guide_text("kernels", str(tmp_path))
+        plugin_answers.guide_text("kernels", "study")
 
 
 class RouteAnswer(JudgeAnswer):  # type: ignore[misc]  # mypy sees hpcagent_bench as untyped (ignore_missing_imports)

@@ -48,6 +48,9 @@ C_SCALAR: dict[str, type[ctypes._SimpleCData[Any]]] = {
 #: Pointer element types. A complex buffer binds as a pointer to its component type.
 C_PTR: dict[str, type[ctypes._SimpleCData[Any]]] = {
     **C_SCALAR,
+    # ctypes has no half type: a half buffer is passed by its bits
+    "_Float16": ctypes.c_uint16,
+    "dace::float16": ctypes.c_uint16,
     "dace::complex64": ctypes.c_float,
     "dace::complex128": ctypes.c_double,
     "std::complex<float>": ctypes.c_float,

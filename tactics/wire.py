@@ -375,7 +375,7 @@ class ApplyMove(Labeled, InScope):
     container: str | None = pydantic.Field(
         default=None,
         description="sink-invariant-code: the temporary whose statements move into the loop or doall. "
-        "change-precision: the internal float array. "
+        "change-precision: a float array, internal or an argument. "
         "lift-transient: the temporary of the doall's body. privatize-transient, set-lifetime (labels []): the "
         "temporary.",
     )
@@ -397,7 +397,9 @@ class ApplyMove(Labeled, InScope):
     )
     dtype: str | None = pydantic.Field(
         default=None,
-        description="change-precision (labels [], container): float32 or float64. "
+        description="change-precision (labels [], container): float64, float32 or float16 (float16 on a CPU target "
+        "only). An argument is cast as a request of the bench: before any other change, and only where the setup "
+        "allows it. The statements that read it compute in dtype. "
         "compress-indices and compress-indices-assumed (labels [], containers): uint8, uint16, int8 or int16.",
     )
     at: dict[str, str] = pydantic.Field(
@@ -413,7 +415,7 @@ class ApplyMove(Labeled, InScope):
     )
     operation: dict[str, Any] = pydantic.Field(
         default_factory=dict,
-        description="relayout (labels []): one operation of the bench's requests on an array argument, as relayout "
+        description="relayout (labels []): one layout operation of the bench's requests on an array argument, as relayout "
         'reads it, e.g. {"action": "permute", "array": "A", "order": ["i1", "i0"]} or {"action": "block", '
         '"array": "A", "digit": "i1", "factor": "8", "into": ["ib", "ii"]}. Digits are named i0, i1, ... before any '
         "operation renames them.",

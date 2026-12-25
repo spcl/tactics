@@ -9,8 +9,8 @@ from pathlib import Path
 
 import dace
 
-from tactics.session import GUARD_MARGIN, Restored, Session
-from tactics.stages.performance import ProgramReport
+from tactics.answer_models import ProgramReport, Restored
+from tactics.session import GUARD_MARGIN, Session
 
 N = dace.symbol("N", dtype=dace.int64)
 

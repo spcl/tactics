@@ -14,9 +14,10 @@ from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg import nodes
 from helpers import program_mismatch
 
+from tactics.answer_models import Move
 from tactics.ir.names import in_order
 from tactics.records import KernelStatus, MoveStatus
-from tactics.session import Codegen, Move, Session
+from tactics.session import Codegen, Session
 from tactics.stages.moves import MOVE_SHAPES
 from tactics.stages.performance import Reference
 

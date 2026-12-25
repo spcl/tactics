@@ -34,6 +34,7 @@ from hpcagent_bench.plugin_api import (
 )
 from hpcagent_bench_plugins.tactics.mcp_endpoint import Outcome, mcp_answer
 
+from tactics.answer_models import Performance, Restored, TuneResult
 from tactics.plugin_record import (
     JOURNAL_LINE,
     PLUGIN,
@@ -58,12 +59,10 @@ from tactics.server import (
     move_text,
     session_preset,
 )
-from tactics.session import Restored, TuneResult
 from tactics.settings import TacticsSettings
 from tactics.stages.authored import load_catalogue
 from tactics.stages.categories import category_of
 from tactics.stages.moves import ROLLBACK, size_argument
-from tactics.stages.performance import Performance
 from tactics.wire import CALL_REPORT, IDENTITY, MCP_PATH, ROUTE, TOOLS
 
 #: What a tool that needs no device holds instead of a slot.

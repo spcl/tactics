@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 from dace.sdfg import nodes
 
+from tactics.answer_models import OffloadReport, Performance, ProgramReport, TunedValue, TunedValueStatus
 from tactics.build import isolation
 from tactics.build.arena import TIMED_BUDGET_S
 from tactics.records import MoveStatus
@@ -27,13 +28,11 @@ from tactics.session import (
     TUNE_START_MARGIN_S,
     UNDO_DEPTH,
     Session,
-    TunedValue,
-    TunedValueStatus,
     fastest_beating,
     size_limit,
 )
 from tactics.stages.kernel import failed_verdict
-from tactics.stages.performance import OffloadReport, Performance, ProgramReport, ProgramTime, Reference
+from tactics.stages.performance import ProgramTime, Reference
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 64

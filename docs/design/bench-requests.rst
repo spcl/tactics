@@ -36,8 +36,8 @@ baselines. Tactics does not monkey-patch these locally.
      - Open
    * - B6
      - Per-argument entry precisions for ``cast`` requests
-     - Finalizing ``relayout`` casts
-     - Open
+     - Finalizing argument casts (``change-precision``)
+     - Done: ``finalize`` declares each cast in the spec it renders
    * - B7
      - Include ``message_index`` on ``RouteRequest``
      - Per-message token accounting
@@ -90,8 +90,6 @@ Key design notes for open items
   crashes.
 - **B5 (Layout + distribution order)**: define requests as applying sequentially in list order so dimension names
   reflect prior operations.
-- **B6 (Argument casts)**: accept ``cast`` requests in ``render_canonical`` and convert inputs/outputs untimed around
-  the kernel call.
 - **B11 (Communication anti-cheat)**: verify submitted libraries introduce no undefined MPI/NCCL/RCCL symbols beyond the
   canonical baseline build.
 - **B12 (ICON & OMEN tasks)**: add manifests, references, and an ``indexed`` unstructured distribution scheme (owned

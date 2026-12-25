@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from dace.sdfg import nodes
 
-from tactics.records import MoveStatus
+from tactics.records import MoveStatus, Refusal
 from tactics.session import Session
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -155,6 +155,7 @@ def test_two_doalls_that_hand_one_array_on_through_two_nodes_stay_nested(tmp_pat
     refused = sut.apply_move("flatten-doalls", labels)
 
     assert len(labels) == 2 and refused.status is MoveStatus.ILLEGAL, refused
+    assert refused.refusal is Refusal.DEPENDENCE, refused
     sut.sdfg.validate()
 
 

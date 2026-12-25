@@ -17,8 +17,9 @@ import dace
 import numpy as np
 from dace.libraries.standard.nodes.external_call import external_calls
 
+from tactics.answer_models import MoveResult
 from tactics.records import MoveStatus, Record, Refusal, Refused
-from tactics.session import CheckData, Codegen, MoveResult, Session, unknown_kernel
+from tactics.session import CheckData, Codegen, Session, unknown_kernel
 from tactics.stages.kernel import scheduled_kernel
 from tactics.stages.moves import ROLLBACK
 from tactics.stages.performance import Reference

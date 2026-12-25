@@ -32,9 +32,10 @@ from dace.sdfg import nodes
 from helpers import random_block_run, state_of
 from test_fusion_fuzz import load_program
 
+from tactics.answer_models import MoveResult
 from tactics.records import MoveStatus
 from tactics.server import answer
-from tactics.session import MoveResult, PlaceResult, Session
+from tactics.session import PlaceResult, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.moves import RUN_ON_KINDS
 from tactics.stages.placement import DEVICES, has_device_memory, kernel_device
