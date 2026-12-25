@@ -505,7 +505,7 @@ def jumps_out(block: ControlFlowBlock) -> bool:
     if isinstance(block, (BreakBlock, ContinueBlock, ReturnBlock)):
         return True
     if isinstance(block, LoopRegion):
-        return block.has_return
+        return bool(block.has_return)
     if isinstance(block, ConditionalBlock):
         return any(jumps_out(inner) for _, branch in block.branches for inner in branch.nodes())
     return isinstance(block, ControlFlowRegion) and any(jumps_out(inner) for inner in block.nodes())

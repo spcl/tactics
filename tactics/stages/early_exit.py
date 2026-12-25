@@ -184,8 +184,9 @@ def counters(loop: LoopRegion) -> OrderedSet[str]:
     from its own value."""
     found = OrderedSet([loop.loop_variable] if loop.loop_variable else [])
     for edge, _ in loop.all_edges_recursive():
-        assignments = getattr(edge.data, "assignments", {})
-        found.update([k for k, v in assignments.items() if k in dace.symbolic.free_symbols_and_functions(v)])
+        if isinstance(edge.data, dace.InterstateEdge):
+            assigned = edge.data.assignments.items()
+            found.update([k for k, v in assigned if k in dace.symbolic.free_symbols_and_functions(v)])
     return found
 
 
