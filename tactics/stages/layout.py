@@ -235,4 +235,5 @@ def judge_refusal(bench: BenchTarget, operations: Sequence[Operation]) -> str | 
     from hpcagent_bench.harness.service_refusals import requests_check
 
     language = Language[get_gpu_backend().upper()] if bench.gpu else Language.CPP
-    return requests_check(bench.kernel, language, requests_of(operations, bench.names), bench.datatype).refusal
+    check = requests_check(bench.kernel, language, requests_of(operations, bench.names), bench.datatype)
+    return None if check.refusal is None else str(check.refusal)

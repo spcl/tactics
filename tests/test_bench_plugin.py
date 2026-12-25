@@ -20,7 +20,7 @@ import re
 import sys
 import tempfile
 import threading
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from http import HTTPMethod, HTTPStatus
 from types import SimpleNamespace
 from typing import Any
@@ -1287,14 +1287,20 @@ def serve_judge(ports: "multiprocessing.Queue[int]") -> None:
 
 
 def spawned_judge(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig, packet: str = "", **settings: object
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    run_config: SetConfig,
+    packet: str = "",
+    allow: Sequence[str] = ("load",),
 ) -> Iterator[str]:
     """A judge in a spawned process, grading at S as the bench's own suite does. Not a thread of this one: a GPU
     grade initializes the device runtime in the judge's process, and a later test forking this one dies with it."""
     # The judge's shared folder, and the one the session process a test starts writes its library into.
     monkeypatch.setenv("HPCAGENT_BENCH_SHARED_DIR", str(tmp_path))
     # The session writes its library into the shared root itself: no per-agent folder.
-    run_config({**SMALL_GRADES, "record.packet": packet, "grading.require_agent_folders": False, **settings})
+    run_config(
+        {**SMALL_GRADES, "record.packet": packet, "grading.require_agent_folders": False, "requests.allow": [*allow]}
+    )
     spawn = multiprocessing.get_context("spawn")
     ports: multiprocessing.Queue[int] = spawn.Queue()
     judge = spawn.Process(target=serve_judge, args=(ports,))  # not daemonic: the judge forks its grades
@@ -1314,7 +1320,7 @@ def judge_url(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_confi
 @pytest.fixture
 def layout_judge(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig) -> Iterator[str]:
     """A judge of a setup that allows layout requests."""
-    yield from spawned_judge(monkeypatch, tmp_path, run_config, **{"requests.allow": ["layout"]})
+    yield from spawned_judge(monkeypatch, tmp_path, run_config, allow=["layout"])
 
 
 @pytest.fixture
