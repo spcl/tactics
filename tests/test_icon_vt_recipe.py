@@ -7,9 +7,10 @@ array: it lifts temporaries and sets their lifetime with the storage moves inste
 
 from __future__ import annotations
 
-from itertools import combinations
+from itertools import combinations, product
 
 import dace
+import networkx as nx
 import numpy as np
 import pytest
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, SDFGState
@@ -272,3 +273,42 @@ def test_the_recipe_leaves_no_kernel_of_the_bench_vt_that_loops_over_the_cells_i
     ]
     assert around_cells == []
     session.sdfg.validate()
+
+
+def fills_not_before_their_reduction(sdfg: dace.SDFG) -> list[str]:
+    """``state: container`` wherever one top-level doall or node of a state stores a container, another reduces into it,
+    and nothing orders the store before the reduction."""
+    found: list[str] = []
+    for nested in sdfg.all_sdfgs_recursive():
+        for state in nested.states():
+            order = nx.DiGraph((edge.src, edge.dst) for edge in state.edges())
+            scopes = state.scope_dict()
+            writes = [(edge, node.data) for node in state.data_nodes() for edge in state.in_edges(node)]
+            stores = [(e.src, name) for e, name in writes if not e.data.is_empty() and e.data.wcr is None]
+            reductions = [(e.src, name) for e, name in writes if e.data.wcr is not None]
+            for (store, name), (reduction, reduced) in product(stores, reductions):
+                # the scope of an exit is its own entry, so a doall's writes sit at the top when that entry does
+                entry = scopes[reduction] if isinstance(reduction, dace.nodes.MapExit) else reduction
+                filler = scopes[store] if isinstance(store, dace.nodes.MapExit) else store
+                if name != reduced or entry is filler or scopes[entry] is not None or scopes[filler] is not None:
+                    continue
+                if not nx.has_path(order, store, entry):
+                    found.append(f"{state.label}: {name}")
+    return found
+
+
+# Reproducer (never remove): hoist-invariant-guard pruned an output nothing wrote, and with it the only path from the
+# fill of levelmask to the OR into it. The fill ran last, so the extra diffusion of clipped levels never ran. The bench's
+# inputs clip no level, so the values did not show it.
+@pytest.mark.integration
+@pytest.mark.timeout(1800)
+def test_the_recipe_keeps_every_fill_of_the_bench_vt_before_the_reduction_into_it() -> None:
+    session = started_session(Setup("icon_velocity_tendencies", "S", "float64", gpu=True), codegen="first")
+    assert fills_not_before_their_reduction(session.sdfg) == []
+
+    apply_icon_vt_recipe(
+        session, IconVtConfig(target="gpu", config_values={**ICON_VT_FIXED_CONFIG, "istep": 1, "lvn_only": 0})
+    )
+
+    assert any(e.data.wcr is not None for state in session.sdfg.states() for e in state.edges())
+    assert fills_not_before_their_reduction(session.sdfg) == []
