@@ -54,7 +54,7 @@ fparena = ["fp-arena[dace-extended]>=0.4.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench. tactics_bench imports
 # hpcagent_agent, the bench's agent package (the bench pins its exact version).
-bench = ["hpcagent-bench>=1.2.0", "hpcagent-agent>=1.2.0"]
+bench = ["hpcagent-bench[dace-extended]>=1.2.0", "hpcagent-agent>=1.2.0"]
 
 [dependency-groups]
 dev = [
@@ -101,8 +101,8 @@ override-dependencies = ["dace ; sys_platform == 'never'",
 [tool.uv.sources]
 fp-arena = { git = "https://github.com/spcl/FP-Arena", rev = "a9f12a4ecf12cd3402ee5325113a492987fd3a2a" }
 dace-extended = { git = "https://github.com/spcl/dace", rev = "28e9dd28a288507f68890dd3d3f6a4db6ccfb86b" }
-hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "8022f1e62b6508ed124a6378282f08c986af49ad" }
-hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "8022f1e62b6508ed124a6378282f08c986af49ad", subdirectory = "agent" }
+hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "c026b141e3dc08ae2782d4fb3fd037c6b1994188" }
+hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "c026b141e3dc08ae2782d4fb3fd037c6b1994188", subdirectory = "agent" }
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]
