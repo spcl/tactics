@@ -47,6 +47,11 @@ Every move keeps the program's results: it changes only how loops run.
   `value`, `because`) fixes one name to one value and keeps no original body: use it only for a name the grading
   section does not list with several values. Take config values from the grading section's listed choices. Sizes are
   ranges, drawn fresh per input: never specialize a size.
+- **Leaving a loop early**: `early-exit` takes `condition`, tested after each iteration, such as `rs < tol * tol` or
+  `delta[0] == 0`, and `because`, why the skipped iterations change nothing beyond the task's tolerance. The names are
+  those the tree shows, inside a kernel too. The condition takes comparisons, `and`, `or`, `not`, `+ - *` and `abs`
+  (no division: write `x < tol * y`). A sum or a maximum it needs (whether a sweep changed anything) must already be a
+  scalar of the program: the move builds none. It closes most other moves on that loop, so apply it late.
 - **Narrowing index arrays**: `compress-indices` takes `containers`, read-only integer index arrays, and one `dtype`
   (`uint8`, `uint16`, `int8` or `int16`). A range check on the program's first call (the untimed warmup) picks a body
   reading them narrowed when every value fits, else the original body, and nothing aborts. The check runs again only
@@ -80,6 +85,7 @@ Every move keeps the program's results: it changes only how loops run.
 | a loop or doall of a few constant iterations | `unroll-for`, `unroll-doall` |
 | an argument that takes a few listed values (`K`, a mode flag) | `propagate-config` |
 | an argument the grading section fixes to one value for every call | `specialize-symbol` |
+| a loop of a fixed count that is done early (a converged solver, a sweep that changes nothing) | `early-exit` |
 | a `lib_copy` or other call in a loop that never changes its inputs, or between two loops | `lib-before`, `lib-after`, `lib-into` |
 | short doall ranges that leave threads idle | `flatten-doalls` |
 | a hot leaf doall whose hint says `loop not vectorized` | `vectorize-doall`, last (lanes: `tune_move`) |
@@ -127,6 +133,7 @@ lib-after(lib_<family>,state|doall) [schedule] checked
 lib-into(lib_<family>,state) [schedule] checked
 propagate-config() config_values [algorithmic] reach=program checked
 specialize-symbol() symbol value [algorithmic] reach=program assumed
+early-exit(for) condition [algorithmic] assumed
 compress-indices() containers dtype [layout] reach=program checked
 compress-indices-assumed() containers dtype [layout] reach=program assumed
 change-precision() container dtype [numerics] reach=program assumed

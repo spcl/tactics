@@ -7,6 +7,9 @@
 
 ### Added
 
+- **`early-exit`**: assumed move (`algorithmic`) that leaves a sequential loop once the agent's `condition` holds at
+  the end of an iteration. `lib-after` and `lib-before` no longer move a call across a break, `persistent-kernel` refuses
+  a loop with a jump, and work and depth count a loop with a break at all its iterations.
 - **`tactics-phases-*` packets**: each arm of the tactics-phases study is one packet with its prompt, tool texts and phase
   guides, since HPCAgent-Bench 1.2.1 takes no `TACTICS_*` settings in a site file.
 - **`specialize-symbol`**: assumed move (`algorithmic`) fixing one scalar argument or free symbol to a constant

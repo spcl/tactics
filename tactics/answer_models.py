@@ -115,6 +115,8 @@ class Move(Record):
     #: passes them.
     symbol: str | None = None
     value: int | float | None = None
+    #: For ``early-exit``, the test the loop breaks on. Listed without one, the agent passes it.
+    condition: str | None = None
     #: For ``relayout``, the operation it applies. Listed with :func:`~tactics.stages.layout.transposes`.
     operation: dict[str, object] = {}
     #: For ``split-doall``, the parameter it cuts and where (``{"i": "N - 1"}``). Listed without one, the agent passes it.

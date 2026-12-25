@@ -407,6 +407,12 @@ class ApplyMove(Labeled, InScope):
         description='split-doall: the parameter to cut and where, e.g. {"i": "2"} or {"i": "N - 1"}. The doall over '
         "[lo, at) stays, the doall over [at, hi] follows in a new state.",
     )
+    condition: str | None = pydantic.Field(
+        default=None,
+        description="early-exit: the test that leaves the loop, over scalars, symbols and array elements that have a "
+        'value when an iteration ends, e.g. "rs < tol * tol" or "delta[0] == 0". One comparison per pair, and, or, '
+        "not, + - * and abs, no division. It is tested after every iteration.",
+    )
     operation: dict[str, Any] = pydantic.Field(
         default_factory=dict,
         description="relayout (labels []): one layout operation of the bench's requests on an array argument, as relayout "

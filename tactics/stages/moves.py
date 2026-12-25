@@ -97,9 +97,11 @@ from tactics.answer_models import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROL
 from tactics.ir.comm import comm_class
 from tactics.ir.extract import detach, detached_twin, extract_cfg_nest, extract_map_nest, find_state_of_node, state_twin
 from tactics.ir.introspect import Row
+from tactics.ir.loops import at_full_count
 from tactics.ir.names import in_order, inside_map, is_call, top_level_map_entries
 from tactics.records import CRASHES, Refusal, Refused
 from tactics.stages.categories import INVERSE, MOVES, MoveName, category_of
+from tactics.stages.early_exit import Unreadable, add_exit, has_exit, loop_exit_refusal, parse_condition
 from tactics.stages.expand import expand_library, expansion, set_implementation
 from tactics.stages.layout import RELAYOUT
 from tactics.stages.lib_motion import (
@@ -166,6 +168,8 @@ PROPAGATE_CONFIG = MoveName.PROPAGATE_CONFIG
 #: The move kind, on no row, that fixes one argument or free symbol to one value and keeps no body for any other. It
 #: is assumed and takes ``symbol`` and ``value``.
 SPECIALIZE_SYMBOL = MoveName.SPECIALIZE_SYMBOL
+#: The move kind that leaves a sequential loop once ``condition`` holds. It is assumed.
+EARLY_EXIT = MoveName.EARLY_EXIT
 #: The move kind, on no row, that narrows read-only integer index arrays and keeps the original body for when a first-call
 #: range check finds a value that does not fit. It takes ``containers`` and ``dtype``.
 COMPRESS_INDICES = MoveName.COMPRESS_INDICES
@@ -282,6 +286,7 @@ MOVE_SHAPES: dict[str, tuple[type | tuple[type, ...], ...]] = {
     SPLIT_BLOCKING: (nodes.CodeNode,),
     PROPAGATE_CONFIG: (),
     SPECIALIZE_SYMBOL: (),
+    EARLY_EXIT: (LoopRegion,),
     COMPRESS_INDICES: (),
     COMPRESS_INDICES_ASSUMED: (),
     SET_FP_MODE: (),
@@ -413,6 +418,7 @@ MOVE_ARGS: dict[str, tuple[str, ...]] = {
     SET_IMPLEMENTATION: ("implementation",),
     PROPAGATE_CONFIG: ("config_values",),
     SPECIALIZE_SYMBOL: ("symbol", "value"),
+    EARLY_EXIT: ("condition",),
     COMPRESS_INDICES: ("containers", "dtype"),
     COMPRESS_INDICES_ASSUMED: ("containers", "dtype"),
     CHANGE_PRECISION: ("container", "dtype"),
@@ -1428,6 +1434,8 @@ def plan_set_pipeline_depth(row: Row, depth: int = PROBE_PIPELINE_DEPTH) -> Rewr
             "the GPU first).",
             Refusal.DEPENDENCE,
         )
+    if loop.has_break:
+        return Refused(f"{loop.label} holds a break, past which no later tile may be loaded.", Refusal.DEPENDENCE)
     staged, rejected = find_staged_buffers(loop, loop.sdfg)
     if not staged:
         why = "; ".join(f"{name}: {reason}" for name, reason in rejected.items()) or "it copies no tile into a buffer"
@@ -1783,6 +1791,26 @@ def plan_unroll_doall(row: Row, max_iterations: int = PROBE_UNROLL) -> Rewrite |
     return pattern(MapUnroll, state.sdfg, {"map_entry": entry}) or (
         f"blocked by MapUnroll: {entry.map.label} is a GPU doall."
     )
+
+
+def plan_early_exit(row: Row, condition: str | None = None) -> Rewrite | str:
+    """``for i: B`` becomes ``for i: B; if condition: break`` (:mod:`tactics.stages.early_exit`)."""
+    loop = cast(LoopRegion, row[0])
+    refused = loop_exit_refusal(loop)
+    if refused is not None:
+        return refused
+    if condition is None:
+        return Refused(
+            f"early-exit takes condition, a test over what {loop.label}'s body holds when an iteration ends.",
+            Refusal.ARGUMENT,
+        )
+    try:
+        test = parse_condition(condition, loop)
+    except Unreadable as why:
+        return Refused(f"condition {condition!r}: {why}.", Refusal.ARGUMENT)
+    if has_exit(loop, test):
+        return Refused(f"{loop.label} already breaks on {condition!r}.", Refusal.ARGUMENT)
+    return Rewrite("early-exit", lambda: add_exit(loop, test))
 
 
 def config_names(sdfg: dace.SDFG) -> list[str]:
@@ -2645,6 +2673,17 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
         ),
         "one body specialized per listed value tuple, the original body for any other call.",
     ),
+    EARLY_EXIT: (
+        (
+            "a break at the end of the loop's body (condition: a test over scalars, symbols and array elements such "
+            "as rs < tol * tol or delta[0] == 0; because: why the skipped iterations change nothing beyond the "
+            "tolerance)"
+        ),
+        (
+            "for i: B becomes for i: B; if condition: break. A reduction the condition needs (nothing changed) must "
+            "already be a scalar of the program: the move builds none."
+        ),
+    ),
     SPECIALIZE_SYMBOL: (
         "specialize_variant (symbol: a scalar argument or free symbol; value: the one value it has on every call)",
         "fixed to that value, with no body for any other.",
@@ -2766,6 +2805,7 @@ def dispatch_shaped_move(
     depth: int,
     at: Mapping[str, str] | None,
     in_persistent: bool,
+    condition: str | None,
 ) -> Rewrite | str:
     """The move ``kind`` makes of shape-checked ``rows``. ``plan_move`` judges the shapes first."""
     if kind == VECTORIZE_DOALL:
@@ -2782,6 +2822,8 @@ def dispatch_shaped_move(
         return plan_set_pipeline_depth(rows[0], depth=depth)
     if kind == SPLIT_DOALL:
         return plan_split_doall(rows[0], at=at)
+    if kind == EARLY_EXIT:
+        return plan_early_exit(rows[0], condition=condition)
     if kind == SET_SCHEDULE_CPU:
         return plan_set_schedule_cpu(
             rows[0], schedule=schedule, chunk=chunk, threads=threads, in_persistent=in_persistent
@@ -2816,6 +2858,7 @@ def plan_move(
     in_persistent: bool = False,
     symbol: str | None = None,
     value: int | float | None = None,
+    condition: str | None = None,
 ) -> Rewrite | str:
     """The move ``kind`` makes of ``rows``, or why it is illegal or not implemented. Nothing is mutated.
     ``tile_sizes`` goes to the :data:`SIZED` kinds and :data:`SKEW_WAVEFRONT`, ``implementation`` to
@@ -2824,7 +2867,7 @@ def plan_move(
     is the device the wavefront's tiles are for, ``force`` goes to :data:`FOR_TO_DOALL`, and ``schedule``, ``chunk``
     and ``threads`` go to :data:`SET_SCHEDULE_CPU` (with ``in_persistent``), ``depth`` to :data:`SET_PIPELINE_DEPTH`,
     ``at`` to
-    :data:`SPLIT_DOALL`. :data:`SPECIALIZE_SYMBOL`, on no row, takes ``symbol`` and ``value`` for ``program``."""
+    :data:`SPLIT_DOALL`. :data:`SPECIALIZE_SYMBOL`, on no row, takes ``symbol`` and ``value`` for ``program``. ``condition`` goes to :data:`EARLY_EXIT`."""
     if kind == PROPAGATE_CONFIG:
         assert program is not None and output_dir is not None, "propagate-config is planned on a program"
         return plan_propagate_config(program, config_values or {}, output_dir)
@@ -2851,6 +2894,7 @@ def plan_move(
         depth,
         at,
         in_persistent,
+        condition,
     )
 
 
@@ -3137,6 +3181,9 @@ CANDIDATES: dict[str, Callable[[dace.SDFG], Iterator[tuple[Row, ...]]]] = {
     SKEW_WAVEFRONT: for_rows,
     LIFT_TRANSIENT: lift_rows,
     FOR_TO_DOALL: for_rows,
+    EARLY_EXIT: lambda sdfg: (
+        ((loop, None),) for loop in every_region_block(sdfg, LoopRegion) if loop_exit_refusal(loop) is None
+    ),
     SET_SCHEDULE_CPU: lambda sdfg: (((e, st),) for st, e in map_rows(sdfg) if not in_parallel_doall(st, e)),
     SET_SCHEDULE_GPU: lambda sdfg: (((e, st),) for st, e in map_rows(sdfg) if gpu_role(st, e) is not None),
 }
@@ -3157,6 +3204,7 @@ def legal_moves(sdfg: dace.SDFG, kind: str | None = None, target: str = "cpu") -
             if name in (
                 PROPAGATE_CONFIG,
                 SPECIALIZE_SYMBOL,
+                EARLY_EXIT,
                 VECTORIZE_DOALL,
                 SET_SCHEDULE_CPU,
                 SET_SCHEDULE_GPU,
@@ -3191,7 +3239,8 @@ def sdfg_metrics(scope: dace.SDFG) -> ScopeMetrics:
     """Work and depth of a standalone SDFG, by DaCe's work-depth analysis."""
     # analyze_sdfg is unannotated and returns (work, depth) when not asked for average parallelism
     work, depth = cast(
-        tuple[sympy.Expr, sympy.Expr], work_depth.analyze_sdfg(scope, {}, work_depth.get_tasklet_work_depth, [], False)
+        tuple[sympy.Expr, sympy.Expr],
+        work_depth.analyze_sdfg(at_full_count(scope), {}, work_depth.get_tasklet_work_depth, [], False),
     )
     return ScopeMetrics(work, depth)
 

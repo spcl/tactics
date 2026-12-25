@@ -35,6 +35,7 @@ from tactics.ir.comm import comm_class, comm_line
 from tactics.ir.dace_types import strings
 from tactics.ir.emit_c import body_c
 from tactics.ir.emit_python import UnsupportedNest, lower, map_python, module
+from tactics.ir.loops import at_full_count
 from tactics.ir.names import in_order, is_call, is_copy_tasklet, ordered_scope_children
 
 #: Tree drawing: the guide under a node that has siblings below it, and the one under the last child.
@@ -448,7 +449,9 @@ def program_work_depth(sdfg: dace.SDFG) -> WorkDepth:
     works on a copy)."""
     found: WorkDepth = {}
     # analyze_sdfg annotates its map as str -> Expr, but stores (work, depth) pairs
-    work_depth.analyze_sdfg(sdfg, cast(dict[str, sympy.Expr], found), work_depth.get_tasklet_work_depth, [], False)
+    work_depth.analyze_sdfg(
+        at_full_count(sdfg), cast(dict[str, sympy.Expr], found), work_depth.get_tasklet_work_depth, [], False
+    )
     return found
 
 
