@@ -129,9 +129,9 @@ def test_a_doall_over_levels_around_doalls_over_cells_becomes_doalls_over_both()
     assert run_perfect_nests(session, depth=2).status == "skipped"
 
 
-# Reproducer (never remove): dace-extended 1.2.0 gives a program's temporaries the scope lifetime, and the recipe kept
+# Reproducer (never remove): dace-extended 1.2.0 gives a program's temporaries the default lifetime, and the recipe kept
 # only those of the program lifetime, so ICON VT allocated every GPU temporary on each call.
-@pytest.mark.parametrize("lifetime", ["Scope", "SDFG"])
+@pytest.mark.parametrize("lifetime", ["Automatic", "SDFG"])
 def test_the_recipe_keeps_a_temporary_of_the_program_itself_across_calls(lifetime: str) -> None:
     sdfg = transient_in_a_doall_body()
     size = dace.symbol("N", dtype=dace.int64)

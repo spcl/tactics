@@ -270,7 +270,7 @@ def test_set_lifetime_refuses_a_program_lifetime_for_a_shape_an_assigned_symbol_
     assert listed == {("tmp", "scope")}
     assert refused.status is MoveStatus.ILLEGAL and "'M'" in refused.reason and "assigned" in refused.reason
     assert scoped.status is MoveStatus.APPLIED, scoped
-    assert sut.sdfg.arrays["tmp"].lifetime is dace.AllocationLifetime.Scope
+    assert sut.sdfg.arrays["tmp"].lifetime is dace.AllocationLifetime.Automatic
 
 
 def test_set_lifetime_refuses_the_lifetime_the_array_has(tmp_path: Path) -> None:

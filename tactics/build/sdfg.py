@@ -172,9 +172,7 @@ def stack_candidates(sdfg: dace.SDFG, *, scope_default: bool) -> Iterator[Array]
             continue
         storage = desc.storage
         unforced = storage == dace.StorageType.Register and not storage.force
-        scoped = (
-            scope_default and storage == dace.StorageType.Default and desc.lifetime == dace.AllocationLifetime.Scope
-        )
+        scoped = scope_default and storage == dace.StorageType.Default and desc.lifetime.is_automatic
         if unforced or scoped:
             yield desc
 
@@ -238,7 +236,7 @@ def persistent_candidates(
         promoted = promoted_names(promotable, owned, allowed, unit_extents)
         for name, desc in owned.arrays.items():
             heap = desc.storage in (dace.StorageType.Default, dace.StorageType.CPU_Heap)
-            scoped = desc.lifetime == dace.AllocationLifetime.Scope
+            scoped = desc.lifetime.is_automatic
             if name in promoted and type(desc) is Array and desc.transient and heap and scoped:
                 size = array_bytes(desc, sizes)
                 if size is not None and size >= min_bytes:

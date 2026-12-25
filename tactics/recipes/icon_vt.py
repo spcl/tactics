@@ -97,10 +97,7 @@ def program_lifetime_arrays(sdfg: SDFG) -> list[str]:
         for graph in sdfg.all_sdfgs_recursive()
         for name, desc in graph.arrays.items()
         if desc.transient
-        and (
-            desc.lifetime == dtypes.AllocationLifetime.SDFG
-            or (graph is sdfg and desc.lifetime == dtypes.AllocationLifetime.Scope)
-        )
+        and (desc.lifetime == dtypes.AllocationLifetime.SDFG or (graph is sdfg and desc.lifetime.is_automatic))
         and desc.storage != dtypes.StorageType.Register
     )
     return sorted(names)
