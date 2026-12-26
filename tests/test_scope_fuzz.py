@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
-from helpers import random_block_run
+from helpers import assert_same_values, random_block_run
 from test_fusion_fuzz import inputs_for, load_program
 
 from tactics.records import MoveStatus
@@ -59,16 +59,9 @@ class Case:
         return implementations
 
 
-def assert_same_values(case: Case, seed: int) -> None:
-    inputs = inputs_for(SIZE, seed)
-    expected = {name: value.copy() for name, value in inputs.items()}
-    actual = {name: value.copy() for name, value in inputs.items()}
-    case.reference(**expected, N=SIZE)
-    case.session.sdfg(**actual, N=SIZE)
-    for name in inputs:
-        np.testing.assert_allclose(
-            actual[name], expected[name], rtol=1e-14, atol=0, err_msg=f"seed={seed} diverged on {name!r}\n{case.source}"
-        )
+def assert_computes_as_before(case: Case, seed: int) -> None:
+    context = f"seed={seed}\n{case.source}\n"
+    assert_same_values(case.reference, case.session.sdfg, inputs_for(SIZE, seed), rtol=1e-14, context=context, N=SIZE)
 
 
 @pytest.mark.parametrize("seed", range(NCASES))
@@ -80,7 +73,7 @@ def test_a_random_scope_built_on_the_cpu_computes_what_the_program_computes(seed
     assert case.status in (MoveStatus.APPLIED, MoveStatus.ILLEGAL)
     expanded = {ext.name: ext.implementation or ext.default_implementation for ext in external_calls(case.session.sdfg)}
     assert expanded == implementations
-    assert_same_values(case, seed)
+    assert_computes_as_before(case, seed)
 
 
 def test_random_scopes_group_blocks_on_most_seeds(tmp_path: Path) -> None:
@@ -97,4 +90,4 @@ def test_a_random_scope_placed_on_random_devices_computes_what_the_program_compu
 
     case.place_and_build()
 
-    assert_same_values(case, seed)
+    assert_computes_as_before(case, seed)

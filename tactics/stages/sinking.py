@@ -6,7 +6,7 @@
 import ast
 import copy
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from dace import data
@@ -14,7 +14,14 @@ from dace import memlet as mm
 from dace import sdfg as sd
 from dace.memlet import Memlet
 from dace.sdfg import nodes
-from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
+from dace.sdfg.state import (
+    ConditionalBlock,
+    ControlFlowBlock,
+    ControlFlowRegion,
+    LoopRegion,
+    SDFGState,
+    StateSubgraphView,
+)
 from dace.transformation.interstate.move_if_into_map import (
     GuardMatch,
     MoveIfIntoMap,
@@ -27,6 +34,8 @@ from dace.transformation.interstate.move_if_into_map import (
 )
 from dace.transformation.passes.canonicalize.normalization.normalize_wcr import NormalizeWCR
 from ordered_set import OrderedSet
+
+from tactics.stages.lib_motion import assigned_symbols
 
 
 def with_values(text: str, values: Mapping[str, str]) -> str:
@@ -52,14 +61,14 @@ def assigned_on_the_way(region: ControlFlowRegion, last: ControlFlowBlock) -> di
                 return None
             other = assigned_on_the_way(branch, sinks[0])
             tested = values.get(negated.group(1))
-            if other is None or tested is None or not is_empty_state(sinks[0]):
+            if other is None or tested is None or not (isinstance(sinks[0], SDFGState) and sinks[0].is_empty()):
                 return None
             # a name the branch alone assigns has no value on the other way, so it gets none here
             for name in values.keys() & other.keys():
                 if ast.dump(ast.parse(values[name])) != ast.dump(ast.parse(tested)):  # parentheses do not count
                     return None
                 values[name] = f"({tested}) or ({with_values(other[name], values)})"
-        elif not is_empty_state(block):
+        elif not (isinstance(block, SDFGState) and block.is_empty()):
             return None
         out = region.out_edges(block)
         if len(out) != 1 or not out[0].data.is_unconditional():
@@ -67,10 +76,6 @@ def assigned_on_the_way(region: ControlFlowRegion, last: ControlFlowBlock) -> di
         values |= {name: with_values(value, values) for name, value in out[0].data.assignments.items()}
         block = out[0].dst
     return values
-
-
-def is_empty_state(block: ControlFlowBlock) -> bool:
-    return isinstance(block, SDFGState) and block.number_of_nodes() == 0
 
 
 def condition_of_body(cond_block: ConditionalBlock) -> str:
@@ -174,18 +179,6 @@ def mentions(code: str, name: str) -> bool:
     return re.search(rf"(?<![\w.]){re.escape(name)}(?!\w)", code) is not None
 
 
-def block_codes(block: ControlFlowBlock) -> Iterable[str]:
-    """The conditions and statements a control-flow block evaluates itself, outside its states."""
-    if isinstance(block, LoopRegion):
-        for code in (block.init_statement, block.loop_condition, block.update_statement):
-            if code is not None:
-                yield code.as_string
-    elif isinstance(block, ConditionalBlock):
-        for condition, branch in block.branches:
-            if condition is not None:
-                yield condition.as_string
-
-
 def control_flow_reads(sdfg: sd.SDFG, name: str) -> str | None:
     """Where an interstate edge or a block's own condition or bounds uses ``name``, or ``None``."""
     for edge in sdfg.all_interstate_edges():
@@ -195,7 +188,7 @@ def control_flow_reads(sdfg: sd.SDFG, name: str) -> str | None:
         if any(mentions(value, name) for value in assigned.values()):
             return f"an interstate edge uses {name}."
     for block in sdfg.all_control_flow_blocks():
-        if any(mentions(code, name) for code in block_codes(block)):
+        if any(mentions(code.as_string, name) for code in block.get_meta_codeblocks()):
             return f"{block.label} reads {name} in its own condition or bounds."
     return None
 
@@ -316,6 +309,25 @@ def plan(
     return plan_conflicts(source, name, statements, readers, written, consumers)
 
 
+def symbols_read(planned: SinkPlan) -> set[str]:
+    """The symbols the statements of ``planned`` read, in their code and their memlets."""
+    source = planned.source
+    read = OrderedSet(e.src for node in planned.statements for e in source.in_edges(node))
+    return {str(s) for s in StateSubgraphView(source, [*(planned.statements | read)]).free_symbols}
+
+
+def written_reads(planned: SinkPlan, name: str) -> list[nodes.AccessNode]:
+    """The access nodes of ``name`` the statements read after a write in their own state: reading it anywhere else
+    would not be ordered after that write."""
+    source = planned.source
+    read = OrderedSet(e.src for node in planned.statements for e in source.in_edges(node))
+    return [
+        n
+        for n in read - planned.statements
+        if isinstance(n, nodes.AccessNode) and n.data == name and source.in_degree(n) > 0
+    ]
+
+
 def predecessor_state(block: ControlFlowBlock) -> SDFGState | None:
     """The one state that runs just before ``block``, through a plain edge, or ``None``."""
     edges = block.parent_graph.in_edges(block)
@@ -329,7 +341,12 @@ def plan_loop(loop: LoopRegion, name: str) -> SinkPlan | str:
     source = predecessor_state(loop)
     if source is None:
         return f"{loop.label} has no single state just before it, through a plain edge, to sink from."
-    return plan(source, name, set(loop.states()), loop.read_and_write_sets()[1], set())
+    planned = plan(source, name, set(loop.states()), loop.read_and_write_sets()[1], set())
+    if isinstance(planned, SinkPlan) and (changed := sorted(symbols_read(planned) & assigned_symbols(loop))):
+        return (
+            f"{loop.label} assigns {', '.join(changed)}, which the statements read: they would compute another value."
+        )
+    return planned
 
 
 def sink_into_loop(loop: LoopRegion, name: str) -> str | None:
@@ -369,15 +386,37 @@ def map_read_refusal(state: SDFGState, entry: nodes.MapEntry, name: str) -> str 
     return None
 
 
+def rebound_symbols(state: SDFGState, entry: nodes.MapEntry, names: set[str]) -> list[str]:
+    """Which of the symbols ``names``, read outside the map ``entry``, stand for another value inside its body: the
+    map's parameters, and what a nested SDFG that is the body maps or defines under the same name."""
+    rebound = names & set(entry.map.params)
+    for body in OrderedSet(e.dst for e in state.out_edges(entry)):
+        if isinstance(body, nodes.NestedSDFG):
+            rebound |= {n for n in names & body.sdfg.symbols.keys() if str(body.symbol_mapping.get(n)) != n}
+    return sorted(rebound)
+
+
 def plan_map(state: SDFGState, entry: nodes.MapEntry, name: str) -> SinkPlan | str:
     """What :func:`sink_into_map` would move, or why it cannot."""
+    planned = plan_map_statements(state, entry, name)
+    if isinstance(planned, str):
+        return planned
+    if rebound := rebound_symbols(state, entry, symbols_read(planned)):
+        return f"{', '.join(rebound)}, which the statements read, stands for another value inside {entry.map.label}."
+    for outer in sorted(planned.inputs):
+        if planned.source is state and len(written_reads(planned, outer)) > 1:
+            return f"the statements read {outer} after more than one write in {state.label}."
+    return planned
+
+
+def plan_map_statements(state: SDFGState, entry: nodes.MapEntry, name: str) -> SinkPlan | str:
+    """:func:`plan_map` by the containers alone."""
     why = map_read_refusal(state, entry, name)
     if why is not None:
         return why
     reads = [e for e in state.in_edges(entry) if e.data.data == name]
-    written = {e.data.data for e in state.out_edges(state.exit_node(entry)) if e.data.data is not None}
-    computed_here = any(state.in_degree(e.src) > 0 for e in reads)
-    if computed_here:
+    if any(state.in_degree(e.src) > 0 for e in reads):
+        written = {e.data.data for e in state.out_edges(state.exit_node(entry)) if e.data.data is not None}
         return plan(state, name, set(), written, {entry})
     source = predecessor_state(state)
     if source is None:
@@ -389,7 +428,8 @@ def plan_map(state: SDFGState, entry: nodes.MapEntry, name: str) -> SinkPlan | s
     ]
     if others:
         return f"{name} is also used in {state.label} outside {entry.map.label}."
-    return plan(source, name, {state}, written, set())
+    # the body reads the inputs through access nodes of its own, which nothing orders after a write in the state
+    return plan(source, name, {state}, state.read_and_write_sets()[1], set())
 
 
 def sink_into_map(state: SDFGState, entry: nodes.MapEntry, name: str) -> str | None:
@@ -430,7 +470,10 @@ def sink_into_map(state: SDFGState, entry: nodes.MapEntry, name: str) -> str | N
         rename[outer] = inner_name
         nsdfg.add_in_connector(inner_name)
         memlet = Memlet.from_array(outer, sdfg.arrays[outer])
-        state.add_memlet_path(state.add_read(outer), entry, nsdfg, memlet=memlet, dst_conn=inner_name)
+        written = written_reads(planned, outer) if planned.source is state else []
+        state.add_memlet_path(
+            written[0] if written else state.add_read(outer), entry, nsdfg, memlet=memlet, dst_conn=inner_name
+        )
     target = SDFGState(f"sunk_{name}")
     copy_statements(planned, target, rename)
     start = inner.start_block

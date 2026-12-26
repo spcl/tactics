@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import copy
 import enum
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import cast
 
 import dace
@@ -23,6 +23,7 @@ from dace.libraries.standard.nodes.sync import (
     reached,
 )
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion
+from dace.transformation.interstate.loop_to_map import control_flow_reads
 from dace.transformation.passes.analysis.analysis import StateReachability
 from dace.transformation.passes.gpu_specialization.helpers.gpu_helpers import is_gpu_copy_or_fill_libnode
 from dace.transformation.passes.megakernel.discovery import TARGETS, linear_chain
@@ -55,7 +56,7 @@ REMOVE_SYNC = MoveName.REMOVE_SYNC
 #: The move kinds of the ``schedule`` phase.
 SCHEDULE_KINDS = (ASSIGN_STREAM, INSERT_SYNC, REMOVE_SYNC)
 #: The schedule kinds whose ordering the agent asserts (``because``): the static check refuses only what it proves
-#: wrong. Merged into the central registry of assumed and proved moves later (design doc, section 13).
+#: wrong.
 ASSUMED_KINDS = frozenset(SCHEDULE_KINDS)
 #: The ``sync`` an ``insert-sync`` takes, and the :class:`Sync` scope it adds.
 SYNC_SCOPES: dict[str, SyncScope] = {"stream": SyncScope.STREAM, "device": SyncScope.DEVICE, "grid": SyncScope.GRID}
@@ -379,7 +380,8 @@ def apply_edits(sdfg: dace.SDFG, edits: Sequence[ScheduleEdit]) -> None:
 
 @dataclass(frozen=True, slots=True)
 class Op:
-    """Top-level work of a host state: on GPU stream ``stream``, or on the host (``None``)."""
+    """Top-level work of a host state: on GPU stream ``stream``, or on the host (``None``). ``drained``: it is GPU
+    work of a nested SDFG that waits for it itself."""
 
     first: nodes.Node
     last: nodes.Node
@@ -387,6 +389,43 @@ class Op:
     reads: frozenset[str]
     writes: frozenset[str]
     name: str
+    drained: bool = False
+
+
+def nested_ops(state: dace.SDFGState, node: nodes.NestedSDFG) -> list[Op]:
+    """The work the host issues inside the nested SDFG ``node``, as work of ``state`` at ``node``: its arrays under
+    the names ``state`` passes them by, its own temporaries under names no other work has."""
+    passed = {e.dst_conn: e.data.data for e in state.in_edges(node) if not e.data.is_empty()}
+    passed |= {e.src_conn: e.data.data for e in state.out_edges(node) if not e.data.is_empty()}
+
+    def outside(names: Iterable[str]) -> frozenset[str]:
+        return frozenset(passed.get(name, f"{node.label}.{name}") for name in names)
+
+    decided_on = control_flow_reads(cast(LoopRegion, node.sdfg)) & node.sdfg.arrays.keys()  # it reads any region
+    found = [Op(node, node, None, outside(decided_on), frozenset(), node.label)] if decided_on else []
+    for inner in node.sdfg.states():
+        ops, waits = state_ops(inner)
+        found += [
+            replace(
+                op,
+                first=node,
+                last=node,
+                reads=outside(op.reads),
+                writes=outside(op.writes),
+                name=f"{op.name} of {node.label}",
+                drained=op.drained or bool(draining(inner, op, waits)),
+            )
+            for op in ops
+        ]
+    return found
+
+
+def draining(state: dace.SDFGState, op: Op, waits: Sequence[Sync]) -> list[Sync]:
+    """Those of the host waits ``waits`` of ``state`` that wait for ``op``."""
+    if op.stream is None:
+        return []
+    after = descendants(state, op.last)
+    return [w for w in waits if w in after and waits_for(w, op.stream)]
 
 
 def state_ops(state: dace.SDFGState) -> tuple[list[Op], list[Sync]]:
@@ -399,6 +438,9 @@ def state_ops(state: dace.SDFGState) -> tuple[list[Op], list[Sync]]:
         if isinstance(node, Sync):
             if node.scope in (SyncScope.STREAM, SyncScope.DEVICE):
                 waits.append(node)
+            continue
+        if isinstance(node, nodes.NestedSDFG):
+            ops += nested_ops(state, node)
             continue
         last = state.exit_node(node) if isinstance(node, nodes.EntryNode) else node
         reads = frozenset(e.data.data for e in state.in_edges(node) if not e.data.is_empty())
@@ -443,7 +485,8 @@ def waits_for(wait: Sync, stream: int) -> bool:
 
 
 def stream_violations(sdfg: dace.SDFG) -> list[Violation]:
-    """The unordered stream accesses of the states the host issues GPU work from (module docstring)."""
+    """The unordered stream accesses of the states the host issues GPU work from: GPU work needs a stream or device
+    wait before conflicting work on another stream, and after a stream other than 0 before conflicting host work."""
     found: list[Violation] = []
     undrained: list[tuple[dace.SDFGState, Op, OrderedSet[nodes.Node]]] = []
     every: list[tuple[dace.SDFGState, Op]] = []
@@ -452,17 +495,17 @@ def stream_violations(sdfg: dace.SDFG) -> list[Violation]:
         ops, waits = state_ops(state)
         behind = {wait: descendants(state, wait) for wait in waits}
         for first in ops:
-            if first.stream is None:
+            if first.stream is None or first.drained:
                 continue
             after = descendants(state, first.last)
-            draining = [w for w in waits if w in after and waits_for(w, first.stream)]
-            if not draining:
+            drains = draining(state, first, waits)
+            if not drains:
                 undrained.append((state, first, after))
             for then in ops:
                 shared = touches(first, then)
                 if then is first or not shared or then.first not in after or not races(first, then):
                     continue
-                if not any(then.first in behind[w] for w in draining):
+                if not any(then.first in behind[w] for w in drains):
                     found.append(unordered(state, first, then, shared))
         every += [(state, op) for op in ops]
     for state, first, after in undrained:
@@ -579,7 +622,8 @@ def team_nowait_violations(body: dace.SDFG) -> list[Violation]:
 
 
 def check_happens_before(sdfg: dace.SDFG) -> list[Violation]:
-    """Every order the scheduled body ``sdfg`` lacks (module docstring). Empty: every race is ordered."""
+    """Every order the scheduled body ``sdfg`` lacks: between streams (:func:`stream_violations`), and a grid barrier
+    between conflicting stages of a persistent kernel. Empty: every race is ordered."""
     found = stream_violations(sdfg)
     for body, device, nowait in persistent_bodies(sdfg):
         check = BarrierCheck(device, nowait)

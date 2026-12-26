@@ -7,16 +7,21 @@ array: it lifts temporaries and sets their lifetime with the storage moves inste
 
 from __future__ import annotations
 
+import copy
 from itertools import combinations, product
 
 import dace
 import networkx as nx
 import numpy as np
 import pytest
+from dace.sdfg.propagation import propagate_memlets_sdfg
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, SDFGState
+from dace.transformation.interstate.sdfg_nesting import InlineSDFG
+from dace.transformation.passes.config_propagation import specialize_variant
+from dace.transformation.passes.finalize.finalize import finalize_for_target, offload_to_gpu
 from test_storage_moves import transient_in_a_doall_body
 
-from tactics import IconTarget, IconVtConfig, Session, apply_icon_vt_recipe, optimize_icon_vt_sdfg
+from tactics import IconTarget, IconVtConfig, Session, apply_icon_vt_recipe
 from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.recipes.icon_vt import ICON_VT_FIXED_CONFIG, run_perfect_nests, run_storage_moves
 from tactics.server import Setup, bench_draw, started_session
@@ -52,30 +57,6 @@ def icon_vt_mini(
         for k in dace.map[0:NLEV]:
             for e in dace.map[0:NPROMA]:
                 out[k, e] = tmp[k, e]
-
-
-def test_optimize_icon_vt_sdfg_runs_config_prop_and_tiling_end_to_end_and_casts_no_array() -> None:
-    sdfg = icon_vt_mini.to_sdfg(simplify=True)
-    dtypes_before = {name: desc.dtype for name, desc in sdfg.arrays.items() if not desc.transient}
-    cfg = IconVtConfig(target=IconTarget.CPU, config_values={"lvn_only": 0}, tile_sizes=(16,))
-
-    optimized, report = optimize_icon_vt_sdfg(sdfg, cfg)
-
-    assert {"config-prop", "parallelize-and-fuse", "tile"} <= set(report.applied())
-    kept = {name: desc.dtype for name, desc in optimized.arrays.items() if name in dtypes_before}
-    assert kept == {name: dtypes_before[name] for name in kept} and "edge_idx" in kept
-    assert not [name for name in optimized.arrays if name not in sdfg.arrays and not optimized.arrays[name].transient]
-    nlev, nproma = 8, 64
-    rng = np.random.default_rng(0)
-    vn = rng.standard_normal((nlev, nproma))
-    vt = rng.standard_normal((nlev, nproma))
-    edge_idx = rng.integers(0, nproma, size=nproma, dtype=np.int32)
-    out = np.zeros((nlev, nproma), dtype=np.float64)
-
-    compiled = optimized.compile()
-    compiled(vn=vn, vt=vt, edge_idx=edge_idx, out=out, lvn_only=np.int32(0), NLEV=nlev, NPROMA=nproma)
-    expected = vn[:, edge_idx] * 0.5 + vt
-    np.testing.assert_allclose(out, expected)
 
 
 def test_apply_icon_vt_recipe_drives_session_moves_and_compresses_no_index() -> None:
@@ -170,12 +151,14 @@ def test_the_recipe_lifts_all_twelve_body_temporaries_of_the_bench_vt_kernel() -
 
 
 # Reproducer (never remove): prepend_convert_state passed region.sdfg=None after deepcopy on GPU-offloaded SDFGs (ault job 937207).
-def test_optimize_icon_vt_sdfg_gpu_target_attaches_sdfg_before_convert_state() -> None:
-    sdfg = icon_vt_mini.to_sdfg(simplify=True)
-    cfg = IconVtConfig(target=IconTarget.GPU, config_values={"lvn_only": 0})
-    optimized, report = optimize_icon_vt_sdfg(sdfg, cfg)
-    assert {"config-prop", "gpu-offload"} <= set(report.applied())
-    # the recipe casts no array: the compress-indices move on the offloaded copy is what reached prepend_convert_state
+def test_an_index_of_an_offloaded_copy_is_compressed() -> None:
+    optimized = copy.deepcopy(icon_vt_mini.to_sdfg(simplify=True))
+    specialize_variant(optimized, {"lvn_only": 0})
+    propagate_memlets_sdfg(optimized)
+    optimized.apply_transformations_repeated(InlineSDFG)
+    optimized.simplify(skip=["ArrayElimination"])
+    offload_to_gpu(optimized)
+    finalize_for_target(optimized, "gpu", validate=True)
     name = next(name for name in optimized.arrays if name.endswith("edge_idx"))
 
     count = compress_index_arrays(optimized, (name,), dace.uint16)

@@ -58,5 +58,7 @@ It measures after each move and sums order-dependent log-speedup shares per cate
    python scripts/attribute_moves.py --journal journal.jsonl --kernel K --preset S --out attribution.json
    python scripts/attribute_moves.py --db results.db --setup S --episode E --kernel K --preset S --out attribution.json
 
-Legacy move and argument names are mapped via ``moves.RENAMED_KINDS`` and ``moves.journaled_arguments``. Replay stops
-at the first ``write_kernel`` call (remaining changes are grouped as ``kernel code``).
+A record holds the run's settings. For a journal file, pass what the run fixed with ``--disabled-moves``,
+``--agent-phases`` and ``--sync-mode``. A step that leaves a wrong program gets no share: the next program that is not
+wrong is compared with the last one. Replay stops at the first ``write_kernel`` call (remaining changes are grouped as
+``kernel code``).

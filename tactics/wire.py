@@ -12,6 +12,7 @@ from typing import Any, Literal, NamedTuple
 import pydantic
 import yaml
 
+from tactics.answer_models import PROBE_PIPELINE_DEPTH, PROBE_UNROLL
 from tactics.records import Name
 
 __all__ = [
@@ -89,10 +90,6 @@ SYNC_MODE_ENV = "TACTICS_SYNC_MODE"
 #: outside that folder (``plugin/tactics/mcp_endpoint.py``).
 TOOL_TEXTS_ENV = "TACTICS_TOOL_TEXTS"
 
-#: The pipeline stages ``set-pipeline-depth`` applies when ``depth`` is not given. Mirrors ``PROBE_PIPELINE_DEPTH``.
-DEFAULT_PIPELINE_DEPTH = 2
-#: The largest trip count an unroll applies with when ``max_iterations`` is not given. Mirrors ``PROBE_UNROLL``.
-DEFAULT_UNROLL_CAP = 16
 #: How many of the last changes ``rollback`` can take back, and the most moves one ``apply_moves`` takes. Mirrors
 #: :data:`tactics.session.UNDO_DEPTH`.
 ROLLBACK_WINDOW = 8
@@ -131,13 +128,12 @@ class VerifyMode(Name):
 
 
 class Stage(Name):
-    """The default a ``run_defaults`` runs. ``round`` is the rounds' own, no argument of the tool."""
+    """The default a ``run_defaults`` runs."""
 
     MOVES = "moves"
     FINISH = "finish"
     SCOPES = "scopes"
     PLACEMENT = "placement"
-    ROUND = "round"
 
 
 class StressMode(Name):
@@ -321,17 +317,16 @@ class ApplyMove(Labeled, InScope):
         default=None, description="set-library-implementation: one implementation list_moves offered for the row."
     )
     depth: int = pydantic.Field(
-        default=DEFAULT_PIPELINE_DEPTH,
+        default=PROBE_PIPELINE_DEPTH,
         description=(
             "set-pipeline-depth: the stages of the loop's pipeline, the buffers its tiles rotate through "
-            f"({DEFAULT_PIPELINE_DEPTH}+)."
+            f"({PROBE_PIPELINE_DEPTH}+)."
         ),
     )
     max_iterations: int = pydantic.Field(
-        default=DEFAULT_UNROLL_CAP,
+        default=PROBE_UNROLL,
         description=(
-            "unroll-for, unroll-doall: the largest trip count you accept to unroll. "
-            f"list_moves checks {DEFAULT_UNROLL_CAP}."
+            f"unroll-for, unroll-doall: the largest trip count you accept to unroll. list_moves checks {PROBE_UNROLL}."
         ),
     )
     config_values: dict[str, list[int | float]] = pydantic.Field(
@@ -753,7 +748,8 @@ TOOLS: dict[str, ToolDef] = {
     "finalize_scope": ToolDef(
         phases(Phase.SCOPES),
         NoArgs,
-        "Finish the scopes: what no run-on move placed gets its default device, and the GPU kernels' host/device "
+        "Finish the scopes: work no scope covers gets the default scopes, what no run-on move placed gets its default "
+        "device, and the GPU kernels' host/device "
         "copies move into the program, so a value that stays on the GPU between kernels is copied once. Answers each "
         "kernel's device and the copies. Measure (get_performance) only after it.",
     ),
@@ -845,7 +841,7 @@ ApplyMoves.model_rebuild()
 
 
 class ToolText(pydantic.BaseModel):
-    """One entry of a ``TACTICS_TOOL_TEXTS`` TOML file as a table: the tool's description and descriptions of its
+    """One entry of a ``TACTICS_TOOL_TEXTS`` YAML file as a mapping: the tool's description and descriptions of its
     arguments by name."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True, strict=True)
@@ -854,7 +850,7 @@ class ToolText(pydantic.BaseModel):
     args: dict[str, str] = pydantic.Field(default_factory=dict)
 
 
-#: A ``TACTICS_TOOL_TEXTS`` file: per tool, a description string or a :class:`ToolText` table.
+#: A ``TACTICS_TOOL_TEXTS`` file: per tool, a description string or a :class:`ToolText` mapping.
 TOOL_TEXTS_FILE: pydantic.TypeAdapter[dict[str, str | ToolText]] = pydantic.TypeAdapter(dict[str, str | ToolText])
 
 

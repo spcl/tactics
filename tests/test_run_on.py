@@ -11,7 +11,7 @@ from pathlib import Path
 import dace
 import numpy as np
 from dace.libraries.standard.nodes.external_call import external_calls
-from helpers import canonicalize_unfused
+from helpers import STEPS, canonicalize_unfused, two_time_loops
 
 from tactics.records import MoveStatus
 from tactics.session import CheckData, Session
@@ -21,19 +21,6 @@ from tactics.stages.placement import has_device_memory
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 32
-# More steps than canonicalization's unroll_limit (10): a shorter time loop over a doall unrolls (ShortLoopUnroll)
-# and leaves no loop to run as a persistent kernel
-STEPS = 12
-
-
-@dace.program
-def two_time_loops(A: dace.float64[N], B: dace.float64[N]) -> None:
-    for _t in range(STEPS):
-        for i in dace.map[0:N]:
-            A[i] = A[i] * 0.5 + 1.0
-    for _t in range(STEPS):
-        for i in dace.map[0:N]:
-            B[i] = B[i] * 0.5 + A[i]
 
 
 @dace.program
@@ -113,7 +100,7 @@ def test_consecutive_kernels_merge_into_one_persistent_kernel_that_computes_what
     (merged,) = (ext.name for ext in external_calls(sut.sdfg))
     assert tuple(names) in offered, "the run of consecutive kernels is offered"
     assert done.status is MoveStatus.APPLIED, done.reason
-    assert len({block for kernel, block in sut.persistent if kernel == merged}) == 2, "both time loops in one run"
+    assert len(sut.persistent_of(merged)) == 2, "both time loops in one run"
     assert sut.check_numerics(expected()) == ""
 
 

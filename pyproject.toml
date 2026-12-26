@@ -35,7 +35,7 @@ dependencies = [
     "ordered-set>=4.1.0",
     # DaCe's einsum of three or more operands imports it, but DaCe lists it only under its testing extras.
     "opt-einsum>=3.4.0",
-    "dace-relayout>=0.6.0",
+    "dace-relayout>=0.7.0",
     # tactics.mcp_server: the tools as an MCP server (the low-level Server of the 2.x SDK) and its anyio event loop.
     "mcp>=2.3.0",
     "anyio>=4.16.0",
@@ -47,10 +47,10 @@ tactics-mcp = "tactics.mcp_server:main"
 [project.optional-dependencies]
 # The one supported install is dace-tactics[dace-extended]: the extra names the DaCe Tactics works on (import dace).
 # spcl's PyPI `dace` installs the same package and lacks its passes, so there is no extra for it.
-dace-extended = ["dace-extended>=1.2.0", "dace-relayout[dace-extended]>=0.6.0"]
+dace-extended = ["dace-extended>=1.2.0", "dace-relayout[dace-extended]>=0.7.0"]
 # Tactics supplies the SDFG cast callback it injects into relayout's `apply_requests`, and the blocked-FP
 # composition over FP-Arena's lowering (DaCe comes with the dace-extended extra).
-fparena = ["fp-arena[dace-extended]>=0.4.0"]
+fparena = ["fp-arena[dace-extended]>=0.6.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench. tactics_bench imports
 # hpcagent_agent, the bench's agent package (the bench pins its exact version).
@@ -58,7 +58,7 @@ bench = ["hpcagent-bench[dace-extended]>=1.2.0", "hpcagent-agent>=1.2.0"]
 
 [dependency-groups]
 dev = [
-    "fp-arena>=0.4.0",
+    "fp-arena[dace-extended]>=0.6.0",
     "pre-commit",
     "mypy>=2.4.1",
     "pyright[nodejs]",
@@ -92,17 +92,12 @@ Changelog = "https://github.com/spcl/tactics/blob/main/CHANGELOG.md"
 
 [tool.uv]
 # spcl's PyPI `dace` installs the same `dace` package as dace-extended: never install it.
-# The bench's v1.2.1 branch pins its own dace-extended candidate; the port's candidate wins.
-override-dependencies = ["dace ; sys_platform == 'never'",
-    "dace-extended @ git+https://github.com/spcl/dace@28e9dd28a288507f68890dd3d3f6a4db6ccfb86b"]
+override-dependencies = ["dace ; sys_platform == 'never'"]
 
-# The v1.2.0 port tests against the unreleased dace-extended v1.2.0 candidate and HPCAgent-Bench's v1.2.1 port of it; the
-# release replaces these with the PyPI floors.
+# Until HPCAgent-Bench 1.2.1 is on PyPI. The release drops this table and raises both floors to 1.2.1.
 [tool.uv.sources]
-fp-arena = { git = "https://github.com/spcl/FP-Arena", rev = "a9f12a4ecf12cd3402ee5325113a492987fd3a2a" }
-dace-extended = { git = "https://github.com/spcl/dace", rev = "28e9dd28a288507f68890dd3d3f6a4db6ccfb86b" }
-hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "cbe1e40a222fa15ec01981c4cbf273230b9752a5" }
-hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "cbe1e40a222fa15ec01981c4cbf273230b9752a5", subdirectory = "agent" }
+hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "bd52a81c14075c189096636aad9fc6e7d4a2f03f" }
+hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "bd52a81c14075c189096636aad9fc6e7d4a2f03f", subdirectory = "agent" }
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]

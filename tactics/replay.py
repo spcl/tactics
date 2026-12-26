@@ -182,12 +182,12 @@ class Script:
             + self.session.describe()
         )
 
-    def apply(self, move: Move, *, scope: str | None = None) -> AppliedMove:
-        """Apply ``move``, inside kernel ``scope`` when :meth:`pick` took it from there. Raises :class:`ReplayError`
+    def apply(self, move: Move) -> AppliedMove:
+        """Apply ``move``, inside its kernel when :meth:`pick` took it from one. Raises :class:`ReplayError`
         unless it applied. A move inside a kernel follows the scopes, so it applies after :meth:`finish` too."""
-        if self.finished and scope is None:
+        if self.finished and move.scope is None:
             raise ReplayError(f"{move.kind} after finish(): stage 2 is closed")
-        arguments = {**move.model_dump(include=REPLAYED), "scope": scope}
+        arguments = move.model_dump(include=REPLAYED)
         result = self.session.apply_move(**arguments)
         if result.status is not MoveStatus.APPLIED:
             raise ReplayError(f"{move.kind} {list(move.labels)}: {result.status.name.lower()}: {result.reason}")
@@ -406,7 +406,7 @@ def tactics_commit() -> str:
 def pins() -> dict[str, str]:
     return {
         "tactics": tactics_commit(),
-        "dace": distribution_commit("dace"),
+        "dace": distribution_commit("dace-extended"),
         "hpcagent_bench": distribution_commit("hpcagent_bench"),
     }
 
@@ -580,4 +580,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # by its import name: a solution's Context is tactics.replay's, and python -m runs this file as another module
+    from tactics import replay as imported
+
+    sys.exit(imported.main())

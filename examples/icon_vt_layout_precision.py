@@ -184,7 +184,7 @@ def markdown(rows: list[dict[str, Any]]) -> str:
     for row in rows:
         if "median_seconds" in row:
             elapsed = row["median_seconds"] * 1e3
-            speedup = baseline / row["median_seconds"] if baseline else float("nan")
+            speedup = baseline / row["median_seconds"] if baseline and row["median_seconds"] else float("nan")
             lines.append(
                 f"| {row['config']} | {row['precision']} | {elapsed:.4f} | {speedup:.2f}x | "
                 f"{row['max_error']:.2e} | {'yes' if row['correct'] else 'no'} |"

@@ -220,13 +220,18 @@ def count_state(state: SDFGState, frame: Frame, ledger: Ledger) -> None:
 
 
 def count_copies(state: SDFGState, node: nodes.AccessNode, frame: Frame, ledger: Ledger) -> None:
-    """A direct copy into another container writes each element it moves once, per execution of its scope."""
+    """A copy into another container, direct or out of the maps around it, writes each element it moves once, per
+    execution of its scope."""
     for edge in state.out_edges(node):
-        if not isinstance(edge.dst, nodes.AccessNode):
+        if not isinstance(edge.dst, (nodes.AccessNode, nodes.MapExit)):
+            continue
+        key = None if edge.data.is_empty() else sink_key(state, edge, frame)
+        if key is None:
             continue
         volume = largest(edge.data.volume, frame.env)
         count = None if frame.count is None or volume is None else frame.count * volume
-        ledger.write(frame.key(edge.dst.data), Write(count, (frame.key(node.data),), edge.data.wcr is not None))
+        wcr = any(e.data.wcr is not None for e in state.memlet_path(edge))
+        ledger.write(key, Write(count, (frame.key(node.data),), wcr))
 
 
 def count_nested(state: SDFGState, node: nodes.NestedSDFG, frame: Frame, ledger: Ledger) -> None:

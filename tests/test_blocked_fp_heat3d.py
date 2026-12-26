@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The blocked-FP Heat3D numerics: the composed program against an independent fixed-scale NumPy simulation, the
-unquantized FP64 reference, and the checked overflow a fixed scale reports without wrapping or saturating."""
+"""The blocked-FP Heat3D numerics: the composed program against an independent NumPy simulation that refits every
+tile a store touches, the unquantized FP64 reference, and the checked failure of a store no scale can hold."""
 
 from __future__ import annotations
 
@@ -94,38 +94,35 @@ def update(source: np.ndarray) -> np.ndarray:
     return result
 
 
-def fixed_store(state: Blocked, interior: np.ndarray) -> Blocked:
-    """Store one update using the existing scales; unchanged cells retain their payloads."""
-    result = np.array(interior, dtype=np.float64, copy=True)
-    values = state.values.copy()
+def refit_store(state: Blocked, interior: np.ndarray) -> Blocked:
+    """Store one update: every tile the update writes into is decoded, updated, fitted anew and encoded whole.
+    Other tiles keep their payload and scale, and so does a tile holding a value that is not finite."""
+    buffer = decode(state)
+    buffer[1:-1, 1:-1, 1:-1] = interior[1:-1, 1:-1, 1:-1]
     extents = widths(state.tile, len(state.shape))
-    for coordinate in np.ndindex(state.shape):
-        if not all(0 < index + 1 < extent for index, extent in zip(coordinate, state.shape, strict=True)):
+    values, scales = state.values.copy(), state.scales.copy()
+    for block in np.ndindex(scales.shape):
+        bounds = tuple(zip(block, extents, state.shape, strict=True))
+        if not all(index * width < extent - 1 and (index + 1) * width > 1 for index, width, extent in bounds):
             continue
-        block = tuple(index // width for index, width in zip(coordinate, extents, strict=True))
-        within = tuple(index % width for index, width in zip(coordinate, extents, strict=True))
-        quantized = np.rint(result[coordinate] / state.scales[block])
-        if not np.isfinite(quantized) or abs(quantized) > QUANTUM:
-            raise OverflowError(f"fixed-scale overflow at {coordinate}: {quantized} with scale {state.scales[block]}")
-        values[block + within] = np.int8(quantized)
-    return Blocked(values, state.scales.copy(), state.shape, state.tile, state.policy)
+        valid = tuple(slice(index * width, min((index + 1) * width, extent)) for index, width, extent in bounds)
+        if not np.all(np.isfinite(buffer[valid])):
+            continue
+        tile = encode(buffer[valid], state.tile, state.policy)
+        values[block], scales[block] = tile.values[0, 0, 0], tile.scales[0, 0, 0]
+    return Blocked(values, scales, state.shape, state.tile, state.policy)
 
 
-def fixed_reference(
+def refit_reference(
     initial_a: np.ndarray, initial_b: np.ndarray, policy: str
 ) -> tuple[np.ndarray, np.ndarray, Blocked, Blocked]:
-    """Quantize inputs and each store independently; no implicit refit occurs."""
+    """Quantize the inputs, then store each update with a fresh scale per touched tile."""
     state_a = encode(initial_a, TILE, policy)
     state_b = encode(initial_b, TILE, policy)
     for _ in range(1, TSTEPS):
-        state_b = fixed_store(state_b, update(decode(state_a)))
-        state_a = fixed_store(state_a, update(decode(state_b)))
+        state_b = refit_store(state_b, update(decode(state_a)))
+        state_a = refit_store(state_a, update(decode(state_b)))
     return decode(state_a), decode(state_b), state_a, state_b
-
-
-def encoded_reference(initial_a: np.ndarray, initial_b: np.ndarray, policy: str) -> tuple[Blocked, Blocked]:
-    """Only the quantized inputs, for the overflow the very first store would report."""
-    return encode(initial_a, TILE, policy), encode(initial_b, TILE, policy)
 
 
 def native_reference(initial_a: np.ndarray, initial_b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -140,11 +137,10 @@ def native_reference(initial_a: np.ndarray, initial_b: np.ndarray) -> tuple[np.n
     return a, b
 
 
-def error_bound(state_a: Blocked, state_b: Blocked) -> float:
-    """The L-infinity quantization bound through B<-A then A<-B: half the largest input scales, summed."""
-    input_a = 0.5 * float(np.max(state_a.scales, initial=1.0))
-    input_b = 0.5 * float(np.max(state_b.scales, initial=1.0))
-    return input_a + input_b + input_a
+def error_bound(*fits: Blocked) -> float:
+    """The L-infinity quantization bound of a chain of fits: half the largest scale of each, summed. The update
+    averages with non-negative weights, so it never grows the error an earlier fit left."""
+    return sum(0.5 * float(np.max(state.scales)) for state in fits)
 
 
 def specifications(policy: str) -> dict[str, BlockedArraySpec]:
@@ -202,12 +198,12 @@ def spike_fields() -> tuple[np.ndarray, np.ndarray]:
 
 
 @pytest.mark.parametrize("policy", POLICIES)
-def test_smooth_field_matches_the_fixed_scale_simulation(policy: str) -> None:
-    """A tightly bounded field runs end to end with every store in range, and the result is exactly the
-    independent fixed-scale simulation."""
+def test_smooth_field_matches_the_refit_simulation(policy: str) -> None:
+    """A tightly bounded field runs end to end with every store encoded, and the result is exactly the
+    independent refit simulation."""
     result = lowered(policy)
     initial_a, initial_b = smooth_fields()
-    expected_a, expected_b, state_a, state_b = fixed_reference(initial_a, initial_b, policy)
+    expected_a, expected_b, state_a, state_b = refit_reference(initial_a, initial_b, policy)
     actual_a, actual_b, statuses = invoke(result, initial_a, initial_b, state_a, state_b)
     check_blocked_status(statuses)
     assert all(np.all(status == 0) for status in statuses.values())
@@ -221,8 +217,9 @@ def test_block_scales_stay_local_to_their_own_blocks(policy: str) -> None:
     them never blend, and the result is still exactly the independent simulation."""
     result = lowered(policy)
     initial_a, initial_b = spike_fields()
-    expected_a, expected_b, state_a, state_b = fixed_reference(initial_a, initial_b, policy)
-    assert set(np.unique(state_a.scales)) >= {1.0, 2.0}
+    expected_a, expected_b, state_a, state_b = refit_reference(initial_a, initial_b, policy)
+    assert set(np.unique(encode(initial_a, TILE, policy).scales)) >= {1.0, 2.0}
+    assert len(np.unique(state_a.scales)) > 1
     actual_a, actual_b, statuses = invoke(result, initial_a, initial_b, state_a, state_b)
     check_blocked_status(statuses)
     assert all(np.all(status == 0) for status in statuses.values())
@@ -235,7 +232,7 @@ def test_ragged_partial_tiles_never_reach_the_result() -> None:
     never reach the native result, which stays exactly the independent simulation."""
     result = lowered("linear")
     initial_a, initial_b = smooth_fields()
-    expected_a, expected_b, state_a, state_b = fixed_reference(initial_a, initial_b, "linear")
+    expected_a, expected_b, state_a, state_b = refit_reference(initial_a, initial_b, "linear")
     padded = np.prod(state_a.values.shape) - GRID**3
     assert padded > 0
     actual_a, actual_b, statuses = invoke(result, initial_a, initial_b, state_a, state_b)
@@ -246,36 +243,55 @@ def test_ragged_partial_tiles_never_reach_the_result() -> None:
 
 
 @pytest.mark.parametrize("policy", POLICIES)
-def test_overflow_is_reported_without_wrapping_or_saturating(policy: str) -> None:
-    """A destination block whose existing scale cannot represent its output reports the checked store failure:
-    the failure code is out-of-range, no other code appears, and the interface value stays untouched rather
-    than wrapping to -128 or saturating to 127."""
+def test_values_outgrowing_the_first_scale_are_stored(policy: str) -> None:
+    """A destination whose first fit cannot hold its output is refitted by the store: no failure, a larger scale,
+    and exactly the independent simulation."""
     result = lowered(policy)
     a = np.zeros((GRID, GRID, GRID), dtype=np.float64)
     a[2, 2, 2] = 16129.0
     b = np.zeros_like(a)
-    state_a, state_b = encoded_reference(a, b, policy)
+    expected_a, expected_b, state_a, state_b = refit_reference(a, b, policy)
+    assert np.max(np.abs(expected_b)) > QUANTUM * np.max(encode(b, TILE, policy).scales)
+    actual_a, actual_b, statuses = invoke(result, a, b, state_a, state_b)
+    check_blocked_status(statuses)
+    assert all(np.all(status == 0) for status in statuses.values())
+    np.testing.assert_array_equal(actual_a, expected_a)
+    np.testing.assert_array_equal(actual_b, expected_b)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_non_finite_store_is_reported_and_keeps_its_tile(policy: str) -> None:
+    """An update that overflows FP64 has no scale: the store reports the non-finite code, no other code appears,
+    and the refused tile keeps its old values rather than wrapping to -128 or saturating to 127."""
+    result = lowered(policy)
+    a = np.zeros((GRID, GRID, GRID), dtype=np.float64)
+    a[2, 2, 2] = 1e308
+    b = np.zeros_like(a)
+    with np.errstate(over="ignore"):
+        expected_a, expected_b, state_a, state_b = refit_reference(a, b, policy)
     actual_a, actual_b, statuses = invoke(result, a, b, state_a, state_b)
     with pytest.raises(BlockedStoreError) as failure:
         check_blocked_status(statuses)
-    assert failure.value.code == 1
+    assert failure.value.code == 2
     b_status = statuses[result.arrays["B"].status]
-    assert np.any(b_status == 1)
-    assert not np.any((b_status != 0) & (b_status != 1))
+    assert np.any(b_status == 2)
+    assert not np.any((b_status != 0) & (b_status != 2))
     assert actual_b[2, 2, 2] == 0.0
-    assert actual_b[2, 2, 2] not in (-128.0, 127.0)
+    np.testing.assert_array_equal(actual_a, expected_a)
+    np.testing.assert_array_equal(actual_b, expected_b)
 
 
 @pytest.mark.parametrize("policy", POLICIES)
 def test_native_error_stays_within_the_quantization_bound(policy: str) -> None:
     """The blocked result stays within the L-infinity quantization bound of the unquantized FP64 reference:
-    half the largest input scales of both interfaces, summed along the B<-A then A<-B path."""
+    half the largest scale of A's input fit and of both store fits, summed along the B<-A then A<-B path. B's input
+    is zero and therefore exact."""
     result = lowered(policy)
     initial_a, initial_b = spike_fields()
-    _, _, state_a, state_b = fixed_reference(initial_a, initial_b, policy)
+    _, _, state_a, state_b = refit_reference(initial_a, initial_b, policy)
     native_a, native_b = native_reference(initial_a, initial_b)
     actual_a, actual_b, statuses = invoke(result, initial_a, initial_b, state_a, state_b)
     check_blocked_status(statuses)
-    bound = error_bound(state_a, state_b)
+    bound = error_bound(encode(initial_a, TILE, policy), state_b, state_a)
     assert np.max(np.abs(actual_a - native_a)) <= bound
     assert np.max(np.abs(actual_b - native_b)) <= bound

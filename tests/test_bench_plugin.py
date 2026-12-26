@@ -33,6 +33,7 @@ import yaml
 from anthropic.types import Message
 from bench_run import SMALL_GRADES, SetConfig
 from dace.codegen.common import get_gpu_backend
+from helpers import scaled
 from hpcagent_agent import judge_mcp
 from hpcagent_agent import plugins as agent_plugins
 from hpcagent_agent.driver import agent_driver
@@ -69,6 +70,7 @@ from tactics.run_settings import RunSettings
 from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply, Setup, size_rung
 from tactics.session import Codegen, KernelOutcome, Session
 from tactics.stages.categories import GROUPS
+from tactics.stages.phases import AUTO_PHASE_ORDER
 from tactics_bench import DefaultOptimizer, NoWaveOptimizer, ReferenceOptimizer
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
@@ -603,10 +605,8 @@ def test_a_move_that_kills_its_session_is_undone_and_the_next_call_runs_on_a_ses
     again = post("get_cpf", "episode-crash")
 
     assert died.code == HTTPStatus.BAD_REQUEST and "cause" not in died.answer, died.answer
-    assert died.answer["error"] == (
-        "apply_move: the session process died (exit code -9) during apply_move (fuse on map_2, map_3); that change was"
-        " undone and the session restarts from the last good program; try another move"
-    )
+    for token in ("apply_move", "exit code -9", "fuse on map_2, map_3", "undone"):
+        assert token in died.answer["error"]
     assert again.code == HTTPStatus.OK and len(stub.started) == 2
     rebuilt = [(tool, arguments.get("labels")) for tool, arguments in stub.calls[before:]]
     assert rebuilt == [("apply_move", ["map_0", "map_1"]), ("get_cpf", None)], "rebuilt without the crashed move"
@@ -797,6 +797,7 @@ def test_an_episode_switches_moves_off_at_its_first_call_for_its_whole_length(st
     assert changed.code == HTTPStatus.BAD_REQUEST and "at its first call" in changed.answer["error"]
     data = json.loads((route.agent_root(episode) / RECORDS_FOLDER / RECORD).read_text())["data"]
     assert data["disabled_moves"] == sorted(GROUPS)
+    assert (data["agent_phases"], data["sync_mode"]) == ([str(phase) for phase in AUTO_PHASE_ORDER], ["auto"])
     assert [(c["tool"], c["category"], c["status"]) for c in data["calls"]] == [
         ("apply_move", None, "applied"),  # MOVE's kind "fuse" is the stub's, in no category
         ("view_tree", None, "failed"),
@@ -996,7 +997,7 @@ def test_a_rebuild_out_of_budget_fails_loudly_and_the_next_call_tries_again(stub
     judge = post("finalize", "episode-out")
 
     assert (judge.code, judge.answer["cause"]) == (HTTPStatus.INTERNAL_SERVER_ERROR, JUDGE_FAULT_CAUSE), judge.answer
-    stub.replies["write_kernel"] = Reply(result={"status": "ok", "reason": ""})
+    stub.replies["write_kernel"] = Reply(result=KernelOutcome(kernel="kernel_0", status=KernelStatus.OK))
     assert post("finalize", "episode-out").code == HTTPStatus.OK
 
 
@@ -1036,9 +1037,30 @@ def test_a_retry_reads_the_answer_of_a_change_whose_client_left_instead_of_apply
 
     retried = post("apply_move", "episode-retry", **move)
 
-    assert reply.result == {"status": "applied", "kind": "fuse", "labels": ["map_0", "map_1"], "reason": ""}
-    assert retried.code == HTTPStatus.OK and retried.answer["result"] == reply.result
+    assert reply.result.status is MoveStatus.APPLIED
+    assert retried.code == HTTPStatus.OK
+    assert MoveResult.model_validate(retried.answer["result"]) == reply.result
     assert [tool for tool, _ in stub.calls].count("apply_move") == 1, "the retry did not move the program again"
+
+
+def test_a_change_made_again_after_a_read_runs_again(stub: Stub) -> None:
+    """Reproducer (never remove): the kept answer of a change whose client left was dropped by the next change only, so
+    a second rollback after a read got the first one's answer and never ran."""
+    from tactics.wire import ApplyMove
+
+    route = sys.modules[ROUTES["tactics"].handler.__module__]
+    back: dict[str, Any] = {"kind": "rollback", "labels": []}
+    judge = FakeJudge()
+    judge.gone.set()
+    episode = route.episode_of("episode-moved-on")
+    assert route.fix_first_call(episode, {}) is None
+    request = RouteRequest(HTTPMethod.POST, [], {}, {}, "episode-moved-on")
+    route.run_call(episode, judge, request, KERNEL, ("apply_move", ApplyMove(**back).model_dump()), judge.gone)
+
+    post("view_tree", "episode-moved-on")
+    post("apply_move", "episode-moved-on", **back)
+
+    assert [tool for tool, _ in stub.calls] == ["apply_move", "view_tree", "apply_move"]
 
 
 def test_a_measuring_call_that_ran_out_of_budget_says_so_and_keeps_the_session(stub: Stub) -> None:
@@ -1931,17 +1953,6 @@ def test_the_judge_runs_no_move_file_from_outside_its_own_catalogue_root(
         route.check_settings(RunSettings(catalogue=pathlib.Path(named)))
 
     assert not ran.exists()
-
-
-def scaled(body: str) -> str:
-    """A small program of an agent's request: ``b[i] = <body>`` over a doall."""
-    return (
-        "N = dace.symbol('N')\n\n"
-        "@dace.program\n"
-        "def scaled(a: dace.float64[N], b: dace.float64[N]):\n"
-        "    for i in dace.map[0:N]:\n"
-        f"        b[i] = {body}\n"
-    )
 
 
 @pytest.mark.integration

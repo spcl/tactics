@@ -29,7 +29,6 @@ from tactics.stages.layout import logical_outputs
 from tactics.stages.performance import Reference, program_buffers, program_symbols
 
 
-#: How the stress check compares the scheduled runs with the serial schedule (module docstring).
 class StressOracle(Name):
     """How a stress run's outputs are compared: bit for bit, or within the task's oracle tolerance."""
 

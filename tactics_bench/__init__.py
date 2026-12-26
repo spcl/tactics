@@ -124,7 +124,7 @@ class ReferenceOptimizer(FlavorOptimizer):
         if self._workdir is None:
             return
         reference = replayed if self.references else None
-        record = episode_record(kernel, [], journal, kernels, reference, disabled_moves=sorted(self.settings.disabled))
+        record = episode_record(kernel, [], journal, kernels, self.settings, reference)
         try:
             keep_capped(lambda data: self.keep_record(SCHEMA, data), record)
         except ValueError as err:

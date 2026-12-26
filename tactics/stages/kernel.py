@@ -33,14 +33,12 @@ from dace.transformation.passes.megakernel.megakernel import MegakernelLoops, Me
 from ordered_set import OrderedSet
 
 from tactics.build.arena import (
-    TIMED_REPS,
     DeviceCall,
     DeviceResult,
     accumulating_outputs,
     bounded_oracle,
     call_device,
     call_native,
-    diff_stats,
     make_inputs,
     output_files,
     read_output,
@@ -117,11 +115,10 @@ class KernelSource:
 class KernelVerdict:
     """A build built at ``fp_mode``, compared to the NumPy oracle and timed. ``within`` says whether its outputs pass
     the bench's grade (:func:`~tactics.build.grading.grade_kernel`), the same band at every FP mode. ``md_rel`` is
-    the bench's max relative error and ``maxdiff`` the largest absolute difference. ``unchecked`` says why the kernel
-    cannot run standalone (a symbol only the program computes), so it was neither compared nor timed."""
+    the bench's max relative error. ``unchecked`` says why the kernel cannot run standalone (a symbol only the program
+    computes), so it was neither compared nor timed."""
 
     fp_mode: str
-    maxdiff: float
     md_rel: float
     within: bool
     time_us: float
@@ -134,11 +131,11 @@ class KernelVerdict:
 
 
 def failed_verdict(fp_mode: str, error: str) -> KernelVerdict:
-    return KernelVerdict(fp_mode, float("inf"), float("inf"), False, float("inf"), error)
+    return KernelVerdict(fp_mode, float("inf"), False, float("inf"), error)
 
 
 def unchecked_verdict(fp_mode: str, reason: str) -> KernelVerdict:
-    return KernelVerdict(fp_mode, float("inf"), float("inf"), False, float("inf"), unchecked=reason)
+    return KernelVerdict(fp_mode, float("inf"), False, float("inf"), unchecked=reason)
 
 
 #: How a measuring child killed by SIGKILL fails: a forked child (``run_isolated``) and a spawned one (``run_spawned``).
@@ -280,20 +277,10 @@ BuildLibrary = Callable[[Sequence[Path], str, list[str] | None, Path, Sequence[s
 #: The runtimes a program linking a kernel's library, built by one compiler, must link after its objects.
 RuntimeLibraries = Callable[[str], list[str]]
 
-#: How a kernel library for each backend is built and linked: the archive builder and the runtimes after its
-#: objects. Kernel forms are built from this one table.
-BACKENDS: dict[str, tuple[BuildLibrary, RuntimeLibraries]] = {
-    "cpu": (build_cpu_library, cpu_runtime_libraries),
-    "cuda": (build_cuda_library, cuda_runtime_libraries),
-    "hip": (build_hip_library, hip_runtime_libraries),
-}
-
 
 class KernelNumbers(Result):
-    """One measured kernel: its largest absolute difference to the oracle, the bench's grade of its outputs, and its
-    time per call. ``ungradeable`` says why the bench refuses the band at an output's accumulation length."""
+    """One measured kernel: the bench's grade of its outputs against the oracle, and its time per call. ``ungradeable`` says why the bench refuses the band at an output's accumulation length."""
 
-    maxdiff: float
     md_rel: float
     within: bool
     time_us: float
@@ -303,13 +290,9 @@ class KernelNumbers(Result):
 def kernel_numbers(expected: Expected | None, outputs: dict[str, np.ndarray], time_us: float) -> KernelNumbers:
     """``expected`` is ``None`` for a kernel timed at sizes it was not checked at: there is nothing to compare."""
     if expected is None:
-        return KernelNumbers(maxdiff=0.0, md_rel=0.0, within=True, time_us=time_us)
+        return KernelNumbers(md_rel=0.0, within=True, time_us=time_us)
     grade = grade_kernel(expected, outputs)
-    # an output whose values the kernel leaves undefined is no difference; one it dropped is
-    maxdiff, _ = diff_stats(expected.outputs, {name: outputs[name] for name in expected.outputs if name in outputs})
-    return KernelNumbers(
-        maxdiff=maxdiff, md_rel=grade.error, within=grade.ok, time_us=time_us, ungradeable=grade.ungradeable
-    )
+    return KernelNumbers(md_rel=grade.error, within=grade.ok, time_us=time_us, ungradeable=grade.ungradeable)
 
 
 def measure_on_cpu(
@@ -383,20 +366,20 @@ class KernelForm:
     language: str
     suffix: str
     schedule: Callable[[Boundary], dace.SDFG]
-    build: Callable[[Sequence[Path], str, list[str] | None, Path, Sequence[str], Sequence[str]], None]
+    build: BuildLibrary
     measure: Callable[
         [Path, KernelSource, dict[str, np.ndarray], Expected | None, Mapping[str, SymbolValue], int],
         KernelNumbers | Failure,
     ]
-    runtime: Callable[[str], list[str]]
+    runtime: RuntimeLibraries
 
 
-CPU_FORM = KernelForm("c++", ".cpp", cpu_schedule, BACKENDS["cpu"][0], measure_on_cpu, BACKENDS["cpu"][1])
+CPU_FORM = KernelForm("c++", ".cpp", cpu_schedule, build_cpu_library, measure_on_cpu, cpu_runtime_libraries)
 
 #: The GPU form per DaCe GPU backend (``compiler.cuda.backend``, else probed from the machine).
 GPU_FORMS: dict[str, KernelForm] = {
-    "cuda": KernelForm("cuda", ".cu", gpu_schedule, BACKENDS["cuda"][0], measure_on_gpu, BACKENDS["cuda"][1]),
-    "hip": KernelForm("hip", ".hip", gpu_schedule, BACKENDS["hip"][0], measure_on_gpu, BACKENDS["hip"][1]),
+    "cuda": KernelForm("cuda", ".cu", gpu_schedule, build_cuda_library, measure_on_gpu, cuda_runtime_libraries),
+    "hip": KernelForm("hip", ".hip", gpu_schedule, build_hip_library, measure_on_gpu, hip_runtime_libraries),
 }
 
 
@@ -507,11 +490,15 @@ def scheduled_kernel(
     phase applied in order."""
     device = kernel_device(ext)
     if persistent and device == "gpu":
-        # shortcut: a block the agent set that is not 1-D still conflicts; refuse it at set-schedule-gpu if it shows
         boundary = with_megakernel_blocks(boundary, persistent)
     sdfg = kernel_form(device).schedule(boundary)
     if persistent:
-        persistent_loops(sdfg, device, persistent)
+        blocks = {block.label for block in boundary.standalone_sdfg.all_control_flow_blocks(recursive=True)}
+        if not persistent <= blocks or not persistent_loops(sdfg, device, persistent):
+            raise ValueError(
+                f"the blocks {sorted(persistent)} of kernel {ext.name} run as no persistent kernel any more; its body "
+                f"has {sorted(blocks)}"
+            )
     elif device == "gpu" and launches(sdfg) > 1 and not thread_block_maps(sdfg):
         # one scope is one kernel: its doalls (a branch of each, a run of them) launch as one persistent kernel.
         # shortcut: DaCe's megakernel takes flat kernels only, so a body with thread-block maps (a block reduction)
@@ -737,7 +724,7 @@ def measure_kernel(archive: Path, src: KernelSource, probe: Probe, reps: int, fp
         return unchecked_verdict(
             fp_mode, f"the bench cannot grade it ({checked.ungradeable}); the whole program checks it"
         )
-    verdict = KernelVerdict(fp_mode, checked.maxdiff, checked.md_rel, checked.within, checked.time_us)
+    verdict = KernelVerdict(fp_mode, checked.md_rel, checked.within, checked.time_us)
     if probe.checked is probe.timed or not verdict.ok:
         return verdict
     timed = measure(shared, src, probe.timed.inputs, None, probe.timed.sizes, reps)
@@ -748,15 +735,3 @@ def measure_kernel(archive: Path, src: KernelSource, probe: Probe, reps: int, fp
             return dataclasses.replace(verdict, time_us=float("inf"), unchecked=killed.unchecked)
         return dataclasses.replace(verdict, time_us=float("inf"), error=timed.error)
     return dataclasses.replace(verdict, time_us=timed.time_us)
-
-
-def validate_kernel(
-    archive: Path,
-    src: KernelSource,
-    prep: Prepared,
-    sizes: Mapping[str, SymbolValue],
-    reps: int = TIMED_REPS,
-    fp_mode: str = "strict-ieee",
-) -> KernelVerdict:
-    """:func:`measure_kernel` on seeded inputs against the kernel's NumPy oracle."""
-    return measure_kernel(archive, src, full_probe(prep, src.boundary, sizes), reps, fp_mode)

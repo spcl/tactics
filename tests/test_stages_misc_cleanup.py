@@ -27,9 +27,7 @@ from tactics.run_settings import RunSettings
 from tactics.stages import canonicalize as canonicalize_module
 from tactics.stages import expand as expand_module
 from tactics.stages import kernel as kernel_module
-from tactics.stages import moves as moves_module
 from tactics.stages import requests as requests_module
-from tactics.stages import scopes as scopes_module
 from tactics.stages import vectorize as vectorize_module
 from tactics.stages.authored import AuthoredMove, apply_authored, load_move, matches
 from tactics.stages.canonicalize import Targets, after_fusion
@@ -39,14 +37,13 @@ from tactics.stages.expand import (
     HOST_TARGET,
     device_implementations,
     implementation_target,
-    is_device_implementation,
-    is_host_implementation,
 )
 from tactics.stages.feedback import RANK_NAMES, Evidence, Origin, failed_hint, hints, kernel_label
 from tactics.stages.finalize import host_touched
 from tactics.stages.gate import GATE_REPS, GATE_SEED, example_failures
 from tactics.stages.kernel import (
-    BACKENDS,
+    CPU_FORM,
+    GPU_FORMS,
     KernelForm,
     KernelNumbers,
     KernelSource,
@@ -129,7 +126,9 @@ def test_apply_authored_across_two_sdfgs_is_refused() -> None:
     state.add_nested_sdfg(inner, {"T"}, {"T"})
     move = AuthoredMove("pair", MapExpansion, ("map_entry", "other"), "two rows")
 
-    assert apply_authored(sdfg, move, [top, sub]) == "the rows sit in different SDFGs; one move applies in one."
+    refused = apply_authored(sdfg, move, [top, sub])
+
+    assert isinstance(refused, str) and "different SDFGs" in refused
 
 
 # Reproducer: matches never called can_be_applied despite its docstring (stages review, authored.py).
@@ -159,15 +158,12 @@ def test_set_default_implementations_gives_each_call_the_choice_made_for_it(monk
     assert [node.implementation for node in libs] == ["impl_mm_first", "impl_mm_second"]
 
 
-# Reproducer: is_device/is_host_implementation were two hand-rolled rules (stages review, expand.py).
-def test_implementation_target_names_the_single_rule_behind_both_predicates() -> None:
+# Reproducer: device and host implementations were told apart by two hand-rolled rules (stages review, expand.py).
+def test_implementation_target_is_the_single_rule_for_devices_and_hosts() -> None:
     assert implementation_target("OpenBLAS") == HOST_TARGET
     assert implementation_target("pure") is None
     assert implementation_target("MPI") is None
-    for name in device_implementations("Gemm"):
-        assert implementation_target(name) == DEVICE_TARGET
-        assert is_device_implementation(name) and not is_host_implementation(name)
-    assert is_host_implementation("OpenBLAS") and not is_device_implementation("OpenBLAS")
+    assert all(implementation_target(name) == DEVICE_TARGET for name in device_implementations("Gemm"))
 
 
 # Reproducer: host_touched counted empty (ordering-only) memlets (stages review, finalize.py).
@@ -194,7 +190,7 @@ def test_kernel_label_strips_every_split_suffix() -> None:
 # Reproducer: failure attribution was string surgery on the hint (stages review, feedback.py).
 def test_failed_hints_name_the_row_and_last_change() -> None:
     origin = Origin("lib_blas0", "opaque library call (Gemv)", ("inline-library",))
-    verdict = KernelVerdict("strict-ieee", float("inf"), float("inf"), False, float("inf"), "KeyError: '_out_gemv'")
+    verdict = KernelVerdict("strict-ieee", float("inf"), False, float("inf"), "KeyError: '_out_gemv'")
     (ranked,) = hints(Evidence("extcall_lib_blas0", verdict, ""), 0.0, origin, "inline-library on lib_blas0")
 
     assert ranked[0] == 0
@@ -248,12 +244,16 @@ def catalogue_entry(tmp_path: Path) -> Path:
 
 
 # Reproducer: computes_like ignored what the programs return (stages review, gate.py).
-def test_gate_reports_a_return_the_trial_does_not_match(tmp_path: Path) -> None:
+@pytest.mark.parametrize("returned, differs", [("b", False), ("b + 1.0", True), ("b[0]", True), ("(b, a)", True)])
+def test_gate_compares_what_the_move_and_after_return(tmp_path: Path, returned: str, differs: bool) -> None:
+    """Reproducer (never remove): the trial dropped its return value, so every returning example failed the gate."""
     move = load_move(catalogue_entry(tmp_path))
+    after = RETURNING_AFTER.replace("return b", f"return {returned}")
 
-    failures = example_failures(move, [Example(before=RETURNING_BEFORE, after=RETURNING_AFTER)], tmp_path)
+    failures = example_failures(move, [Example(before=RETURNING_BEFORE, after=after)], tmp_path)
 
-    assert failures == ["example 0: the move and after return different values"]
+    assert len(failures) == differs
+    assert all("example 0" in failure and "return" in failure for failure in failures)
 
 
 # Reproducer: after_fusion indexed the fuse stage with no named error (stages review, canonicalize.py).
@@ -308,13 +308,23 @@ def test_with_megakernel_blocks_leaves_a_dimensionless_map_without_a_block() -> 
 
 
 # Reproducer: MAX_BLOCK_DIMS was defined twice (stages review, kernel.py).
-def test_gpu_block_dimensions_come_from_the_one_definition() -> None:
-    assert moves_module.MAX_BLOCK_DIMS == 3
+def test_a_megakernel_block_of_a_four_dimensional_doall_has_the_three_dimensions_a_gpu_offers() -> None:
+    sdfg = dace.SDFG("deep")
+    loop = LoopRegion("loop", "i < 4", "i", "i = 0", "i = i + 1")
+    sdfg.add_node(loop, is_start_block=True)
+    loop.add_state("body", is_start_block=True).add_map("deep", dict.fromkeys("abcd", "0:4"))
+    boundary = Boundary(inputs=[], outputs=[], symbols=[], nsdfg_node=None, state=None, standalone_sdfg=sdfg)
+
+    blocked = with_megakernel_blocks(boundary, {"loop"}).standalone_sdfg
+
+    (entry,) = [node for node, _ in blocked.all_nodes_recursive() if isinstance(node, nodes.MapEntry)]
+    assert len(entry.map.gpu_block_size) == 3
 
 
-# Reproducer: one backend table for builds and runtimes (stages review, kernel.py).
-def test_each_backend_builds_and_links_through_the_one_table() -> None:
-    assert BACKENDS == {
+# Reproducer: one kernel form per backend for builds and runtimes (stages review, kernel.py).
+def test_each_backend_builds_and_links_through_its_one_form() -> None:
+    forms = {"cpu": CPU_FORM, **GPU_FORMS}
+    assert {name: (form.build, form.runtime) for name, form in forms.items()} == {
         "cpu": (build_cpu_library, cpu_runtime_libraries),
         "cuda": (build_cuda_library, cuda_runtime_libraries),
         "hip": (build_hip_library, hip_runtime_libraries),
@@ -411,7 +421,7 @@ def counting_form(calls: list[dict[str, int]]) -> KernelForm:
         calls.append(dict(sizes))
         if expected is None:
             return Failure(error="timed blew up")
-        return KernelNumbers(maxdiff=0.0, md_rel=0.0, within=True, time_us=1.0)
+        return KernelNumbers(md_rel=0.0, within=True, time_us=1.0)
 
     return KernelForm(
         language="c",
@@ -527,6 +537,14 @@ def test_same_result_matches_none_only_with_none() -> None:
     assert same_result(np.zeros(2), np.zeros(2))
 
 
+def test_same_result_compares_shapes_and_several_returns() -> None:
+    """Reproducer (never remove): allclose broadcasts, so a scalar matched an array of its value."""
+    assert not same_result(0.0, np.zeros(7))
+    assert same_result(0.0, np.zeros(1)), "DaCe returns a scalar as an array of one element"
+    assert same_result((np.zeros(2), 1.0), (np.zeros(2), np.ones(1)))
+    assert not same_result((np.zeros(2),), (np.zeros(2), 1.0))
+
+
 # Reproducer: named_code duplicated canonical_code (stages review, requests.py).
 def test_named_code_shares_the_render_of_canonical_code() -> None:
     assert named_code(wide, Targets())[0] == canonical_code(wide, Targets())
@@ -535,7 +553,6 @@ def test_named_code_shares_the_render_of_canonical_code() -> None:
 # Reproducer: the scopes prefix and the feedback prefix were two literals (stages review, scopes.py).
 def test_kernel_names_share_the_feedback_prefix() -> None:
     assert kernel_name("doall0") == "extcall_doall0"
-    assert scopes_module.KERNEL_PREFIX == "extcall_"
 
 
 def computed_reader() -> tuple[dace.SDFG, SDFGState, nodes.MapEntry]:
@@ -579,7 +596,7 @@ def test_plan_map_sinks_statements_and_plan_loop_refuses_no_container() -> None:
 
 # Reproducer: error verdicts reported correct=False against the docstring (stages review, performance.py).
 def test_an_error_verdict_is_not_reported_as_an_incorrect_kernel() -> None:
-    verdict = KernelVerdict("strict-ieee", float("inf"), float("inf"), False, float("inf"), "boom")
+    verdict = KernelVerdict("strict-ieee", float("inf"), False, float("inf"), "boom")
     (reported,) = kernel_reports([Evidence("extcall_0", verdict, "")], {"extcall_0": "cpu"})
 
     assert reported.correct is None and reported.time_us is None

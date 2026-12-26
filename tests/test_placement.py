@@ -15,7 +15,8 @@ from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg.nodes import MapEntry
-from helpers import dace_gpu_backend
+from helpers import add_then_double as chain
+from helpers import dace_gpu_backend, lower_nests_to_external_call
 
 from tactics.ir.depends import KernelGraph, kernel_dependencies
 from tactics.records import MoveStatus
@@ -23,7 +24,6 @@ from tactics.session import PlaceResult, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.kernel import with_default_blocks
 from tactics.stages.placement import OffloadKernels, Transfer, device_copies, transfers
-from tactics.stages.scopes import lower_nests_to_external_call
 from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -33,15 +33,6 @@ N = dace.symbol("N", dtype=dace.int64)
 def scaled_sum(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
     for i in dace.map[0:N]:
         c[i] = 2.0 * a[i] + b[i]
-
-
-@dace.program
-def chain(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
-    t = np.empty_like(a)
-    for i in dace.map[0:N]:
-        t[i] = a[i] + b[i]
-    for i in dace.map[0:N]:
-        c[i] = t[i] * 2.0
 
 
 @dace.program

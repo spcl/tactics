@@ -93,3 +93,23 @@ def test_an_ungradeable_length_is_reported_not_failed_as_wrong() -> None:
 def test_each_output_is_graded_at_its_own_precision(dtype: type, precision: Precision) -> None:
     """A complex output takes its component's band; an integer one compares exactly, whatever band it is given."""
     assert output_precision(np.zeros(2, dtype=dtype)) is precision
+
+
+def test_a_wrong_output_beside_an_ungradeable_one_fails() -> None:
+    """Reproducer (never remove): grading stopped at the first output with an ungradeable band, so a wrong output read
+    as unchecked and its kernel was linked."""
+    want = np.ones(3, dtype=np.float32)
+    lengths = {"b": UNGRADEABLE_FP32}
+
+    for outputs in ({"a": want * 7, "b": want}, {"b": want, "a": want * 7}):
+        expected = Expected(dict.fromkeys(outputs, want), lengths)
+        grade = grade_kernel(expected, outputs)
+        assert not grade.ok and not grade.ungradeable and grade.detail.startswith("a: "), grade
+    unchecked = grade_kernel(Expected({"b": want, "a": want}, lengths), {"b": want, "a": want})
+    assert not unchecked.ok and unchecked.ungradeable.startswith("b: "), unchecked
+
+
+def test_an_output_in_a_format_the_bench_does_not_know_is_refused() -> None:
+    """Reproducer (never remove): an unknown float format was graded in the fp64 band."""
+    with pytest.raises(ValueError, match="longdouble|float128"):
+        output_precision(np.zeros(2, dtype=np.longdouble))

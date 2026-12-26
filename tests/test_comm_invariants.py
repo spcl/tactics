@@ -8,7 +8,7 @@ edge in DaCe to stop it."""
 
 import dace
 import pytest
-from comm_programs import PROGRAMS, residual_in_time_loop, ring
+from comm_programs import PROGRAMS, doall, residual_in_time_loop, ring, scalar_input
 from comm_rank_programs import (
     halo_overlap,
     halo_split_waitall,
@@ -82,21 +82,6 @@ def test_a_row_that_leaves_its_loop_changes_the_skeleton() -> None:
 
     assert skeleton_difference(before, skeleton(sdfg)) == (
         "change how lib_comm0 runs: inside top, not top > for 0, T - 1, 1"
-    )
-
-
-def scalar_input(state: dace.SDFGState, node: nodes.LibraryNode, connector: str, name: str) -> None:
-    state.add_edge(state.add_read(name), None, node, connector, dace.Memlet(f"{name}[0]"))
-
-
-def doall(state: dace.SDFGState, read: str, write: str) -> None:
-    state.add_mapped_tasklet(
-        f"from_{read}_to_{write}",
-        {"i": f"0:{N}"},
-        {"x": dace.Memlet(f"{read}[i]")},
-        "y = x + 1.0",
-        {"y": dace.Memlet(f"{write}[i]")},
-        external_edges=True,
     )
 
 

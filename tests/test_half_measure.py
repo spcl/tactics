@@ -369,8 +369,7 @@ def stubbed_half_data(monkeypatch: pytest.MonkeyPatch, check_sizes: dict[str, in
     monkeypatch.setattr(server, "half_sizes", lambda setup: {"N": 50})
     monkeypatch.setattr(server, "bench_data", draw)
     monkeypatch.setattr(server, "with_closure", lambda setup, session, drawn: drawn)
-    monkeypatch.setattr(server, "check_rung_sizes", lambda setup, session: {"N": 4})
-    monkeypatch.setattr(server, "keep_check_rung_inputs", lambda setup, session: None)
+    monkeypatch.setattr(server, "keep_check_rung", lambda setup, session: setattr(session, "check_sizes", {"N": 4}))
     session = SimpleNamespace(
         sizes={"N": 100}, sdfg=SimpleNamespace(free_symbols=set()), check_sizes=check_sizes, half_draw=None
     )
@@ -392,7 +391,7 @@ def test_a_half_bundle_gives_a_session_without_its_data_its_check_sizes(monkeypa
 
 def test_a_half_bundle_keeps_check_sizes_the_session_data_set(monkeypatch: pytest.MonkeyPatch) -> None:
     session, _ = stubbed_half_data(monkeypatch, {"N": 4})
-    monkeypatch.setattr(server, "check_rung_sizes", lambda setup, session: {"N": 1})
+    monkeypatch.setattr(server, "keep_check_rung", lambda setup, session: setattr(session, "check_sizes", {"N": 1}))
 
     server.half_data(Setup(kernel="k", preset="L", datatype="float64", gpu=False), cast("Session", session))
 
@@ -477,9 +476,9 @@ def test_origins_are_listed_again_when_state_the_listing_reads_is_replaced(
     sut.origins()
     calls = counted_listings(monkeypatch)
 
-    sut.gpu_choices = dict(sut.gpu_choices)
+    sut.tune("extcall_doall0", gpu_choices={})
     sut.origins()
-    sut.kernel_modes = frozenset({("extcall_doall0", "strict-ieee")})
+    sut.tune("extcall_doall0", fp_mode="strict-ieee")
     sut.origins()
 
     assert len(calls) == 2, "a GPU choice or a kernel mode can change which moves are offered"

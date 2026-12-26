@@ -41,7 +41,7 @@ def resolve_shape(shape: Sequence[Any], sizes: Mapping[str, SymbolValue]) -> tup
     return tuple(int(symbolic.evaluate(d, env)) for d in shape)
 
 
-#: Upper bound of random inputs [0, INPUT_HIGH). Must stay <= 1/4 so squaring recurrences converge.
+#: Upper bound of a random input's magnitude. Must stay <= 1/4 so squaring recurrences converge.
 INPUT_HIGH = 0.25
 
 #: Probability a random bool input is true. Both truth values must occur across a kernel's inputs.
@@ -77,6 +77,9 @@ def make_inputs(
         elif dt.kind in "iu":
             extent = min((s[0] for n, s in shapes.items() if n != name and math.prod(s) > 1), default=None)
             arrays[name] = index_fill(shape, dt, seed, stream=len(arrays), extent=extent)
+        elif dt.kind == "c":
+            real, imaginary = rng.random((2, *shape)) * (INPUT_HIGH / 2)
+            arrays[name] = (real + 1j * imaginary).astype(dt)
         else:
             arrays[name] = (rng.random(shape) * INPUT_HIGH).astype(dt)
     for name in factored_inputs(sdfg):
@@ -103,7 +106,7 @@ def index_fill(shape: tuple[int, ...], dt: np.dtype, seed: int, stream: int, ext
 def positive_definite(array: np.ndarray) -> np.ndarray:
     """``array`` made a positive definite matrix: a factorization of random numbers fails, and both sides of the
     comparison would stop at a pivot of their own."""
-    dominant: np.ndarray = (array @ array.T + array.shape[0] * np.eye(array.shape[0])).astype(array.dtype)
+    dominant: np.ndarray = (array @ array.conj().T + array.shape[0] * np.eye(array.shape[0])).astype(array.dtype)
     return dominant
 
 

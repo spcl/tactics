@@ -114,21 +114,19 @@ solution survives label changes. `python -m tactics.replay` replays the script a
 
 ```python
 from tactics.replay import Context, Script
-from tactics.wire import Stage
 
-KERNEL = "bfs"
-CONFIGS = (Context("gpu", 1, "M"),)
+KERNEL = "tsvc_2_s231"
+CONFIGS = (Context("cpu", 72, "M"),)
 
 
 def solve(s: Script, ctx: Context) -> None:
-    s.session.run_defaults(Stage.MOVES)
-    if ctx.device == "gpu":
-        s.apply(s.pick("interchange-doall-for", writes=["reach"]))
-    s.finish()
+    s.apply(s.pick("interchange-for-doall", reads=["bb"], writes=["aa"]))
 ```
 
+`--config` picks another `device:threads:preset` than the script's `CONFIGS`:
+
 ```bash
-python -m tactics.replay reference_solutions/bfs.py
+python -m tactics.replay reference_solutions/tsvc_2_s231.py --config cpu:8:S
 ```
 
 ## 6. Tactics for an agent

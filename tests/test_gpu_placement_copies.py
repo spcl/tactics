@@ -8,23 +8,14 @@ between two GPU kernels stays on the device, and a value crossing devices is cop
 from pathlib import Path
 
 import dace
-import numpy as np
 import pytest
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
+from helpers import add_then_double as chain
 
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
 
 N = dace.symbol("N", dtype=dace.int64)
-
-
-@dace.program
-def chain(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
-    t = np.empty_like(a)
-    for i in dace.map[0:N]:
-        t[i] = a[i] + b[i]
-    for i in dace.map[0:N]:
-        c[i] = t[i] * 2.0
 
 
 #: Devices of ``chain``'s two kernels, producer first; the ``(source, destination)`` copies placement inserts, to the

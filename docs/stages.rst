@@ -14,7 +14,7 @@ reductions and scans are lifted, statements are distributed, and maximal fusion 
 from this program: no stage after ``fuse`` has run, so nothing is finalized or specialized for the target. It then runs
 ``structural_cleanup`` (fusing states, dropping dead states/symbols,
 wrapping innermost map bodies into nested SDFGs, and hoisting write-conflict reductions). Wavefront skewing is left off
-by default (``canonicalize(wavefront=False)``) so Stage 2 (``skew-wavefront`` or ``default_moves``) controls it.
+by default (``Targets(wavefront=False)``) so Stage 2 (``skew-wavefront`` or ``default_moves``) controls it.
 
 After canonicalization (and after moves that create new calls), ``set_default_implementations`` assigns each automatic
 library node the fastest implementation available on the host/target, never picking ``pure`` while a vendor backend
@@ -84,9 +84,6 @@ state boundaries before outlining.
   kernel body (re-placing after edits on placed kernels; GPU shared-memory staging and TMA/pipelining run on the lowered
   GPU body). ``apply_scope_move`` configures CPU OpenMP schedules (``set-schedule-cpu``), GPU block/threadblock
   schedules (``set-schedule-gpu``), and persistent kernels (``persistent-kernel``).
-
-- **Persistent temporaries**: ``persist_temporaries(min_bytes)`` allocates large statically-sized heap temporaries once
-  at program init and skip the per-call allocation.
 
 - **ABI conventions**: scalar inputs pass by value; arrays (including length-1 arrays) pass by pointer; loop iterators
   captured by an inner scope are promoted to kernel arguments.

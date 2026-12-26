@@ -53,8 +53,8 @@ Batching, tuning, and scoping tools
   keeps the fastest valid choice that beats the baseline beyond the regression guard margin, leaving rollback history
   and labels clean as if only the winning move ran.
 - ``apply_scope_move`` / ``finalize_scope``: in ``scopes``, places kernels (``run-on-cpu``, ``run-on-gpu``, persistent
-  variants) and configures schedules; ``finalize_scope`` completes default placement and lifts host/device copies into
-  the program.
+  variants) and configures schedules; ``finalize_scope`` gives uncovered work its default scope, completes
+  default placement and lifts host/device copies into the program.
 
 See :doc:`moves` for the exact phase of every move kind.
 
@@ -107,6 +107,6 @@ Transformation requests & study overlays
   until a request or ``no_requests`` reason is recorded.
 - **Configuration via packet env**: ``TACTICS_AGENT_PHASES``, ``TACTICS_SYNC_MODE``, ``TACTICS_PHASE_GUIDES``, and
   ``TACTICS_TOOL_TEXTS`` travel from packet definitions to the judge via MCP ``_meta`` (``judge_mcp.meta`` in
-  ``plugin.yaml``). Paths are relative to the plugin's folder. The ``tactics-phases-*`` packets are the arms of the
-  tactics-phases study. The server gates every tool against ``TOOL_PHASES`` (``tactics/server.py``) except during journal
+  ``plugin.yaml``). Paths are relative to the plugin's folder. The ``tactics-phases-*`` packets explain the phases up
+  front, with their own texts under ``plugin/tactics/guides``. The server gates every tool against ``TOOL_PHASES`` (``tactics/server.py``) except during journal
   replay.

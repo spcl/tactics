@@ -23,7 +23,7 @@ from dace.sdfg.state import SDFGState
 from relayout.convert import from_layout, to_layout
 from relayout.expr import eval_index
 from relayout.layout import IndexMap
-from relayout.ops import Action, ArraySpec, Operation, Requests, Unzip, complex_parts
+from relayout.ops import Action, ArraySpec, Operation, Requests, Unzip, UnzipComplex, Zip, ZipComplex, complex_parts
 from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.passes.sdfg.split_complex import complex_arrays, split_complex, with_copies
 from relayout.passes.single_node import unapplied
@@ -47,7 +47,6 @@ __all__ = [
     "layout_operation",
     "planar",
     "local_operation",
-    "locally_laid_out",
     "names_locals",
     "logical_outputs",
     "physical_inputs",
@@ -97,13 +96,25 @@ def locals_of(program: dace.SDFG) -> dict[str, data.Array]:
     return arrays(program, True)
 
 
+def arrays_named(op: Operation, program: dace.SDFG) -> set[str]:
+    """The arrays ``op`` names. An operation on complex arrays names the ones it takes, by default every one of
+    ``program``: which of them ``Requests.named`` lists depends on the relayout release."""
+    if isinstance(op, UnzipComplex):
+        return set(complex_arrays(program) if op.arrays is None else op.arrays)
+    if isinstance(op, ZipComplex):
+        stems = {name.removesuffix("_re") for name in program.arrays} if op.arrays is None else op.arrays
+        parts = [complex_parts(stem) for stem in stems]
+        return {part for pair in parts if op.arrays is not None or set(pair) <= program.arrays.keys() for part in pair}
+    return Requests(operations=(op,)).named()
+
+
 def names_locals(raw: Mapping[str, object], program: dace.SDFG) -> bool:
     """Whether the operation ``raw`` names only arrays ``program`` makes itself (else it lays out arguments)."""
     try:
         op = parse_operation(dict(raw), "operation")
     except ValueError:
         return False
-    existing = Requests(operations=(op,)).named() & set(program.arrays)
+    existing = arrays_named(op, program) & set(program.arrays)
     return bool(existing) and existing <= set(locals_of(program))
 
 
@@ -119,26 +130,6 @@ def checked_operation(raw: Mapping[str, object], allowed: tuple[Action, ...], sc
 def local_operation(raw: Mapping[str, object], program: dace.SDFG) -> Operation:
     """``raw`` as an operation on arrays ``program`` makes itself."""
     return checked_operation(raw, LOCAL_ACTIONS, " on an internal array")
-
-
-def apply(program: dace.SDFG, operations: Sequence[Operation]) -> dace.SDFG:
-    """A copy of ``program`` working on its arrays as ``operations`` lay them out: nothing is converted, since no
-    caller sees the laid-out containers.
-
-    :raises ValueError: relayout refuses ``operations`` on ``program``, with the reason."""
-    requests = Requests(operations=tuple(operations))
-    refusal = unapplied(requests)
-    if refusal is not None:
-        raise ValueError(refusal)
-    laid = copy.deepcopy(program)
-    apply_requests(laid, requests, convert=False, cast=cast_array)
-    return laid
-
-
-def locally_laid_out(program: dace.SDFG, op: Operation) -> dace.SDFG:
-    """A copy of ``program`` with its own array(s) ``op`` names laid out in place: nothing is converted, since no
-    caller sees them."""
-    return apply(program, (op,))
 
 
 def arguments(program: dace.SDFG) -> dict[str, data.Array]:
@@ -158,7 +149,7 @@ def argument_operation(op: Operation, program: dace.SDFG, distributed: frozenset
     ``distributed``: the bench splits those over the ranks along their own axes, and a permutation would have to
     permute its split too (``docs/design/comm-nodes.rst``, section 6)."""
     names = set(arguments(program))
-    named = Requests(operations=(op,)).named()
+    named = arrays_named(op, program)
     if not named <= names:
         raise ValueError(
             f"a request names one of the program's array arguments {sorted(names)}; not {sorted(named - names)}."
@@ -182,16 +173,23 @@ def transposes(program: dace.SDFG, distributed: frozenset[str] = frozenset()) ->
 
 
 def laid_out(program: dace.SDFG, operations: Sequence[Operation]) -> dace.SDFG:
-    """A copy of ``program`` working on its arguments as ``operations`` lay them out.
+    """A copy of ``program`` working on its arrays, arguments or its own, as ``operations`` lay them out. Nothing is
+    converted.
 
     :raises ValueError: relayout refuses ``operations`` on ``program``, with the reason."""
-    return apply(program, operations)
+    requests = Requests(operations=tuple(operations))
+    refusal = unapplied(requests)
+    if refusal is not None:
+        raise ValueError(refusal)
+    laid = copy.deepcopy(program)
+    apply_requests(laid, requests, convert=False, cast=cast_array)
+    return laid
 
 
 def complex_arguments(program: dace.SDFG, operations: Sequence[Operation]) -> list[Unzip]:
     """The ``unzip`` of each complex array argument of ``program`` that ``operations`` leave as it is."""
     args = arguments(program)
-    named = Requests(operations=tuple(operations)).named()
+    named = {name for op in operations for name in arrays_named(op, program)}
     return [Unzip(name, complex_parts(name)) for name in complex_arrays(program) if name in args and name not in named]
 
 
@@ -234,8 +232,18 @@ def planar(program: dace.SDFG, passed: Sequence[Unzip]) -> dace.SDFG:
 
 
 def unzipped(operations: Sequence[Operation]) -> dict[str, tuple[str, ...]]:
-    """Each argument ``operations`` split into real parts, with the parts' names."""
-    return {op.array: op.into for op in operations if isinstance(op, Unzip)}
+    """Each argument ``operations`` split into real parts, with the parts' names.
+
+    :raises ValueError: an ``unzip_complex`` names no arrays."""
+    parts: dict[str, tuple[str, ...]] = {}
+    for op in operations:
+        if isinstance(op, Unzip):
+            parts[op.array] = op.into
+        elif isinstance(op, UnzipComplex):
+            if op.arrays is None:
+                raise ValueError("an unzip_complex of the arguments has to name its arrays")
+            parts |= {name: complex_parts(name) for name in op.arrays}
+    return parts
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,8 +258,13 @@ class ArgumentLayout:
 
 def argument_layouts(program: dace.SDFG, operations: Sequence[Operation]) -> dict[str, ArgumentLayout]:
     """Each argument a digit operation or a cast of ``operations`` touches, of ``program`` before its first
-    request: how the harness passes it. An argument split into parts is :func:`unzipped`."""
-    operations = [op for op in operations if not isinstance(op, Unzip)]
+    request: how the harness passes it. An argument split into parts is :func:`unzipped`.
+
+    :raises ValueError: an operation joins arguments, which no single argument's layout describes."""
+    joined = [op.action.value for op in operations if isinstance(op, (Zip, ZipComplex))]
+    if joined:
+        raise ValueError(f"{joined[0]} joins arguments: the harness passes each argument on its own")
+    operations = [op for op in operations if not isinstance(op, (Unzip, UnzipComplex))]
     args = arguments(program)
     specs = [ArraySpec(n, len(d.shape), element=np.dtype(d.dtype.as_numpy_dtype()).name) for n, d in args.items()]
     requests = Requests(operations=tuple(operations))

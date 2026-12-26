@@ -17,6 +17,7 @@ import tempfile
 from typing import Literal
 
 import pydantic
+from hpcagent_bench.plugin_api import ReferenceUnavailable
 
 from tactics.build.grading import DEFAULT_DATATYPE
 from tactics.corpus.bench import iter_dace_kernels
@@ -100,11 +101,12 @@ def main() -> None:
         try:
             report = GateReport(kind, example_failures(move, examples, work))
             for kernel in args.kernels or [k.short_name for k in iter_dace_kernels()]:
-                session, inputs, reference = start(
-                    Setup(kernel=kernel, preset=args.preset, datatype=DEFAULT_DATATYPE, gpu=False)
-                )
-                if reference is None:
-                    report.site_failures.append(f"{kernel}: the bench has no reference to check against")
+                try:
+                    session, inputs, reference = start(
+                        Setup(kernel=kernel, preset=args.preset, datatype=DEFAULT_DATATYPE, gpu=False)
+                    )
+                except ReferenceUnavailable as err:
+                    report.site_failures.append(str(err))
                     continue
                 sites, failures = site_failures(session, kind, inputs, reference)
                 report.sites += sites

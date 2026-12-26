@@ -1,15 +1,30 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations take sizes (dace.float64[1]), which are not classes.
+# pyright: reportGeneralTypeIssues=false
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
 import dace
 import numpy as np
+import pytest
+from dace.frontend.python.parser import DaceProgram
+from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
+from dace.libraries.standard.nodes.external_call import ExternalCall
+from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
 from dace.symbolic_facts import Predicate
-from helpers import extract_nest_to_sdfg
+from helpers import extract_nest_to_sdfg, lower_nests_to_external_call, parallel_top_level_maps
 
-from tactics.ir.extract import Boundary, blocks_defined_symbol_dtypes, extract_blocks, nest_defined_symbol_dtypes
-from tactics.stages.scopes import lower_nests_to_external_call, parallel_top_level_maps
+from tactics.ir.extract import (
+    Boundary,
+    blocks_defined_symbol_dtypes,
+    extract_blocks,
+    extract_map_nest,
+    nest_defined_symbol_dtypes,
+)
+from tactics.records import MoveStatus
+from tactics.session import Session
+from tactics.stages.canonicalize import Targets
 
 N = dace.symbol("N")
 
@@ -197,3 +212,71 @@ def test_a_symbol_assigned_between_two_blocks_types_what_the_later_block_derives
     out = np.zeros(3)
     sdfg(out=out, x=3.0)
     np.testing.assert_array_equal(out, np.full(3, 2.5))
+
+
+@dace.program
+def add_into(x: dace.float64[N], s: dace.float64[1]) -> None:
+    for i in dace.map[0:N]:
+        s[0] += x[i]
+
+
+@dace.program
+def add_into_every_step(x: dace.float64[N], s: dace.float64[1]) -> None:
+    for t in range(3):
+        for i in dace.map[0:N]:
+            s[0] += x[i] * t
+
+
+def scoped(program: DaceProgram, gpu: bool = False) -> Session:
+    """A session of ``program`` with its default scopes made."""
+    session = Session(program.to_sdfg(simplify=True), Targets(gpu=gpu))
+    session.canonicalize()
+    session.default_scopes()
+    return session
+
+
+@pytest.mark.parametrize(("program", "times"), [(add_into, 1), (add_into_every_step, 3)])
+def test_a_reduction_kernel_adds_to_what_its_target_held(program: DaceProgram, times: int) -> None:
+    """Reproducer (never remove): the kernel started its output at the identity. Expanded in place, it reached the
+    target itself, so the value from before the kernel, and of every earlier step, was lost."""
+    x, s = np.arange(1.0, 5.0), np.array([100.0])
+
+    scoped(program).sdfg(x=x, s=s, N=4)
+
+    assert s[0] == 100.0 + times * x.sum()
+
+
+def test_a_reduction_kernel_on_the_gpu_starts_a_container_of_its_own() -> None:
+    """Reproducer (never remove): a GPU kernel takes the device copy of its target by pointer, and started that at the
+    identity (#start_reduction in the device code)."""
+    session = scoped(add_into, gpu=True)
+
+    session.place()
+    assert session.insert_copies().status is MoveStatus.APPLIED
+
+    ((call, state),) = [(n, s) for n, s in session.sdfg.all_nodes_recursive() if isinstance(n, ExternalCall)]
+    (out,) = state.out_edges(call)
+    assert session.sdfg.arrays[out.data.data].storage in GPU_RESIDENT_STORAGES
+    assert out.data.wcr is None and session.sdfg.arrays[out.data.data].transient
+    (added,) = [e for s in session.sdfg.states() for e in s.edges() if e.data.wcr is not None]
+    assert session.sdfg.arrays[added.data.data].storage not in GPU_RESIDENT_STORAGES, "the host adds it to s"
+
+
+def test_a_nest_that_reduces_by_an_operator_without_identity_is_refused() -> None:
+    """Reproducer (never remove): the kernel combined into a local that nothing had set."""
+    sdfg = dace.SDFG("custom_reduction")
+    sdfg.add_array("x", [N], dace.float64)
+    sdfg.add_array("s", [1], dace.float64)
+    state = sdfg.add_state()
+    state.add_mapped_tasklet(
+        "combine",
+        {"i": "0:N"},
+        {"a": dace.Memlet("x[i]")},
+        "b = a",
+        {"b": dace.Memlet("s[0]", wcr="lambda p, q: p + q + p * q")},
+        external_edges=True,
+    )
+    entry = next(node for node in state.nodes() if isinstance(node, nodes.MapEntry))
+
+    with pytest.raises(ValueError, match=r"'s' through .*no known identity"):
+        extract_map_nest(sdfg, entry, name="combine")

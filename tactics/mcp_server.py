@@ -10,6 +10,8 @@ isolated session the HPCAgent-Bench judge runs too. ``tactics-mcp KERNEL`` serve
 from __future__ import annotations
 
 import argparse
+import os
+import tempfile
 from collections.abc import Sequence
 from importlib.metadata import version
 
@@ -21,6 +23,9 @@ from mcp.server.stdio import stdio_server
 
 from tactics.server import CALLS, Reply, SessionProcess, Setup
 from tactics.wire import TOOLS, mcp_tools
+
+#: The bench's variable naming the folder the judge and an agent share.
+SHARED_DIR_ENV = "HPCAGENT_BENCH_SHARED_DIR"
 
 INSTRUCTIONS = (
     "Optimize one DaCe program only through legal, checked moves: list the moves, apply them, measure with "
@@ -41,8 +46,6 @@ def tool_result(reply: Reply) -> types.CallToolResult:
     """``reply`` as the client reads it: the result (and performance) as JSON, or the error."""
     if reply.error:
         return failed(reply.error)
-    if reply.stopped or reply.ended:
-        return failed(reply.error or ("stopped" if reply.stopped else "the session ended"))
     fields = {"result", "performance"}
     payload = reply.model_dump(mode="json", include=fields, exclude_none=True)
     text = reply.model_dump_json(include=fields, exclude_none=True)
@@ -87,24 +90,31 @@ def server(session: SessionProcess) -> Server:
 
 
 async def serve_stdio(setup: Setup) -> None:
-    session = SessionProcess(setup)
-    try:
-        async with stdio_server() as (read, write):
+    # stdio_server first: only processes started inside it inherit stderr as their stdout, off the protocol's pipe
+    async with stdio_server() as (read, write):
+        session = SessionProcess(setup)
+        try:
             mcp = server(session)
             await mcp.run(read, write, mcp.create_initialization_options())
-    finally:
-        session.close()
+        finally:
+            session.close()
 
 
 def main(argv: Sequence[str] | None = None) -> None:
+    from hpcagent_bench.flags import enter_openmp_launch_env  # the optional 'bench' extra
+
     summary = __doc__.splitlines()[0] if __doc__ else None
     parser = argparse.ArgumentParser(prog="tactics-mcp", description=summary)
     parser.add_argument("kernel", help="a HPCAgent-Bench kernel, e.g. jacobi_2d")
     parser.add_argument("--preset", default="S", help="the size preset (S, M, L, ...)")
     parser.add_argument("--datatype", default="float64", help="the graded datatype")
     parser.add_argument("--gpu", action="store_true", help="target the GPU as well as the CPU")
-    parser.add_argument("--root", default="", help="the folder finalize builds in; empty: a shared one")
+    parser.add_argument(
+        "--root", default="", help=f"the folder finalize builds in; default: ${SHARED_DIR_ENV}, else a new one"
+    )
     options = parser.parse_args(argv)
+    enter_openmp_launch_env()  # the bench measures under no other
+    root = options.root or os.environ.get(SHARED_DIR_ENV) or tempfile.mkdtemp(prefix="tactics-mcp-")
     anyio.run(
         serve_stdio,
         Setup(
@@ -112,7 +122,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             preset=options.preset,
             datatype=options.datatype,
             gpu=options.gpu,
-            shared_root=options.root,
+            shared_root=root,
         ),
     )
 

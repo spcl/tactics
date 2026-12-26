@@ -1,6 +1,6 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The difference a measured kernel reports against its oracle: ``arena.diff_stats``, the ``maxdiff`` of a verdict (the
+"""The difference a measured kernel reports against its oracle: ``arena.diff_stats`` (the
 grade itself is the bench's, ``tests/test_kernel_grading.py``).
 
 Too tight, it drops a whole kernel class from the sweep; too loose, it admits a miscompile as a speed-up. Neither

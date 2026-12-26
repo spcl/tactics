@@ -52,22 +52,21 @@ def is_parallel_nest(node: nodes.Node) -> bool:
     return isinstance(node, nodes.LibraryNode) and not isinstance(node, ExternalCall)
 
 
-def parallel_top_level_maps(sdfg: dace.SDFG) -> list[tuple[dace.SDFG, nodes.MapEntry]]:
-    """The default scopes: every parallel top-level map, wherever it sits in the control flow."""
-    return [
-        (sdfg, entry) for state in sdfg.states() for entry in top_level_map_entries(state) if is_parallel_nest(entry)
-    ]
-
-
 def is_parallel_kernel(ext: ExternalCall) -> bool:
-    """Whether the kernel's body is only parallel maps: no control flow and no work outside a map."""
+    """Whether the kernel's body is only parallel maps: no control flow and no work outside a map. A tasklet without
+    inputs, such as the start of a reduction, sets a constant and is no work."""
     body = ext.standalone_sdfg
     if body is None:
         return False
     for block in body.nodes():
         if not isinstance(block, SDFGState):
             return False
-        work = [node for node in block.scope_children()[None] if not isinstance(node, nodes.AccessNode)]
+        work = [
+            node
+            for node in block.scope_children()[None]
+            if not isinstance(node, nodes.AccessNode)
+            and not (isinstance(node, nodes.Tasklet) and block.in_degree(node) == 0)
+        ]
         if not all(is_parallel_nest(node) for node in work):
             return False
     return True
@@ -176,16 +175,6 @@ def row_kernel_names(sdfg: dace.SDFG, rows: Sequence[Row]) -> list[str]:
         names.append(find_new_name(kernel_name(tree_label(obj)), taken))
         taken.add(names[-1])
     return names
-
-
-def lower_nests_to_external_call(sdfg: dace.SDFG) -> list[tuple[ExternalCall, Boundary]]:
-    """Stage 3 default: replace every parallel top-level map with an ``ExternalCall``."""
-    refs = parallel_top_level_maps(sdfg)
-    out: list[tuple[ExternalCall, Boundary]] = []
-    for (parent, entry), name in zip(refs, kernel_names(sdfg, len(refs))):
-        boundary = extract_map_nest(parent, entry, name=name)
-        out.append((replace_nsdfg_with_external(boundary, name), boundary))
-    return out
 
 
 #: Outlines a group into one nested SDFG under a kernel name.

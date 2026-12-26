@@ -409,23 +409,19 @@ def binding_for(
 def lower_blocked_fp(
     program: dace.SDFG,
     arrays: Mapping[str, BlockedArraySpec],
-    *,
-    preserve_interface: bool = True,
 ) -> BlockedLoweringResult:
     """A deep copy of ``program`` with every ``arrays`` argument lowered into FP-Arena's blocked storage: the pointwise
     map form, relayout's blocked tiling, the record pass that forms the values/scales pair, and the encode and decode
-    codecs FP-Arena inserts. The caller's program is untouched. Every pair keeps the scale fitted from its
-    argument's initial values, so those values must be provably needed (:func:`needs_initial_values`), or the
-    argument is refused before anything is rewritten. An empty request follows FP-Arena's public refusal.
+    codecs FP-Arena inserts. The caller's program is untouched. Every argument is encoded once at entry, and every
+    map that stores it refits the scale of each tile it writes. The initial values must be provably needed
+    (:func:`needs_initial_values`), or the argument is refused before anything is rewritten. The result is a CPU
+    program. An empty request follows FP-Arena's public refusal.
 
     :raises ValueError: ``arrays`` names no such argument, a transient or a source whose dtype disagrees with its
         requested compute dtype, an argument whose initial values no read provably needs, or a request's tile,
         dtypes or policy are not one blocked storage takes, or the request's internal names -- values, scales or record,
-        including cross-source aliases -- collide, or ``preserve_interface`` is false, whose caller-supplied SoA
-        interface is not implemented.
+        including cross-source aliases -- collide.
     """
-    if not preserve_interface:
-        raise ValueError("caller-supplied SoA interfaces are not implemented; use preserve_interface=True")
     mismatched = sorted(name for name, spec in arrays.items() if spec.array != name)
     if mismatched:
         raise ValueError(f"every request must name the argument it is keyed by; not {mismatched}")
@@ -440,13 +436,13 @@ def lower_blocked_fp(
     originals = {name: copy.deepcopy(program.arrays[name]) for name in arrays}
     work = copy.deepcopy(program)
     prepare_pointwise(work)
-    # The scale fitted at the entry comes from the initial values, so refuse -- on the prepared copy, where the
-    # pointwise maps the lowering sees have taken shape -- every argument whose initial values are not provably
-    # needed: fitting from values no read uses would silently fix the wrong scale.
+    # The entry encode reads the whole initial argument, and a value there that is not finite fails the run. So refuse
+    # -- on the prepared copy, where the pointwise maps the lowering sees have taken shape -- every argument whose
+    # initial values are not provably needed: a caller need not have set them.
     for name in plans:
         if not needs_initial_values(work, name):
             raise ValueError(
-                f"blocked storage fits {name!r}'s scales from its initial values, but no read of {name!r} provably"
+                f"blocked storage encodes {name!r}'s initial values, but no read of {name!r} provably"
                 " needs those values; name an argument that is never written, is read in cells no write touches,"
                 " or is only written by tasklets that read it"
             )

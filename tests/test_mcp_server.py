@@ -3,6 +3,10 @@
 """tactics.mcp_server: the tools of tactics.wire as MCP tools, their schemas from the pydantic models, calls checked
 before they reach the session."""
 
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import anyio
@@ -75,3 +79,37 @@ def test_a_client_lists_the_tools_and_lists_moves_of_a_real_kernel(tmp_path: Pat
     assert not moves.is_error and moves.structured_content is not None
     assert [m["kind"] for m in moves.structured_content["result"]] == ["interchange-for-doall"]
     assert wrong.is_error, "a call without labels is refused before it reaches the session"
+
+
+@pytest.mark.integration
+def test_the_stdio_server_measures_finalizes_and_prints_only_json_rpc(tmp_path: Path) -> None:
+    """Reproducer (never remove): `tactics-mcp` started its session before stdio_server took the protocol's pipe, so the
+    session's children printed into it. No get_performance ran without the bench's OpenMP launch environment, and
+    finalize built in /shared."""
+    unset = ("OMP_NUM_THREADS", "OMP_THREAD_LIMIT", "OMP_STACKSIZE", "HPCAGENT_BENCH_SHARED_DIR")
+    environment = {name: value for name, value in os.environ.items() if name not in unset}
+    calls = [
+        {"method": "tools/call", "params": {"name": name, "arguments": {}}} for name in ("get_performance", "finalize")
+    ]
+    opening = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}
+    with subprocess.Popen(
+        [sys.executable, "-m", "tactics.mcp_server", "jacobi_1d"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**environment, "TMPDIR": str(tmp_path)},
+    ) as served:
+        assert served.stdin is not None and served.stdout is not None
+        answers = []
+        for number, message in enumerate([{"method": "initialize", "params": opening}, *calls]):
+            print(json.dumps({"jsonrpc": "2.0", "id": number, **message}), file=served.stdin, flush=True)
+            answers.append(json.loads(served.stdout.readline()))
+            if number == 0:
+                ready = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+                print(json.dumps(ready), file=served.stdin, flush=True)
+        served.stdin.close()
+        assert served.stdout.read() == ""
+
+    _, measured, final = (answer["result"] for answer in answers)
+    assert not measured["isError"] and measured["structuredContent"]["performance"]["structured"]["correct"] is True
+    assert not final["isError"] and Path(final["structuredContent"]["result"]["library"]).is_relative_to(tmp_path)

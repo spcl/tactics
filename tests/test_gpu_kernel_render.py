@@ -1,5 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations take sizes (dace.float64[1]), which are not classes.
+# pyright: reportGeneralTypeIssues=false
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
 """The kernel stage's GPU source on each DaCe GPU backend, chosen and not probed, rendered without a GPU or a GPU
@@ -18,8 +20,10 @@ from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.kernel import kernel_text, launches, schedule_kernel, scheduled_kernel, with_default_blocks
+from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
+T = dace.symbol("T", dtype=dace.int64)
 
 
 @dace.program
@@ -140,6 +144,33 @@ def test_a_gpu_scope_of_a_branch_over_two_doalls_launches_one_megakernel(tmp_pat
     assert len(re.findall(r"__global__\s+void", device)) == 1 and device.count("cudaLaunchKernel(") == 1
     # only one branch runs, so no grid barrier: DaCe v1.2.0 launches cooperatively only for a grid Sync
     assert "cudaLaunchCooperativeKernel(" not in device
+
+
+@dace.program
+def running_total(a: dace.float64[N], total: dace.float64[1]) -> None:
+    for _ in range(T):
+        for i in dace.map[0:N]:
+            a[i] = a[i] * 0.5
+        for i in dace.map[0:N]:
+            total[0] += a[i]
+
+
+def test_a_kernel_that_adds_into_an_argument_defaults_to_the_gpu_and_renders_after_a_round_trip(tmp_path: Path) -> None:
+    # Reproducer (never remove): the tasklet that starts the reduction counted as work outside a map, which put the
+    # kernel on the CPU. Moved to the GPU from there, DaCe's megakernel pass left an isolated access node in it.
+    with dace_gpu_backend("cuda"):
+        sut = Session(running_total.to_sdfg(simplify=True), targets=Targets(gpu=True), work_dir=str(tmp_path))
+        sut.canonicalize()
+        sut.run_defaults(Stage.SCOPES)
+        sut.run_defaults(Stage.PLACEMENT)
+        ((name, device),) = sut.devices().items()
+        by_default = sut.kernel_source(name)
+        moved = [sut.apply_move(kind, [name]).status for kind in ("run-on-cpu", "run-on-gpu")]
+        after_round_trip = sut.kernel_source(name)
+
+    assert device == "gpu"
+    assert moved == [MoveStatus.APPLIED, MoveStatus.APPLIED]
+    assert "__global__" in by_default and "__global__" in after_round_trip
 
 
 def test_a_cpu_kernel_renders_no_device_code(tmp_path: Path) -> None:

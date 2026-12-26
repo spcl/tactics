@@ -110,16 +110,6 @@ def implementation_target(implementation: str) -> str | None:
     return None
 
 
-def is_device_implementation(implementation: str) -> bool:
-    """Whether ``implementation`` is a device library call, so its kernel runs on the GPU."""
-    return implementation_target(implementation) == DEVICE_TARGET
-
-
-def is_host_implementation(implementation: str) -> bool:
-    """Whether ``implementation`` is a host library call, so its kernel runs on the CPU."""
-    return implementation_target(implementation) == HOST_TARGET
-
-
 def set_implementation(node: nodes.LibraryNode, implementation: str) -> None:
     """Pin ``node`` to ``implementation``: no automatic selection (finalization, the kernel unit) overrides it."""
     node.implementation = implementation

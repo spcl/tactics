@@ -12,23 +12,22 @@ Generation and schema
 
 The judge route (``plugin/tactics/routes/tactics.py``) logs every call in ``calls-<episode>@<kernel>.jsonl`` beside the
 journal and writes ``plugin_records/tactics.json`` via ``plugin_api.keep_record`` at every ``finalize`` (non-LLM columns
-write the same schema via ``FlavorOptimizer.keep_record``). Records exceeding the bench size cap drop ``ok`` calls and
-set ``"truncated": true``; the journal is never truncated.
-
-Schema v2 preserves monotonic labels across ``rewind``; ``scripts/attribute_moves.py`` still replays legacy v1 journals
-via ``Session.reissue_dropped_labels`` (``--schema 1``). Schema v3 renames ``disabled_families`` to ``disabled_moves``,
-a call's ``family`` to ``category`` and the class ``family-off`` to ``category-off``. ``scripts/run_statistics.py`` reads
-v3 records only.
+write the same schema via ``FlavorOptimizer.keep_record``). Records exceeding the bench size cap drop the
+calls that only read or measured (status ``ok``, but for ``write_kernel``, whose ``ok`` is an applied kernel) and set
+``"truncated": true``; the journal is never truncated. ``scripts/run_statistics.py`` and ``scripts/attribute_moves.py``
+read schema v3 only.
 
 .. code-block:: json
 
    {
      "kernel": "jacobi_2d",
      "disabled_moves": [],
+     "agent_phases": ["structured", "scopes", "scoped", "kernels"],
+     "sync_mode": ["auto"],
      "reference": null,
      "calls": [
        {"index": 0, "tool": "apply_move", "kind": "doall-fusion", "category": "locality", "status": "illegal",
-        "refusal": "dependence", "forced": false, "phase": "moves", "tokens": 41210}
+        "refusal": "dependence", "forced": false, "forced_moves": 0, "phase": "structured|scoped", "tokens": 41210}
      ],
      "journal": [["apply_move", {"kind": "doall-fusion", "labels": ["doall2", "doall4"]}]],
      "first_write_kernel": null,
@@ -41,9 +40,12 @@ v3 records only.
    * - Field
      - Meaning
    * - ``calls``
-     - Ordered call log (tool, kind, category, status, refusal class, forced flag, phase, cumulative tokens)
+     - Ordered call log (tool, kind, category, status, refusal class, forced flag, forced moves in the program after
+       the call, phase, cumulative tokens)
    * - ``disabled_moves``
      - What the episode switched off (:doc:`move-categories`)
+   * - ``agent_phases``, ``sync_mode``
+     - The phases the agent ran and how streams and syncs were made
    * - ``reference``
      - For ``tactics_reference``: whether a reference script ran (``false`` = default fallback); ``null`` otherwise
    * - ``journal``

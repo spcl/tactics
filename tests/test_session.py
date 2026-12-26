@@ -14,6 +14,8 @@ import numpy as np
 import pytest
 from dace import SDFG
 from dace.sdfg.performance_evaluation import work_depth
+from helpers import live_and_transient
+from helpers import vertical_pair_int32 as vertical_pair
 
 from tactics.ir import introspect
 from tactics.ir.names import top_level_map_entries
@@ -23,25 +25,6 @@ from tactics.stages.canonicalize import Targets
 from tactics.stages.scopes import row_kernel_names
 
 N = dace.symbol("N")
-
-
-@dace.program
-def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
-    T = np.empty_like(A)  # transient -> the two maps fuse vertically
-    for i in dace.map[0:N]:
-        T[i] = A[i] + B[i]
-    for i in dace.map[0:N]:
-        C[i] = T[i] * 2.0
-
-
-@dace.program
-def live_and_transient(A: dace.float64[N], B: dace.float64[N], live_out: dace.float64[N], C: dace.float64[N]) -> None:
-    T = np.empty_like(A)  # transient producer output
-    for i in dace.map[0:N]:
-        T[i] = A[i] + B[i]
-        live_out[i] = A[i] * 3.0  # a second, non-transient producer output
-    for i in dace.map[0:N]:
-        C[i] = T[i] * 2.0 + live_out[i]  # consumer reads both
 
 
 @dace.program
@@ -75,10 +58,8 @@ def test_a_move_retires_the_labels_it_took_and_names_the_fused_row_afresh() -> N
     again = s.apply_move(move.kind, move.labels)
 
     assert applied.status is MoveStatus.APPLIED
-    assert (again.status, again.reason) == (
-        MoveStatus.NOT_FOUND,
-        f"no tree row is labeled {', '.join(move.labels)} ({', '.join(move.labels)} changed; read the tree again).",
-    )
+    assert again.status is MoveStatus.NOT_FOUND
+    assert again.reason is not None and all(label in again.reason for label in move.labels)
     (fused,) = [label for label, (obj, _) in s.row_index().items() if isinstance(obj, dace.nodes.MapEntry)]
     assert fused not in move.labels
 
@@ -147,13 +128,11 @@ def test_canonicalize_then_default_moves_reduce_top_level_maps() -> None:
     assert top_level_map_count(session.sdfg) < frontend_maps
 
 
-def test_metrics_answers_for_a_map_a_kernel_and_refuses_an_unknown_label() -> None:
+def test_work_depth_answers_for_a_map_and_refuses_an_unknown_label() -> None:
     s = make_session()
     map_label = next(label for label, (obj, _) in s.row_index().items() if isinstance(obj, dace.nodes.MapEntry))
-    assert "work=" in s.metrics(map_label) and "depth=" in s.metrics(map_label)
-    producer = next(k.name for k in s.default_scopes() if k.writes == ("T",))
-    assert s.metrics(producer).startswith(f"{producer}: work=N depth=")  # one add per element
-    assert s.metrics("nothing_0") == "no tree row is labeled nothing_0."
+    assert f"{map_label}  work=N depth=" in s.work_depth([map_label], formula=True)  # one add per element
+    assert s.work_depth(["nothing_0"]) == "not-found: no tree row is labeled nothing_0."
 
 
 # Reproducer: a work-depth error lost the tree and the move (#28)

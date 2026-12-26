@@ -17,41 +17,7 @@ import pytest
 from dace.codegen import compiler as dace_compiler
 
 from tactics.build import toolchain
-from tactics.build.sdfg import BuiltSDFG, generate_program_folder, make_persistent
-
-N = dace.symbol("N")
-SCRATCH = 1 << 18  # a 2 MB scratch row, above PERSISTENT_MIN_BYTES
-
-
-def scratch_in_map(schedule: dace.ScheduleType) -> dace.SDFG:
-    """``B[i] = A[i, 0]`` through a heap scratch array allocated inside the map, once per iteration."""
-    sdfg = dace.SDFG(f"scratch_{schedule.name}")
-    sdfg.add_array("A", [N, N], dace.float64)
-    sdfg.add_array("B", [N], dace.float64)
-    sdfg.add_transient("tmp", [N], dace.float64, storage=dace.StorageType.CPU_Heap)
-    state = sdfg.add_state()
-    entry, exit_ = state.add_map("m", {"i": "0:N"}, schedule=schedule)
-    tmp = state.add_access("tmp")
-    load = state.add_tasklet("load", {"x"}, {"y"}, "y = x")
-    store = state.add_tasklet("store", {"x"}, {"y"}, "y = x")
-    state.add_memlet_path(state.add_read("A"), entry, load, dst_conn="x", memlet=dace.Memlet("A[i, 0]"))
-    state.add_edge(load, "y", tmp, None, dace.Memlet("tmp[0]"))
-    state.add_edge(tmp, None, store, "x", dace.Memlet("tmp[0]"))
-    state.add_memlet_path(store, exit_, state.add_write("B"), src_conn="y", memlet=dace.Memlet("B[i]"))
-    sdfg.validate()
-    return sdfg
-
-
-def test_scratch_inside_a_parallel_map_stays_per_thread() -> None:
-    sdfg = scratch_in_map(dace.ScheduleType.CPU_Multicore)
-    assert make_persistent(sdfg, {"N": SCRATCH}) == []
-    assert sdfg.arrays["tmp"].lifetime == dace.AllocationLifetime.Automatic
-
-
-def test_scratch_inside_a_sequential_map_becomes_persistent() -> None:
-    sdfg = scratch_in_map(dace.ScheduleType.Sequential)
-    assert make_persistent(sdfg, {"N": SCRATCH}) == [f"{sdfg.label}.tmp"]
-    assert sdfg.arrays["tmp"].lifetime == dace.AllocationLifetime.Persistent
+from tactics.build.sdfg import BuiltSDFG, generate_program_folder
 
 
 def fake_tool(directory: Path, name: str, body: str) -> str:
@@ -210,7 +176,8 @@ def test_a_failing_child_setup_is_reported_not_returned_into_the_caller() -> Non
 
 
 def test_a_missing_frame_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sdfg = scratch_in_map(dace.ScheduleType.Sequential)
+    sdfg = dace.SDFG("frameless")
+    sdfg.add_state()
 
     def other_frame(sdfg: dace.SDFG, code_objects: object, out: str) -> str:
         (Path(out) / "src" / "cpu").mkdir(parents=True, exist_ok=True)

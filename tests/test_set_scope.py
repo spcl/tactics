@@ -16,7 +16,14 @@ import pytest
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion, SDFGState
-from helpers import canonicalize_unfused, content_of, session_and_reference
+from helpers import (
+    assert_same_values,
+    canonicalize_unfused,
+    content_of,
+    parallel_top_level_maps,
+    session_and_reference,
+    three_stages,
+)
 from test_fusion_fuzz import load_program
 from test_placement import chain
 
@@ -24,7 +31,7 @@ from tactics.records import MoveStatus
 from tactics.server import Setup, started_session
 from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
-from tactics.stages.scopes import kernel_arguments, parallel_top_level_maps
+from tactics.stages.scopes import kernel_arguments
 from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -37,18 +44,6 @@ def live_intermediate(A: dace.float64[N], T: dace.float64[N], C: dace.float64[N]
         T[i] = A[i] + 1.0
     for i in dace.map[0:N]:
         C[i] = T[N - 1 - i] * 2.0  # another iteration's element: no fusion accepts the pair
-
-
-@dace.program
-def three_stages(A: dace.float64[N], C: dace.float64[N]) -> None:
-    T = np.empty_like(A)
-    U = np.empty_like(A)
-    for i in dace.map[0:N]:
-        T[i] = A[i] + 1.0
-    for i in dace.map[0:N]:
-        U[i] = T[i] * 2.0
-    for i in dace.map[0:N]:
-        C[i] = U[i] - 3.0
 
 
 @dace.program
@@ -112,15 +107,9 @@ def map_state_labels(session: Session) -> list[str]:
     ]
 
 
-def assert_same_values(reference: dace.SDFG, grouped: dace.SDFG, names: tuple[str, ...], rtol: float = 0.0) -> None:
+def random_inputs(*names: str) -> dict[str, np.ndarray]:
     rng = np.random.default_rng(0)
-    arrays = {name: rng.random(SIZE) for name in names}
-    expected = {name: value.copy() for name, value in arrays.items()}
-    actual = {name: value.copy() for name, value in arrays.items()}
-    reference(**expected, N=SIZE)
-    grouped(**actual, N=SIZE)
-    for name in names:
-        np.testing.assert_allclose(actual[name], expected[name], rtol=rtol, atol=0, err_msg=name)
+    return {name: rng.random(SIZE) for name in names}
 
 
 def test_two_maps_no_fusion_accepts_become_one_kernel() -> None:
@@ -135,7 +124,7 @@ def test_two_maps_no_fusion_accepts_become_one_kernel() -> None:
     (kernel,) = external_calls(session.sdfg)
     assert session.kernel(result.reason) is kernel
     assert sorted(kernel_arguments(kernel)[1]) == ["C", "T"]
-    assert_same_values(reference, session.sdfg, ("A", "T", "C"))
+    assert_same_values(reference, session.sdfg, random_inputs("A", "T", "C"), rtol=0.0, N=SIZE)
 
 
 def test_maps_in_different_states_are_grouped_by_their_blocks() -> None:
@@ -147,7 +136,7 @@ def test_maps_in_different_states_are_grouped_by_their_blocks() -> None:
 
     assert result.status is MoveStatus.APPLIED, result
     assert len(external_calls(session.sdfg)) == 1
-    assert_same_values(reference, session.sdfg, ("A", "T", "C"))
+    assert_same_values(reference, session.sdfg, random_inputs("A", "T", "C"), rtol=0.0, N=SIZE)
 
 
 def test_a_map_running_between_the_named_maps_is_refused() -> None:
@@ -184,7 +173,7 @@ def test_default_scopes_lowers_the_maps_left_after_a_group() -> None:
     names = [ext.name for ext in external_calls(session.sdfg)]
     assert len(rest) == 1 and len(names) == 2 and len(set(names)) == 2, names
     assert kernel_arguments(grouped_kernel)[:2] == (["A"], ["U"]), "T stays inside the grouped kernel"
-    assert_same_values(reference, session.sdfg, ("A", "C"))
+    assert_same_values(reference, session.sdfg, random_inputs("A", "C"), rtol=0.0, N=SIZE)
 
 
 def test_a_kernels_problem_sized_scope_array_is_a_heap_allocation_not_a_stack_array() -> None:
@@ -202,7 +191,7 @@ def test_a_kernels_problem_sized_scope_array_is_a_heap_allocation_not_a_stack_ar
         warnings.simplefilter("always")
         session.sdfg(A=np.ones(SIZE), C=np.zeros(SIZE), N=SIZE)
     assert not [w for w in caught if "Variable-length array" in str(w.message)]
-    assert_same_values(reference, session.sdfg, ("A", "C"))
+    assert_same_values(reference, session.sdfg, random_inputs("A", "C"), rtol=0.0, N=SIZE)
 
 
 @pytest.mark.parametrize("simplify", [True, False])
@@ -217,7 +206,7 @@ def test_a_single_state_becomes_one_top_level_kernel(simplify: bool) -> None:
     kernel = session.kernel(result.reason)
     (state,) = [s for s in session.sdfg.states() if kernel in s.nodes()]
     assert state.entry_node(kernel) is None, "the kernel sits inside a map"
-    assert_same_values(reference, session.sdfg, ("A", "T", "C"))
+    assert_same_values(reference, session.sdfg, random_inputs("A", "T", "C"), rtol=0.0, N=SIZE)
 
 
 def test_a_length1_transient_the_group_writes_first_is_not_an_input() -> None:
@@ -232,7 +221,7 @@ def test_a_length1_transient_the_group_writes_first_is_not_an_input() -> None:
 
     assert result.status is MoveStatus.APPLIED, result
     # the parallel sum into s adds in thread order
-    assert_same_values(reference, session.sdfg, ("A", "C"), rtol=1e-14)
+    assert_same_values(reference, session.sdfg, random_inputs("A", "C"), rtol=1e-14, N=SIZE)
 
 
 def test_a_loop_and_the_state_after_it_inside_a_time_loop_become_one_kernel_in_the_loop_body() -> None:
@@ -251,7 +240,7 @@ def test_a_loop_and_the_state_after_it_inside_a_time_loop_become_one_kernel_in_t
     (body_state,) = time_loop.nodes()
     assert kernel in body_state.nodes(), "the kernel left the time loop"
     assert not any(isinstance(block, LoopRegion) for block in time_loop.all_control_flow_blocks())
-    assert_same_values(reference, session.sdfg, ("A", "B"))
+    assert_same_values(reference, session.sdfg, random_inputs("A", "B"), rtol=0.0, N=SIZE)
 
 
 def test_blocks_at_different_levels_are_refused() -> None:
@@ -299,7 +288,7 @@ def test_a_grouped_kernel_builds_its_library_and_the_program_still_computes(tmp_
 
     assert session.kernel(name).implementation == "ExternCall"
     assert sorted(info.abi_order) == ["A", "C", "N", "T"]
-    assert_same_values(reference, session.sdfg, ("A", "T", "C"))
+    assert_same_values(reference, session.sdfg, random_inputs("A", "T", "C"), rtol=0.0, N=SIZE)
 
 
 def test_unsetting_a_scope_inlines_the_kernel_back_and_the_program_still_computes() -> None:
@@ -314,7 +303,7 @@ def test_unsetting_a_scope_inlines_the_kernel_back_and_the_program_still_compute
     assert (result.status, result.reason) == (MoveStatus.APPLIED, name)
     assert not external_calls(session.sdfg)
     assert len(map_labels(session)) == 2
-    assert_same_values(reference, session.sdfg, ("A", "T", "C"))
+    assert_same_values(reference, session.sdfg, random_inputs("A", "T", "C"), rtol=0.0, N=SIZE)
 
 
 def test_unsetting_a_scope_brings_back_the_containers_the_kernel_kept_to_itself() -> None:
@@ -325,7 +314,7 @@ def test_unsetting_a_scope_brings_back_the_containers_the_kernel_kept_to_itself(
 
     assert result.status is MoveStatus.APPLIED, result
     assert {"T", "U"} <= {array for array, desc in session.sdfg.arrays.items() if desc.transient}
-    assert_same_values(reference, session.sdfg, ("A", "C"))
+    assert_same_values(reference, session.sdfg, random_inputs("A", "C"), rtol=0.0, N=SIZE)
 
 
 def test_unsetting_no_kernel_changes_nothing() -> None:
@@ -399,7 +388,7 @@ def test_a_time_loop_holding_parallel_maps_becomes_one_kernel_called_once() -> N
     assert scoped is not None
     assert not any(isinstance(block, LoopRegion) for block in scoped.nodes()), "the loop left the program"
     assert not session.list_kernels()[0].parallel, "a kernel holding a time loop is sequential"
-    assert_same_values(reference, scoped, ("A", "B"))
+    assert_same_values(reference, scoped, random_inputs("A", "B"), rtol=0.0, N=SIZE)
 
 
 def test_a_map_and_the_library_call_after_it_become_one_kernel_that_computes_the_product() -> None:

@@ -54,8 +54,6 @@ from tactics.stages.stress import (
 )
 from tactics.wire import SCHEDULE_STREAMS, STRESS_RUNS, StressMode
 
-#: ``apply_schedule_move``'s check: ``stress`` runs the program :data:`STRESS_RUNS` times against the serial schedule.
-
 
 class ScheduleMove(Record):
     """A schedule move, as :func:`apply_schedule_move` takes it back. ``current`` says what its label stands for."""
@@ -256,7 +254,7 @@ def serial_key(session: Session, check: CheckData) -> tuple[object, ...]:
                 written.update(unit.read_bytes())
     return (
         session.program_version,
-        session.persistent,
+        tuple(sorted((name, *sorted(tuned.persistent)) for name, tuned in session.tuning.items())),
         tuple(sorted(check.sizes.items())),
         digest(check.inputs),
         written.hexdigest(),
