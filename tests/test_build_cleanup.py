@@ -19,9 +19,9 @@ import pytest
 from tactics.build import arena, isolation, pipelines, toolchain
 from tactics.build.grading import output_precision
 from tactics.build.isolation import Failure, Result, one_spawned_child, run_spawned
-from tactics.build.pass_moves import argument_text, made_move
+from tactics.build.pass_moves import argument_text, llvm_outline, made_move
 from tactics.build.pipelines import PipelineError, run_step
-from tactics.build.sdfg import BuiltSDFG, promoted_names
+from tactics.build.sdfg import BuiltSDFG
 
 
 class SpawnAnswer(Result):
@@ -172,24 +172,6 @@ def test_llvm_front_end_pins_the_toolchain_cxx_std(monkeypatch: pytest.MonkeyPat
     assert any(arg == f"-std={toolchain.CXX_STD}" for arg in commands[0])
 
 
-# Reproducer: sdfg.py used the private DaCe API _promote_in inline (sdfg.py)
-def test_promoted_names_delegates_to_the_private_api() -> None:
-    import dace
-    from dace.transformation.passes.persistent_transients import MakeTransientsPersistent
-
-    sdfg = dace.SDFG("promote_probe")
-    promotable = MakeTransientsPersistent(toplevel_only=True)
-    allowed: set[str] = set()
-    extents: dict[Any, bool] = {}
-    assert promoted_names(promotable, sdfg, allowed, extents) == set(promotable._promote_in(sdfg, allowed, extents))
-
-
-# Reproducer: sdfg.py used the private DaCe API _promote_in inline (sdfg.py)
-def test_promoted_names_fails_loudly_without_the_private_api() -> None:
-    with pytest.raises(RuntimeError, match="re-pin"):
-        promoted_names(cast(Any, object()), cast(Any, None), set(), {})
-
-
 # Reproducer: time_device_reps silently dropped non-pointer outputs (arena.py)
 def test_time_device_reps_rejects_outputs_without_device_buffers() -> None:
     memory = arena.DeviceMemory(arena.DeviceRuntime(cast(Any, None), "cuda"), {})
@@ -336,3 +318,75 @@ def test_a_fork_that_fails_leaves_no_pipe_open(monkeypatch: pytest.MonkeyPatch) 
         isolation.run_isolated(lambda: Result(), Result)
 
     assert set(os.listdir("/proc/self/fd")) == before
+
+
+def test_cgeist_without_the_compilers_builtin_headers_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproducer (never remove): a failed resource-directory probe left the headers out and was cached, so cgeist
+    later failed with "stddef.h not found"."""
+    pipelines.cgeist_flags.cache_clear()
+    monkeypatch.setattr(pipelines, "sealed_probe", lambda argv: None)
+    with pytest.raises(PipelineError, match="lost-clang -print-resource-dir failed"):
+        pipelines.cgeist_flags("lost-clang")
+    empty = subprocess.CompletedProcess([], 0, f"{tmp_path}\n", "")
+    monkeypatch.setattr(pipelines, "sealed_probe", lambda argv: empty)
+    with pytest.raises(PipelineError, match="no builtin headers"):
+        pipelines.cgeist_flags("lost-clang")
+
+
+#: Two functions whose loops share the block name ``for.body``: one on vectors, one on a scalar.
+TWO_FUNCTIONS = """
+define void @"vec$tor"(ptr %a, i64 %n) {
+entry:
+  br label %for.body
+
+for.body:
+  %i = phi i64 [ 0, %entry ], [ %next, %for.body ]
+  %p = getelementptr double, ptr %a, i64 %i
+  store <4 x double> zeroinitializer, ptr %p
+  %next = add i64 %i, 4
+  %done = icmp uge i64 %next, %n
+  br i1 %done, label %exit, label %for.body
+
+exit:
+  ret void
+}
+
+define void @scalar(ptr %a, i64 %n) {
+entry:
+  br label %for.body
+
+for.body:
+  %i = phi i64 [ 0, %entry ], [ %next, %for.body ]
+  %p = getelementptr double, ptr %a, i64 %i
+  store double 0.0, ptr %p
+  %next = add i64 %i, 1
+  %done = icmp uge i64 %next, %n
+  br i1 %done, label %exit, label %for.body
+
+exit:
+  ret void
+}
+"""
+
+
+def test_a_scalar_loop_is_not_vectorized_by_its_namesake_in_another_function(tmp_path: Path) -> None:
+    """Reproducer (never remove): view_ir kept vector widths by block name over the whole module."""
+    ir = tmp_path / "two.ll"
+    ir.write_text(TWO_FUNCTIONS)
+    assert llvm_outline(ir, toolchain.tool_path("opt", "TOOLCHAIN_OPT")) == [
+        ("loop0", 0, "%for.body vec=4"),
+        ("loop1", 0, "%for.body"),
+    ]
+
+
+def exits_at_once(requests: Any, answers: Any, cpus: set[int], nodes: set[int], gpu: bool) -> None:
+    """A spawned child that dies before it takes a call."""
+    os._exit(3)
+
+
+def test_a_child_that_dies_before_it_takes_the_call_is_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(isolation, "spawned_calls_entry", exits_at_once)
+    outcome = run_spawned(make_spawn_answer, b"0" * (1 << 24), result=SpawnAnswer, timeout=300.0)
+    assert outcome == Failure(error="crashed (exit code 3)")

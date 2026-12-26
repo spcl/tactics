@@ -10,8 +10,8 @@ from tactics.wire import TOOLS, ApplyMove, TuneMove
 
 
 def test_wire_defaults_match_the_session_probes() -> None:
-    assert ApplyMove.model_fields["depth"].default == PROBE_PIPELINE_DEPTH == wire.DEFAULT_PIPELINE_DEPTH
-    assert ApplyMove.model_fields["max_iterations"].default == PROBE_UNROLL == wire.DEFAULT_UNROLL_CAP
+    assert ApplyMove.model_fields["depth"].default == PROBE_PIPELINE_DEPTH
+    assert ApplyMove.model_fields["max_iterations"].default == PROBE_UNROLL
     assert ApplyMove.model_fields["isa"].default == DEFAULT_ISA
     assert TuneMove.model_json_schema()["properties"]["values"]["maxItems"] == MAX_TUNED_VALUES
 

@@ -54,8 +54,6 @@ from tactics.stages.stress import (
 )
 from tactics.wire import SCHEDULE_STREAMS, STRESS_RUNS, StressMode
 
-#: ``apply_schedule_move``'s check: ``stress`` runs the program :data:`STRESS_RUNS` times against the serial schedule.
-
 
 class ScheduleMove(Record):
     """A schedule move, as :func:`apply_schedule_move` takes it back. ``current`` says what its label stands for."""

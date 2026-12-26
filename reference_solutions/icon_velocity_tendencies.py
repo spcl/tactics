@@ -11,14 +11,13 @@ source is bound, because a later ``place`` would drop the library.
 from __future__ import annotations
 
 import re
-import sys
 
 from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg.state import ControlFlowBlock
 
 from tactics.ir.names import in_order
 from tactics.recipes.icon_vt import apply_icon_vt_recipe
-from tactics.replay import Context, ReplayError, Script
+from tactics.replay import AppliedMove, Context, ReplayError, Script
 from tactics.wire import Stage
 
 KERNEL = "icon_velocity_tendencies"
@@ -296,17 +295,11 @@ def fuse_tiles(source: str) -> str:
 
 
 def _remember(script: Script, labels: tuple[str, ...], reason: str) -> None:
-    cls = getattr(sys.modules.get("__main__"), "AppliedMove", None)
-    if cls is None:
-        cls = script.apply.__globals__["AppliedMove"]
-    script.applied.append(cls(kind="define-scope", labels=labels, reason=reason))
+    script.applied.append(AppliedMove(kind="define-scope", labels=labels, reason=reason))
 
 
 def _edge(block: ControlFlowBlock) -> bool:
-    try:
-        _reads, writes = block.read_and_write_sets()
-    except (AttributeError, TypeError, ValueError):
-        return False
+    _reads, writes = block.read_and_write_sets()
     return any(_EDGE.search(str(name)) for name in writes)
 
 

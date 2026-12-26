@@ -79,17 +79,13 @@ def plugin_module(name: str) -> Any:
     return importlib.import_module(f"hpcagent_bench_plugins.tactics.{name}")
 
 
-def invalid_arguments(tool: str, arguments: dict[str, Any]) -> Reply | None:
-    """The route's answer to a call whose arguments fail its tool's schema (``apply_move`` with no ``kind``), which
-    never reaches the session; None for a valid call or a tool the route does not define."""
-    tool_def = TOOLS.get(tool)
-    if tool_def is None:
-        return None
+def checked_arguments(tool: str, arguments: dict[str, Any]) -> dict[str, Any] | Reply:
+    """``arguments`` as the route hands them to the session, or its answer to a call whose arguments fail its tool's
+    schema (``apply_move`` with no ``kind``), which never reaches the session."""
     try:
-        tool_def.args.model_validate(arguments)
+        return TOOLS[tool].args.model_validate(arguments).model_dump()
     except ValidationError as err:
         return Reply(error=f"{tool}: {err}")
-    return None
 
 
 def rendered_current(tool: str, reply: Reply) -> str:
@@ -423,10 +419,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
 
     def run(tool: str, arguments: dict[str, Any]) -> Reply:
-        invalid = invalid_arguments(tool, arguments)
-        if invalid is not None:
-            return invalid
-        return answer(session, tool, arguments, data, timed=args.measure)
+        checked = checked_arguments(tool, arguments)
+        if isinstance(checked, Reply):
+            return checked
+        # a journal holds what the session was called with (a rebuild's write_kernel), a transcript what the agent sent
+        return answer(session, tool, arguments if args.calls else checked, data, timed=args.measure)
 
     shown: dict[str, str] = {}
     counted = count(

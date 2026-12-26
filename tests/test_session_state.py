@@ -26,7 +26,7 @@ from tactics.answer_models import ProgramReport
 from tactics.build import isolation
 from tactics.ir.introspect import tree_rows
 from tactics.records import MoveStatus, Refusal
-from tactics.session import Session, child_limit
+from tactics.session import Session
 from tactics.stages.authored import AuthoredMove
 from tactics.stages.phases import PhaseName
 
@@ -308,7 +308,7 @@ def test_each_child_of_a_tuned_size_gets_the_whole_limit(monkeypatch: pytest.Mon
     clock = [0.0]
     monkeypatch.setattr(isolation.time, "monotonic", lambda: clock[0])
 
-    with isolation.run_limit(600.0), child_limit(130.0):
+    with isolation.run_limit(600.0), isolation.child_limit(130.0):
         clock[0] = 100.0
         assert isolation.child_timeout(None) == 130.0
         clock[0] = 550.0

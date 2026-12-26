@@ -62,7 +62,7 @@ from tactics.answer_models import (
     TuneResult,
 )
 from tactics.build.arena import TIMED_BUDGET_S, TIMED_REPS, US_PER_S
-from tactics.build.isolation import RUN_LIMIT, one_spawned_child, run_limit, timeout_failure, timeout_reached
+from tactics.build.isolation import child_limit, one_spawned_child, run_limit, timeout_failure, timeout_reached
 from tactics.build.pass_moves import (
     KINDS,
     PassProgram,
@@ -526,17 +526,6 @@ def size_limit(now: TunedValue) -> float | None:
     if now.time_us is None or now.correct is not True:
         return None
     return TUNE_SLOWER_STOP * now.time_us / US_PER_S + TIMED_BUDGET_S + TUNE_START_MARGIN_S
-
-
-@contextmanager
-def child_limit(seconds: float) -> Iterator[None]:
-    """Each child started inside runs at most ``seconds``. :func:`~tactics.build.isolation.run_limit` gives them that
-    much together, so the second child of a size would be cut without being slow."""
-    token = RUN_LIMIT.set(min(seconds, RUN_LIMIT.get()))
-    try:
-        yield
-    finally:
-        RUN_LIMIT.reset(token)
 
 
 def stopped_reason(limit: float, now: TunedValue, budget_bound: bool) -> str:

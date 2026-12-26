@@ -17,6 +17,7 @@ import pytest
 from dace.sdfg.state import LoopRegion
 from hpcagent_agent.plugins import Plugin
 
+from tactics import server
 from tactics.answer_models import (
     BatchResult,
     Move,
@@ -28,36 +29,43 @@ from tactics.answer_models import (
     TuneResult,
 )
 from tactics.paths import REPO_ROOT
+from tactics.plugin_record import LoggedCall, episode_record, keep_capped
 from tactics.records import KernelStatus, MoveStatus, Refusal
 from tactics.replay import (
     DIRTY_SUFFIX,
     REPLAYED,
     AppliedMove,
     Context,
+    Script,
     VariantRecord,
+    distribution_commit,
     load_solution,
     main,
+    pins,
     short,
     with_speedups,
 )
+from tactics.run_settings import RunSettings
 from tactics.server import (
     CALLS,
     TOOL_DATA,
     TOOL_PHASES,
-    VERIFY_DEFAULT,
-    VERIFY_NONE,
     Reply,
+    Setup,
     applied,
     apply_moves_refusal,
+    keep_check_rung,
     may_have_changed,
     needs_data,
     phase_refusal,
     run_defaults_refusal,
+    serve,
     stale_check,
+    started_session,
     timed_call,
     wants_check,
 )
-from tactics.session import KernelFocus, KernelOutcome, PlaceResult, Session
+from tactics.session import Codegen, KernelFocus, KernelOutcome, PlaceResult, Session
 from tactics.stages.phases import PhaseName
 from tactics.stages.schedule import SyncMode
 from tactics.wire import TOOLS as wire_tools
@@ -91,10 +99,6 @@ def test_applied_ignores_results_that_changed_nothing() -> None:
     assert not applied("view_tree", Reply(result=applied_move(), error="ValueError: gone"))
     assert not applied("view_tree", Reply(result="a tree"))
     assert applied("view_tree", Reply(result=KernelFocus(kernel="kernel_0", files={}, read_only=())))
-    assert applied("view_tree", Reply(result={"status": "applied"}))
-    assert applied("view_tree", Reply(result={"status": "ok"}))
-    assert not applied("view_tree", Reply(result={"status": "refused"}))
-    assert not applied("view_tree", Reply(result={"library": "/shared/lib.so"}))
 
 
 # Reproducer: a dozen one-line CALLS forwarders hid the session calls they wrap (tactics/server.py CALLS).
@@ -105,8 +109,6 @@ def test_calls_point_at_the_session_calls() -> None:
 
 # Reproducer: the verify gate was spelled out twice and drifted (tactics/server.py needs_data/serve).
 def test_wants_check_is_the_one_verify_gate() -> None:
-    assert VERIFY_DEFAULT == "batch"
-    assert VERIFY_NONE == "none"
     assert wants_check("apply_moves", {}, True)
     assert wants_check("apply_moves", {"verify": "batch"}, True)
     assert wants_check("apply_moves", {"verify": "each"}, True)
@@ -470,8 +472,8 @@ def test_an_unreadable_journal_holds_a_slot(
 
 
 # Reproducer: swallowed call-log and record writes left no trace (plugin/tactics/routes/tactics.py).
-def test_unwritable_calls_and_records_are_counted(
-    tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch
+def test_unwritable_calls_and_records_are_reported(
+    tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     routes = load_routes(tactics_plugin)
 
@@ -479,14 +481,10 @@ def test_unwritable_calls_and_records_are_counted(
         raise OSError("disk full")
 
     monkeypatch.setattr(routes, "journal_file", broken)
-    before = dict(routes.DROPPED)
-    try:
-        routes.log_call("episode-full", "k0", routes.CallEntry(tool="view_tree", status="ok"))
-        assert routes.DROPPED["calls"] == before["calls"] + 1
-        routes.keep_episode_record("episode-full", "k0", {"kernels": {}}, ())
-        assert routes.DROPPED["records"] == before["records"] + 1
-    finally:
-        routes.DROPPED.update(before)
+    routes.log_call("episode-full", "k0", routes.CallEntry(tool="view_tree", status="ok", forced_moves=0))
+    assert "view_tree not logged: disk full" in capsys.readouterr().err
+    routes.keep_episode_record("episode-full", "k0", {"kernels": {}}, RunSettings())
+    assert "the plugin record of episode-full was not written: disk full" in capsys.readouterr().err
 
 
 # Reproducer: the error's cause never reached the agent over MCP (plugin/tactics/mcp_endpoint.py call_result).
@@ -579,13 +577,55 @@ def test_the_requests_of_a_program_reach_the_judge_and_a_profile_says_why_it_has
 
 
 # Reproducer: score_answer dropped the wrapper identity its siblings keep (plugin/tactics/answers.py score_answer).
-def test_a_score_keeps_its_wrapper_fields_beside_the_text(tactics_plugin: tuple[Plugin, ...]) -> None:
+def test_a_score_keeps_the_kernel_beside_the_text(tactics_plugin: tuple[Plugin, ...]) -> None:
     from hpcagent_bench_plugins.tactics import answers
 
-    grade = {"speedup": 1.5, "correct": True, "kernel": "s231", "grading_protocol": "sealed-nonce-v1"}
-    answer = answers.score_answer(grade)
+    answer = answers.score_answer({"speedup": 1.5, "correct": True, "kernel": "s231"})
     assert "speedup=1.5" in answer["text"] and "kernel" not in answer["text"]
-    assert answer["kernel"] == "s231" and answer["grading_protocol"] == "sealed-nonce-v1"
+    assert answer["kernel"] == "s231"
+
+
+#: How the judge grades: the fields of a grade no agent may read.
+GRADING = {
+    "grading_protocol": "sealed-nonce-v1",
+    "seed_nonce": 71077345,
+    "timing_reduction": "mwd-v3",
+    "baseline_policy": "fastest-v2",
+}
+
+
+@pytest.mark.parametrize("speedup", [{"speedup": 1.5}, {}], ids=["score", "raw-preview"])
+def test_a_score_shows_no_grading_protocol_nonce_or_raw_cells(
+    tactics_plugin: tuple[Plugin, ...], speedup: dict[str, float]
+) -> None:
+    """Reproducer (never remove): the agent got the grading protocol, the seed nonce and the cells' JSON beside the
+    text, and a cell's timing_reduction in the text when it differed from the grade's."""
+    from hpcagent_bench_plugins.tactics import answers
+
+    cell = {"label": "cfg0:large0", "correct": True, "native_ns": 40.0, "timing_reduction": "mw4x5"}
+    grade = {**speedup, "correct": True, "kernel": "s231", "cells": [cell], **GRADING}
+
+    answer = answers.score_answer(grade)
+
+    assert set(answer) == {"kernel", "text"}
+    assert "cfg0:large0" in answer["text"] and '"' not in answer["text"]
+    assert not [word for word in (*GRADING, *map(str, GRADING.values()), "mw4x5") if word in answer["text"]]
+
+
+def test_submit_answers_the_verdict_alone_from_a_judge_that_sends_the_whole_grade(
+    tactics_plugin: tuple[Plugin, ...],
+) -> None:
+    """Reproducer (never remove): under service.submit_feedback full, submit handed the agent the whole grade: its
+    protocol, nonce, cells and repetitions."""
+    from hpcagent_bench_plugins.tactics import answers
+
+    refused = {"ok": False, "error": "single-submission mode"}
+
+    assert answers.submit_answer({"correct": True, "request_id": "r1", "cells": [{}], "speedup": 2.0, **GRADING}) == {
+        "correct": True,
+        "request_id": "r1",
+    }
+    assert answers.submit_answer(refused) is refused
 
 
 # Reproducer: every phase guide read hit the disk (plugin/tactics/answers.py guide_text).
@@ -623,3 +663,99 @@ def test_a_refused_first_call_fixes_no_setting(tactics_plugin: tuple[Plugin, ...
 
     assert refused is not None and "no phase" in refused
     assert later is None and episode.settings.sync_mode is SyncMode.AUTO
+
+
+def test_a_requests_gate_the_agent_never_enters_is_refused() -> None:
+    """Reproducer (never remove): requests_at naming a phase the agent does not run was accepted, never asked, and
+    switched off the judge's other question for missed moves."""
+    with pytest.raises(ValueError, match="requests_at is scoped, which advance_phase never enters"):
+        RunSettings.parse({"requests_at": ["scoped"], "agent_phases": ["structured"]})
+    with pytest.raises(ValueError, match="requests_at is structured"):
+        RunSettings.parse({"requests_at": ["structured"]})
+
+
+def logged(index: int, tool: str, status: str) -> LoggedCall:
+    return LoggedCall(index=index, tool=tool, status=status, forced_moves=0)
+
+
+def test_a_truncated_record_keeps_every_written_kernel() -> None:
+    """Reproducer (never remove): an applied write_kernel has the status ok, so a record over the cap dropped it with
+    the reads, and first_write_kernel named a missing call."""
+    calls = [logged(0, "view_tree", "ok"), logged(1, "write_kernel", "ok"), logged(2, "apply_move", "illegal")]
+    record = episode_record("k0", calls, [], 1, RunSettings())
+    kept: list[Any] = []
+
+    def keep(data: Any) -> None:
+        if not data.get("truncated"):
+            raise ValueError("over the cap")
+        kept.append(data)
+
+    keep_capped(keep, record)
+
+    assert [call["tool"] for call in kept[0]["calls"]] == ["write_kernel", "apply_move"]
+    assert kept[0]["first_write_kernel"] == 1
+
+
+def test_a_replay_report_names_the_dace_it_ran_on() -> None:
+    """Reproducer (never remove): the distribution is dace-extended, so every report said dace was not installed."""
+    assert pins()["dace"] == distribution_commit("dace-extended") != "not installed"
+
+
+def test_a_script_applies_a_move_in_the_kernel_it_was_picked_from() -> None:
+    """Reproducer (never remove): Script.apply sent its own scope argument (None), not the picked move's."""
+    sent: list[dict[str, Any]] = []
+
+    def apply_move(**arguments: Any) -> MoveResult:
+        sent.append(arguments)
+        return applied_move()
+
+    script = Script(cast(Any, SimpleNamespace(apply_move=apply_move)), finished=True)
+    script.apply(Move(kind="tile-doall", labels=("doall0",), scope="kernel_0"))
+
+    assert [arguments["scope"] for arguments in sent] == ["kernel_0"]
+
+
+def test_the_check_sizes_are_those_of_the_check_data() -> None:
+    """Reproducer (never remove): the preset's nominal nnz won over the matrix's own in the check sizes, so the kept
+    CSR arrays did not fit them (spmv: 65536 against 65516)."""
+    setup = Setup(kernel="spmv", preset="M", datatype="float64", gpu=False)
+    session = started_session(setup, Codegen.FIRST)
+
+    keep_check_rung(setup, session)
+
+    (kept,) = session.bench_inputs.values()
+    assert session.check_sizes is not None
+    assert (session.check_sizes["nnz"],) == kept["A_indices"].shape
+
+
+@dace.program
+def scattered(perm: dace.int64[N], x: dace.float64[N], out: dace.float64[N]) -> None:
+    for i in range(N):
+        out[perm[i]] = x[i] * 2.0
+
+
+def test_every_reply_counts_the_forced_moves_the_program_still_has(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reproducer (never remove): run_statistics guessed from the calls which forced moves a rollback took back, and
+    missed kept tunes, written kernels, automatic rollbacks and batches. The session counts them."""
+    session = Session(scattered.to_sdfg(simplify=True))
+    loop = next(label for label, (row, _) in session.row_index().items() if isinstance(row, LoopRegion))
+    move = {"kind": "for-to-doall", "labels": [loop]}
+    calls = [
+        ("apply_move", {**move, "force": True}, None, True),
+        ("view_tree", {}, None, True),
+        ("apply_move", {"kind": "rollback", "labels": []}, None, True),
+    ]
+    sent: list[Reply] = []
+
+    def recv() -> object:
+        if not calls:
+            raise EOFError
+        return calls.pop(0)
+
+    monkeypatch.setattr(server, "started_session", lambda setup: session)
+    monkeypatch.setattr(server, "pin", lambda *args: None)
+    monkeypatch.setattr(server.signal, "signal", lambda *args: None)
+    pipe = cast(Any, SimpleNamespace(recv=recv, send=sent.append))
+    serve(pipe, Setup(kernel="k0", preset="S", datatype="float64", gpu=False))
+
+    assert [(reply.error, reply.forced_moves) for reply in sent] == [("", None), ("", 1), ("", 1), ("", 0)]

@@ -425,11 +425,11 @@ class CudaToolchain:
 
 def path_executables(exe: str) -> list[str]:
     """Every distinct ``exe`` on PATH, resolved through symlinks, in PATH order."""
-    found: dict[str, None] = {}  # an ordered set as a dict: this module must import without dace
+    found: OrderedSet[str] = OrderedSet([])
     for directory in os.environ.get("PATH", "").split(os.pathsep):
         candidate = Path(directory) / exe
         if candidate.is_file() and os.access(candidate, os.X_OK):
-            found[str(candidate.resolve())] = None
+            found.add(str(candidate.resolve()))
     return list(found)
 
 
@@ -572,15 +572,15 @@ class WarningLedger:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.kinds: dict[str, dict[str, None]] = {}  # ordered sets, dace-free as above
+        self.kinds: dict[str, OrderedSet[str]] = {}
 
     def first_report(self, tool: str, kinds: str) -> bool:
         """Record ``kinds`` for ``tool``. Whether it is new and within :data:`WARN_BUDGET`."""
         with self.lock:
-            seen = self.kinds.setdefault(tool, {})
+            seen = self.kinds.setdefault(tool, OrderedSet([]))
             if kinds in seen or len(seen) >= WARN_BUDGET:
                 return False
-            seen[kinds] = None
+            seen.add(kinds)
             return True
 
     def clear(self) -> None:
@@ -671,27 +671,21 @@ def run(cmd: list[str], timeout: float | None = COMPILE_TIMEOUT_S) -> None:
     from tactics.build.isolation import sealed_argv  # the package loads DaCe, and this module must not
 
     cmd = resolve_command(cmd)
-    # its own process group: a timeout or an interrupt kills the compiler's children (cc1plus, ld) too
-    with subprocess.Popen(
-        sealed_argv(cmd), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True
-    ) as p:
-        try:
-            unused_stdout, stderr = p.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            kill_group(p)
-            logger.debug("command timed out: %r", cmd)
-            raise RuntimeError(
-                f"command timed out after {timeout:.0f}s: {' '.join(cmd[:COMMAND_WORDS])} ... (the ceiling is NF_COMPILE_TIMEOUT)"
-            ) from None
-        except BaseException:
-            kill_group(p)
-            logger.debug("command interrupted: %r", cmd)
-            raise
-    if p.returncode != 0:
-        logger.debug("command failed: %r\n%s", cmd, stderr[-ERROR_TAIL:])
-        raise RuntimeError(f"command failed: {' '.join(cmd[:COMMAND_WORDS])} ...\n{stderr[-ERROR_TAIL:]}")
-    if stderr.strip():
-        warn_once(Path(cmd[0]).name, stderr)
+    try:
+        done = captured(sealed_argv(cmd), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        logger.debug("command timed out: %r", cmd)
+        raise RuntimeError(
+            f"command timed out after {timeout:.0f}s: {' '.join(cmd[:COMMAND_WORDS])} ... (the ceiling is NF_COMPILE_TIMEOUT)"
+        ) from None
+    except BaseException:
+        logger.debug("command interrupted: %r", cmd)
+        raise
+    if done.returncode != 0:
+        logger.debug("command failed: %r\n%s", cmd, done.stderr[-ERROR_TAIL:])
+        raise RuntimeError(f"command failed: {' '.join(cmd[:COMMAND_WORDS])} ...\n{done.stderr[-ERROR_TAIL:]}")
+    if done.stderr.strip():
+        warn_once(Path(cmd[0]).name, done.stderr)
 
 
 def captured(

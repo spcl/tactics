@@ -11,7 +11,7 @@ from typing import Any
 import pydantic
 from hpcagent_agent.tools import http_json, profile_tool, score, submit
 from hpcagent_agent.tools.registry import Hints, Setup, Spec, tool
-from hpcagent_bench_plugins.tactics.answers import agent_answer, profile_answer, score_answer
+from hpcagent_bench_plugins.tactics.answers import agent_answer, profile_answer, score_answer, submit_answer
 
 # The agent image has no tactics package, so this side names the few wire constants it needs itself
 # (tactics/wire.py holds the judge's tool table).
@@ -66,20 +66,6 @@ def csv_env(var: str) -> list[str]:
     return [name.strip() for name in os.environ.get(var, "").split(",") if name.strip()]
 
 
-def disabled_moves() -> list[str]:
-    return csv_env(DISABLED_MOVES_ENV)
-
-
-def agent_phases() -> list[str]:
-    """The packet's phases for the agent (``TACTICS_AGENT_PHASES``), which every call carries like the disabled moves."""
-    return csv_env(AGENT_PHASES_ENV)
-
-
-def sync_mode() -> list[str]:
-    """The packet's synchronization mode (``TACTICS_SYNC_MODE``), which every call carries like the phases."""
-    return csv_env(SYNC_MODE_ENV)
-
-
 def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, Any]]:
     """The tool ``name``: its call posted to the judge (``query`` appended to its route), and the answer as the
     agent reads it (:mod:`answers`)."""
@@ -91,11 +77,12 @@ def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, A
             {
                 **payload,
                 "kernel": kernel,
-                "disabled_moves": disabled_moves(),
-                "agent_phases": agent_phases(),
+                # the packet's settings travel with every call: the judge does not see this environment
+                "disabled_moves": csv_env(DISABLED_MOVES_ENV),
+                "agent_phases": csv_env(AGENT_PHASES_ENV),
                 "catalogue": csv_env(CATALOGUE_ENV),
                 "requests_at": csv_env(REQUESTS_AT_ENV),
-                "sync_mode": sync_mode(),
+                "sync_mode": csv_env(SYNC_MODE_ENV),
             },
         )
         # only finalize posts here, and its answer takes no move defaults
@@ -141,7 +128,8 @@ def delivering(
 SUBMIT = "Finalize the program as your moves left it and submit that library for the recorded grade. Takes no code."
 SCORE = "Finalize the program as your moves left it and preview that library's grade. Takes no code; never recorded."
 tool(spec=Spec(SUBMIT, NoArgs, submit.PROMPT, ADDS), name="submit", overrides=True)(
-    delivering(submit.run, query="?terminal=1")  # the build queues as the /submit it delivers to does
+    # the build queues as the /submit it delivers to does
+    rendered(delivering(submit.run, query="?terminal=1"), submit_answer)
 )
 tool(spec=Spec(SCORE, NoArgs, f"- `score` -- {SCORE}", READS), name="score", preview=True, overrides=True)(
     rendered(delivering(score.run), score_answer)

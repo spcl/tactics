@@ -35,6 +35,7 @@ __all__ = [
     "result_line",
     "results_answer",
     "score_answer",
+    "submit_answer",
     "tune_answer",
     "wrapper",
 ]
@@ -57,9 +58,11 @@ PLAIN_MAX = 1e15
 UNIT_MIN = 1.0
 #: The ``score`` fields its first line prints, in this order.
 SCORE_HEAD = ("speedup", "correct", "build_ok", "timed_out")
-#: ``score`` fields about the grading protocol, the same in every answer of a run; never what the program did.
-PROTOCOL = ("grading_protocol", "seed_nonce", "timing_reduction")
-#: The ``score`` fields printed in their own places.
+#: Fields of a grade, and of its cells, that say how the judge grades. No answer carries them.
+PROTOCOL = ("grading_protocol", "seed_nonce", "timing_reduction", "baseline_policy")
+#: All of a grade that ``submit`` answers, whatever the judge sent.
+VERDICT = ("correct", "request_id", "build_log", "judge_fault")
+#: The ``score`` fields its line of other fields leaves out: printed in their own places, or not at all.
 SCORE_OWN = (*SCORE_HEAD, *PROTOCOL, "detail", "cells")
 #: Answer fields the agent does not need beside the text: the tool's own name, and ``ok`` when it is true.
 WRAPPER_DROP = ("tool",)
@@ -291,8 +294,9 @@ def score_skip(answer: Mapping[str, Any]) -> tuple[str, ...]:
 
 def score_answer(answer: dict[str, Any]) -> dict[str, Any]:
     """``score``'s grade as lines: speedup and correctness first, the judge's detail, the other fields, then the graded
-    cells as a table. The grading protocol's fields, the kernel's name and hidden-input counts of zero go."""
-    if failed(answer) or "speedup" not in answer:
+    cells as a table. The grading protocol's fields and hidden-input counts of zero go, and the kernel's name stays
+    beside the text."""
+    if failed(answer) or not {"speedup", "cells"} & answer.keys():
         return answer
     text = [" ".join(f"{name}={plain(answer[name])}" for name in SCORE_HEAD if name in answer)]
     if answer.get("detail"):
@@ -302,11 +306,17 @@ def score_answer(answer: dict[str, Any]) -> dict[str, Any]:
     if cells:
         # what the grade's own fields already say is left out of each cell
         same = {name for name in answer if all(name in cell and cell[name] == answer[name] for cell in cells)}
-        text += table("cells", cells, ("label",), same)
-    return {
-        **wrapper(answer, [name for name in answer if name not in score_skip(answer)]),
-        "text": "\n".join(line for line in text if line),
-    }
+        text += table("cells", cells, ("label",), same | set(PROTOCOL))
+    beside = {name: answer[name] for name in GIVEN if name in answer}
+    return {**beside, "text": "\n".join(line for line in text if line)}
+
+
+def submit_answer(answer: dict[str, Any]) -> dict[str, Any]:
+    """``submit``'s verdict: :data:`VERDICT` alone, also from a judge that answers the whole grade
+    (``service.submit_feedback: full``)."""
+    if failed(answer) or "correct" not in answer:
+        return answer
+    return {name: answer[name] for name in VERDICT if name in answer}
 
 
 def performance_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:

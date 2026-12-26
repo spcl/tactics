@@ -70,7 +70,15 @@ class RunSettings(Record):
     @pydantic.field_validator("requests_at", mode="before")
     @classmethod
     def phase_of_the_mode(cls, name: str | None, info: pydantic.ValidationInfo) -> PhaseName | None:
-        return checked_phases([name], info.data.get("sync_mode") is SyncMode.MANUAL)[0] if name else None
+        if not name:
+            return None
+        (phase,) = checked_phases([name], info.data.get("sync_mode") is SyncMode.MANUAL)
+        entered = info.data.get("phases", ())[1:]
+        if phase not in entered:
+            raise ValueError(
+                f"requests_at is {phase}, which advance_phase never enters; it enters {[*map(str, entered)]}"
+            )
+        return phase
 
     @pydantic.field_validator("catalogue", mode="before")
     @classmethod
