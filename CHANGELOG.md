@@ -29,6 +29,8 @@
 
 ### Changed
 
+- **Blocked floating point** *(breaking)*: needs `fp-arena>=0.6.0`, whose stores fit a new scale to every tile they
+  write, so a value that outgrows the first scale is stored instead of reported.
 - **Move catalogue in the prompt**: the page an agent reads once lists every move of its setup with what it does.
 - **Typed answers**: the answers an agent reads are rendered from typed models. `MoveResult`, `Performance`,
   `MoveKind` and the other answer classes are defined in `tactics.answer_models`, no longer in the session and stages.

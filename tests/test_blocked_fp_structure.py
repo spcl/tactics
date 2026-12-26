@@ -11,13 +11,11 @@ import dace
 import numpy as np
 import pytest
 from fp_arena import (
-    BlockedBinding,
     BlockedLoweringError,
     check_blocked_status,
     rescale_blocked_array,
-    rescale_blocked_map_outputs,
 )
-from fp_arena.blocked import BlockedArrays, BlockedFormat, quantize_with_scale
+from fp_arena.blocked import BlockedFormat, quantize_with_scale
 from fp_arena.blocked import decode as reference_decode
 from fp_arena.blocked import encode as reference_encode
 from fp_arena.blocked import rescale as reference_rescale
@@ -296,22 +294,40 @@ def test_lowering_keeps_fp64_interfaces_and_blocked_storage() -> None:
     restored.validate()
 
 
+def outer_map(state: dace.SDFGState, node: dace.nodes.Node) -> dace.nodes.MapEntry:
+    """The outermost map entry around ``node``."""
+    scopes = state.scope_dict()
+    entry = scopes[node]
+    while scopes[entry] is not None:
+        entry = scopes[entry]
+    return entry
+
+
 def test_lowering_places_paired_codecs_around_arithmetic() -> None:
-    """Every blocked read reaches arithmetic through a decode of the int8 payload and its scale, every blocked
-    store leaves through a checked encode, both sit in the arithmetic's own map scope, ordinary stores never
-    update a scale, and generated C++ resolves the codecs without any record reaching it."""
+    """Every blocked read reaches arithmetic through a decode of the int8 payload and its scale in the arithmetic's
+    own map scope. Every blocked store owns whole tiles: under one map over tiles it decodes the old tile, takes the
+    new lanes, fits one scale and encodes every lane, and only that fit writes a scale. Generated C++ resolves the
+    codecs without any record reaching it."""
     result = lower_blocked_fp(native(), specifications("linear"))
     lowered = result.sdfg
-    arrays = result.arrays
-    values_names = {binding.values for binding in arrays.values()}
-    scale_names = {binding.scales for binding in arrays.values()}
+    values_names = {binding.values for binding in result.arrays.values()}
+    scale_of = {binding.values: binding.scales for binding in result.arrays.values()}
+    steps = ("tile_maximum_init", "tile_decode", "lane_store", "tile_fit", "tile_encode")
+    store_labels = {f"{values}_{step}": (values, step) for values in values_names for step in steps}
     decoders = 0
-    encoders = 0
     arithmetic = 0
+    stored: list[str] = []
     for state in lowered.states():
         tasklets = [node for node in state.nodes() if isinstance(node, dace.nodes.Tasklet)]
-        codecs = [node for node in tasklets if "fp_arena::blocked::" in node.code.as_string]
-        native_tasklets = [node for node in tasklets if node not in codecs]
+        stores = {store_labels[node.label]: node for node in tasklets if node.label in store_labels}
+        reads = [
+            node
+            for node in tasklets
+            if node.label not in store_labels and "fp_arena::blocked::decode<double>" in node.code.as_string
+        ]
+        native_tasklets = [
+            node for node in tasklets if node.label not in store_labels and "fp_arena::" not in node.code.as_string
+        ]
         if not native_tasklets:
             continue
         scopes = state.scope_dict()
@@ -320,37 +336,43 @@ def test_lowering_places_paired_codecs_around_arithmetic() -> None:
             assert all(dtype == dace.float64 for dtype in tasklet.in_connectors.values())
             assert all(dtype == dace.float64 for dtype in tasklet.out_connectors.values())
             assert all(edge.data.data not in values_names for edge in state.in_edges(tasklet))
-        for codec in codecs:
-            code = codec.code.as_string
-            if "fp_arena::blocked::decode<double>" in code:
-                decoders += 1
-                assert codec.in_connectors["_data"] == dace.int8
-                assert codec.in_connectors["_scale"] == dace.float64
-                assert codec.out_connectors["_decoded"] == dace.float64
-                data_edge = next(iter(state.in_edges_by_connector(codec, "_data")))
-                scale_edge = next(iter(state.in_edges_by_connector(codec, "_scale")))
-                assert data_edge.data.data in values_names
-                assert scale_edge.data.data in scale_names
-                assert len(data_edge.data.subset) == 6
-                assert len(scale_edge.data.subset) == 3
-            else:
-                encoders += 1
-                assert codec.in_connectors["_value"] == dace.float64
-                assert codec.in_connectors["_scale"] == dace.float64
-                assert codec.out_connectors["_data"] == dace.pointer(dace.int8)
-                scale_edge = next(iter(state.in_edges_by_connector(codec, "_scale")))
-                assert scale_edge.data.data in scale_names
-                assert len(scale_edge.data.subset) == 3
+            assert all(state.memlet_path(edge)[-1].dst_conn != "codec_data" for edge in state.out_edges(tasklet))
+        for codec in reads:
+            decoders += 1
+            assert codec.in_connectors["_data"] == dace.int8
+            assert codec.in_connectors["_scale"] == dace.float64
+            assert codec.out_connectors["_decoded"] == dace.float64
+            data_edge = next(iter(state.in_edges_by_connector(codec, "_data")))
+            scale_edge = next(iter(state.in_edges_by_connector(codec, "_scale")))
+            assert data_edge.data.data in values_names
+            assert scale_edge.data.data == scale_of[data_edge.data.data]
+            assert len(data_edge.data.subset) == 6
+            assert len(scale_edge.data.subset) == 3
             assert any(scopes[codec] is scopes[tasklet] for tasklet in native_tasklets)
+        written = sorted({values for values, _ in stores})
+        for values in written:
+            stored.append(values)
+            tile = {step: stores[values, step] for step in steps}
+            assert len({outer_map(state, node) for node in tile.values()}) == 1, "one map over tiles holds the store"
+            assert any(scopes[tile["lane_store"]] is scopes[tasklet] for tasklet in native_tasklets)
+            old = next(iter(state.in_edges_by_connector(tile["tile_encode"], "codec_old_data")))
+            new = next(iter(state.out_edges_by_connector(tile["tile_encode"], "codec_data")))
+            assert old.data.data == values and state.memlet_path(new)[-1].dst.data == values
+            fitted = next(iter(state.out_edges_by_connector(tile["tile_fit"], "codec_new_scale")))
+            assert state.memlet_path(fitted)[-1].dst.data == scale_of[values]
+            assert len(fitted.data.subset) == 3
+        fits = {stores[values, "tile_fit"] for values in written}
         for node in state.data_nodes():
-            if node.data in scale_names:
-                assert not state.in_edges(node), "ordinary Heat3D stores must not update a scale"
+            if node.data in scale_of.values():
+                for edge in state.in_edges(node):
+                    assert state.memlet_path(edge)[0].src in fits, "only a tile's fit writes its scale"
     assert decoders >= 2
-    assert encoders == 2
+    assert sorted(stored) == sorted(values_names)
     assert arithmetic >= 2
     generated = "\n".join(code.clean_code for code in lowered.generate_code())
     assert "fp_arena::blocked::decode<double>" in generated
-    assert "fp_arena::blocked::encode<double>" in generated
+    assert "fp_arena::blocked::encode_value<double>" in generated
+    assert "fp_arena::blocked::fit_scale<double" in generated
     assert "relayout_zip_" not in generated
 
 
@@ -525,31 +547,25 @@ def test_direct_copies_are_refused_without_mutation() -> None:
     assert snapshot(program) == before
 
 
-def test_map_output_rescale_is_refused_without_mutation() -> None:
-    """A pointwise map does not exclusively own complete output tiles, so a map-output rescale of it is refused
-    before mutation, leaving the lowered graph exactly as it was."""
-    program, name = point_program()
-    result = lower_blocked_fp(program, rank_one_request(name))
-    lowered = result.sdfg
-    lowered_array = result.arrays[name]
-    binding = BlockedBinding(
-        values=lowered_array.values,
-        scales=lowered_array.scales,
-        source=lowered_array.source,
-        original_descriptor=lowered.arrays[lowered_array.source],
-        logical_shape=tuple(lowered_array.metadata["logical_shape"]),
-        block_grid=tuple(lowered_array.metadata["block_grid"]),
-        tile=tuple(lowered_array.metadata["tile"]),
-        data_dtype=lowered_array.metadata["data_dtype"],
-        scale_dtype=lowered_array.metadata["scale_dtype"],
-        compute_dtype=lowered_array.metadata["compute_dtype"],
-        scale_policy=lowered_array.metadata["scale_policy"],
-    )
-    entry = next(node for state in lowered.states() for node in state.nodes() if isinstance(node, dace.nodes.MapEntry))
-    before = snapshot(lowered)
-    with pytest.raises(BlockedLoweringError):
-        rescale_blocked_map_outputs(lowered, {lowered_array.values: binding}, entry)
-    assert snapshot(lowered) == before
+def test_pointwise_store_refits_a_tile_that_outgrows_its_first_scale() -> None:
+    """A store whose values the scales fitted at the entry cannot hold refits each tile and stores them: exactly the
+    NumPy reference of a fresh encode of the computed values."""
+    program, name = point_program(factor=4.0)
+    request = rank_one_request(name)
+    result = lower_blocked_fp(program, request)
+
+    initial = np.arange(1, GRID + 1, dtype=np.float64)
+    fmt = BlockedFormat(tile=request[name].tile)
+    encoded = reference_encode(initial, fmt)
+    computed = reference_decode(encoded) * 4.0
+    with pytest.raises(ValueError, match="does not fit"):
+        quantize_with_scale(computed, encoded.scales, fmt)
+    tile = request[name].tile[0]
+    status = np.full(((GRID + tile - 1) // tile, tile), -1, dtype=np.int32)
+    actual = initial.copy()
+    result.sdfg(A=actual, N=GRID, **{result.arrays[name].status: status})
+    check_blocked_status({result.arrays[name].status: status})
+    np.testing.assert_array_equal(actual, reference_decode(reference_encode(computed, fmt)))
 
 
 # Reproducer: GLM 5.3 prospective review (whole-array rescale handoff had no integrated tactics execution).
@@ -568,8 +584,7 @@ def test_explicit_whole_array_rescale_refits_and_refuses_missing_scales() -> Non
     fmt = BlockedFormat(tile=request[name].tile)
     encoded = reference_encode(initial, fmt)
     computed = reference_decode(encoded) * 0.5
-    fixed = BlockedArrays(quantize_with_scale(computed, encoded.scales, fmt), encoded.scales, initial.shape, fmt)
-    expected = reference_decode(reference_rescale(fixed))
+    expected = reference_decode(reference_rescale(reference_encode(computed, fmt)))
     tile = request[name].tile[0]
     status_shape = ((GRID + tile - 1) // tile, tile)
     status = np.full(status_shape, -1, dtype=np.int32)

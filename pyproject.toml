@@ -50,7 +50,7 @@ tactics-mcp = "tactics.mcp_server:main"
 dace-extended = ["dace-extended>=1.2.0", "dace-relayout[dace-extended]>=0.6.1"]
 # Tactics supplies the SDFG cast callback it injects into relayout's `apply_requests`, and the blocked-FP
 # composition over FP-Arena's lowering (DaCe comes with the dace-extended extra).
-fparena = ["fp-arena[dace-extended]>=0.5.0"]
+fparena = ["fp-arena[dace-extended]>=0.6.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench. tactics_bench imports
 # hpcagent_agent, the bench's agent package (the bench pins its exact version).
@@ -58,7 +58,7 @@ bench = ["hpcagent-bench[dace-extended]>=1.2.0", "hpcagent-agent>=1.2.0"]
 
 [dependency-groups]
 dev = [
-    "fp-arena[dace-extended]>=0.5.0",
+    "fp-arena[dace-extended]>=0.6.0",
     "pre-commit",
     "mypy>=2.4.1",
     "pyright[nodejs]",
