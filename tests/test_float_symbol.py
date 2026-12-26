@@ -9,7 +9,7 @@ from pathlib import Path
 
 import dace
 import numpy as np
-from helpers import build_sdfg
+from helpers import build_sdfg, run_built
 
 from tactics.build.toolchain import bind_argument, symbol_argument
 from tactics.server import symbol_inputs
@@ -62,7 +62,7 @@ def test_the_built_program_receives_the_float_symbol(tmp_path: Path) -> None:
     a = np.arange(N, dtype=np.float64)
     b = np.zeros(N)
 
-    built.run({"a": a, "b": b}, {"N": N, "thr": THRESHOLD})
+    run_built(built, {"a": a, "b": b}, {"N": N, "thr": THRESHOLD})
 
     assert params["thr"] is ctypes.c_double
     np.testing.assert_array_equal(b, a * THRESHOLD)

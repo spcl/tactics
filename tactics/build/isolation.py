@@ -240,19 +240,29 @@ def parse_result[T: Result](buf: bytes, result: type[T]) -> T | Failure:
 
 
 @contextlib.contextmanager
+def child_limit(seconds: float) -> Iterator[None]:
+    """Each child started inside runs at most ``seconds``. :func:`run_limit` gives them that much together, so the
+    second child of a size would be cut without being slow."""
+    token = RUN_LIMIT.set(min(seconds, RUN_LIMIT.get()))
+    try:
+        yield
+    finally:
+        RUN_LIMIT.reset(token)
+
+
+@contextlib.contextmanager
 def run_limit(seconds: float) -> Iterator[None]:
     """Every child started inside runs at most ``seconds``, never longer than an enclosing limit allows: a caller that
     knows how long a run should take (``Session.tune_move``) stops a runaway one early. The children together get
     ``seconds`` too: one started later gets only what remains of the one deadline."""
     deadline = time.monotonic() + seconds
     enclosing = RUN_DEADLINE.get()
-    limit_token = RUN_LIMIT.set(min(seconds, RUN_LIMIT.get()))
-    deadline_token = RUN_DEADLINE.set(deadline if enclosing is None else min(deadline, enclosing))
+    token = RUN_DEADLINE.set(deadline if enclosing is None else min(deadline, enclosing))
     try:
-        yield
+        with child_limit(seconds):
+            yield
     finally:
-        RUN_DEADLINE.reset(deadline_token)
-        RUN_LIMIT.reset(limit_token)
+        RUN_DEADLINE.reset(token)
 
 
 def child_timeout(timeout: float | None) -> float:

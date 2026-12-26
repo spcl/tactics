@@ -128,13 +128,12 @@ class VerifyMode(Name):
 
 
 class Stage(Name):
-    """The default a ``run_defaults`` runs. ``round`` is the rounds' own, no argument of the tool."""
+    """The default a ``run_defaults`` runs."""
 
     MOVES = "moves"
     FINISH = "finish"
     SCOPES = "scopes"
     PLACEMENT = "placement"
-    ROUND = "round"
 
 
 class StressMode(Name):
@@ -749,7 +748,8 @@ TOOLS: dict[str, ToolDef] = {
     "finalize_scope": ToolDef(
         phases(Phase.SCOPES),
         NoArgs,
-        "Finish the scopes: what no run-on move placed gets its default device, and the GPU kernels' host/device "
+        "Finish the scopes: work no scope covers gets the default scopes, what no run-on move placed gets its default "
+        "device, and the GPU kernels' host/device "
         "copies move into the program, so a value that stays on the GPU between kernels is copied once. Answers each "
         "kernel's device and the copies. Measure (get_performance) only after it.",
     ),

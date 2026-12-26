@@ -24,7 +24,6 @@ from dace.data import Array
 from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg.scope import is_devicelevel_gpu
 from dace.transformation.passes.finalize.finalize import force_map_scoped_registers
-from dace.transformation.passes.persistent_transients import MakeTransientsPersistent, persistent_size_symbols
 
 from tactics.build.toolchain import (
     AS_NEEDED,
@@ -164,11 +163,6 @@ def stack_candidates(sdfg: dace.SDFG, *, scope_default: bool) -> Iterator[Array]
             yield desc
 
 
-#: A host transient of at least this many bytes is kept across program calls: below it, allocating it per call costs
-#: less than the page faults of a fresh megabyte (4086 minor faults per call for two 134 MB arrays).
-PERSISTENT_MIN_BYTES = 1 << 20
-
-
 def array_bytes(desc: Array, sizes: Mapping[str, SymbolValue]) -> int | None:
     """The byte size of ``desc`` at ``sizes``, or ``None`` when an extent names a symbol ``sizes`` lacks (one the
     program computes inside, which is unknown at init)."""
@@ -180,39 +174,6 @@ def array_bytes(desc: Array, sizes: Mapping[str, SymbolValue]) -> int | None:
         except (TypeError, ValueError, KeyError):
             return None
     return count * int(desc.dtype.bytes)
-
-
-def persistent_candidates(
-    sdfg: dace.SDFG, sizes: Mapping[str, SymbolValue], min_bytes: int
-) -> Iterator[tuple[str, Array]]:
-    """The program's own transients that are heap arrays of at least ``min_bytes`` at ``sizes``, live for a scope and
-    that DaCe's :class:`MakeTransientsPersistent` would promote (none used inside a parallel map, where each thread
-    needs its own): kernels (``ExternalCall`` bodies), views, registers, device memory and arrays inside a GPU kernel
-    are left out."""
-    promotable, allowed = MakeTransientsPersistent(toplevel_only=True), persistent_size_symbols(sdfg)
-    unit_extents: dict[Any, bool] = {}
-    for owned in sdfg.all_sdfgs_recursive():
-        if on_device(owned):
-            continue
-        promoted = promotable._promote_in(owned, allowed, unit_extents)  # private: no public query lists them
-        for name, desc in owned.arrays.items():
-            heap = desc.storage in (dace.StorageType.Default, dace.StorageType.CPU_Heap)
-            scoped = desc.lifetime.is_automatic
-            if name in promoted and type(desc) is Array and desc.transient and heap and scoped:
-                size = array_bytes(desc, sizes)
-                if size is not None and size >= min_bytes:
-                    yield f"{owned.label}.{name}", desc
-
-
-def make_persistent(
-    sdfg: dace.SDFG, sizes: Mapping[str, SymbolValue], min_bytes: int = PERSISTENT_MIN_BYTES
-) -> list[str]:
-    """Allocate each candidate (:func:`persistent_candidates`) once at init instead of on every program call. Returns
-    their ``sdfg.array`` names. A transient is written before it is read, so a call never reads what the last left."""
-    found = list(persistent_candidates(sdfg, sizes, min_bytes))
-    for qualified_name, desc in found:
-        desc.lifetime = dace.AllocationLifetime.Persistent
-    return [name for name, array_desc in found]
 
 
 def on_device(sdfg: dace.SDFG) -> bool:

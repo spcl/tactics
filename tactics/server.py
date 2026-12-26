@@ -897,7 +897,7 @@ TOOL_PHASES: dict[str, frozenset[PhaseName]] = {
     for name, tool in TOOLS.items()
     if any(phase is not Phase.ANY for phase in tool.phases)
 }
-#: The ``run_defaults`` stages of each phase. ``round`` is ``return_to_phase`` now.
+#: The ``run_defaults`` stages of each phase.
 STAGE_PHASES: dict[str, PhaseName] = {
     Stage.MOVES: PhaseName.STRUCTURED,
     Stage.FINISH: PhaseName.STRUCTURED,
@@ -942,9 +942,7 @@ def run_defaults_refusal(session: Session, stage: str) -> str | None:
     ``None``."""
     phase, home = session.phase, STAGE_PHASES.get(stage)
     if home is None:
-        return f"run_defaults {stage} is not a stage of the phase {phase}" + (
-            "; return_to_phase returns to an earlier phase" if stage == Stage.ROUND else ""
-        )
+        return f"run_defaults {stage} is not a stage of the phase {phase}"
     if home is not phase:
         return (
             f"run_defaults {stage} is a stage of the phase {home.value}; this kernel is in the phase {phase}: "
