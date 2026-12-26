@@ -186,7 +186,7 @@ class KilledForm:
     def measure(self, *args: object) -> KernelNumbers | Failure:
         self.calls += 1
         if self.succeed_first and self.calls == 1:
-            return KernelNumbers(maxdiff=0.0, md_rel=0.0, within=True, time_us=1.0)
+            return KernelNumbers(md_rel=0.0, within=True, time_us=1.0)
         return Failure(error=self.error)
 
 

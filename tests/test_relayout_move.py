@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from bench_run import SetConfig
 from helpers import canonical_session
-from relayout.ops import Permute, Requests
+from relayout.ops import Permute, Requests, UnzipComplex, ZipComplex
 from relayout.requests import requests_json
 
 from tactics.answer_models import MoveResult
@@ -24,10 +24,13 @@ from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.layout import (
     RELAYOUT,
     argument_layouts,
+    argument_operation,
+    complex_arguments,
     judge_refusal,
     layout_operation,
     logical_outputs,
     requests_of,
+    unzipped,
 )
 from tactics.stages.performance import Reference
 from tactics.stages.precision import mixed_products
@@ -330,3 +333,39 @@ def test_the_judge_s_own_check_reads_the_request_by_the_bench_s_names(
     assert requests_json(requests_of((operation,), names)) == {
         "operations": [{**PERMUTE_A, "array": names.get(array, array)}]
     }
+
+
+def complex_program() -> dace.SDFG:
+    sdfg = dace.SDFG("complex_arguments")
+    for name, dtype in (("Z", dace.complex128), ("A", dace.float64), ("P_re", dace.float64), ("P_im", dace.float64)):
+        sdfg.add_array(name, [6, 5], dtype)
+    return sdfg
+
+
+@pytest.mark.parametrize("arrays", [("Z",), None])
+def test_a_split_complex_argument_is_passed_as_parts_and_has_no_layout(arrays: tuple[str, ...] | None) -> None:
+    """Reproducer (never remove): relayout 0.8.0 lists the arrays of unzip_complex as named, and 0.7.0 does not. The
+    first raised KeyError here, the second offered Z a second time."""
+    program, split = complex_program(), UnzipComplex(arrays=arrays)
+    permute = Permute(array="A", order=("i1", "i0"))
+
+    assert argument_operation(split, program) is split
+    assert complex_arguments(program, (split,)) == []
+    assert set(argument_layouts(program, (split, permute))) == {"A"}
+    if arrays is not None:
+        assert unzipped((split,)) == {"Z": ("Z_re", "Z_im")}
+    else:
+        with pytest.raises(ValueError, match="has to name its arrays"):
+            unzipped((split,))
+
+
+@pytest.mark.parametrize("arrays", [("P",), None])
+def test_joined_arguments_are_named_by_their_parts_and_have_no_layout(arrays: tuple[str, ...] | None) -> None:
+    """Reproducer (never remove): relayout 0.8.0 names the complex array zip_complex makes, which is no argument."""
+    program, join = complex_program(), ZipComplex(arrays=arrays)
+
+    assert argument_operation(join, program) is join
+    with pytest.raises(ValueError, match="P_im"):
+        argument_operation(join, program, frozenset({"P_im"}))
+    with pytest.raises(ValueError, match="zip_complex joins arguments"):
+        argument_layouts(program, (join,))

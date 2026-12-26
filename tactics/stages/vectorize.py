@@ -25,7 +25,6 @@ __all__ = [
     "DEFAULT_LANES",
     "ISAS",
     "MAX_TILE_DIMS",
-    "SCALABLE",
     "UNRENDERED",
     "tile_lanes",
     "vectorize_config",
@@ -43,25 +42,21 @@ ISAS: dict[str, ISA] = {
     "neon": ISA.ARM_NEON,
     "scalar": ISA.SCALAR,
 }
-#: The ISAs whose vector length is the hardware's: their tiles take :data:`DEFAULT_LANES`, never ``tile_sizes``.
-SCALABLE = frozenset({"sve"})
 #: The ISAs whose tiles the standalone C++ (CPF) cannot render: they have no inline tile functions, so their tiles
 #: would call DaCe's runtime header (``dace::tileops``), which a self-contained kernel may not.
 UNRENDERED = frozenset({"sve"})
-#: The lanes of a tile listed by default, and of every tile of a scalable ISA.
+#: The lanes of a tile listed by default.
 DEFAULT_LANES = 8
 #: The most dimensions DaCe's vectorizer tiles at once (the innermost ones).
 MAX_TILE_DIMS = 3
 
 
-def tile_lanes(isa: str, tile_sizes: Sequence[int]) -> tuple[int, ...] | str:
+def tile_lanes(tile_sizes: Sequence[int]) -> tuple[int, ...] | str:
     """The lanes per vectorized dimension, innermost last, or why ``tile_sizes`` gives none."""
-    if isa in SCALABLE:
-        return (DEFAULT_LANES,) * max(1, min(len(tile_sizes), MAX_TILE_DIMS))
     if not 1 <= len(tile_sizes) <= MAX_TILE_DIMS or any(size < 1 for size in tile_sizes):
         return Refused(
             f"pass lanes: the lanes of each vectorized dimension, innermost last, 1 to {MAX_TILE_DIMS} sizes "
-            f"(e.g. [{DEFAULT_LANES}]); a scalable ISA ({sorted(SCALABLE)}) takes its own vector length instead.",
+            f"(e.g. [{DEFAULT_LANES}]).",
             Refusal.ARGUMENT,
         )
     return tuple(tile_sizes)
@@ -77,7 +72,7 @@ def vectorize_config(isa: str, tile_sizes: Sequence[int]) -> VectorizeConfig | s
             "use 'neon' or 'auto' on this host.",
             Refusal.ARGUMENT,
         )
-    lanes = tile_lanes(isa, tile_sizes)
+    lanes = tile_lanes(tile_sizes)
     # auto is the widest ISA with tile functions the host runs (DaCe's own AUTO would pick SVE on an SVE host,
     # which renders through the runtime header), so the kernel stays self-contained
     target = widest_function_isa() if ISAS[isa] is ISA.AUTO else ISAS[isa]

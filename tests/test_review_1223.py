@@ -118,12 +118,12 @@ def test_an_argument_a_host_condition_reads_is_touched_by_the_host(where: str) -
     assert not host_touched(sdfg, "other")
 
 
-# Reproducer (never remove): an output the kernel leaves undefined, which the oracle leaves out, made maxdiff inf.
+# Reproducer (never remove): an output the kernel leaves undefined, which the oracle leaves out, made the difference inf.
 def test_an_output_the_oracle_leaves_out_is_no_difference_and_a_dropped_one_is() -> None:
     oracle = Expected({"b": np.ones(4)}, {"b": 1})
 
-    assert kernel_numbers(oracle, {"b": np.ones(4), "tags": np.arange(4.0)}, 1.0).maxdiff == 0.0
-    assert kernel_numbers(oracle, {"tags": np.arange(4.0)}, 1.0).maxdiff == float("inf")
+    assert kernel_numbers(oracle, {"b": np.ones(4), "tags": np.arange(4.0)}, 1.0).md_rel == 0.0
+    assert kernel_numbers(oracle, {"tags": np.arange(4.0)}, 1.0).md_rel == float("inf")
 
 
 # Reproducer (never remove): a sweep after a stopped one built into the folders its compilers may still write.

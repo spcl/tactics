@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 from dace.codegen import cpf
 from dace.libraries.standard.nodes.external_call import ExternalCall
+from helpers import lower_nests_to_external_call
 
 from tactics.build import flags
 from tactics.build.sdfg import compile_linked_program
@@ -28,7 +29,6 @@ from tactics.stages.kernel import (
     use_kernel_library,
 )
 from tactics.stages.placement import default_devices, insert_copies
-from tactics.stages.scopes import lower_nests_to_external_call
 from tactics.stages.variants import (
     Variant,
     device_variants,
@@ -109,15 +109,15 @@ def test_gpu_variants_cross_every_nvcc_with_two_fp_rungs_and_no_cost_model() -> 
 def test_a_shared_measurement_has_one_verdict_at_every_rung() -> None:
     """A build shared by a strict and a looser cell is timed and graded once: the bench grades every FP mode by the
     same band, so the looser cell inherits the strict cell's verdict, a pass and a failure alike."""
-    strict = KernelVerdict("strict-ieee", maxdiff=5e-14, md_rel=5e-14, within=True, time_us=5.0)
+    strict = KernelVerdict("strict-ieee", md_rel=5e-14, within=True, time_us=5.0)
 
     loose = dataclasses.replace(strict, fp_mode="contract-fma")
 
     assert strict.ok and loose.ok
-    assert (loose.maxdiff, loose.time_us) == (strict.maxdiff, strict.time_us)
-    wrong = KernelVerdict("strict-ieee", maxdiff=1.0, md_rel=0.5, within=False, time_us=5.0)
+    assert (loose.md_rel, loose.time_us) == (strict.md_rel, strict.time_us)
+    wrong = KernelVerdict("strict-ieee", md_rel=0.5, within=False, time_us=5.0)
     assert not wrong.ok and not dataclasses.replace(wrong, fp_mode="fast-math").ok
-    assert not KernelVerdict("fast-math", 0.0, 0.0, True, 1.0, error="crashed").ok
+    assert not KernelVerdict("fast-math", 0.0, True, 1.0, error="crashed").ok
 
 
 @pytest.mark.e2e
@@ -134,7 +134,7 @@ def test_the_sweep_measures_every_build_and_the_fastest_correct_build_wins(tmp_p
     assert all(cell.verdict.error == "" for cell in result.cells), [c.verdict.error for c in result.cells]
     assert all(cell.verdict.time_us > 0.0 for cell in result.cells)
     strict = next(cell for cell in result.cells if cell.variant.fp_mode == "strict-ieee")
-    assert strict.verdict.ok and strict.verdict.maxdiff == 0.0
+    assert strict.verdict.ok and strict.verdict.md_rel == 0.0
     correct = [cell for cell in result.cells if cell.verdict.ok]
     assert result.winner is not None and result.winner.verdict.time_us == min(c.verdict.time_us for c in correct)
     assert result.library is not None and result.library == result.winner.archive

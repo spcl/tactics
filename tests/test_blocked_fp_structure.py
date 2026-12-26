@@ -396,16 +396,6 @@ def test_invalid_requests_are_refused_without_mutation(case: dict[str, BlockedAr
     assert snapshot(program) == before
 
 
-def test_caller_supplied_interfaces_are_refused_without_mutation() -> None:
-    """The initial required mode preserves the interface; a caller-supplied SoA interface is refused before
-    anything is rewritten."""
-    program = native()
-    before = snapshot(program)
-    with pytest.raises(ValueError):
-        lower_blocked_fp(program, specifications("linear"), preserve_interface=False)
-    assert snapshot(program) == before
-
-
 # Reproducer: a write-only source was lowered with scales fitted from its never-read initial buffer, silently
 # quantizing every written value from garbage (blocked-fp review).
 def test_write_only_source_is_refused_without_mutation() -> None:

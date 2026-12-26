@@ -28,7 +28,6 @@ from tactics.ir.introspect import Row
 from tactics.records import Refusal, Refused
 from tactics.stages.categories import MoveName
 
-# Checked moves: lift-transient, privatize-transient, set-lifetime. Inverse pair: lift-transient <-> privatize-transient.
 #: The move, on a doall, that lifts one temporary its body declares (``container``) to the program around the doall.
 LIFT_TRANSIENT = MoveName.LIFT_TRANSIENT
 #: The move, on no row, that moves the program's temporary ``container`` into the one doall body that uses it.

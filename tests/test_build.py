@@ -30,7 +30,7 @@ from tactics.build.toolchain import lib_linkable, runtime_library
 assert shutil.which("g++") is not None, "g++ not on PATH (setup_apt.sh installs it)"
 
 import helpers
-from helpers import build_sdfg, corpus_kernel
+from helpers import build_sdfg, corpus_kernel, parallel_top_level_maps
 
 from tactics.build.arena import make_inputs, run_oracle
 from tactics.build.sdfg import BuildOptions, BuiltSDFG, new_gpu_codegen
@@ -46,7 +46,6 @@ from tactics.build.toolchain import (
 from tactics.corpus.translate import prepare
 from tactics.ir.extract import Boundary
 from tactics.paths import REPO_ROOT
-from tactics.stages.scopes import parallel_top_level_maps
 
 
 def first_nest(short: str) -> Boundary:

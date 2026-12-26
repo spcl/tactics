@@ -409,8 +409,6 @@ def binding_for(
 def lower_blocked_fp(
     program: dace.SDFG,
     arrays: Mapping[str, BlockedArraySpec],
-    *,
-    preserve_interface: bool = True,
 ) -> BlockedLoweringResult:
     """A deep copy of ``program`` with every ``arrays`` argument lowered into FP-Arena's blocked storage: the pointwise
     map form, relayout's blocked tiling, the record pass that forms the values/scales pair, and the encode and decode
@@ -422,11 +420,8 @@ def lower_blocked_fp(
     :raises ValueError: ``arrays`` names no such argument, a transient or a source whose dtype disagrees with its
         requested compute dtype, an argument whose initial values no read provably needs, or a request's tile,
         dtypes or policy are not one blocked storage takes, or the request's internal names -- values, scales or record,
-        including cross-source aliases -- collide, or ``preserve_interface`` is false, whose caller-supplied SoA
-        interface is not implemented.
+        including cross-source aliases -- collide.
     """
-    if not preserve_interface:
-        raise ValueError("caller-supplied SoA interfaces are not implemented; use preserve_interface=True")
     mismatched = sorted(name for name, spec in arrays.items() if spec.array != name)
     if mismatched:
         raise ValueError(f"every request must name the argument it is keyed by; not {mismatched}")

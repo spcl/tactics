@@ -154,10 +154,8 @@ def test_lanes_passed_as_tile_sizes_are_refused_naming_the_argument_the_move_tak
     assert tile_calls(sut.sdfg) == 0
 
 
-def test_a_scalable_isa_takes_its_own_lanes_and_a_fixed_one_the_given_ones() -> None:
-    assert tile_lanes("sve", [3]) == (DEFAULT_LANES,)
-    assert tile_lanes("sve", [3, 5]) == (DEFAULT_LANES, DEFAULT_LANES)
-    assert tile_lanes("avx512", [8, 2]) == (8, 2)
+def test_the_lanes_are_the_given_ones() -> None:
+    assert tile_lanes([8, 2]) == (8, 2)
 
 
 def test_auto_targets_the_widest_isa_whose_tiles_a_standalone_kernel_renders() -> None:
