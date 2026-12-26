@@ -85,8 +85,6 @@
 ### Fixed
 
 - **`python -m tactics.replay`**: runs a solution's own `CONFIGS`. It refused every solution script.
-- **`exit-on-convergence`**: a container a library node adds onto, as a lifted contraction with a `beta` does, counts as
-  carried. Without it the exit was called proven and the loop left while the total still grew.
 - **GPU reductions**: a kernel that reduces into a scalar runs on the GPU by default. It ran on the CPU, with its
   arrays copied to the host.
 - **`lib-before`, `lib-after`**: a call that shares its state with the target doall moves. It raised a `KeyError`.

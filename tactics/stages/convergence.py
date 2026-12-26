@@ -8,13 +8,14 @@ the copy and the test run in each k-th iteration only, and both compare the two 
 The exit is proven when, without a tolerance, the watched containers hold everything one iteration hands to the next
 and the body reads neither the loop counter nor a symbol the last iteration assigned: every later iteration then
 repeats this one. Elements are compared with ``==``. A NaN never equals itself, so it always counts as moved. A state
-0.0 counts as equal to -0.0."""
+0.0 counts as equal to -0.0: DaCe builds with ``-fno-signed-zeros``, so no program can rely on the sign of a zero."""
 
 from __future__ import annotations
 
 import ast
 import copy
 import math
+import re
 from collections.abc import Iterator
 from typing import cast
 
@@ -22,6 +23,7 @@ import dace
 import numpy as np
 from dace import data, dtypes, subsets, symbolic
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
+from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.memlet import Memlet
 from dace.properties import CodeBlock, ListProperty, Property, make_properties
 from dace.sdfg import graph as gr
@@ -48,15 +50,27 @@ def written(loop: LoopRegion) -> OrderedSet[str]:
     return OrderedSet(sorted(loop.read_and_write_sets()[1]))
 
 
+def adds_onto_output(edge: MultiConnectorEdge[Memlet]) -> bool:
+    """Whether what ``edge`` writes may be added onto what was there, which no read of the container shows."""
+    if edge.data.wcr is not None:
+        return True
+    if isinstance(edge.src, ExternalCall):  # a kernel: what its body does, and without a body it may do anything
+        body = edge.src.standalone_sdfg
+        return body is None or any(
+            isinstance(inner.data, Memlet) and adds_onto_output(inner) for inner, _ in body.all_edges_recursive()
+        )
+    return isinstance(edge.src, nodes.LibraryNode) and edge.src.folds_onto_output()
+
+
 def accumulations(loop: LoopRegion) -> list[tuple[SDFGState, MultiConnectorEdge[Memlet]]]:
     """Where the body adds onto a container of ``loop``'s SDFG: through a WCR edge, or as the output of a library node
-    that folds onto it (a contraction with a ``beta``, a reduction without an identity). Each as a state of that SDFG and
-    the edge into the access node written."""
+    that folds onto it (a contraction with a ``beta``, a reduction without an identity) or a kernel that may. Each as a
+    state of that SDFG and the edge into the access node written."""
     found: dict[tuple[SDFGState, nodes.Node], MultiConnectorEdge[Memlet]] = {}
     for edge, state in loop.all_edges_recursive():
         if not isinstance(state, SDFGState) or not isinstance(edge.data, Memlet):
             continue
-        if edge.data.wcr is None and not (isinstance(edge.src, nodes.LibraryNode) and edge.src.folds_onto_output()):
+        if not adds_onto_output(edge):
             continue
         last = state.memlet_path(edge)[-1]
         while state.sdfg is not loop.sdfg and isinstance(last.dst, nodes.AccessNode):
@@ -142,8 +156,12 @@ def assigned_symbols(loop: LoopRegion) -> OrderedSet[str]:
 
 def body_symbols(loop: LoopRegion) -> set[str]:
     """What the body of ``loop`` reads by name: in its blocks, nested SDFGs' symbol mappings included, and on its
-    interstate edges. The loop's own header is no part of it."""
+    interstate edges. The loop's own header is no part of it. Every word of a tasklet that is not Python counts, since
+    DaCe finds a loop counter in none."""
     found = {str(name) for block in loop.nodes() for name in block.used_symbols(all_symbols=True)}
+    for node, _ in loop.all_nodes_recursive():
+        if isinstance(node, nodes.Tasklet) and node.code.language is not dtypes.Language.Python:
+            found |= set(re.findall(r"\w+", node.code.as_string))
     return found | {str(name) for edge in loop.edges() for name in edge.data.free_symbols}
 
 

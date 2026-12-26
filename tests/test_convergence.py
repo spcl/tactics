@@ -17,6 +17,7 @@ import pytest
 from comm_programs import residual_in_time_loop
 from dace import dtypes
 from dace.frontend.python.parser import DaceProgram
+from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
 
 from tactics.answer_models import Legality
@@ -357,6 +358,17 @@ def test_a_total_a_contraction_adds_onto_is_carried_and_keeps_its_value(tmp_path
     assert_bitwise(early, full)
 
 
+# Reproducer (never remove): the kernel of that contraction names c as an output only, which hid the addition again
+def test_a_total_a_kernel_adds_onto_is_carried(tmp_path: Path) -> None:
+    sut = session(adding_products, tmp_path)
+    rows = sut.row_index().items()
+    (call,) = [label for label, (obj, _) in rows if isinstance(obj, nodes.LibraryNode) and obj.folds_onto_output()]
+    assert sut.set_scope([call]).status is MoveStatus.APPLIED
+    (loop,) = [region for region in sut.sdfg.all_control_flow_regions() if isinstance(region, LoopRegion)]
+
+    assert "c" in carried(loop)
+
+
 def hand_loop(update: str = "t = t + 1") -> tuple[dace.SDFG, LoopRegion]:
     """A loop whose body doubles ``a``, built by hand for what the frontend does not write."""
     sdfg = dace.SDFG("by_hand")
@@ -382,6 +394,17 @@ def test_a_counter_read_on_an_interstate_edge_is_not_proven() -> None:
     sdfg, loop = hand_loop()
     sdfg.add_symbol("k", dace.int64)
     loop.add_state_after(loop.start_block, "next", assignments={"k": "t"})
+
+    assert exit_of(loop).unproven() == "the body reads the loop counter t"
+
+
+# Reproducer (never remove): DaCe names no loop counter among the symbols of a C++ tasklet, so the exit was proven
+def test_a_counter_read_in_a_cpp_tasklet_is_not_proven() -> None:
+    sdfg, loop = hand_loop()
+    sdfg.add_array("last", [1], dace.float64)
+    state = loop.add_state_after(loop.start_block, "cpp")
+    task = state.add_tasklet("keep", {}, {"_out"}, "_out = t;", language=dtypes.Language.CPP)
+    state.add_edge(task, "_out", state.add_write("last"), None, dace.Memlet("last[0]"))
 
     assert exit_of(loop).unproven() == "the body reads the loop counter t"
 
