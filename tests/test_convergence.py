@@ -527,7 +527,7 @@ def test_a_loop_with_the_exit_is_costed_at_all_its_iterations(tmp_path: Path) ->
     (body,) = [r for r in sut.sdfg.nodes() if isinstance(r, LoopRegion)]
 
     assert body.has_break
-    assert "no work or depth" not in sut.metrics(loop_labels(sut)[0])
+    assert "no work or depth" not in sut.work_depth([loop_labels(sut)[0]])
 
 
 def test_rollback_takes_the_exit_back(tmp_path: Path) -> None:

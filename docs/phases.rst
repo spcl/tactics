@@ -53,8 +53,8 @@ Batching, tuning, and scoping tools
   keeps the fastest valid choice that beats the baseline beyond the regression guard margin, leaving rollback history
   and labels clean as if only the winning move ran.
 - ``apply_scope_move`` / ``finalize_scope``: in ``scopes``, places kernels (``run-on-cpu``, ``run-on-gpu``, persistent
-  variants) and configures schedules; ``finalize_scope`` completes default placement and lifts host/device copies into
-  the program.
+  variants) and configures schedules; ``finalize_scope`` gives uncovered work its default scope, completes
+  default placement and lifts host/device copies into the program.
 
 See :doc:`moves` for the exact phase of every move kind.
 

@@ -113,7 +113,7 @@ def test_consecutive_kernels_merge_into_one_persistent_kernel_that_computes_what
     (merged,) = (ext.name for ext in external_calls(sut.sdfg))
     assert tuple(names) in offered, "the run of consecutive kernels is offered"
     assert done.status is MoveStatus.APPLIED, done.reason
-    assert len({block for kernel, block in sut.persistent if kernel == merged}) == 2, "both time loops in one run"
+    assert len(sut.persistent_of(merged)) == 2, "both time loops in one run"
     assert sut.check_numerics(expected()) == ""
 
 

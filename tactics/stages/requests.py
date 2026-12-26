@@ -127,9 +127,15 @@ class Compared:
 
 
 def same_result(first: Any, second: Any) -> bool:
-    """Whether two argument values or two returns match: ``None`` matches only ``None``, else plain ``allclose``."""
+    """Whether two argument values or two returns match: ``None`` matches only ``None``, several returns match one by
+    one, and arrays need one shape. A scalar has shape ``(1,)``: DaCe returns it so."""
     if first is None or second is None:
         return first is None and second is None
+    if isinstance(first, tuple) or isinstance(second, tuple):
+        paired = isinstance(first, tuple) and isinstance(second, tuple) and len(first) == len(second)
+        return paired and all(same_result(a, b) for a, b in zip(first, second, strict=True))
+    if np.atleast_1d(first).shape != np.atleast_1d(second).shape:
+        return False
     return bool(np.allclose(first, second, rtol=RTOL, atol=ATOL, equal_nan=True))
 
 
@@ -181,8 +187,7 @@ def generated(sdfg: dace.SDFG) -> str:
 
 
 def canonical_code(program: DaceProgram, targets: Targets) -> str:
-    """The C++ DaCe generates for ``program`` after canonicalization, under one fixed name, so two programs that
-    canonicalize alike compare equal."""
+    """The C++ DaCe generates for :func:`render` of ``program``."""
     return generated(render(program, targets))
 
 

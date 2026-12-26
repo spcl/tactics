@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""What keeps the moves open, what closes them and what reopens them: a new round, the scopes that fix the kernels,
-and a finalize that leaves the session where it was."""
+"""What keeps the moves open and what closes them: the scopes that fix the kernels, and a finalize that leaves the
+session where it was."""
 
 from pathlib import Path
 
@@ -52,38 +52,6 @@ def doalls(session: Session) -> list[str]:
     return [label for label, (obj, _) in session.row_index().items() if isinstance(obj, nodes.MapEntry)]
 
 
-def test_a_new_round_gives_the_moves_back_on_the_same_rows() -> None:
-    session = fresh()
-    moves, tree = session.list_moves(), session.describe()
-    session.run_defaults(Stage.SCOPES)
-    session.run_defaults(Stage.PLACEMENT)
-    assert external_calls(session.sdfg) and session.list_moves() == []
-
-    session.run_defaults(Stage.ROUND)
-
-    assert not external_calls(session.sdfg)
-    assert session.list_moves() == moves and session.describe() == tree
-
-
-def test_a_new_round_keeps_the_moves_made_before_it() -> None:
-    session = fresh()
-    move = session.list_moves()[0]
-    session.apply_move(move.kind, move.labels)
-    tree = session.describe()
-    session.run_defaults(Stage.PLACEMENT)
-
-    session.run_defaults(Stage.ROUND)
-
-    assert session.describe() == tree and [done.kind for done in session.applied] == [move.kind]
-
-
-def test_a_new_round_without_kernels_changes_nothing() -> None:
-    session = fresh()
-    tree = session.describe()
-
-    assert session.run_defaults(Stage.ROUND) == tree
-
-
 def test_placement_gives_what_no_scope_covers_its_default_scope() -> None:
     session = fresh()
     first, *rest = doalls(session)
@@ -129,7 +97,7 @@ def test_a_move_inside_a_kernel_stays_open_after_the_moves_close() -> None:
     assert isinstance(done, MoveResult) and done.status is MoveStatus.APPLIED
 
 
-def test_placement_fixes_the_scopes_until_a_new_round_reopens_them() -> None:
+def test_placement_fixes_the_scopes() -> None:
     session = fresh()
     labels = doalls(session)
     CALLS["run_defaults"](session, stage="placement")
@@ -139,11 +107,6 @@ def test_placement_fixes_the_scopes_until_a_new_round_reopens_them() -> None:
         CALLS["set_scope"](session, labels=labels[:1])
     with pytest.raises(ValueError, match="scopes are fixed"):
         CALLS["unset_scope"](session, name=name)
-
-    CALLS["run_defaults"](session, stage="round")
-
-    scoped = CALLS["set_scope"](session, labels=labels[:1])
-    assert isinstance(scoped, MoveResult) and scoped.status is MoveStatus.APPLIED
 
 
 def test_a_kernel_change_takes_only_the_kernel_in_focus() -> None:
@@ -169,17 +132,7 @@ def test_a_focus_names_a_kernel() -> None:
     assert session.focus is None
 
 
-def test_a_new_round_drops_the_focus_with_the_kernels() -> None:
-    session = fresh()
-    CALLS["run_defaults"](session, stage="placement")
-    CALLS["focus_kernel"](session, name=external_calls(session.sdfg)[0].name)
-
-    CALLS["run_defaults"](session, stage="round")
-
-    assert session.focus is None
-
-
-def test_default_kernels_keep_their_row_names_through_placement_and_a_new_round() -> None:
+def test_default_kernels_keep_their_row_names_through_placement() -> None:
     session = fresh()
     chosen, *others = doalls(session)
     session.set_scope([chosen])
@@ -187,47 +140,32 @@ def test_default_kernels_keep_their_row_names_through_placement_and_a_new_round(
 
     session.run_defaults(Stage.PLACEMENT)
     placed = [ext.name for ext in external_calls(session.sdfg)]
-    session.run_defaults(Stage.ROUND)
-    assert doalls(session) == [chosen, *others]
-    session.run_defaults(Stage.PLACEMENT)
 
     assert set(placed) == {scoped, *(f"extcall_{label}" for label in others)}
-    assert {ext.name for ext in external_calls(session.sdfg)} == {f"extcall_{label}" for label in [chosen, *others]}
 
 
-def test_each_default_that_changed_the_program_is_on_applied_until_a_round_drops_it() -> None:
+def test_each_default_that_changed_the_program_is_on_applied() -> None:
     session = fresh()
     session.run_defaults(Stage.SCOPES)
     session.run_defaults(Stage.PLACEMENT)
     assert [move.kind for move in session.applied] == ["defaults-scopes", "defaults-placement"]
 
-    session.run_defaults(Stage.ROUND)
 
-    assert session.applied == [], "the round's program holds neither"
-
-
-@pytest.mark.parametrize("stage", ["placement", "round"])
-def test_a_default_that_fails_halfway_leaves_the_session_as_it_was(
-    stage: Stage, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_default_that_fails_halfway_leaves_the_session_as_it_was(monkeypatch: pytest.MonkeyPatch) -> None:
     session = fresh()
-    if stage == "round":
-        session.run_defaults(Stage.PLACEMENT)
     kernels = [ext.name for ext in external_calls(session.sdfg)]
     placed, applied = session.unplaced is not None, list(session.applied)
 
     def fail(*_: object) -> None:
         raise RuntimeError("failed halfway")
 
-    monkeypatch.setattr(Session, "place" if stage == "placement" else "describe", fail)
+    monkeypatch.setattr(Session, "place", fail)
     with pytest.raises(RuntimeError, match="failed halfway"):
-        session.run_defaults(stage)
+        session.run_defaults(Stage.PLACEMENT)
     monkeypatch.undo()
 
     assert [ext.name for ext in external_calls(session.sdfg)] == kernels
     assert (session.unplaced is not None, session.applied) == (placed, applied)
-    session.run_defaults(Stage.ROUND)
-    assert not external_calls(session.sdfg), "the kept program survives the failure"
 
 
 @pytest.mark.integration

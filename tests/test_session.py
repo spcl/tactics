@@ -147,13 +147,11 @@ def test_canonicalize_then_default_moves_reduce_top_level_maps() -> None:
     assert top_level_map_count(session.sdfg) < frontend_maps
 
 
-def test_metrics_answers_for_a_map_a_kernel_and_refuses_an_unknown_label() -> None:
+def test_work_depth_answers_for_a_map_and_refuses_an_unknown_label() -> None:
     s = make_session()
     map_label = next(label for label, (obj, _) in s.row_index().items() if isinstance(obj, dace.nodes.MapEntry))
-    assert "work=" in s.metrics(map_label) and "depth=" in s.metrics(map_label)
-    producer = next(k.name for k in s.default_scopes() if k.writes == ("T",))
-    assert s.metrics(producer).startswith(f"{producer}: work=N depth=")  # one add per element
-    assert s.metrics("nothing_0") == "no tree row is labeled nothing_0."
+    assert f"{map_label}  work=N depth=" in s.work_depth([map_label], formula=True)  # one add per element
+    assert s.work_depth(["nothing_0"]) == "not-found: no tree row is labeled nothing_0."
 
 
 # Reproducer: a work-depth error lost the tree and the move (#28)
