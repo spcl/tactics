@@ -62,7 +62,7 @@
   loads a packet's `TACTICS_CATALOGUE` only from below that folder, since the files run in the judge.
 - **Default scopes**: descend all conditionals and loops so every top-level parallel map becomes its own kernel; only
   loops with no parallel maps stay whole. Removed `OPEN_DEPTH` / `open_block` heuristics.
-- **Dependencies**: require `dace-relayout>=0.6.1`; declare all direct imports with current minimum floors; use
+- **Dependencies**: require `dace-relayout>=0.7.0`; declare all direct imports with current minimum floors; use
   `OrderedSet` and `networkx` for reachability.
 - **`get_performance`** *(breaking)*: the argument `timing` is now `measure`, with `correctness` (was `check`), `half`
   (was `fast`, sizes scaled by the bench) and `full`.
