@@ -150,3 +150,17 @@ def test_an_authored_move_inside_a_placed_kernel_changes_that_kernel(tmp_path: P
     assert done.status is MoveStatus.APPLIED, done
     body = sut.kernel(scope).standalone_sdfg
     assert sum(isinstance(n, dace.nodes.MapEntry) for n, _ in body.all_nodes_recursive()) == before + 1
+
+
+def test_an_entry_named_like_a_built_in_move_does_not_load(tmp_path: Path) -> None:
+    """Reproducer (never remove): the entry replaced the built-in, even one the run had switched off."""
+    with pytest.raises(CatalogueError, match="tile-doall: a built-in move has this name"):
+        load_catalogue(catalogue(tmp_path, {"tile-doall": EXPAND}))
+
+
+def test_a_catalogue_that_is_no_folder_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reproducer (never remove): a mistyped TACTICS_CATALOGUE dropped every authored move without a word."""
+    monkeypatch.setenv("TACTICS_CATALOGUE", str(tmp_path / "mistyped"))
+
+    with pytest.raises(CatalogueError, match="mistyped"):
+        Session(grid.to_sdfg(simplify=True), work_dir=str(tmp_path))

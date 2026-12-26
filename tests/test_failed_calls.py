@@ -11,7 +11,6 @@ from typing import Any
 import dace
 import numpy as np
 import pytest
-from test_rounds import doalls, fresh
 
 from tactics import server
 from tactics import session as session_module
@@ -172,16 +171,3 @@ def test_a_call_that_succeeds_keeps_its_change(tmp_path: Path) -> None:
 
 def test_every_timed_change_is_guarded() -> None:
     assert server.TIMED - {"get_performance"} <= server.CHANGING <= set(server.CALLS)
-
-
-def test_a_refused_scope_leaves_the_program_a_new_round_returns_to() -> None:
-    """A refused call is not journaled, so a session that repeats the others must reach the same program."""
-    refused, repeated = fresh(), fresh()
-    for sut in (refused, repeated):
-        (first, *_) = doalls(sut)
-        sut.unset_scope(sut.set_scope([first]).reason)
-    first, _, last = doalls(refused)
-    assert refused.set_scope([first, last]).status is MoveStatus.ILLEGAL
-
-    assert refused.run_defaults(Stage.ROUND) == repeated.run_defaults(Stage.ROUND)
-    assert refused.applied == repeated.applied

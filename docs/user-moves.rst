@@ -25,7 +25,7 @@ Loading and testing locally
 ---------------------------
 
 Set ``TACTICS_CATALOGUE=<folder>`` in a packet's ``env`` (forwarded via MCP ``_meta`` and locked on the first call;
-broken entries raise ``CatalogueError``). The files run in the judge, so the judge's own environment must name a parent
+broken entries, a missing folder and an entry named like a built-in move raise ``CatalogueError``). The files run in the judge, so the judge's own environment must name a parent
 folder in ``TACTICS_CATALOGUE_ROOT``: it refuses every other folder. Or load directly in Python:
 
 .. code-block:: python

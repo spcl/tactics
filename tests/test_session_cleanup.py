@@ -88,7 +88,8 @@ def test_moves_with_an_unknown_scope_are_not_found(tmp_path: Path) -> None:
     assert structured.status is MoveStatus.NOT_FOUND and "no_such_kernel" in structured.reason
     assert persistent.status is MoveStatus.NOT_FOUND and "no_such_kernel" in persistent.reason
     assert mode.status is MoveStatus.NOT_FOUND and "no_such_kernel" in mode.reason
-    assert sut.list_moves(scope="no_such_kernel") == []
+    with pytest.raises(ValueError, match="no_such_kernel"):
+        sut.list_moves(scope="no_such_kernel")
     assert sut.describe() == tree and sut.applied == []
 
 

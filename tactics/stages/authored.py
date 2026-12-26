@@ -25,9 +25,13 @@ from dace.transformation.passes.pattern_matching import match_patterns
 
 from tactics.paths import REPO_ROOT
 from tactics.settings import TacticsSettings
+from tactics.stages.categories import MoveName
 
 #: The environment variable naming the catalogue folder. Unset, the repository's ``catalogue``.
 CATALOGUE_ENV = "TACTICS_CATALOGUE"
+DEFAULT_CATALOGUE = REPO_ROOT / "catalogue"
+#: The kinds ``Session.applied`` holds already. An entry of such a name would replace the built-in.
+TAKEN_KINDS = frozenset({*MoveName, "write-kernel"})
 #: The row keyword of each pattern node type, as the tree and ``list_move_kinds`` name rows.
 ROW_KINDS: dict[type, str] = {
     nodes.MapEntry: "doall",
@@ -67,13 +71,16 @@ class CatalogueError(ValueError):
 
 
 def catalogue_dir() -> Path:
-    return TacticsSettings().catalogue or REPO_ROOT / "catalogue"
+    return TacticsSettings().catalogue or DEFAULT_CATALOGUE
 
 
 def load_move(folder: Path) -> AuthoredMove:
     """The authored move of ``folder`` (``<kind>/move.py``).
 
-    :raises CatalogueError: The file does not run or lacks a field, or a row is no pattern node."""
+    :raises CatalogueError: The folder is named like a built-in kind, the file does not run or lacks a field, or a row
+        is no pattern node."""
+    if folder.name in TAKEN_KINDS:
+        raise CatalogueError(f"{folder.name}: a built-in move has this name; rename the folder")
     path = folder / "move.py"
     # a catalogue entry is a file, not a package module: loaded by path, as replay loads a solution
     spec = importlib.util.spec_from_file_location(f"tactics_authored_{folder.name.replace('-', '_')}", path)
@@ -100,11 +107,13 @@ def load_move(folder: Path) -> AuthoredMove:
 
 
 def load_catalogue(folder: Path) -> dict[str, AuthoredMove]:
-    """Every entry of ``folder`` by kind. An absent folder is an empty catalogue.
+    """Every entry of ``folder`` by kind. Only :data:`DEFAULT_CATALOGUE` may be absent, which is an empty catalogue.
 
-    :raises CatalogueError: An entry does not load."""
+    :raises CatalogueError: ``folder`` is no folder, or an entry does not load."""
     if not folder.is_dir():
-        return {}
+        if folder == DEFAULT_CATALOGUE:
+            return {}
+        raise CatalogueError(f"the catalogue {folder} is not a folder ({CATALOGUE_ENV})")
     return {move.kind: move for move in map(load_move, sorted(p for p in folder.iterdir() if p.is_dir()))}
 
 
@@ -172,11 +181,3 @@ def apply_authored(sdfg: dace.SDFG, move: AuthoredMove, rows: Sequence[nodes.Nod
     except ValueError as err:
         return f"blocked by {move.transformation.__name__}: {err}"
     return None
-
-
-def sdfg_of(sdfg: dace.SDFG, node: nodes.Node | ControlFlowBlock) -> dace.SDFG:
-    """The (nested) SDFG of ``sdfg`` that holds ``node``."""
-    for nested in sdfg.all_sdfgs_recursive():
-        if any(n is node for state in nested.states() for n in state.nodes()):
-            return nested
-    raise LookupError(f"{node} is in no SDFG of {sdfg.name}")
