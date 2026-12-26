@@ -3,7 +3,7 @@
 
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-26)
 
 ### Added
 
@@ -56,20 +56,17 @@
   `Automatic`, where it read `Scope`.
 - **YAML manifests**: `plugin/tactics/plugin.toml` and the setups' `tools.toml` files are now `plugin.yaml` and
   `tools.yaml`, matching HPCAgent-Bench v1.2.0. `TACTICS_TOOL_TEXTS` names a YAML file.
-
 - **User moves in a judge** *(breaking)*: set `TACTICS_CATALOGUE_ROOT` in the judge's environment. A judge
-  loads a packet's `TACTICS_CATALOGUE` only from below its own
-  `TACTICS_CATALOGUE_ROOT`, since the files run in the judge.
+  loads a packet's `TACTICS_CATALOGUE` only from below that folder, since the files run in the judge.
 - **Default scopes**: descend all conditionals and loops so every top-level parallel map becomes its own kernel; only
   loops with no parallel maps stay whole. Removed `OPEN_DEPTH` / `open_block` heuristics.
-- **Dependencies**: require `dace-relayout>=0.6.0`; declare all direct imports with current minimum floors; use
+- **Dependencies**: require `dace-relayout>=0.6.1`; declare all direct imports with current minimum floors; use
   `OrderedSet` and `networkx` for reachability.
 - **`get_performance`** *(breaking)*: the argument `timing` is now `measure`, with `correctness` (was `check`), `half`
   (was `fast`, sizes scaled by the bench) and `full`.
 - **`compress-indices`** *(breaking)*: pass a list of read-only integer `containers` and one `dtype` in place of
   `container`, and drop `guard`. The range check runs once per array extent on the first call.
 - **`propagate-config`** *(breaking)*: `config_values` takes a list of values per symbol (`{name: [values]}`).
-
 - **`flatten-doalls`** also takes two doalls with an array handed on between their ends, and a doall whose body is one
   nested program with one doall. **`doall-fission`** splits a doall over several nests, and **`sink-invariant-guard`**
   takes a condition the doall's body computes first.
