@@ -115,6 +115,20 @@ def resummed(a: dace.float64[N], total: dace.float64[1]) -> None:
 
 
 @dace.program
+def adding_products(a: dace.float64[N], c: dace.float64[N, N], one: dace.float64[N, N]) -> None:
+    lowest = np.zeros_like(a)
+    for _ in range(T):
+        for i in range(N):
+            for j in range(N):
+                for k in range(N):
+                    c[i, j] += one[i, k] * one[k, j]
+        for i in dace.map[1:N]:
+            lowest[i] = min(a[i], a[i - 1])
+        for i in dace.map[1:N]:
+            a[i] = lowest[i]
+
+
+@dace.program
 def colliding(out: dace.float64[N], b: dace.float64[N]) -> None:
     for i in range(N):
         out[(i * i) % N] = b[i]
@@ -325,6 +339,22 @@ def test_a_total_the_body_starts_over_is_not_carried() -> None:
     (loop,) = [r for r in sdfg.all_control_flow_regions() if isinstance(r, LoopRegion)]
 
     assert list(carried(loop)) == ["a"]
+
+
+# Reproducer (never remove): canonicalize lifts the product to a contraction with beta 1, which adds onto c without a
+# read edge, so the exit was proven without c and c lost all but the first products
+def test_a_total_a_contraction_adds_onto_is_carried_and_keeps_its_value(tmp_path: Path) -> None:
+    sut = session(adding_products, tmp_path)
+    ones = np.ones((SIZE, SIZE))
+    given = {"c": np.zeros((SIZE, SIZE)), "one": ones}
+    full, _ = run(sut.sdfg, **given)
+
+    reason = exit_loop(sut)
+    early, stopped = run(sut.sdfg, **given)
+
+    assert "proven" in reason and "c" in reason.split("watching")[1], reason
+    assert stopped == ITERATIONS
+    assert_bitwise(early, full)
 
 
 def hand_loop(update: str = "t = t + 1") -> tuple[dace.SDFG, LoopRegion]:
