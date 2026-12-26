@@ -14,7 +14,7 @@ import dace
 import numpy as np
 import pytest
 from dace.sdfg import nodes
-from helpers import canonicalize_unfused
+from helpers import canonicalize_unfused, three_stages
 
 from tactics.answer_models import ProgramReport
 from tactics.records import Refusal
@@ -24,18 +24,6 @@ from tactics.wire import ROLLBACK_WINDOW, ApplyMoves, VerifyMode
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 16
-
-
-@dace.program
-def three_stages(A: dace.float64[N], C: dace.float64[N]) -> None:
-    T = np.empty_like(A)
-    U = np.empty_like(A)
-    for i in dace.map[0:N]:
-        T[i] = A[i] + 1.0
-    for i in dace.map[0:N]:
-        U[i] = T[i] * 2.0
-    for i in dace.map[0:N]:
-        C[i] = U[i] - 3.0
 
 
 def session(tmp_path: Path) -> Session:

@@ -33,6 +33,7 @@ import yaml
 from anthropic.types import Message
 from bench_run import SMALL_GRADES, SetConfig
 from dace.codegen.common import get_gpu_backend
+from helpers import scaled
 from hpcagent_agent import judge_mcp
 from hpcagent_agent import plugins as agent_plugins
 from hpcagent_agent.driver import agent_driver
@@ -1929,17 +1930,6 @@ def test_the_judge_runs_no_move_file_from_outside_its_own_catalogue_root(
         route.check_settings(RunSettings(catalogue=pathlib.Path(named)))
 
     assert not ran.exists()
-
-
-def scaled(body: str) -> str:
-    """A small program of an agent's request: ``b[i] = <body>`` over a doall."""
-    return (
-        "N = dace.symbol('N')\n\n"
-        "@dace.program\n"
-        "def scaled(a: dace.float64[N], b: dace.float64[N]):\n"
-        "    for i in dace.map[0:N]:\n"
-        f"        b[i] = {body}\n"
-    )
 
 
 @pytest.mark.integration

@@ -15,7 +15,15 @@ import pytest
 from dace import SDFG
 from dace.frontend.python.parser import DaceProgram
 from dace.transformation.interstate.state_fusion import StateFusion
-from helpers import apply_move, fusion_moves, random_vectors, run
+from helpers import (
+    apply_move,
+    fusion_moves,
+    live_and_transient,
+    producer_consumer_maps,
+    random_vectors,
+    run,
+    sibling_maps,
+)
 
 from tactics.ir.introspect import tree_rows
 from tactics.ir.names import top_level_map_entries
@@ -47,23 +55,6 @@ def two_recurrences(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) 
         b[i] = b[i - 1] + a[i]
     for i in range(1, N):
         c[i] = c[i - 1] + b[i]
-
-
-@dace.program
-def producer_consumer_maps(a: dace.float64[N], b: dace.float64[N]) -> None:
-    tmp = np.empty_like(a)
-    for i in dace.map[0:N]:
-        tmp[i] = a[i] * 2.0
-    for i in dace.map[0:N]:
-        b[i] = tmp[i] + 1.0
-
-
-@dace.program
-def sibling_maps(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
-    for i in dace.map[0:N]:
-        b[i] = a[i] * 2.0
-    for i in dace.map[0:N]:
-        c[i] = a[i] + 1.0
 
 
 def co_located(prog: DaceProgram) -> SDFG:
@@ -148,16 +139,6 @@ def test_no_moves_on_a_single_map() -> None:
             b[i] = a[i] * 2.0
 
     assert fusion_moves(one_map.to_sdfg(simplify=True)) == []
-
-
-@dace.program
-def live_and_transient(A: dace.float64[N], B: dace.float64[N], live_out: dace.float64[N], C: dace.float64[N]) -> None:
-    T = np.empty_like(A)  # transient intermediate
-    for i in dace.map[0:N]:
-        T[i] = A[i] + B[i]
-        live_out[i] = A[i] * 3.0  # a non-transient result of the same producer map
-    for i in dace.map[0:N]:
-        C[i] = T[i] * 2.0 + live_out[i]  # consumer reads both intermediates
 
 
 def map_pairs(sdfg: SDFG) -> Iterator[tuple[dace.nodes.MapEntry, dace.nodes.MapEntry]]:

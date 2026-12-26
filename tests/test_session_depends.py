@@ -8,22 +8,13 @@ lines, and the JSON snapshot of each program."""
 from pathlib import Path
 
 import dace
-import numpy as np
 import pytest
+from helpers import vertical_pair_int32 as chain
 
 from tactics.ir.depends import UnsupportedProgram
 from tactics.session import Session
 
 N = dace.symbol("N")
-
-
-@dace.program
-def chain(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
-    T = np.empty_like(A)
-    for i in dace.map[0:N]:
-        T[i] = A[i] + B[i]
-    for i in dace.map[0:N]:
-        C[i] = T[i] * 2.0
 
 
 def scoped_session(sdfg: dace.SDFG, work_dir: Path) -> Session:

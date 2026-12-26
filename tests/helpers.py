@@ -438,24 +438,22 @@ def blocks_of(sdfg: dace.SDFG, kind: type) -> int:
     return sum(isinstance(block, kind) for block in sdfg.all_control_flow_blocks())
 
 
-def same_result(session: Session, reference: dace.SDFG, sizes: Mapping[str, int], **arrays: np.ndarray | int) -> None:
-    """Run ``reference`` and the session's program on copies of ``arrays`` at ``sizes``; every array matches."""
-    expected = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in arrays.items()}
-    reference(**expected, **sizes)
-    session.sdfg(**arrays, **sizes)
-    for name, value in arrays.items():
-        if isinstance(value, np.ndarray):
-            np.testing.assert_allclose(value, expected[name], rtol=1e-14)
-
-
-def assert_same_values(reference: dace.SDFG, moved: dace.SDFG, arrays: dict[str, np.ndarray], **symbols: int) -> None:
-    """Run ``reference`` and ``moved`` on copies of ``arrays`` at ``symbols``; every array matches."""
+def assert_same_values(
+    reference: dace.SDFG,
+    moved: dace.SDFG,
+    arrays: Mapping[str, np.ndarray],
+    rtol: float = 1e-13,
+    context: str = "",
+    **symbols: int,
+) -> None:
+    """Run ``reference`` and ``moved`` on copies of ``arrays`` at ``symbols``; every array matches. ``context`` heads
+    the message of a mismatch."""
     expected = {name: value.copy() for name, value in arrays.items()}
     actual = {name: value.copy() for name, value in arrays.items()}
     reference(**expected, **symbols)
     moved(**actual, **symbols)
     for name in arrays:
-        np.testing.assert_allclose(actual[name], expected[name], rtol=1e-13, err_msg=name)
+        np.testing.assert_allclose(actual[name], expected[name], rtol=rtol, err_msg=f"{context}{name}")
 
 
 def without_guids(value: object) -> object:
@@ -543,3 +541,101 @@ def two_kernels(tmp_path: Path, gpu: bool) -> tuple[Session, str, str]:
     session = Session(chain.to_sdfg(simplify=True), targets=Targets(gpu=gpu), work_dir=str(tmp_path))
     first, second = (kernel.name for kernel in session.default_scopes())
     return session, first, second
+
+
+@dace.program
+def three_stages(A: dace.float64[N], C: dace.float64[N]) -> None:
+    T = np.empty_like(A)
+    U = np.empty_like(A)
+    for i in dace.map[0:N]:
+        T[i] = A[i] + 1.0
+    for i in dace.map[0:N]:
+        U[i] = T[i] * 2.0
+    for i in dace.map[0:N]:
+        C[i] = U[i] - 3.0
+
+
+@dace.program
+def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
+    tmp = np.empty_like(A)
+    for i in dace.map[0:N]:
+        tmp[i] = A[i] + B[i]
+    for i in dace.map[0:N]:
+        C[i] = tmp[i] * 2.0
+
+
+@dace.program
+def add_then_double(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
+    t = np.empty_like(a)
+    for i in dace.map[0:N]:
+        t[i] = a[i] + b[i]
+    for i in dace.map[0:N]:
+        c[i] = t[i] * 2.0
+
+
+#: More steps than canonicalization's unroll limit (10), so each time loop of ``two_time_loops`` stays a loop a
+#: persistent kernel can run.
+STEPS = 12
+
+
+@dace.program
+def two_time_loops(A: dace.float64[N], B: dace.float64[N]) -> None:
+    for _t in range(STEPS):
+        for i in dace.map[0:N]:
+            A[i] = A[i] * 0.5 + 1.0
+    for _t in range(STEPS):
+        for i in dace.map[0:N]:
+            B[i] = B[i] * 0.5 + A[i]
+
+
+#: The size of the programs below: a 32-bit ``N``, DaCe's default for a symbol without a dtype.
+N32 = dace.symbol("N")
+
+
+@dace.program
+def vertical_pair_int32(A: dace.float64[N32], B: dace.float64[N32], C: dace.float64[N32]) -> None:
+    T = np.empty_like(A)  # transient -> the two maps fuse vertically
+    for i in dace.map[0:N32]:
+        T[i] = A[i] + B[i]
+    for i in dace.map[0:N32]:
+        C[i] = T[i] * 2.0
+
+
+@dace.program
+def live_and_transient(
+    A: dace.float64[N32], B: dace.float64[N32], live_out: dace.float64[N32], C: dace.float64[N32]
+) -> None:
+    T = np.empty_like(A)  # transient producer output
+    for i in dace.map[0:N32]:
+        T[i] = A[i] + B[i]
+        live_out[i] = A[i] * 3.0  # a second, non-transient producer output
+    for i in dace.map[0:N32]:
+        C[i] = T[i] * 2.0 + live_out[i]  # consumer reads both
+
+
+@dace.program
+def producer_consumer_maps(a: dace.float64[N32], b: dace.float64[N32]) -> None:
+    tmp = np.empty_like(a)
+    for i in dace.map[0:N32]:
+        tmp[i] = a[i] * 2.0
+    for i in dace.map[0:N32]:
+        b[i] = tmp[i] + 1.0
+
+
+@dace.program
+def sibling_maps(a: dace.float64[N32], b: dace.float64[N32], c: dace.float64[N32]) -> None:
+    for i in dace.map[0:N32]:
+        b[i] = a[i] * 2.0
+    for i in dace.map[0:N32]:
+        c[i] = a[i] + 1.0
+
+
+def scaled(body: str) -> str:
+    """A small program of an agent's request: ``b[i] = <body>`` over a doall."""
+    return (
+        "N = dace.symbol('N')\n\n"
+        "@dace.program\n"
+        "def scaled(a: dace.float64[N], b: dace.float64[N]):\n"
+        "    for i in dace.map[0:N]:\n"
+        f"        b[i] = {body}\n"
+    )

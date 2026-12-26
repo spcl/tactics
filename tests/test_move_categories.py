@@ -8,11 +8,10 @@ its moves, is refused each by name, and runs none of them by default."""
 from typing import cast
 
 import dace
-import numpy as np
 import pydantic
 import pytest
 from dace.sdfg import nodes
-from helpers import dace_gpu_backend
+from helpers import dace_gpu_backend, vertical_pair
 from hpcagent_bench import config
 
 from tactics.answer_models import Device, Legality, Move, MoveKind, Reach
@@ -45,15 +44,6 @@ ALWAYS_ON = {ROLLBACK, *RUN_ON_KINDS}
 GPU_MOVES = {kind for kind, row in MOVES.items() if row.device is Device.GPU}
 CUDA_MOVES = {kind for kind, row in MOVES.items() if row.backend == "cuda"}
 FUSIONS = ("for-fusion", "doall-fusion", "snapshot-reads")
-
-
-@dace.program
-def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
-    tmp = np.empty_like(A)
-    for i in dace.map[0:N]:
-        tmp[i] = A[i] + B[i]
-    for i in dace.map[0:N]:
-        C[i] = tmp[i] * 2.0
 
 
 def canonical(disabled: tuple[str, ...] = (), gpu: bool = False) -> Session:

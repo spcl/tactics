@@ -8,11 +8,11 @@ and a finalize that leaves the session where it was."""
 from pathlib import Path
 
 import dace
-import numpy as np
 import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
+from helpers import three_stages
 
 from tactics.answer_models import MoveResult
 from tactics.records import MoveStatus
@@ -21,18 +21,6 @@ from tactics.session import Codegen, KernelOutcome, Session
 from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
-
-
-@dace.program
-def three_stages(A: dace.float64[N], C: dace.float64[N]) -> None:
-    T = np.empty_like(A)
-    U = np.empty_like(A)
-    for i in dace.map[0:N]:
-        T[i] = A[i] + 1.0
-    for i in dace.map[0:N]:
-        U[i] = T[i] * 2.0
-    for i in dace.map[0:N]:
-        C[i] = U[i] - 3.0
 
 
 @dace.program

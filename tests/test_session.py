@@ -14,6 +14,8 @@ import numpy as np
 import pytest
 from dace import SDFG
 from dace.sdfg.performance_evaluation import work_depth
+from helpers import live_and_transient
+from helpers import vertical_pair_int32 as vertical_pair
 
 from tactics.ir import introspect
 from tactics.ir.names import top_level_map_entries
@@ -23,25 +25,6 @@ from tactics.stages.canonicalize import Targets
 from tactics.stages.scopes import row_kernel_names
 
 N = dace.symbol("N")
-
-
-@dace.program
-def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
-    T = np.empty_like(A)  # transient -> the two maps fuse vertically
-    for i in dace.map[0:N]:
-        T[i] = A[i] + B[i]
-    for i in dace.map[0:N]:
-        C[i] = T[i] * 2.0
-
-
-@dace.program
-def live_and_transient(A: dace.float64[N], B: dace.float64[N], live_out: dace.float64[N], C: dace.float64[N]) -> None:
-    T = np.empty_like(A)  # transient producer output
-    for i in dace.map[0:N]:
-        T[i] = A[i] + B[i]
-        live_out[i] = A[i] * 3.0  # a second, non-transient producer output
-    for i in dace.map[0:N]:
-        C[i] = T[i] * 2.0 + live_out[i]  # consumer reads both
 
 
 @dace.program

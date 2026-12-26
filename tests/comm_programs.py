@@ -12,6 +12,7 @@ collectives, one per row; and two programs that break the rules of a request in 
 name. Parsed and canonicalized only; no test here launches ranks."""
 
 import dace
+from dace.sdfg import nodes
 from mpi4py import MPI
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -129,6 +130,21 @@ def return_with_a_receive(ghost: dace.float64[1], flag: dace.int32[1], left: dac
         MPI.COMM_WORLD.Irecv(ghost, left, 0, req[0])
         return
     MPI.Request.Waitall(req)
+
+
+def scalar_input(state: dace.SDFGState, node: nodes.LibraryNode, connector: str, name: str) -> None:
+    state.add_edge(state.add_read(name), None, node, connector, dace.Memlet(f"{name}[0]"))
+
+
+def doall(state: dace.SDFGState, read: str, write: str) -> None:
+    state.add_mapped_tasklet(
+        f"from_{read}_to_{write}",
+        {"i": f"0:{N}"},
+        {"x": dace.Memlet(f"{read}[i]")},
+        "y = x + 1.0",
+        {"y": dace.Memlet(f"{write}[i]")},
+        external_edges=True,
+    )
 
 
 #: Every fixture, by name.
