@@ -229,7 +229,6 @@ def called_binding(spec: BenchSpec, bench: BenchTarget, requests: Requests) -> B
     """The binding the judge calls the submission through when ``requests`` split an argument (``unzip``), or ``None``
     for the kernel's own."""
     from hpcagent_bench.harness import native_marshal
-    from hpcagent_bench.harness.mpi_descriptor import binding_ndims
     from hpcagent_bench.harness.requests_api import Requests as BenchRequests
     from hpcagent_bench.harness.requests_api import kernel_arrays, kernel_dtypes
     from hpcagent_bench.support.bindings.contract import binding_from_spec
@@ -237,8 +236,8 @@ def called_binding(spec: BenchSpec, bench: BenchTarget, requests: Requests) -> B
     if not any(isinstance(op, Unzip) for op in requests.operations):
         return None
     own = binding_from_spec(spec)
-    held = kernel_arrays(own, binding_ndims(own), kernel_dtypes(spec, own, bench.datatype))
-    regroups, _ = BenchRequests.validate(requests).single_node(held)
+    held = kernel_arrays(own, kernel_dtypes(spec, own, bench.datatype))
+    regroups = BenchRequests.validate(requests).single_node(held).regroups
     return native_marshal.kernel_binding(own, regroups)
 
 
