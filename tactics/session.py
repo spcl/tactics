@@ -788,6 +788,19 @@ class KernelTuning:
     #: The blocks of its body that run as its one persistent kernel.
     persistent: frozenset[str] = frozenset()
 
+    def moves(self) -> list[str]:
+        """The moves that made it, as an answer names them."""
+        made = [f"{SET_SCHEDULE_GPU} {label}" for label in self.gpu_choices]
+        made += [f"{done.move.kind} {' '.join(done.move.labels)}" for done in self.device_moves]
+        made += [f"{SET_FP_MODE} {self.fp_mode}"] if self.fp_mode is not None else []
+        return made + ([f"{PERSISTENT_KERNEL} {' '.join(sorted(self.persistent))}"] if self.persistent else [])
+
+
+def dropped_tuning(tuning: Mapping[str, KernelTuning], names: Iterable[str]) -> str | None:
+    """What a change that removes the kernels ``names`` tells the agent of their ``tuning``. ``None``: they had none."""
+    dropped = [f"{', '.join(made)} of {name}" for name in names if name in tuning and (made := tuning[name].moves())]
+    return f"dropped with the kernel: {'; '.join(dropped)}" if dropped else None
+
 
 def keep_labels(body: dace.SDFG, before: Container[str], made: Sequence[str]) -> None:
     """Name the rows of ``body`` that ``before`` does not hold ``made``, in tree order, so what the agent read names
@@ -1272,6 +1285,12 @@ class Session:
     def tune(self, name: str, **changes: Any) -> None:
         """Set the fields ``changes`` of kernel ``name``'s :class:`KernelTuning`."""
         self.tuning = {**self.tuning, name: dataclasses.replace(self.tuning_of(name), **changes)}
+
+    def drop_tuning(self, names: Sequence[str]) -> str | None:
+        """Forget the tuning of the removed kernels ``names``. What the answer says of it (:func:`dropped_tuning`)."""
+        dropped = dropped_tuning(self.tuning, names)
+        self.tuning = {kernel: tuned for kernel, tuned in self.tuning.items() if kernel not in names}
+        return dropped
 
     def remember(self) -> None:
         """Keep the program as it was before the change :meth:`atomic` is running, for :meth:`undo`. The last
@@ -2352,6 +2371,7 @@ class Session:
         with self.atomic():
             assert self.checkpoint is not None, "run_on runs under atomic"
             kept_applied, history = len(self.applied), list(self.history)
+            dropped = dropped_tuning(self.tuning, names) if len(names) > 1 else None  # several are merged into one
             outcome = self.placed_on(kind, device, names)
             if isinstance(outcome, Refused):
                 self.restore(self.checkpoint)
@@ -2359,7 +2379,9 @@ class Session:
                 return illegal(kind, names, outcome)
             del self.applied[kept_applied:]
             self.history[:] = history
-            return self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=names, reason=outcome))
+            return self.recorded(
+                MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=names, reason=outcome, warning=dropped)
+            )
 
     def placed_on(self, kind: str, device: str, names: tuple[str, ...]) -> str | Refused:
         """:meth:`run_on`'s change, without its bookkeeping: what it did, or why it refuses."""
@@ -3189,14 +3211,19 @@ class Session:
         rows = self.named_rows("define-scope", names)
         if isinstance(rows, MoveResult):
             return rows
+        before = self.kernels()
         lowered = lower_group_to_external_call(self.sdfg, rows)
         if isinstance(lowered, str):
             reason = lowered if isinstance(lowered, Refused) else Refused(lowered, Refusal.WRONG_ROW_KIND)
             return illegal("define-scope", names, reason)
         self.unplaced = None
+        # by identity: the new kernel may have the name of one it took in
+        kept = self.kernels()
+        warning = self.drop_tuning([name for name, ext in before.items() if kept.get(name) is not ext])
         self.bump(names)
+        name = lowered[0].name
         return self.recorded(
-            MoveResult(status=MoveStatus.APPLIED, kind="define-scope", labels=names, reason=lowered[0].name)
+            MoveResult(status=MoveStatus.APPLIED, kind="define-scope", labels=names, reason=name, warning=warning)
         )
 
     @undone_on_failure
@@ -3227,9 +3254,11 @@ class Session:
                 desc.transient = True
         ext.expand(find_state_of_node(self.sdfg, ext), "DaceReference")
         inline_top_level_nsdfgs(self.sdfg)
-        self.tuning = {kernel: tuned for kernel, tuned in self.tuning.items() if kernel != name}
+        warning = self.drop_tuning([name])
         self.bump()
-        return self.recorded(MoveResult(status=MoveStatus.APPLIED, kind="unset-scope", labels=(name,), reason=name))
+        return self.recorded(
+            MoveResult(status=MoveStatus.APPLIED, kind="unset-scope", labels=(name,), reason=name, warning=warning)
+        )
 
     def kernel_graph(self) -> KernelGraph:
         """What can reach every kernel argument and program output (:func:`kernel_dependencies`), once per change."""

@@ -11,6 +11,7 @@ import pytest
 from comm_programs import residual_in_time_loop
 from dace.libraries.comm.nodes.node import CommNode
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
+from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.sdfg import nodes, utils
 from dace.sdfg.state import ControlFlowRegion, SDFGState
 from dace.transformation import transformation as xf
@@ -68,6 +69,32 @@ def test_a_persistent_kernel_merges_with_the_next_one(tmp_path: Path) -> None:
     assert done.status is MoveStatus.APPLIED, done.reason
     (merged,) = sut.kernels()
     assert len(sut.persistent_of(merged)) == 2
+
+
+@pytest.mark.parametrize("change", ["run-on-cpu-persistent", "set_scope", "unset_scope"])
+def test_a_change_that_removes_a_tuned_kernel_says_what_it_dropped(tmp_path: Path, change: str) -> None:
+    """Reproducer (never remove): the merged kernel built in another FP mode and no answer said so. A scope around a
+    kernel kept the tuning under the name of the kernel it took in."""
+    sut, names = scoped(two_time_loops, tmp_path)
+    sut.apply_move("set-fp-mode", [], fp_mode="fast-math", scope=names[0], because="rounding is fine")
+    homes = [str(state.label) for node, state in sut.sdfg.all_nodes_recursive() if isinstance(node, ExternalCall)]
+
+    if change == "set_scope":
+        done = sut.set_scope(homes)
+    elif change == "unset_scope":
+        done = sut.unset_scope(names[0])
+    else:
+        done = sut.apply_move(change, names)
+
+    assert done.status is MoveStatus.APPLIED, done.reason
+    assert done.warning == f"dropped with the kernel: set-fp-mode fast-math of {names[0]}"
+    assert all(sut.mode_of(name) is None for name in [*names, *sut.kernels()])
+
+
+def test_a_merge_of_untuned_kernels_warns_of_nothing(tmp_path: Path) -> None:
+    sut, names = scoped(two_time_loops, tmp_path)
+
+    assert sut.apply_move("run-on-cpu-persistent", names).warning is None
 
 
 def test_rollback_past_a_merge_on_a_full_history_reaches_the_program_before(
