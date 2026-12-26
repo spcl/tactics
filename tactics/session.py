@@ -181,7 +181,6 @@ from tactics.stages.layout import (
     laid_out,
     layout_operation,
     local_operation,
-    locally_laid_out,
     names_locals,
     physical_inputs,
     planar,
@@ -2039,9 +2038,10 @@ class Session:
                 return []
             assert scope is not None, "scope_refusal requires one"
             entry, state = cast(nodes.MapEntry, rows[labels[0]][0]), rows[labels[0]][1]
-            if kind == SET_SCHEDULE_GPU and self.in_persistent_run(scope, state, self.move_programs(scope)[0]):
+            if self.in_persistent_run(scope, state, self.move_programs(scope)[0]):
                 assert state is not None, "a doall row has its state"
-                if gpu_role(state, entry) == "kernel":  # it takes a block only, which the persistent kernel sets
+                # the persistent kernel sets the CPU schedule, and the thread block, all a GPU kernel doall takes
+                if kind == SET_SCHEDULE_CPU or gpu_role(state, entry) == "kernel":
                     return []
             held = self.tuning_of(scope).gpu_choices.get(labels[0], GpuChoice())
             current = schedule_text(entry) if kind == SET_SCHEDULE_CPU else held.text()
@@ -2232,9 +2232,9 @@ class Session:
         """Whether ``state`` of kernel ``scope``'s ``body`` lies in a block that runs as the kernel's persistent run."""
         return scope is not None and lies_in(state, self.persistent_of(scope), body)
 
-    def own_block_refusal(self, scope: str, run: Sequence[str]) -> Refused | None:
-        """Why the blocks ``run`` of kernel ``scope`` cannot run persistent: a doall in them holds a thread block that
-        ``set-schedule-gpu`` chose, and a persistent kernel sets one block for all its doalls."""
+    def own_schedule_refusal(self, scope: str, run: Sequence[str]) -> Refused | None:
+        """Why the blocks ``run`` of kernel ``scope`` cannot run persistent: a doall in them holds a thread block or an
+        OpenMP schedule of its own, and a persistent kernel sets one for all its doalls."""
         body = self.move_programs(scope)[0]
         rows = tree_rows(body)
         chosen = [
@@ -2242,11 +2242,24 @@ class Session:
             for label, choice in self.tuning_of(scope).gpu_choices.items()
             if choice.block and lies_in(rows[label][1], set(run), body)
         ]
-        if not chosen:
+        if chosen:
+            return Refused(
+                f"{', '.join(chosen)} has a thread block of its own, and a persistent kernel sets one for all its "
+                "doalls. Roll set-schedule-gpu back first.",
+                Refusal.ARGUMENT,
+            )
+        if kernel_device(self.kernel(scope)) != "cpu":
+            return None
+        scheduled = [
+            label
+            for label, (node, state) in rows.items()
+            if isinstance(node, nodes.MapEntry) and schedule_text(node) != "default" and lies_in(state, set(run), body)
+        ]
+        if not scheduled:
             return None
         return Refused(
-            f"{', '.join(chosen)} has a thread block of its own, and a persistent kernel sets one for all its doalls. "
-            "Roll set-schedule-gpu back first.",
+            f"{', '.join(scheduled)} has an OpenMP schedule of its own, and a persistent kernel shares the work of all "
+            "its doalls out statically. Set the schedule to default first.",
             Refusal.ARGUMENT,
         )
 
@@ -2275,9 +2288,9 @@ class Session:
         blocks = run_blocks(rows)
         if isinstance(blocks, Refused):
             return illegal(PERSISTENT_KERNEL, names, blocks)
-        own_block = self.own_block_refusal(scope, blocks)
-        if own_block is not None:
-            return illegal(PERSISTENT_KERNEL, names, own_block)
+        own_schedule = self.own_schedule_refusal(scope, blocks)
+        if own_schedule is not None:
+            return illegal(PERSISTENT_KERNEL, names, own_schedule)
         ext = kernels[scope]
         blocked = megakernel_refusal(ext, kernel_device(ext), blocks)
         if blocked is not None:
@@ -2404,7 +2417,7 @@ class Session:
         if not runs:
             return Refused(f"{merged} holds no for loop or run of blocks with doalls to run as one.", Refusal.ARGUMENT)
         run = max(runs, key=len)
-        blocked = self.own_block_refusal(merged, run) or megakernel_refusal(self.kernel(merged), device, run)
+        blocked = self.own_schedule_refusal(merged, run) or megakernel_refusal(self.kernel(merged), device, run)
         if blocked is not None:
             return blocked
         self.tune(merged, persistent=frozenset(run))
@@ -2579,7 +2592,7 @@ class Session:
         converted, the bench gets no request, and the move may come after any other."""
         try:
             op = local_operation(operation, self.sdfg)
-            laid = locally_laid_out(self.sdfg, op)
+            laid = laid_out(self.sdfg, (op,))
         except ValueError as err:  # relayout's refusal, naming what it cannot lay out
             return illegal(RELAYOUT, (), Refused(str(err), Refusal.ARGUMENT))
 
@@ -2898,6 +2911,10 @@ class Session:
             if kind in DEVICE_KINDS:
                 normalize_labels(target, self.namer)  # the lowering's own rows, which are none this move makes
             labels_now = self.labels_in(scope, target)
+            ran_persistent = (
+                self.persistent_of(scope) if scope is not None and kind not in DEVICE_KINDS else frozenset()
+            )
+            persistent = [b for b in target.all_control_flow_blocks(recursive=True) if b.label in ran_persistent]
             made = plan.commit()
             if isinstance(made, Refused):  # the rewrite may have stopped halfway
                 self.restore(self.checkpoint)
@@ -2929,6 +2946,15 @@ class Session:
                 self.namer.retire(consumed)
                 normalize_labels(target, self.namer)
                 consumed = ()
+                if persistent:
+                    left = set(target.all_control_flow_blocks(recursive=True))
+                    renamed = [b.label for b in persistent if b in left]
+                    ext, device = self.kernels()[scope], self.devices().get(scope, "cpu")
+                    if len(renamed) != len(persistent) or megakernel_refusal(ext, device, renamed) is not None:
+                        self.restore(self.checkpoint)
+                        why = f"{kind} would take apart the persistent run {sorted(ran_persistent)} of {scope}: roll it back first."
+                        return illegal(kind, names, Refused(why, Refusal.WRONG_ROW_KIND))
+                    self.tune(scope, persistent=frozenset(renamed))
                 if self.unplaced is not None and kind not in DEVICE_KINDS:
                     self.keep_valid_gpu_choices(scope)
                     self.lower_again()

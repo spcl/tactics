@@ -493,7 +493,12 @@ def scheduled_kernel(
         boundary = with_megakernel_blocks(boundary, persistent)
     sdfg = kernel_form(device).schedule(boundary)
     if persistent:
-        persistent_loops(sdfg, device, persistent)
+        blocks = {block.label for block in boundary.standalone_sdfg.all_control_flow_blocks(recursive=True)}
+        if not persistent <= blocks or not persistent_loops(sdfg, device, persistent):
+            raise ValueError(
+                f"the blocks {sorted(persistent)} of kernel {ext.name} run as no persistent kernel any more; its body "
+                f"has {sorted(blocks)}"
+            )
     elif device == "gpu" and launches(sdfg) > 1 and not thread_block_maps(sdfg):
         # one scope is one kernel: its doalls (a branch of each, a run of them) launch as one persistent kernel.
         # shortcut: DaCe's megakernel takes flat kernels only, so a body with thread-block maps (a block reduction)

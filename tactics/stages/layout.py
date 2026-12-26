@@ -47,7 +47,6 @@ __all__ = [
     "layout_operation",
     "planar",
     "local_operation",
-    "locally_laid_out",
     "names_locals",
     "logical_outputs",
     "physical_inputs",
@@ -131,12 +130,6 @@ def checked_operation(raw: Mapping[str, object], allowed: tuple[Action, ...], sc
 def local_operation(raw: Mapping[str, object], program: dace.SDFG) -> Operation:
     """``raw`` as an operation on arrays ``program`` makes itself."""
     return checked_operation(raw, LOCAL_ACTIONS, " on an internal array")
-
-
-def locally_laid_out(program: dace.SDFG, op: Operation) -> dace.SDFG:
-    """A copy of ``program`` with its own array(s) ``op`` names laid out in place: nothing is converted, since no
-    caller sees them."""
-    return laid_out(program, (op,))
 
 
 def arguments(program: dace.SDFG) -> dict[str, data.Array]:

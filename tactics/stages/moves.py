@@ -2106,7 +2106,7 @@ def plan_set_schedule_cpu(
     row: Row, schedule: str | None, chunk: int | None, threads: int | None, in_persistent: bool = False
 ) -> Rewrite | str:
     """The OpenMP schedule of the outermost doall ``row``, its chunk and its team size (``None``: no clause).
-    ``in_persistent``: the doall runs inside a persistent kernel's team, which sets the team size."""
+    ``in_persistent``: the doall runs inside a persistent kernel, whose team shares its work out statically."""
     entry, state = cast(tuple[nodes.MapEntry, SDFGState], row)
     label = entry.map.label
     if in_doall(entry, state):
@@ -2114,6 +2114,12 @@ def plan_set_schedule_cpu(
             f"{label} runs inside another doall, whose threads each run it in order, so a schedule changes nothing; "
             "set the schedule of the outermost doall.",
             Refusal.WRONG_ROW_KIND,
+        )
+    if in_persistent:
+        return Refused(
+            f"{label} runs inside a persistent kernel, whose team shares the work of every doall out statically, so a "
+            "schedule or a team size changes nothing.",
+            Refusal.ARGUMENT,
         )
     if schedule is None or schedule not in CPU_SCHEDULES:
         return Refused(
@@ -2126,12 +2132,6 @@ def plan_set_schedule_cpu(
         )
     if threads is not None and threads < MIN_TEAM_SIZE:
         return Refused(f"threads is a positive team size; not {threads}.", Refusal.ARGUMENT)
-    if threads is not None and in_persistent:
-        return Refused(
-            f"{label} runs inside a persistent kernel, whose team runs every doall of it; threads changes nothing there. "
-            "Leave threads out.",
-            Refusal.ARGUMENT,
-        )
 
     def commit() -> None:
         entry.map.omp_schedule = CPU_SCHEDULES[schedule]
