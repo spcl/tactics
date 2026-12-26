@@ -13,7 +13,7 @@ from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
 from dace.symbolic_facts import Predicate
-from helpers import extract_nest_to_sdfg
+from helpers import extract_nest_to_sdfg, lower_nests_to_external_call, parallel_top_level_maps
 
 from tactics.ir.extract import (
     Boundary,
@@ -25,7 +25,6 @@ from tactics.ir.extract import (
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
-from tactics.stages.scopes import lower_nests_to_external_call, parallel_top_level_maps
 
 N = dace.symbol("N")
 

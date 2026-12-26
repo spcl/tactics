@@ -13,12 +13,18 @@ from pathlib import Path
 import dace
 import pytest
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls, kernel_bodies, params_and_args
-from helpers import BenchKernel, bench_kernel, emit_sources, extract_nest_to_sdfg, signature_order
+from helpers import (
+    BenchKernel,
+    bench_kernel,
+    emit_sources,
+    extract_nest_to_sdfg,
+    parallel_top_level_maps,
+    signature_order,
+)
 from test_placement_sequence_fuzz import fresh
 
 from tactics.ir.extract import Boundary
 from tactics.records import MoveStatus
-from tactics.stages.scopes import parallel_top_level_maps
 
 N = dace.symbol("N")
 

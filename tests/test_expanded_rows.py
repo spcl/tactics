@@ -2,71 +2,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""Scope metrics: the work and depth a scheduling agent reads per scope."""
+"""An expanded kernel row of the tree: the work and depth it carries, and how long it stays open."""
 
 import dace
-import sympy
 from dace.sdfg import nodes
-from dace.sdfg.state import LoopRegion
 
-from tactics.ir.names import top_level_map_entries
 from tactics.session import Session
-from tactics.stages.moves import ScopeMetrics, scope_metrics
 
 N = dace.symbol("N")
-TSTEPS = dace.symbol("TSTEPS")
 
 
 @dace.program
 def vector_add(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
     for i in dace.map[0:N]:
         C[i] = A[i] + B[i]
-
-
-@dace.program
-def stencil_sweeps(A: dace.float64[N], B: dace.float64[N]) -> None:
-    for t in range(TSTEPS):
-        for i in dace.map[1 : N - 1]:
-            B[i] = A[i - 1] + A[i] + A[i + 1]
-
-
-def top_level_maps(sdfg: dace.SDFG) -> list[dace.nodes.MapEntry]:
-    return [entry for state in sdfg.states() for entry in top_level_map_entries(state)]
-
-
-def assert_symbolic(actual: sympy.Expr, expected: sympy.Expr) -> None:
-    assert dace.symbolic.equal(actual, expected) is True, f"{actual} != {expected}"
-
-
-def test_a_vector_add_does_one_operation_per_element_at_depth_one() -> None:
-    sdfg = vector_add.to_sdfg(simplify=True)
-    (entry,) = top_level_maps(sdfg)
-    metrics = scope_metrics(sdfg, entry)
-    assert isinstance(metrics, ScopeMetrics)
-    assert_symbolic(metrics.work, N)
-    assert_symbolic(metrics.depth, 1)
-
-
-def test_a_loop_around_a_stencil_map_scales_work_and_depth_by_the_sweeps() -> None:
-    sdfg = stencil_sweeps.to_sdfg(simplify=True)
-    (loop,) = [block for block in sdfg.nodes() if isinstance(block, LoopRegion)]
-    (entry,) = top_level_maps(sdfg)
-    assert entry in [node for state in loop.states() for node in state.nodes()]
-    in_map = scope_metrics(sdfg, entry)
-    in_loop = scope_metrics(sdfg, loop)
-    assert_symbolic(in_map.work, 2 * N - 4)
-    assert_symbolic(in_map.depth, 2)
-    assert_symbolic(in_loop.work, TSTEPS * (2 * N - 4))
-    assert_symbolic(in_loop.depth, 2 * TSTEPS)
-
-
-def test_scope_metrics_leaves_the_program_untouched() -> None:
-    sdfg = stencil_sweeps.to_sdfg(simplify=True)
-    before = sdfg.to_json()
-    (loop,) = [block for block in sdfg.nodes() if isinstance(block, LoopRegion)]
-    scope_metrics(sdfg, loop)
-    scope_metrics(sdfg, top_level_maps(sdfg)[0])
-    assert sdfg.to_json() == before
 
 
 def kernel_state(session: Session) -> str:

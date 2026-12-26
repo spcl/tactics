@@ -10,7 +10,7 @@ import pytest
 from dace.sdfg import nodes
 
 from tactics.stages import expand
-from tactics.stages.expand import implementations, in_doall, is_device_implementation
+from tactics.stages.expand import DEVICE_TARGET, implementation_target, implementations, in_doall
 
 N = dace.symbol("N", dtype=dace.int64)
 M = dace.symbol("M", dtype=dace.int64)
@@ -48,7 +48,9 @@ def test_a_call_inside_a_doall_is_offered_no_device_library(every_library_instal
     inside = in_doall(node, state)
 
     assert inside, "the call sits in the doall's body"
-    assert not any(is_device_implementation(i) for i in implementations(node, gpu=True, inside_doall=inside))
+    assert not any(
+        implementation_target(i) == DEVICE_TARGET for i in implementations(node, gpu=True, inside_doall=inside)
+    )
 
 
 def test_a_call_outside_any_doall_is_offered_the_device_library(every_library_installed: None) -> None:
@@ -57,4 +59,4 @@ def test_a_call_outside_any_doall_is_offered_the_device_library(every_library_in
     inside = in_doall(node, state)
 
     assert not inside
-    assert any(is_device_implementation(i) for i in implementations(node, gpu=True, inside_doall=inside))
+    assert any(implementation_target(i) == DEVICE_TARGET for i in implementations(node, gpu=True, inside_doall=inside))

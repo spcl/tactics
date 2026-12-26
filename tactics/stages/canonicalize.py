@@ -43,8 +43,7 @@ MAX_STATEMENTS = 200
 
 @dataclass(frozen=True, slots=True)
 class Targets:
-    """Devices the program may run on (the CPU always, the GPU opt-in), and the largest default scope: a parallel
-    map whose body holds more statements (tasklets) is split before it becomes a kernel."""
+    """Devices the program may run on (the CPU always, the GPU opt-in), and the largest default scope."""
 
     gpu: bool = False
     max_statements: int = MAX_STATEMENTS

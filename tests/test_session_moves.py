@@ -1012,10 +1012,7 @@ def test_a_guarded_doall_is_listed_exactly_when_a_full_trial_hoists_it(program: 
         entry, state = rows[0]
         assert state is not None, "a guarded doall is a node of a state"
         trial = copy.deepcopy(state.sdfg.root_sdfg)
-        trial_state = state_of_map(trial, entry.map.label)
-        (trial_entry,) = [
-            n for n in trial_state.nodes() if isinstance(n, nodes.MapEntry) and n.map.label == entry.map.label
-        ]
+        trial_state, trial_entry = state_of_map(trial, entry.map.label)
         hoists = bool(hoist_map_invariant_guards(trial_state.sdfg, target=trial_entry))
 
         assert ((entry.map.label,) in listed) == hoists, entry.map.label

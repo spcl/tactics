@@ -16,7 +16,14 @@ import pytest
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion, SDFGState
-from helpers import assert_same_values, canonicalize_unfused, content_of, session_and_reference, three_stages
+from helpers import (
+    assert_same_values,
+    canonicalize_unfused,
+    content_of,
+    parallel_top_level_maps,
+    session_and_reference,
+    three_stages,
+)
 from test_fusion_fuzz import load_program
 from test_placement import chain
 
@@ -24,7 +31,7 @@ from tactics.records import MoveStatus
 from tactics.server import Setup, started_session
 from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
-from tactics.stages.scopes import kernel_arguments, parallel_top_level_maps
+from tactics.stages.scopes import kernel_arguments
 from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)

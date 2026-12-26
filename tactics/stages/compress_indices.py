@@ -10,8 +10,9 @@ accepted gap. ``compress-indices-assumed`` has one body, reading the narrowed ar
 
 from __future__ import annotations
 
+import ast
 import copy
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 
 import dace
 import numpy as np
@@ -20,9 +21,10 @@ from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
 from dace.libraries.standard.nodes.external_call import external_calls
 from dace.properties import CodeBlock
 from dace.sdfg import nodes
+from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, SDFGState
 from dace.sdfg.utils import set_nested_sdfg_parent_references
-from ordered_set import OrderedSet
+from dace.utils import find_new_name
 
 from tactics.records import Refusal, Refused
 
@@ -43,44 +45,9 @@ NARROW_DTYPES: dict[str, tuple[dtypes.typeclass, int, int]] = {
 }
 
 
-def all_sdfgs(sdfg: SDFG) -> list[SDFG]:
-    """``sdfg`` and every nested SDFG inside it."""
-    return list(sdfg.all_sdfgs_recursive())
-
-
-def written_arrays(sdfg: SDFG) -> OrderedSet[str]:
-    """Every root-level array name written anywhere in ``sdfg`` (including through nested SDFG connectors)."""
-    written: OrderedSet[str] = OrderedSet([])
-    for state in sdfg.states():
-        for node in state.nodes():
-            if isinstance(node, nodes.AccessNode) and state.in_degree(node) > 0:
-                written.add(node.data)
-            if isinstance(node, nodes.NestedSDFG):
-                for edge in state.out_edges(node):
-                    if edge.data.data:
-                        written.add(edge.data.data)
-    return written
-
-
-def read_arrays(sdfg: SDFG) -> OrderedSet[str]:
-    """Every array name read anywhere in ``sdfg`` (access nodes, memlets, or interstate expressions)."""
-    read: OrderedSet[str] = OrderedSet([])
-    for state in sdfg.states():
-        for node in state.nodes():
-            if isinstance(node, nodes.AccessNode) and state.out_degree(node) > 0:
-                read.add(node.data)
-    for graph in all_sdfgs(sdfg):
-        for edge in graph.all_interstate_edges():
-            for sym in edge.data.free_symbols:
-                if sym in sdfg.arrays:
-                    read.add(sym)
-    return read
-
-
 def index_candidates(sdfg: SDFG) -> list[str]:
     """Read-only integer host arrays of width >= 32 bits in ``sdfg`` that index compression can narrow."""
-    written = written_arrays(sdfg)
-    read = read_arrays(sdfg)
+    read, written = sdfg.read_and_write_sets()
     candidates: list[str] = []
     for name in sorted(sdfg.arrays):
         desc = sdfg.arrays[name]
@@ -102,7 +69,7 @@ def compression_refusal(sdfg: SDFG, containers: Sequence[str] | None, dtype: str
     if external_calls(sdfg):
         return Refused(
             "the program already has kernels: compress-indices rewrites the program before its scopes are set, so "
-            "rewind to the program before its first kernel and compress there.",
+            "return_to_phase to one before its first kernel and compress there.",
             Refusal.WRONG_ROW_KIND,
         )
     candidates = index_candidates(sdfg)
@@ -129,18 +96,19 @@ def compression_refusal(sdfg: SDFG, containers: Sequence[str] | None, dtype: str
             )
         if target_dtype.bytes >= desc.dtype.bytes:
             return Refused(f"{name!r} is already {desc.dtype}, and {dtype} is not narrower.", Refusal.ARGUMENT)
+        reader = uncastable_reader(sdfg, {name})
+        if reader is not None:
+            return Refused(
+                f"{reader} reads {name!r} and takes no cast back to {desc.dtype}, so it would compute with {dtype}.",
+                Refusal.WRONG_ROW_KIND,
+            )
     return None
 
 
-def unique_label(sdfg: SDFG, base: str) -> str:
+def new_label(sdfg: SDFG, base: str) -> str:
     """A block label starting with ``base`` that no existing block in ``sdfg`` uses."""
-    used = OrderedSet(block.label for block in sdfg.all_control_flow_blocks())
-    if base not in used:
-        return base
-    index = 1
-    while f"{base}_{index}" in used:
-        index += 1
-    return f"{base}_{index}"
+    label: str = find_new_name(base, {block.label for block in sdfg.all_control_flow_blocks()})
+    return label
 
 
 def wrap_body_in_region(sdfg: SDFG, label: str) -> ControlFlowRegion:
@@ -159,26 +127,106 @@ def wrap_body_in_region(sdfg: SDFG, label: str) -> ControlFlowRegion:
     return region
 
 
-def narrow_nested_descriptors(
-    region: ControlFlowRegion, names: OrderedSet[str], target_dtype: dtypes.typeclass
-) -> None:
-    """Give ``target_dtype`` to the descriptor inside every nested SDFG of ``region`` that a memlet of ``names`` feeds.
-    DaCe's renaming leaves nested SDFGs alone, which keep their own names for what the connectors bring in."""
+class CastReads(ast.NodeTransformer):
+    """Wraps every read of a name in a cast to its type: ``w[i] * w[i]`` becomes ``dace.int64(w[i]) *
+    dace.int64(w[i])``."""
+
+    def __init__(self, types: Mapping[str, dtypes.typeclass]) -> None:
+        self.types = types
+
+    def cast(self, node: ast.expr, name: str) -> ast.expr:
+        to = ast.Attribute(ast.Name("dace", ast.Load()), self.types[name].to_string(), ast.Load())
+        return ast.Call(to, [node], [])
+
+    def visit_Name(self, node: ast.Name) -> ast.expr:
+        return self.cast(node, node.id) if node.id in self.types and isinstance(node.ctx, ast.Load) else node
+
+    def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
+        node.slice = self.visit(node.slice)
+        if isinstance(node.value, ast.Name) and node.value.id in self.types:
+            return self.cast(node, node.value.id)
+        node.value = self.visit(node.value)
+        return node
+
+
+def cast_code(code: CodeBlock, types: Mapping[str, dtypes.typeclass]) -> None:
+    """Make ``code`` compute with every name of ``types`` at its type there."""
+    if code.get_free_symbols() & types.keys():
+        code.code = [ast.fix_missing_locations(CastReads(types).visit(statement)) for statement in code.code]
+
+
+def consumers(region: ControlFlowRegion, names: Iterable[str]) -> Iterator[MultiConnectorEdge[memlet.Memlet]]:
+    """The last edge of every path from an access node of ``names`` in ``region`` to the node that reads it."""
+    names = set(names)
     for state in region.states():
-        for node in state.nodes():
-            if not isinstance(node, nodes.NestedSDFG):
-                continue
-            inner = OrderedSet(edge.dst_conn for edge in state.in_edges(node) if edge.data.data in names)
-            for conn in inner:
-                node.sdfg.arrays[conn].dtype = target_dtype
-            if inner:
-                narrow_nested_descriptors(node.sdfg, inner, target_dtype)
+        for node in state.data_nodes():
+            if node.data in names:
+                for edge in state.out_edges(node):
+                    if not edge.data.is_empty():
+                        yield from state.memlet_tree(edge).leaves()
 
 
-def rename_in_region(region: ControlFlowRegion, rename_map: dict[str, str], target_dtype: dtypes.typeclass) -> None:
-    """Make ``region`` read the arrays of ``rename_map`` under their new names, at ``target_dtype``."""
-    region.replace_dict(rename_map, replace_keys=False)
-    narrow_nested_descriptors(region, OrderedSet(rename_map.values()), target_dtype)
+def is_view(sdfg: SDFG, node: nodes.Node) -> bool:
+    return isinstance(node, nodes.AccessNode) and isinstance(node.desc(sdfg), (dace.data.View, dace.data.Reference))
+
+
+def uncastable_reader(region: ControlFlowRegion, names: Iterable[str]) -> str | None:
+    """The label of a node that reads an array of ``names`` with no place for a cast (:func:`cast_reads`): it is
+    neither Python code nor a copy of one element. ``None`` when every reader takes one."""
+    for edge in consumers(region, names):
+        node = edge.dst
+        if isinstance(node, nodes.NestedSDFG):
+            inside = uncastable_reader(node.sdfg, [edge.dst_conn])
+            if inside is not None:
+                return inside
+        elif isinstance(node, nodes.Tasklet):
+            if node.language is not dtypes.Language.Python:
+                return str(node.label)
+        elif isinstance(node, nodes.AccessNode):
+            if edge.data.num_elements() != 1 or is_view(region.sdfg, node):
+                return str(node.data)
+        else:
+            return str(node.label)
+    return None
+
+
+def cast_reads(
+    region: ControlFlowRegion, originals: Mapping[str, dtypes.typeclass], target_dtype: dtypes.typeclass
+) -> None:
+    """Make ``region``, whose arrays ``originals`` are stored as ``target_dtype``, compute with their values at the
+    types ``originals`` gives: C computes with a narrow integer as ``int``, which overflows where the original type did
+    not. A nested SDFG has a descriptor and a name of its own for what a connector brings in.
+
+    :raises TypeError: A reader takes no cast (:func:`uncastable_reader`)."""
+    reader = uncastable_reader(region, originals)
+    if reader is not None:
+        raise TypeError(f"{reader} reads one of {sorted(originals)} and takes no cast")
+    for edge in region.all_interstate_edges():
+        cast_code(edge.data.condition, originals)
+        for name, value in edge.data.assignments.items():
+            assigned = CodeBlock(str(value))
+            cast_code(assigned, originals)
+            edge.data.assignments[name] = assigned.as_string
+    for block in region.all_control_flow_blocks():
+        for code in block.get_meta_codeblocks():
+            cast_code(code, originals)
+    nests: dict[nodes.NestedSDFG, dict[str, dtypes.typeclass]] = {}
+    for edge in list(consumers(region, originals)):
+        node, conn = edge.dst, edge.dst_conn
+        if isinstance(node, nodes.AccessNode):  # its copy converts, and its memlet may name either side
+            continue
+        original, declared = originals[edge.data.data], node.in_connectors[conn]
+        if declared.type is not None:  # code generation reads the memory as the type a connector declares
+            node.in_connectors[conn] = (
+                dtypes.pointer(target_dtype) if isinstance(declared, dtypes.pointer) else target_dtype
+            )
+        if isinstance(node, nodes.NestedSDFG):
+            node.sdfg.arrays[conn].dtype = target_dtype
+            nests.setdefault(node, {})[conn] = original
+        elif isinstance(node, nodes.Tasklet):
+            cast_code(node.code, {conn: original})
+    for node, inner in nests.items():
+        cast_reads(node.sdfg, inner, target_dtype)
 
 
 def prepend_convert_state(
@@ -189,7 +237,7 @@ def prepend_convert_state(
 ) -> None:
     """Prepend a state to ``region`` casting each array of ``siblings`` into its narrow transient sibling."""
     prior_start = region.start_block
-    convert_state = SDFGState(unique_label(sdfg, f"_convert_to_{target_dtype.to_string()}"), sdfg=sdfg)
+    convert_state = SDFGState(new_label(sdfg, f"_convert_to_{target_dtype.to_string()}"), sdfg=sdfg)
     region.add_node(convert_state, is_start_block=True)
     for name, sibling in siblings.items():
         desc = sdfg.arrays[name]
@@ -240,19 +288,22 @@ def zeroed(node: nodes.AccessNode) -> nodes.AccessNode:
 
 
 def first_call_check(
-    sdfg: SDFG, targets: Sequence[str], lo: int, hi: int, ok_name: str, extents_name: str
+    sdfg: SDFG, targets: Sequence[str], target_dtype: dtypes.typeclass, ok_name: str, extents_name: str
 ) -> ConditionalBlock:
-    """The block that sets ``ok_name[0]`` to 1 when every element of ``targets`` lies in ``[lo, hi]`` and to 0
+    """The block that sets ``ok_name[0]`` to 1 when every element of ``targets`` fits ``target_dtype`` and to 0
     otherwise, and stores the arrays' extents in ``extents_name``. It runs when an extent differs from the stored one,
     which on the first call every extent does (the stored ones start at zero)."""
-    region = ControlFlowRegion(label=unique_label(sdfg, "_compress_check"), sdfg=sdfg)
-    init_state = region.add_state(unique_label(sdfg, "_compress_check_init"), is_start_block=True)
+    region = ControlFlowRegion(label=new_label(sdfg, "_compress_check"), sdfg=sdfg)
+    init_state = region.add_state(new_label(sdfg, "_compress_check_init"), is_start_block=True)
     init_t = init_state.add_tasklet("_init_ok", {}, {"_out": dtypes.int32}, "_out = 1")
     init_state.add_edge(init_t, "_out", zeroed(init_state.add_write(ok_name)), None, memlet.Memlet(f"{ok_name}[0]"))
-    check_state = region.add_state_after(init_state, label=unique_label(sdfg, "_compress_range_check"))
+    check_state = region.add_state_after(init_state, label=new_label(sdfg, "_compress_range_check"))
     wcr = "lambda a, b: min(a, b)"
+    lo, hi = bounds_of_dtype(target_dtype)
     for name in targets:
         desc = sdfg.arrays[name]
+        # C compares an unsigned value with a negative bound as unsigned, which no value passes
+        least = max(lo, int(np.iinfo(desc.dtype.type).min))
         axis_vars = [f"_chk_d{i}" for i in range(len(desc.shape))]
         me, mx = check_state.add_map(
             f"_check_{name}",
@@ -266,7 +317,7 @@ def first_call_check(
             f"_chk_{name}",
             inputs={"_v": desc.dtype},
             outputs={"_ok": dtypes.int32},
-            code=f"_ok = 1 if (_v >= {lo} and _v <= {hi}) else 0",
+            code=f"_ok = 1 if (_v >= {least} and _v <= {hi}) else 0",
         )
         point = ", ".join(axis_vars)
         check_state.add_edge(check_state.add_read(name), None, me, "IN_src", memlet.Memlet.from_array(name, desc))
@@ -275,7 +326,7 @@ def first_call_check(
         check_state.add_edge(
             mx, "OUT_ok", zeroed(check_state.add_write(ok_name)), None, memlet.Memlet(f"{ok_name}[0]", wcr=wcr)
         )
-    store_state = region.add_state_after(check_state, label=unique_label(sdfg, "_compress_store_extents"))
+    store_state = region.add_state_after(check_state, label=new_label(sdfg, "_compress_store_extents"))
     for index, name in enumerate(targets):
         store_t = store_state.add_tasklet(
             f"_store_{name}", {}, {"_out": dtypes.int64}, f"_out = {sdfg.arrays[name].total_size}"
@@ -288,7 +339,7 @@ def first_call_check(
             memlet.Memlet(f"{extents_name}[{index}]"),
         )
     changed = " or ".join(f"{extents_name}[{i}] != ({sdfg.arrays[name].total_size})" for i, name in enumerate(targets))
-    block = ConditionalBlock(label=unique_label(sdfg, "_compress_recheck"), sdfg=sdfg)
+    block = ConditionalBlock(label=new_label(sdfg, "_compress_recheck"), sdfg=sdfg)
     block.add_branch(CodeBlock(changed), region)
     return block
 
@@ -317,7 +368,7 @@ def replace_region_with_conditional(
     for edge in pre_edges + post_edges:
         sdfg.remove_edge(edge)
     sdfg.remove_node(original_region)
-    cond_block = ConditionalBlock(label=unique_label(sdfg, "_compression_dispatch"), sdfg=sdfg)
+    cond_block = ConditionalBlock(label=new_label(sdfg, "_compression_dispatch"), sdfg=sdfg)
     cond_block.add_branch(CodeBlock(dispatch_expr), fast_region)
     cond_block.add_branch(None, original_region)
     sdfg.add_node(cond_block, is_start_block=was_start)
@@ -358,18 +409,19 @@ def compress_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: 
     targets = add_siblings(sdfg, array_names, target_dtype)
     if not targets or not sdfg.nodes():
         return 0
-    original = wrap_body_in_region(sdfg, unique_label(sdfg, "_body_original"))
+    original = wrap_body_in_region(sdfg, new_label(sdfg, "_body_original"))
     clone = copy.deepcopy(original)
     clone.sdfg = sdfg
-    clone.label = unique_label(sdfg, "_body_compressed")
+    clone.label = new_label(sdfg, "_body_compressed")
     ok_name, extents_name = sdfg.temp_data_name(), sdfg.temp_data_name()
     add_persistent(sdfg, ok_name, 1, dtypes.int32)
     add_persistent(sdfg, extents_name, len(targets), dtypes.int64)
-    lo, hi = bounds_of_dtype(target_dtype)
+    originals = {sibling: sdfg.arrays[name].dtype for name, sibling in targets.items()}
     dispatch = replace_region_with_conditional(sdfg, original, clone, f"{ok_name}[0] == 1")
-    rename_in_region(clone, targets, target_dtype)
+    clone.replace_dict(targets, replace_keys=False)
+    cast_reads(clone, originals, target_dtype)
     prepend_convert_state(sdfg, clone, targets, target_dtype)
-    insert_before(sdfg, dispatch, first_call_check(sdfg, list(targets), lo, hi, ok_name, extents_name))
+    insert_before(sdfg, dispatch, first_call_check(sdfg, list(targets), target_dtype, ok_name, extents_name))
     set_nested_sdfg_parent_references(sdfg)
     sdfg.reset_cfg_list()
     return len(targets)
@@ -381,8 +433,9 @@ def narrow_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: dt
     targets = add_siblings(sdfg, array_names, target_dtype)
     if not targets or not sdfg.nodes():
         return 0
-    region = wrap_body_in_region(sdfg, unique_label(sdfg, "_body_compressed"))
-    rename_in_region(region, targets, target_dtype)
+    region = wrap_body_in_region(sdfg, new_label(sdfg, "_body_compressed"))
+    region.replace_dict(targets, replace_keys=False)
+    cast_reads(region, {sibling: sdfg.arrays[name].dtype for name, sibling in targets.items()}, target_dtype)
     prepend_convert_state(sdfg, region, targets, target_dtype)
     set_nested_sdfg_parent_references(sdfg)
     sdfg.reset_cfg_list()

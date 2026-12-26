@@ -37,13 +37,13 @@ from tactics.stages.expand import (
     HOST_TARGET,
     device_implementations,
     implementation_target,
-    is_device_implementation,
-    is_host_implementation,
 )
 from tactics.stages.feedback import RANK_NAMES, Evidence, Origin, failed_hint, hints, kernel_label
 from tactics.stages.finalize import host_touched
 from tactics.stages.gate import GATE_REPS, GATE_SEED, example_failures
 from tactics.stages.kernel import (
+    CPU_FORM,
+    GPU_FORMS,
     KernelForm,
     KernelNumbers,
     KernelSource,
@@ -51,6 +51,12 @@ from tactics.stages.kernel import (
     Probe,
     Workload,
     bounded_probe,
+    build_cpu_library,
+    build_cuda_library,
+    build_hip_library,
+    cpu_runtime_libraries,
+    cuda_runtime_libraries,
+    hip_runtime_libraries,
     measure_kernel,
     with_megakernel_blocks,
 )
@@ -152,15 +158,12 @@ def test_set_default_implementations_gives_each_call_the_choice_made_for_it(monk
     assert [node.implementation for node in libs] == ["impl_mm_first", "impl_mm_second"]
 
 
-# Reproducer: is_device/is_host_implementation were two hand-rolled rules (stages review, expand.py).
-def test_implementation_target_names_the_single_rule_behind_both_predicates() -> None:
+# Reproducer: device and host implementations were told apart by two hand-rolled rules (stages review, expand.py).
+def test_implementation_target_is_the_single_rule_for_devices_and_hosts() -> None:
     assert implementation_target("OpenBLAS") == HOST_TARGET
     assert implementation_target("pure") is None
     assert implementation_target("MPI") is None
-    for name in device_implementations("Gemm"):
-        assert implementation_target(name) == DEVICE_TARGET
-        assert is_device_implementation(name) and not is_host_implementation(name)
-    assert is_host_implementation("OpenBLAS") and not is_device_implementation("OpenBLAS")
+    assert all(implementation_target(name) == DEVICE_TARGET for name in device_implementations("Gemm"))
 
 
 # Reproducer: host_touched counted empty (ordering-only) memlets (stages review, finalize.py).
@@ -187,7 +190,7 @@ def test_kernel_label_strips_every_split_suffix() -> None:
 # Reproducer: failure attribution was string surgery on the hint (stages review, feedback.py).
 def test_failed_hints_name_the_row_and_last_change() -> None:
     origin = Origin("lib_blas0", "opaque library call (Gemv)", ("inline-library",))
-    verdict = KernelVerdict("strict-ieee", float("inf"), float("inf"), False, float("inf"), "KeyError: '_out_gemv'")
+    verdict = KernelVerdict("strict-ieee", float("inf"), False, float("inf"), "KeyError: '_out_gemv'")
     (ranked,) = hints(Evidence("extcall_lib_blas0", verdict, ""), 0.0, origin, "inline-library on lib_blas0")
 
     assert ranked[0] == 0
@@ -318,6 +321,16 @@ def test_a_megakernel_block_of_a_four_dimensional_doall_has_the_three_dimensions
     assert len(entry.map.gpu_block_size) == 3
 
 
+# Reproducer: one kernel form per backend for builds and runtimes (stages review, kernel.py).
+def test_each_backend_builds_and_links_through_its_one_form() -> None:
+    forms = {"cpu": CPU_FORM, **GPU_FORMS}
+    assert {name: (form.build, form.runtime) for name, form in forms.items()} == {
+        "cpu": (build_cpu_library, cpu_runtime_libraries),
+        "cuda": (build_cuda_library, cuda_runtime_libraries),
+        "hip": (build_hip_library, hip_runtime_libraries),
+    }
+
+
 def oracle_boundary() -> Boundary:
     sdfg = dace.SDFG("nosyms")
     sdfg.add_array("a", [4], dace.float64)
@@ -408,7 +421,7 @@ def counting_form(calls: list[dict[str, int]]) -> KernelForm:
         calls.append(dict(sizes))
         if expected is None:
             return Failure(error="timed blew up")
-        return KernelNumbers(maxdiff=0.0, md_rel=0.0, within=True, time_us=1.0)
+        return KernelNumbers(md_rel=0.0, within=True, time_us=1.0)
 
     return KernelForm(
         language="c",
@@ -583,7 +596,7 @@ def test_plan_map_sinks_statements_and_plan_loop_refuses_no_container() -> None:
 
 # Reproducer: error verdicts reported correct=False against the docstring (stages review, performance.py).
 def test_an_error_verdict_is_not_reported_as_an_incorrect_kernel() -> None:
-    verdict = KernelVerdict("strict-ieee", float("inf"), float("inf"), False, float("inf"), "boom")
+    verdict = KernelVerdict("strict-ieee", float("inf"), False, float("inf"), "boom")
     (reported,) = kernel_reports([Evidence("extcall_0", verdict, "")], {"extcall_0": "cpu"})
 
     assert reported.correct is None and reported.time_us is None

@@ -32,6 +32,7 @@ from dace.sdfg.state import (
     ReturnBlock,
     SDFGState,
 )
+from dace.transformation.interstate.loop_to_map import control_flow_reads
 from dace.transformation.passes.analysis import loop_analysis
 from dace.transformation.passes.gpu_specialization.helpers.gpu_helpers import is_gpu_relevant_node
 from ordered_set import OrderedSet
@@ -329,21 +330,9 @@ def block_extents(block: ControlFlowBlock, names: set[str], writes: bool) -> dic
                     None if known is None or extent is None else [*known, *((part, guard) for part in extent)]
                 )
     if not writes and not isinstance(block, SDFGState):
-        read = condition_reads(cast(ControlFlowRegion, block))
+        read = control_flow_reads(cast(LoopRegion, block))  # it reads any region
         extents.update(dict.fromkeys(names & read))
     return {name: extents.get(name) for name in names}
-
-
-def condition_reads(region: ControlFlowRegion) -> set[str]:
-    """The names the transitions and the branch and loop conditions of ``region`` read, at any depth."""
-    edges = (name for edge in region.all_interstate_edges() for name in edge.data.free_symbols)
-    codes = (
-        name
-        for block in (region, *region.all_control_flow_blocks())
-        for code in block.get_meta_codeblocks()
-        for name in code.get_free_symbols()
-    )
-    return {*edges, *codes}
 
 
 def overlapping(
@@ -645,9 +634,9 @@ def consumers(state: SDFGState, access: nodes.AccessNode) -> list[nodes.Node]:
 
 
 def joint_for(target: SDFGState, clashing: list[nodes.AccessNode], effect: Effect, earlier: bool) -> Joint:
-    """The call joins ``target`` after every ``clashing`` access when from a later point (``earlier``), and after the
-    readers of each one it writes, reading each input from its last writer there, or before them when from an earlier one, writing into the access nodes there
-    that nothing writes yet."""
+    """Join ``target``. From a later point (``earlier``): run after every clashing access (after its readers where the
+    call writes it) and read each input from its last writer there. From an earlier point: run before them and write
+    into access nodes nothing writes yet."""
     if earlier:
         sources = {}
         for name in () if effect.device else effect.reads:  # a barrier has no input to wire

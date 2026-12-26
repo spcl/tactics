@@ -46,7 +46,7 @@ from tactics.build.sdfg import (
 from tactics.build.toolchain import CType, SymbolValue, parse_params, raw_signature, signature
 from tactics.corpus import bench
 from tactics.corpus.bench import CorpusKernel, preset_sizes
-from tactics.corpus.translate import prepare
+from tactics.corpus.translate import Prepared, prepare
 from tactics.ir.emit_python import (
     kernel_args,
     kernel_arrays,
@@ -59,11 +59,13 @@ from tactics.ir.emit_python import (
 )
 from tactics.ir.extract import Boundary, CfgNest, extract_cfg_nest, extract_map_nest
 from tactics.ir.introspect import body_lines, lowered_twin, tree_rows
-from tactics.ir.names import ScopeChildren, in_order, normalize_labels
+from tactics.ir.names import ScopeChildren, in_order, normalize_labels, top_level_map_entries
 from tactics.session import Session
 from tactics.stages.canonicalize import FUSE_STAGE, Targets, canonicalize_stages, stage_labels_checked
+from tactics.stages.kernel import KernelSource, KernelVerdict, full_probe, measure_kernel
 from tactics.stages.moves import Rewrite, legal_moves, plan_move
 from tactics.stages.performance import Reference, time_program
+from tactics.stages.scopes import is_parallel_nest, kernel_names, replace_nsdfg_with_external
 
 #: NumPy dtype name -> ctypes scalar; DaCe lowers a comparison transient to C bool.
 CTYPE = {
@@ -650,3 +652,27 @@ def scaled(body: str) -> str:
         "    for i in dace.map[0:N]:\n"
         f"        b[i] = {body}\n"
     )
+
+
+def parallel_top_level_maps(sdfg: dace.SDFG) -> list[tuple[dace.SDFG, nodes.MapEntry]]:
+    """Every parallel top-level map, wherever it sits in the control flow."""
+    return [
+        (sdfg, entry) for state in sdfg.states() for entry in top_level_map_entries(state) if is_parallel_nest(entry)
+    ]
+
+
+def lower_nests_to_external_call(sdfg: dace.SDFG) -> list[tuple[ExternalCall, Boundary]]:
+    """Replace every parallel top-level map with an ``ExternalCall``."""
+    refs = parallel_top_level_maps(sdfg)
+    out: list[tuple[ExternalCall, Boundary]] = []
+    for (parent, entry), name in zip(refs, kernel_names(sdfg, len(refs))):
+        boundary = extract_map_nest(parent, entry, name=name)
+        out.append((replace_nsdfg_with_external(boundary, name), boundary))
+    return out
+
+
+def validate_kernel(
+    archive: Path, src: KernelSource, prep: Prepared, sizes: Mapping[str, SymbolValue], reps: int
+) -> KernelVerdict:
+    """The kernel on seeded inputs at the strict rung, against its NumPy oracle."""
+    return measure_kernel(archive, src, full_probe(prep, src.boundary, sizes), reps, "strict-ieee")

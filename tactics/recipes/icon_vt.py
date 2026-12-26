@@ -19,7 +19,8 @@ from tactics.answer_models import Move
 from tactics.ir.introspect import tree_rows
 from tactics.records import MoveStatus, Name
 from tactics.session import Session
-from tactics.stages.moves import PROPAGATE_CONFIG, SINK_INVARIANT_GUARD, config_names
+from tactics.stages.categories import MoveName
+from tactics.stages.moves import PROPAGATE_CONFIG, config_names
 from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
 from tactics.wire import Stage
 
@@ -146,7 +147,7 @@ def next_perfect_nest_move(session: Session, depth: int) -> Move | None:
         inside = {id(block) for body in bodies for block in body.all_control_flow_blocks(recursive=True)}
         guards = [name for name, (block, _) in session.row_index().items() if id(block) in inside]
         for guard in guards:
-            for move in session.list_moves(SINK_INVARIANT_GUARD, labels=[guard]):
+            for move in session.list_moves(MoveName.SINK_INVARIANT_GUARD, labels=[guard]):
                 return move
     return None
 

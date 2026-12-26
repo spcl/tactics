@@ -29,7 +29,7 @@ from dace.libraries.sort.nodes.scatter_conflict_check import (
     ScatterConflictCheck,
 )
 from dace.libraries.standard.nodes.external_call import ExternalCall
-from helpers import compile_linked_program, extern_declaration_and_call
+from helpers import compile_linked_program, extern_declaration_and_call, lower_nests_to_external_call, validate_kernel
 from hpcagent_bench.harness.timer_audit import refused_imports
 
 import tactics.build.sdfg as build_sdfg
@@ -59,10 +59,8 @@ from tactics.stages.kernel import (
     split_kernel_text,
     unspecified_outputs,
     use_kernel_library,
-    validate_kernel,
 )
 from tactics.stages.placement import default_devices, device_copies, insert_copies
-from tactics.stages.scopes import lower_nests_to_external_call
 from tactics.stages.variants import device_variants
 
 N = dace.symbol("N")
@@ -405,7 +403,7 @@ def test_the_built_kernel_matches_its_numpy_oracle_bit_for_bit(
     verdict = strict_verdict(tmp_path, program, sizes)
 
     assert verdict.error == "", verdict.error
-    assert verdict.ok and verdict.maxdiff == 0.0, verdict
+    assert verdict.ok and verdict.md_rel == 0.0, verdict
     assert verdict.time_us > 0.0
 
 
@@ -443,7 +441,7 @@ def test_a_built_gpu_kernel_matches_its_numpy_oracle_bit_for_bit(
     verdict = validate_kernel(archive, src, prep, {"N": 1037}, reps=3)
 
     assert verdict.error == "", verdict.error
-    assert verdict.ok and verdict.maxdiff == 0.0, verdict
+    assert verdict.ok and verdict.md_rel == 0.0, verdict
     assert verdict.time_us > 0.0
 
 
@@ -589,11 +587,12 @@ from helpers import extern_declaration_and_call
 from dace.codegen.common import get_gpu_backend
 from tactics.build.toolchain import discover_cuda_toolchains, discover_hip_toolchains
 from tactics.corpus.translate import prepare
-from tactics.stages.kernel import build_kernel_library, schedule_kernel, validate_kernel
+from tactics.stages.kernel import (build_kernel_library, schedule_kernel)
+from helpers import validate_kernel
 from tactics.stages.canonicalize import Targets, canonicalize
 from tactics.stages.placement import default_devices, insert_copies
 from tactics.stages.canonicalize import fuse_and_finish
-from tactics.stages.scopes import lower_nests_to_external_call
+from helpers import lower_nests_to_external_call
 from tactics.stages.variants import device_variants
 
 N = dace.symbol("N")
@@ -622,7 +621,7 @@ if __name__ == "__main__":
     src = schedule_kernel(ext, boundary, out / "gen")
     archive = build_kernel_library(src, strict.compiler, list(strict.flags), out / "lib")
     verdict = validate_kernel(archive, src, prepare(boundary, ext.name), {"N": 1037}, reps=2)
-    print(json.dumps({"init_status": status, "error": verdict.error, "ok": verdict.ok, "maxdiff": verdict.maxdiff}))
+    print(json.dumps({"init_status": status, "error": verdict.error, "ok": verdict.ok, "md_rel": verdict.md_rel}))
 """
 
 
@@ -640,7 +639,7 @@ def test_a_gpu_kernel_measures_correctly_after_its_process_created_a_device_cont
 
     assert run.returncode == 0, run.stderr[-3000:]
     report = json.loads(run.stdout.strip().splitlines()[-1])
-    assert report == {"init_status": 0, "error": "", "ok": True, "maxdiff": 0.0}
+    assert report == {"init_status": 0, "error": "", "ok": True, "md_rel": 0.0}
 
 
 def test_a_cpu_kernel_is_one_unit(tmp_path: Path) -> None:

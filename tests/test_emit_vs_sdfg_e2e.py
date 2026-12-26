@@ -216,10 +216,9 @@ def test_emit_compiled_matches_sdfg_across_compilers(kind: str, short: str, lang
     def work() -> MaxDiff:
         import subprocess
 
-        from helpers import emit_sources
+        from helpers import emit_sources, lower_nests_to_external_call
 
         from tactics.build.arena import call_native, make_inputs
-        from tactics.stages.scopes import lower_nests_to_external_call
 
         make_sdfg, sizes, _ = builder_for(kind, short)
         nests = lower_nests_to_external_call(make_sdfg())

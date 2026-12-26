@@ -81,19 +81,18 @@ def test_timed_failure_keeps_checked_evidence(tmp_path: Path, monkeypatch: pytes
     ) -> KernelNumbers | Failure:
         seen.append(expected)
         if len(seen) == 1:
-            return KernelNumbers(maxdiff=0.25, md_rel=0.125, within=True, time_us=5.0)
+            return KernelNumbers(md_rel=0.125, within=True, time_us=5.0)
         return Failure(error="timeout after 900s (runaway kernel)")
 
     monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: stub_form(fake_measure))
     verdict = measure_kernel(tmp_path / "libk.a", make_source(tmp_path), make_probe(), 1, "strict-ieee")
     assert verdict.error == "timeout after 900s (runaway kernel)"
-    assert verdict.maxdiff == 0.25
     assert verdict.md_rel == 0.125
     assert verdict.within
     assert verdict.time_us == float("inf")
 
 
-# Reproducer: a SIGKILL in the timed phase lost the checked verdict's maxdiff/md_rel/within (kernel.py measure_kernel)
+# Reproducer: a SIGKILL in the timed phase lost the checked verdict's md_rel/within (kernel.py measure_kernel)
 def test_timed_kill_keeps_checked_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[Expected | None] = []
 
@@ -107,14 +106,13 @@ def test_timed_kill_keeps_checked_evidence(tmp_path: Path, monkeypatch: pytest.M
     ) -> KernelNumbers | Failure:
         seen.append(expected)
         if len(seen) == 1:
-            return KernelNumbers(maxdiff=0.25, md_rel=0.125, within=True, time_us=5.0)
+            return KernelNumbers(md_rel=0.125, within=True, time_us=5.0)
         return Failure(error=KILLED_ERRORS[0])
 
     monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: stub_form(fake_measure))
     verdict = measure_kernel(tmp_path / "libk.a", make_source(tmp_path), make_probe(), 1, "strict-ieee")
     assert verdict.unchecked == KILLED_REASON
     assert not verdict.error
-    assert verdict.maxdiff == 0.25
     assert verdict.md_rel == 0.125
     assert verdict.within
 

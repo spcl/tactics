@@ -310,7 +310,7 @@ def test_a_program_that_already_has_kernels_is_refused_with_the_way_back(tmp_pat
     refused = sut.apply_move(COMPRESS_INDICES, [], containers=["idx"], dtype="uint8")
 
     assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.WRONG_ROW_KIND)
-    assert "already has kernels" in refused.reason and "rewind" in refused.reason
+    assert "already has kernels" in refused.reason and "return_to_phase" in refused.reason
     assert sut.sdfg.hash_sdfg() == before
 
 
