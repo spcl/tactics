@@ -9,8 +9,7 @@ import copy
 import ctypes
 import functools
 import hashlib
-import time
-from _ctypes import dlclose  # private hook, pinned in the Private-API shims section below (BuiltSDFG.unload)
+from _ctypes import dlclose  # private: ctypes has no public way to unload a library
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -78,10 +77,6 @@ class BuiltSDFG:
     lib: ctypes.CDLL | None
     init_params: list[Param]
     prog_params: list[Param]
-    #: wall time of DaCe code generation
-    codegen_seconds: float = 0.0
-    #: wall time of compiling and linking the .so
-    compile_seconds: float = 0.0
     handle: ctypes.c_void_p | None = field(default=None, repr=False)
     #: typed entry points by symbol, bound once: a timed call must not pay for ctypes' lookup and typing
     entries: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -134,14 +129,6 @@ class BuiltSDFG:
         if status != 0:
             raise RuntimeError(f"__dace_exit_{self.name} failed (status {status})")
 
-    def run(self, buffers: dict[str, np.ndarray], sizes: Mapping[str, SymbolValue]) -> None:
-        """Init, one program call, exit."""
-        self.init(sizes)
-        try:
-            self.program(buffers, sizes)
-        finally:
-            self.close()
-
 
 #: DaCe's CUDA code generator for every GPU build: the new one, which hoists a per-thread array of symbolic size
 #: out of its kernel into global memory (``MoveArrayOutOfKernel``) instead of refusing it.
@@ -177,32 +164,6 @@ def stack_candidates(sdfg: dace.SDFG, *, scope_default: bool) -> Iterator[Array]
             yield desc
 
 
-#: Pinned private DaCe API: MakeTransientsPersistent._promote_in as of dace-extended 1.0.5 (see pyproject.toml).
-#: A DaCe upgrade that renames or removes it fails loudly at import and in test_build_cleanup.py.
-PROMOTE_IN_API = "MakeTransientsPersistent._promote_in"
-
-
-# --- Private-API shims ---
-# Both private hooks this module relies on live here, each pinned by name so a DaCe upgrade that moves them fails
-# loudly instead of silently changing behavior:
-# - ``MakeTransientsPersistent._promote_in`` (:data:`PROMOTE_IN_API`, via :func:`promoted_names`);
-# - ``_ctypes.dlclose`` (via :meth:`BuiltSDFG.unload`, which releases a built ``.so`` mapping).
-
-
-def promoted_names(
-    promotable: MakeTransientsPersistent, owned: dace.SDFG, allowed: set[str], unit_extents: dict[Any, bool]
-) -> set[str]:
-    """The names in ``owned`` every access node allows promoting, via DaCe's private
-    :data:`PROMOTE_IN_API` (no public hook lists promotable arrays)."""
-    try:
-        promote_in = promotable._promote_in
-    except AttributeError:
-        raise RuntimeError(
-            f"DaCe removed {PROMOTE_IN_API}: re-pin the promotable-array query to the new DaCe API"
-        ) from None
-    return set(promote_in(owned, allowed, unit_extents))
-
-
 #: A host transient of at least this many bytes is kept across program calls: below it, allocating it per call costs
 #: less than the page faults of a fresh megabyte (4086 minor faults per call for two 134 MB arrays).
 PERSISTENT_MIN_BYTES = 1 << 20
@@ -233,7 +194,7 @@ def persistent_candidates(
     for owned in sdfg.all_sdfgs_recursive():
         if on_device(owned):
             continue
-        promoted = promoted_names(promotable, owned, allowed, unit_extents)
+        promoted = promotable._promote_in(owned, allowed, unit_extents)  # private: no public query lists them
         for name, desc in owned.arrays.items():
             heap = desc.storage in (dace.StorageType.Default, dace.StorageType.CPU_Heap)
             scoped = desc.lifetime.is_automatic
@@ -286,8 +247,7 @@ def generate_program_folder(sdfg: dace.SDFG, out_dir: Path) -> Path:
     """Write DaCe's source tree (``src/cpu/<name>.cpp`` and ``include/``) without compiling it."""
     ensure_dir(out_dir)
     force_register_arrays(sdfg)
-    with dace.config.temporary_config(), new_gpu_codegen():
-        dace.config.Config.set("compiler", "emit_tree_reductions", value=True)
+    with new_gpu_codegen():
         code_objects = codegen.generate_code(sdfg)
     folder = Path(dace_compiler.generate_program_folder(sdfg, code_objects, str(out_dir)))
     frame = folder / "src" / "cpu" / f"{sdfg.name}.cpp"
@@ -298,12 +258,10 @@ def generate_program_folder(sdfg: dace.SDFG, out_dir: Path) -> Path:
 
 @dataclass(slots=True)
 class BuildOptions:
-    """Compiler, flags and whether the build links OpenMP (libomp) of a build."""
+    """Compiler, flags, libraries and header folders of a build."""
 
     compiler: str = DEFAULT_COMPILER
     flags: list[str] | None = None  # None -> DEFAULT_FLAGS
-    openmp: bool = True
-    link_external: bool = False  # link the nest as a separate static .a (else a monolithic single TU)
     libraries: list[str] = field(default_factory=list)  # linked ahead of the runtimes, e.g. CPF's vendor libraries
     includes: list[str] = field(default_factory=list)  # -I of those libraries' headers off the default search path
 
@@ -329,35 +287,30 @@ class BuildCommands:
 def build_commands(folder: Path | None, opts: BuildOptions) -> BuildCommands:
     compiler = opts.compiler
     # without OpenMP every multicore map's pragma is ignored
-    omp = opts.openmp and lib_linkable(LIBOMP, compiler)
-    if opts.openmp and not omp:
-        raise RuntimeError(f"{Path(compiler).name} cannot link libomp: install it or build with openmp=False")
+    if not lib_linkable(LIBOMP, compiler):
+        raise RuntimeError(f"{Path(compiler).name} cannot link libomp: install it (scripts/setup_apt.sh)")
     family_flags = LLVM_QUIET_FLAGS if compiler_family(compiler) == "llvm" else (NO_LOST_WRITES_FLAG,)
-    omp_c = openmp_compile_flags(compiler) if omp else []
-    omp_l = openmp_link_flags(compiler) if omp else []
     includes = [f"-I{folder / 'include'}", f"-I{dace_runtime_include()}"] if folder is not None else []
     return BuildCommands(
         compiler=compiler,
         cflags=[f for f in opts.resolved_flags() if f != "-shared"],
-        compile_extra=[*omp_c, *family_flags, *includes],
+        compile_extra=[*openmp_compile_flags(compiler), *family_flags, *includes],
         # icx links libsvml/libimf from off the loader path without a RUNPATH
-        link_libs=[*opts.libraries, *omp_l, *support_rpath_flags(compiler)],
+        link_libs=[*opts.libraries, *openmp_link_flags(compiler), *support_rpath_flags(compiler)],
     )
 
 
 def build_archive(
     sources: Sequence[Path], folder: Path | None, archive: Path, shared: Path, opts: BuildOptions
-) -> float:
+) -> None:
     """Compile ``sources`` (against ``folder``'s headers, if given), archive them, and link ``shared`` from the
     whole archive."""
     cmds = build_commands(folder, opts)
     objs = object_paths(archive.parent, sources)
     ensure_dir(archive.parent)
-    t0 = time.perf_counter()
     for src, obj in zip(sources, objs):
         run([cmds.compiler, *cmds.cflags, "-c", *cmds.compile_extra, str(src), "-o", str(obj)])
     archive_and_link(objs, archive, shared, opts.compiler, cmds.link_libs)
-    return time.perf_counter() - t0
 
 
 def archive_and_link(
@@ -371,11 +324,6 @@ def archive_and_link(
     run(link_cmd)
 
 
-def link_shared(linker: str, inputs: Sequence[str], link_libs: Sequence[str], shared: Path) -> None:
-    """The one shared-library link: :data:`AS_NEEDED` ahead of ``inputs``, then the libraries."""
-    run([linker, "-shared", AS_NEEDED, *inputs, *link_libs, "-o", str(shared)])
-
-
 def build_device_archive(
     sources: Sequence[Path],
     archive: Path,
@@ -384,32 +332,30 @@ def build_device_archive(
     flags: Sequence[str],
     libraries: Sequence[str],
     runtime_probe: Callable[[str], Sequence[str]],
-) -> float:
+) -> None:
     """Compile each device unit with ``compiler`` (nvcc or hipcc), archive the objects, and link ``shared`` with the
     host compiler against ``libraries`` and the device runtime ``runtime_probe`` maps the compiler to."""
     ensure_dir(archive.parent)
-    t0 = time.perf_counter()
     objs = object_paths(archive.parent, sources)
     for source, obj in zip(sources, objs):
         run([compiler, *[f for f in flags if f != "-shared"], "-c", str(source), "-o", str(obj)])
     archive_and_link(objs, archive, shared, DEFAULT_COMPILER, [*libraries, *runtime_probe(compiler)])
-    return time.perf_counter() - t0
 
 
 def build_cuda_archive(
     sources: Sequence[Path], archive: Path, shared: Path, nvcc: str, flags: Sequence[str], libraries: Sequence[str]
-) -> float:
+) -> None:
     """:func:`build_device_archive` with ``nvcc`` and the ``libcudart`` it links."""
-    return build_device_archive(
+    build_device_archive(
         sources, archive, shared, nvcc, flags, libraries, lambda tool: cudart_link_flags(cudart_dir(tool))
     )
 
 
 def build_hip_archive(
     sources: Sequence[Path], archive: Path, shared: Path, hipcc: str, flags: Sequence[str], libraries: Sequence[str]
-) -> float:
+) -> None:
     """:func:`build_device_archive` with ``hipcc`` and the ``libamdhip64`` of its ROCm."""
-    return build_device_archive(
+    build_device_archive(
         sources, archive, shared, hipcc, flags, libraries, lambda tool: hip_link_flags(hip_runtime_dir(tool))
     )
 
@@ -466,13 +412,6 @@ def build_linked_program(sdfg: dace.SDFG, build_folder: Path) -> Path:
     return Path(dace_compiler.get_binary_name(sdfg.build_folder, sdfg.name, folder_mode=folder_mode))
 
 
-def compile_linked_program(sdfg: dace.SDFG, build_folder: Path) -> Any:
-    """:func:`build_linked_program`, then the program loaded into this process: for a caller that runs it here and
-    sets no OpenMP binding."""
-    build_linked_program(sdfg, build_folder)
-    return dace_compiler.load_precompiled_sdfg(sdfg.build_folder, sdfg)
-
-
 @dataclass(slots=True)
 class GeneratedProgram:
     """Generated program source before compilation."""
@@ -480,7 +419,6 @@ class GeneratedProgram:
     frame: Path
     name: str
     source: str
-    codegen_seconds: float
 
     @property
     def folder(self) -> Path:
@@ -489,9 +427,6 @@ class GeneratedProgram:
 
 def generate_program(sdfg: dace.SDFG, out_dir: Path) -> GeneratedProgram:
     """Emit the program folder of a copy of ``sdfg``, without compiling it."""
-    t_opt = time.perf_counter()
     sdfg = copy.deepcopy(sdfg)
     frame = generate_program_folder(sdfg, out_dir)
-    return GeneratedProgram(
-        frame=frame, name=sdfg.name, source=frame.read_text(), codegen_seconds=time.perf_counter() - t_opt
-    )
+    return GeneratedProgram(frame=frame, name=sdfg.name, source=frame.read_text())

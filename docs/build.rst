@@ -10,7 +10,7 @@ Build and runtime linking
 Program and kernel builds
 -------------------------
 
-- **Whole programs** (``compile_linked_program``): builds via DaCe's CMake with LLVM ``libomp`` as the sole OpenMP
+- **Whole programs** (``build_linked_program``): builds via DaCe's CMake with LLVM ``libomp`` as the sole OpenMP
   runtime and binds ``__dace_init_*``, ``__program_*``, and ``__dace_exit_*`` (``BuiltSDFG``).
 - **Kernel archives** (``build_archive``): compiles each kernel's CPF unit into its own static archive ``lib<kernel>.a``
   (linked by ``ExternalCall``) plus a ``--whole-archive`` shared library for standalone ``ctypes`` validation and

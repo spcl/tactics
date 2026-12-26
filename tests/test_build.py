@@ -30,7 +30,7 @@ from tactics.build.toolchain import lib_linkable, runtime_library
 assert shutil.which("g++") is not None, "g++ not on PATH (setup_apt.sh installs it)"
 
 import helpers
-from helpers import build_sdfg, corpus_kernel
+from helpers import build_sdfg, corpus_kernel, run_built
 
 from tactics.build.arena import make_inputs, run_oracle
 from tactics.build.sdfg import BuildOptions, BuiltSDFG, new_gpu_codegen
@@ -75,7 +75,7 @@ def owned_build_matches_oracle(
     boundary, sizes, inputs, oracle = prepared(short, size, 0, tmp_path)
     built = build_sdfg(boundary.standalone_sdfg, tmp_path / "build", opts)
     buf = {k: v.copy() for k, v in inputs.items()}
-    built.run(buf, sizes)  # init -> program -> exit
+    run_built(built, buf, sizes)  # init -> program -> exit
     for o in oracle:
         np.testing.assert_allclose(buf[o], oracle[o], rtol=1e-9, atol=1e-9, equal_nan=True)
     return built
@@ -209,25 +209,18 @@ def test_parallel_loop_links_openmp_across_compilers(tmp_path: Path, compiler: s
         tmp_path / "nf_par",
         BuildOptions(compiler=compiler, flags=["-O2", "-fPIC", "-shared", "-std=c++20"]),
     )
-    built.run(buf, {"N": n})
+    run_built(built, buf, {"N": n})
     np.testing.assert_allclose(buf["Z"], x + y, rtol=1e-12, atol=1e-12)
 
 
-def test_build_tracks_optimization_and_compile_time(tmp_path: Path) -> None:
-    """Every owned build records both the codegen (optimization) time and the compile (toolchain) time."""
-    built = build_sdfg(parallel_axpy_sdfg(), tmp_path / "nf_time")
-    assert built.codegen_seconds > 0.0
-    assert built.compile_seconds > 0.0
-
-
 def test_unload_after_close_is_a_noop(tmp_path: Path) -> None:
-    """The documented lifecycle -- ``run()`` (init -> program -> close) then ``unload()`` once the sweep is
+    """The documented lifecycle -- ``run_built`` (init -> program -> close) then ``unload()`` once the sweep is
     done with a kernel -- must not raise: by the time ``unload()`` runs, ``close()`` has already dropped the
     handle, so there is nothing left for ``unload`` to reconcile."""
     built = build_sdfg(parallel_axpy_sdfg(), tmp_path / "nf_unload")
     n = 8
     buf = {"X": np.zeros(n), "Y": np.zeros(n), "Z": np.zeros(n)}
-    built.run(buf, {"N": n})
+    run_built(built, buf, {"N": n})
     assert built.handle is None
     built.unload()
     assert built.lib is None
@@ -242,16 +235,6 @@ def test_close_after_unload_raises_when_a_handle_is_still_open(tmp_path: Path) -
     built.unload()
     with pytest.raises(RuntimeError, match="unload"):
         built.close()
-
-
-def test_external_linking_build_is_correct(tmp_path: Path) -> None:
-    """A nest built as a separate static ``.a`` (link_external) and linked into the ``.so`` runs identically
-    to the monolithic build -- external linking is correct, not merely timeable."""
-    built = owned_build_matches_oracle(
-        tmp_path, "scientific_computing/dense_linear_algebra/gemm/gemm", opts=BuildOptions(link_external=True)
-    )
-    assert built.compile_seconds > 0.0
-    assert (built.so_path.parent / f"lib{built.name}_nest.a").exists()  # the static node lib was produced
 
 
 def test_parse_params_strips_the_const_qualifier_only_as_a_word() -> None:

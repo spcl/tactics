@@ -287,30 +287,11 @@ def run_spawned[T: Result](
     shared = SPAWNED_CHILD.get()
     if shared is not None:
         return shared.call(target, payload, timeout, result, gpu)
-    context = multiprocessing.get_context("spawn")
-    receiver, sender = context.Pipe(duplex=False)
-    # a spawned interpreter starts from this process's mask, which an initialized libomp may have narrowed
-    child = context.Process(
-        target=spawned_entry,
-        args=(target, payload, result, sender, set(CHILD_CPUS.cpus), set(CHILD_MEMORY.nodes), gpu),
-    )
-    child.start()
-    assert child.pid is not None, "a started process has a pid"
-    sender.close()
+    child = SpawnedChild()
     try:
-        outcome = next_answer(receiver, child, timeout, result)
-        child.join(STOP_GRACE_S)  # it answered: a child hanging in its exit (a device runtime's teardown) is killed
-        if child.is_alive():
-            child.kill()
-            child.join()
-        return outcome
-    except BaseException:  # the caller was stopped: its child must not stay on the device
-        child.kill()
-        child.join()
-        raise
+        return child.call(target, payload, timeout, result, gpu)
     finally:
-        receiver.close()
-        drop_openmp_registration(child.pid)
+        child.stop()
 
 
 class SpawnedChild:
@@ -335,8 +316,12 @@ class SpawnedChild:
         elif gpu != self.gpu:
             raise ValueError(f"this spawned child runs with gpu={self.gpu}; a call with gpu={gpu} needs its own child")
         try:
-            self.requests.send((target, payload, result))
-            answer = next_answer(self.answers, self.child, timeout, result)
+            try:
+                self.requests.send((target, payload, result))
+            except BrokenPipeError:  # it died before it took the call
+                answer: T | Failure = crashed(self.child)
+            else:
+                answer = next_answer(self.answers, self.child, timeout, result)
         except BaseException:  # the caller was stopped: its child must not stay on the device
             self.stop()
             raise
@@ -403,9 +388,14 @@ def next_answer[T: Result](receiver: Any, child: Any, timeout: float, result: ty
     try:
         buf = receiver.recv_bytes()
     except EOFError:  # the child exited, or was killed by a signal, without sending
-        child.join()
-        return Failure(error=f"crashed (exit code {child.exitcode})")
+        return crashed(child)
     return parse_result(buf, result)
+
+
+def crashed(child: Any) -> Failure:
+    """A spawned child that ended without an answer."""
+    child.join()
+    return Failure(error=f"crashed (exit code {child.exitcode})")
 
 
 def typed_answer(answer: object, result: type[Result]) -> Result:
@@ -416,8 +406,8 @@ def typed_answer(answer: object, result: type[Result]) -> Result:
 
 
 def spawned_calls_entry(requests: Any, answers: Any, cpus: set[int], nodes: set[int], gpu: bool) -> None:
-    """A :class:`SpawnedChild`'s body: :func:`spawned_entry` for each request in turn, until the request pipe closes
-    or a call fails."""
+    """A :class:`SpawnedChild`'s body, on the CPUs Tactics chose (``cpus``) and with its memory on ``nodes``, under the
+    offload environment if ``gpu``: it answers each request in turn, until the request pipe closes or a call fails."""
     faulthandler.disable()  # a child's segfault must not dump the parent's stack
     try:
         pin_cpus(cpus)
@@ -443,31 +433,6 @@ def spawned_calls_entry(requests: Any, answers: Any, cpus: set[int], nodes: set[
         answers.send_bytes(text.encode())
         if isinstance(answer, Failure):
             return
-
-
-def spawned_entry(
-    target: Callable[[Any], Result],
-    payload: Any,
-    result: type[Result],
-    sender: Any,
-    cpus: set[int],
-    nodes: set[int],
-    gpu: bool,
-) -> None:
-    """The spawned child's body, on the CPUs Tactics chose (``cpus``) and with its memory on ``nodes``, under the
-    offload environment if ``gpu``. A Python exception comes back as an error."""
-    faulthandler.disable()  # a child's segfault must not dump the parent's stack
-    try:
-        pin_cpus(cpus)
-        bind_memory(nodes)
-        env = offload_env() if gpu else {}
-        enter_seal()
-        os.environ.update(env)
-        text = typed_answer(target(payload), result).model_dump_json()
-    except BaseException as e:
-        text = error_result(e).model_dump_json()
-    sender.send_bytes(text.encode())
-    sender.close()
 
 
 def write_all(fd: int, data: bytes) -> None:
@@ -520,15 +485,23 @@ def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: 
         return outcome if isinstance(outcome, Failure) else parse_result(outcome, result)
     except BaseException:  # the caller was stopped: its child must not stay on the cores
         with contextlib.suppress(ProcessLookupError, ChildProcessError):
-            # re-check first: the child may already be reaped (by forked_result), and a blind SIGKILL could hit
-            # a recycled pid
-            exited, status = os.waitpid(pid, os.WNOHANG)
-            if exited == 0:  # still running: kill it, then reap it
-                os.kill(pid, signal.SIGKILL)
-                os.waitpid(pid, 0)
+            ended_status(pid)
         raise
     finally:
         drop_openmp_registration(pid)
+
+
+def ended_status(pid: int) -> int | None:
+    """The exit status of the forked child ``pid`` if it ended by itself. One still running is killed and reaped:
+    ``None``. The check comes first, as a blind SIGKILL could hit a recycled pid.
+
+    :raises ChildProcessError: It was reaped before."""
+    ended, status = os.waitpid(pid, os.WNOHANG)
+    if ended:
+        return status
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    return None
 
 
 def forked_result(pid: int, r: int, timeout: float) -> bytes | Failure:
@@ -556,19 +529,15 @@ def forked_result(pid: int, r: int, timeout: float) -> bytes | Failure:
     finally:
         os.close(r)
     if oversized:
-        reaped, status = os.waitpid(pid, os.WNOHANG)
-        if reaped == 0:
-            os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
+        ended_status(pid)
         return Failure(error=f"child produced more than {MAX_RESULT_BYTES} bytes (runaway result)")
     if timed_out:
-        reaped, status = os.waitpid(pid, os.WNOHANG)
-        if reaped == 0:
-            os.kill(pid, signal.SIGKILL)
-            os.waitpid(pid, 0)
+        ended = ended_status(pid)
+        if ended is None:
             return timeout_failure(timeout)
+        status = ended
     else:
-        reaped_pid, status = os.waitpid(pid, 0)  # the child is exiting, so this returns
+        _, status = os.waitpid(pid, 0)  # the child is exiting, so this returns
     if os.WIFSIGNALED(status):
         return Failure(error=f"crashed (signal {os.WTERMSIG(status)})")
     if not os.WIFEXITED(status):

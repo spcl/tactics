@@ -35,8 +35,8 @@ class Expected:
 
 class Grade(Result):
     """One kernel's outputs against :class:`Expected`. ``error`` is the bench's max relative error over every output,
-    and ``detail`` says which outputs fail. ``ungradeable`` is set when the bench refuses the band at an output's
-    length, which leaves the kernel to the whole program's check."""
+    and ``detail`` says which outputs fail. ``ungradeable`` is set when no output fails and the bench refuses the band at
+    an output's length, which leaves the kernel to the whole program's check."""
 
     ok: bool
     error: float
@@ -46,22 +46,20 @@ class Grade(Result):
 
 def output_precision(array: np.ndarray) -> Precision:
     """The bench ``Precision`` an output is graded at: its float format (a complex output's component's). fp64 for an
-    integer or bool output, which compares exactly whatever the band."""
+    integer or bool output, which compares exactly whatever the band.
+
+    :raises ValueError: The bench has no such float format."""
     from hpcagent_bench.precision import Precision, precision_from_datatype
 
     kind = array.dtype
     if not np.issubdtype(kind, np.inexact):
         return Precision.FP64
-    name = np.finfo(kind).dtype.name if np.issubdtype(kind, np.complexfloating) else kind.name
-    try:
-        return precision_from_datatype(name)
-    except ValueError:
-        return Precision.FP64
+    return precision_from_datatype(np.finfo(kind).dtype.name)
 
 
 def grade_kernel(expected: Expected, outputs: Mapping[str, np.ndarray]) -> Grade:
-    """``outputs`` graded against ``expected`` by the bench's rule. A missing output, and a comparison of no
-    elements at all, fail.
+    """``outputs`` graded against ``expected`` by the bench's rule, every one of them. A missing output, and a
+    comparison of no elements at all, fail.
 
     :param expected: The oracle's outputs and their accumulation lengths. An output with no length takes the bench's
         default, its own size.
@@ -74,7 +72,7 @@ def grade_kernel(expected: Expected, outputs: Mapping[str, np.ndarray]) -> Grade
     checks = config.current().grading.fp_checks
     gate = StrictSmall.of(checks.enabled, checks.sign_margin, checks.l2_factor)
     relative_atol = "relative_atol" in checks.enabled
-    worst, failures = 0.0, []
+    worst, failures, ungradeable = 0.0, [], []
     for name, want in expected.outputs.items():
         if name not in outputs:
             failures.append(f"{name}: missing output")
@@ -94,12 +92,15 @@ def grade_kernel(expected: Expected, outputs: Mapping[str, np.ndarray]) -> Grade
                 relative_atol=relative_atol,
             )
         except UngradeableTolerance as err:
-            return Grade(ok=False, error=math.inf, ungradeable=f"{name}: {err}")
+            ungradeable.append(f"{name}: {err}")
+            continue
         worst = max(worst, float(verdict.error))
         if not verdict.ok:
             failures.append(f"{name}: {verdict.detail}")
     if not any(np.size(want) for want in expected.outputs.values()):
         return Grade(ok=False, error=math.inf, detail="no output element to compare")
+    if ungradeable and not failures:
+        return Grade(ok=False, error=math.inf, ungradeable="; ".join(ungradeable))
     return Grade(ok=not failures, error=worst, detail="; ".join(failures))
 
 

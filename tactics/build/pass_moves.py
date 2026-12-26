@@ -22,6 +22,7 @@ from tactics.build.pipelines import (
     cgeist_flags,
     compiled_ir,
     missing,
+    pipeline_syntax_error,
     run_step,
     sibling,
 )
@@ -244,14 +245,8 @@ def build_pass_moves(units: Sequence[Path], compiler: str, spec: str, archive: P
 @lru_cache(maxsize=None, typed=True)
 def registered(compiler: str, ir: str, passes: str) -> bool:
     """Whether the tool of ``ir`` on this machine parses ``passes`` (``polly`` only with Polly loaded)."""
-    tool = sibling(compiler, "polygeist-opt" if ir == "mlir" else "opt")
-    if tool is None:
-        return False
-    flag = f"--pass-pipeline=builtin.module(func.func({passes}))" if ir == "mlir" else f"-passes={passes}"
-    command = [tool, flag, "-o=/dev/null" if ir == "mlir" else "-disable-output"]
-    stdin = "module {}\n" if ir == "mlir" else ""
-    done = sealed_probe(command, input_text=stdin, timeout=PROBE_TIMEOUT_S)
-    return done is not None and done.returncode == 0
+    pipeline = f"builtin.module(func.func({passes}))" if ir == "mlir" else passes
+    return not pipeline_syntax_error(ir, compiler, pipeline)
 
 
 # The outline of the loops, as view_ir shows it
@@ -280,9 +275,12 @@ def mlir_outline(text: str) -> list[tuple[str, int, str]]:
     return rows
 
 
-#: ``Loop at depth 2 containing: %for.body<header><exiting>,%for.inc<latch>``, from ``print<loops>``.
+#: ``print<loops>`` heads the loops of each function with ``Loop info for function 'kernel':``, then prints
+#: ``Loop at depth 2 containing: %for.body<header><exiting>,%for.inc<latch>`` per loop.
+LOOPS_OF = re.compile(r"Loop info for function '(.*)':")
 LLVM_LOOP = re.compile(r"Loop at depth (\d+) containing: %([\w.]+)")
-#: A block's label line in LLVM IR, and the widest vector type in a line.
+#: A function's first line in LLVM IR, a block's label line, and a vector type.
+DEFINE = re.compile(r'^define .*?@(?:"([^"]+)"|([\w.$-]+))\(')
 BLOCK = re.compile(r"^([\w.]+):")
 VECTOR = re.compile(r"<(\d+) x ")
 
@@ -295,18 +293,26 @@ def llvm_outline(ir: Path, opt: str) -> list[tuple[str, int, str]]:
         raise PipelineError("print<loops> probe failed to run (missing tool or timeout)")
     if done.returncode != 0:
         raise PipelineError(f"print<loops> failed\n{(done.stdout + done.stderr)[-ERROR_TAIL:]}")
-    widths: dict[str, int] = {}
-    block = ""
+    widths: dict[tuple[str, str], int] = {}  # block names repeat between functions
+    function = block = ""
     for line in ir.read_text().splitlines():
-        start = BLOCK.match(line)
-        if start is not None:
+        if defined := DEFINE.match(line):
+            function, block = defined.group(1) or defined.group(2), ""
+        elif line == "}":
+            function = block = ""
+        elif start := BLOCK.match(line):
             block = start.group(1)
         for lanes in VECTOR.findall(line):
-            widths[block] = max(widths.get(block, 1), int(lanes))
-    rows = []
-    for number, (depth, header) in enumerate(LLVM_LOOP.findall(done.stderr + done.stdout)):
-        vec = f" vec={widths[header]}" if widths.get(header, 1) > 1 else ""
-        rows.append((f"loop{number}", int(depth) - 1, f"%{header}{vec}"))
+            widths[function, block] = max(widths.get((function, block), 1), int(lanes))
+    rows: list[tuple[str, int, str]] = []
+    for line in (done.stderr + done.stdout).splitlines():
+        if heading := LOOPS_OF.search(line):
+            function = heading.group(1)
+        elif loop := LLVM_LOOP.search(line):
+            depth, header = loop.groups()
+            lanes = widths.get((function, header), 1)
+            vec = f" vec={lanes}" if lanes > 1 else ""
+            rows.append((f"loop{len(rows)}", int(depth) - 1, f"%{header}{vec}"))
     return rows
 
 

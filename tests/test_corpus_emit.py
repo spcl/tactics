@@ -16,10 +16,9 @@ from typing import Any
 import numpy as np
 import pytest
 from dace import SDFG, symbolic
-from helpers import corpus_kernel, run_emitted, sdfg_to_python
+from helpers import compile_linked_program, corpus_kernel, run_emitted, sdfg_to_python
 
 from tactics.build.isolation import Result, run_isolated
-from tactics.build.sdfg import compile_linked_program
 from tactics.corpus.bench import CorpusKernel, iter_dace_kernels, module_path
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets

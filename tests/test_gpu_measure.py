@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+from collections.abc import Callable
 from typing import Any, cast
 
 import numpy as np
@@ -65,31 +66,26 @@ def test_a_spawned_gpu_child_runs_under_the_bench_offload_env(monkeypatch: pytes
     class Seen(Result):
         value: str
 
-    class Sender:
-        sent: bytes = b""
+    calls = OneCall(lambda _: Seen(value=os.environ["HSA_XNACK"]), Seen)
+    isolation.spawned_calls_entry(calls, calls, set(os.sched_getaffinity(0)), set(), True)
 
-        def send_bytes(self, data: bytes) -> None:
-            self.sent = data
-
-        def close(self) -> None:
-            pass
-
-    sender = Sender()
-    isolation.spawned_entry(
-        lambda _: Seen(value=os.environ["HSA_XNACK"]), None, Seen, sender, set(os.sched_getaffinity(0)), set(), True
-    )
-
-    assert Seen.model_validate_json(sender.sent).value == "marker-1"
+    assert Seen.model_validate_json(calls.sent).value == "marker-1"
 
 
-class Sender:
-    sent: bytes = b""
+class OneCall:
+    """Both pipes of a spawned child asked to run ``target`` once: its answer is ``sent``."""
+
+    def __init__(self, target: Callable[[object], Result], result: type[Result]) -> None:
+        self.requests = [(target, None, result)]
+        self.sent = b""
+
+    def recv(self) -> object:
+        if not self.requests:
+            raise EOFError
+        return self.requests.pop()
 
     def send_bytes(self, data: bytes) -> None:
         self.sent = data
-
-    def close(self) -> None:
-        pass
 
 
 class Offloaded(Result):
@@ -116,17 +112,11 @@ def test_a_spawned_child_reads_the_offload_env_before_the_seal_and_only_when_gpu
 
     for gpu in (False, True):
         order.clear()
-        sender = Sender()
-        isolation.spawned_entry(
-            lambda _: Offloaded(xnack=os.environ.get("HSA_XNACK"), sealed_first=order == ["seal"]),
-            None,
-            Offloaded,
-            sender,
-            cores,
-            set(),
-            gpu,
+        calls = OneCall(
+            lambda _: Offloaded(xnack=os.environ.get("HSA_XNACK"), sealed_first=order == ["seal"]), Offloaded
         )
-        seen[gpu] = Offloaded.model_validate_json(sender.sent)
+        isolation.spawned_calls_entry(calls, calls, cores, set(), gpu)
+        seen[gpu] = Offloaded.model_validate_json(calls.sent)
         assert order == (["env", "seal"] if gpu else ["seal"])
         os.environ.clear()
 

@@ -17,7 +17,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -29,6 +28,7 @@ import dace
 import numpy as np
 import yaml
 from dace import SDFG, symbolic
+from dace.codegen import compiler as dace_compiler
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import ExpandExternCall, ExternalCall
 from dace.sdfg import nodes
@@ -39,10 +39,9 @@ from tactics.build import toolchain
 from tactics.build.sdfg import (
     BuildOptions,
     BuiltSDFG,
-    build_archive,
     build_commands,
+    build_linked_program,
     generate_program,
-    link_shared,
 )
 from tactics.build.toolchain import CType, SymbolValue, parse_params, raw_signature, signature
 from tactics.corpus import bench
@@ -208,17 +207,16 @@ def extern_declaration_and_call(ext: ExternalCall, state: dace.SDFGState) -> tup
     return tasklet.code_global.as_string, tasklet.code.as_string
 
 
-def compile_frame(frame: Path, folder: Path, name: str, opts: BuildOptions) -> tuple[Path, float]:
-    """Compile the generated frame into ``lib<name>.so``, directly or, with ``link_external``, through an archive."""
+def compile_frame(frame: Path, folder: Path, name: str, opts: BuildOptions) -> Path:
+    """Compile the generated frame into ``lib<name>.so``."""
     so = folder / f"lib{name}.so"
-    if opts.link_external:
-        return so, build_archive([frame], folder, folder / f"lib{name}_nest.a", so, opts)
     cmds = build_commands(folder, opts)
     obj = folder / f"{name}.o"
-    t0 = time.perf_counter()
     toolchain.run([cmds.compiler, *cmds.cflags, "-c", *cmds.compile_extra, str(frame), "-o", str(obj)])
-    link_shared(cmds.compiler, [*cmds.cflags, str(obj)], cmds.link_libs, so)
-    return so, time.perf_counter() - t0
+    toolchain.run(
+        [cmds.compiler, "-shared", toolchain.AS_NEEDED, *cmds.cflags, str(obj), *cmds.link_libs, "-o", str(so)]
+    )
+    return so
 
 
 def build_sdfg(sdfg: dace.SDFG, out_dir: Path, opts: BuildOptions | None = None) -> BuiltSDFG:
@@ -226,16 +224,29 @@ def build_sdfg(sdfg: dace.SDFG, out_dir: Path, opts: BuildOptions | None = None)
     gen = generate_program(sdfg, out_dir)
     init_params = parse_params(signature(gen.source, f"__dace_init_{gen.name}"))
     prog_params = parse_params(signature(gen.source, f"__program_{gen.name}"))
-    so, compile_seconds = compile_frame(gen.frame, gen.folder, gen.name, opts or BuildOptions())
+    so = compile_frame(gen.frame, gen.folder, gen.name, opts or BuildOptions())
     return BuiltSDFG(
         name=gen.name,
         so_path=so,
         lib=ctypes.CDLL(str(so)),
         init_params=init_params,
         prog_params=prog_params,
-        codegen_seconds=gen.codegen_seconds,
-        compile_seconds=compile_seconds,
     )
+
+
+def run_built(built: BuiltSDFG, buffers: dict[str, np.ndarray], sizes: Mapping[str, SymbolValue]) -> None:
+    """Init, one program call, exit."""
+    built.init(sizes)
+    try:
+        built.program(buffers, sizes)
+    finally:
+        built.close()
+
+
+def compile_linked_program(sdfg: dace.SDFG, build_folder: Path) -> Any:
+    """:func:`~tactics.build.sdfg.build_linked_program`, then the program loaded into this process."""
+    build_linked_program(sdfg, build_folder)
+    return dace_compiler.load_precompiled_sdfg(sdfg.build_folder, sdfg)
 
 
 def emit_sources(prep: BenchKernel, out_dir: str | Path, target: str = "c") -> list[Path]:
