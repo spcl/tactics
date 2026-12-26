@@ -254,7 +254,7 @@ def serial_key(session: Session, check: CheckData) -> tuple[object, ...]:
                 written.update(unit.read_bytes())
     return (
         session.program_version,
-        {name: tuned.persistent for name, tuned in session.tuning.items()},
+        tuple(sorted((name, *sorted(tuned.persistent)) for name, tuned in session.tuning.items())),
         tuple(sorted(check.sizes.items())),
         digest(check.inputs),
         written.hexdigest(),

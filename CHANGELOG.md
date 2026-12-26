@@ -81,8 +81,28 @@
 - The abort-on-overflow path of index compression (`fold_index_accesses`, `append_abort_check`, `ensure_check_state`,
   `IndexConstraint`).
 
+- `optimize_icon_vt_sdfg` and `offset_fortran_loops` (the ICON VT recipe is the one way), `gpu_block`, the solution
+  `cloudsc_nproma`, `Script.apply(scope=)`, `attribute_moves --schema`, `maxdiff` and `preserve_interface`.
+
 ### Fixed
 
+- **Grading**: every output of a kernel is graded and a wrong one is always reported. A float format the grader does not
+  know raises. Random complex inputs have imaginary parts.
+- **Moves that changed results are refused**: `compress-indices` on C++ tasklets, library nodes, views, copies and doall
+  ranges, `sink-invariant-code` where the loop sets a symbol the code reads or the state writes beside the doall, and
+  `unroll-for`, `untile-for` and `interchange-for-doall` where the loop variable is read after the loop.
+- **Reductions**: a kernel that reduces into a scalar or array keeps the value the target had. A reduction operator
+  without a known identity is refused.
+- **Python view**: integer division, `%`, write conflicts and library calls compute what the compiled program computes,
+  or are refused by name. The C view prints intrinsics as written. Waits after a `break` list their requests.
+- **Persistent kernels**: a later move in the kernel keeps its persistent run, or is refused where it would take the run
+  apart. The run was silently lost. `set-schedule-cpu` and `persistent-kernel` refuse each other on the same doall, since
+  the team shares that work out statically.
+- **Kernel settings** (FP mode, pipeline, GPU choices, persistent run) belong to their kernel. Removing or merging a
+  kernel names what is dropped, and rollback restores it.
+- **`tactics-mcp`** measures, finalizes outside the shared folder and prints only its protocol on stdout.
+- **Plugin records** hold `forced_moves`, `agent_phases` and `sync_mode`. Schema 3 records without them do not load. A
+  `TACTICS_REQUESTS_AT` phase that the agent never enters is refused.
 - **`set-schedule-gpu` and persistent kernels**: a doall in a persistent GPU kernel takes no thread block of its own. The
   block was accepted and had no effect.
 - **`python -m tactics.replay`**: runs a solution's own `CONFIGS`. It refused every solution script.
@@ -106,7 +126,6 @@
 - GCC builds a kernel with `-fno-predictive-commoning`. With that optimization GCC 12 to 16 loses writes of correct
   OpenMP loops in rare runs, so a correct kernel could give a wrong value.
 - A GPU program that returns early copies what it wrote back to the caller's arrays.
-- `optimize_icon_vt_sdfg` maps and reduces only the loops DaCe proves independent.
 - **Toolchain probe caching**: cache failed compiler probes per `PATH` so broken compilers are not re-probed on every
   kernel build.
 - **`compress-indices` nested-SDFG scoping**: rename cloned containers with DaCe's `replace_dict` instead of text
@@ -128,8 +147,8 @@
 - `compress-indices` leaves an array already named like its narrow copy alone.
 - A GPU program keeps an argument that only a branch or loop condition reads in host memory.
 - A library rebuilt at the same path runs its new code.
-- A sweep builds in folders no stopped sweep still writes, and an output the kernel leaves undefined adds nothing to
-  `maxdiff`.
+- A sweep builds in folders no stopped sweep still writes, and an output the kernel leaves undefined does not
+  count as a difference.
 - `tune_move` no longer offers `set-schedule-gpu`, which it always refused.
 
 ## 0.2.4 (2026-12-16)
