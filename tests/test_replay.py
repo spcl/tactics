@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -62,6 +64,23 @@ def test_context_parse_round_trip() -> None:
     assert ctx.key == "cpu-72-M"
     with pytest.raises(ValueError):
         Context.parse("tpu:1:M")
+
+
+def test_the_command_line_takes_a_solutions_configurations(tmp_path: Path) -> None:
+    # Reproducer (never remove): python -m tactics.replay refused every solution, since its Context came from
+    # tactics.replay and the check used the one of __main__.
+    solution = tmp_path / "unknown.py"
+    solution.write_text(
+        "from tactics.replay import Context\n"
+        'KERNEL = "no_such_kernel"\n'
+        'CONFIGS = (Context("cpu", 1, "S"),)\n'
+        "def solve(script, ctx): ...\n"
+    )
+
+    ran = subprocess.run([sys.executable, "-m", "tactics.replay", str(solution)], capture_output=True, text=True)
+
+    assert ran.returncode != 0
+    assert "no_such_kernel" in ran.stderr.splitlines()[-1], ran.stderr
 
 
 def test_pick_finds_the_one_interchange() -> None:

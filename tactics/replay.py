@@ -580,4 +580,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # by its import name: a solution's Context is tactics.replay's, and python -m runs this file as another module
+    from tactics import replay as imported
+
+    sys.exit(imported.main())

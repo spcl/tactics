@@ -57,7 +57,8 @@
 - **YAML manifests**: `plugin/tactics/plugin.toml` and the setups' `tools.toml` files are now `plugin.yaml` and
   `tools.yaml`, matching HPCAgent-Bench v1.2.0. `TACTICS_TOOL_TEXTS` names a YAML file.
 
-- **User moves in a judge** *(breaking)*: set `TACTICS_CATALOGUE_ROOT` in the judge's environment. A judge loads a packet's `TACTICS_CATALOGUE` only from below its own
+- **User moves in a judge** *(breaking)*: set `TACTICS_CATALOGUE_ROOT` in the judge's environment. A judge
+  loads a packet's `TACTICS_CATALOGUE` only from below its own
   `TACTICS_CATALOGUE_ROOT`, since the files run in the judge.
 - **Default scopes**: descend all conditionals and loops so every top-level parallel map becomes its own kernel; only
   loops with no parallel maps stay whole. Removed `OPEN_DEPTH` / `open_block` heuristics.
@@ -83,6 +84,7 @@
 
 ### Fixed
 
+- **`python -m tactics.replay`**: runs a solution's own `CONFIGS`. It refused every solution script.
 - **GPU reductions**: a kernel that reduces into a scalar runs on the GPU by default. It ran on the CPU, with its
   arrays copied to the host.
 - **`lib-before`, `lib-after`**: a call that shares its state with the target doall moves. It raised a `KeyError`.
