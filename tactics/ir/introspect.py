@@ -14,6 +14,7 @@ import signal
 import threading
 from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
@@ -34,7 +35,7 @@ from sympy.core.function import AppliedUndef
 from tactics.ir.comm import comm_class, comm_line
 from tactics.ir.dace_types import strings
 from tactics.ir.emit_c import body_c
-from tactics.ir.emit_python import UnsupportedNest, lower, map_python, module
+from tactics.ir.emit_python import UnsupportedNest, lower, map_python, program_names
 from tactics.ir.loops import at_full_count
 from tactics.ir.names import in_order, is_call, is_copy_tasklet, ordered_scope_children
 
@@ -48,7 +49,6 @@ BODY = ": "
 Language = Literal["python", "c"]
 PYTHON: Language = "python"
 C: Language = "c"
-LANGUAGES: tuple[Language, ...] = (PYTHON, C)
 
 #: Entries of each cache of parsed index and bound texts. A program repeats a few hundred.
 CACHE_SIZE = 4096
@@ -131,37 +131,26 @@ def lowered_twin(sdfg: dace.SDFG) -> Twin:
 RENAME = re.compile(r"^(?P<name>[A-Za-z_]\w*) = (?P<value>[A-Za-z_]\w*);?$")
 
 
+#: A name a body line assigns: plainly, by an augmented assignment or C's ``++``, or as a loop variable.
+ASSIGNED = re.compile(
+    r"(?:^|\bfor \(?)\s*(?:[A-Za-z_]\w* )?(?P<name>[A-Za-z_]\w*)\s*(?:(?:[-+*/%@&|^]|//|\*\*|<<|>>)?=(?!=)|\+\+|--| in )"
+)
+
+
 def container_names(sdfg: dace.SDFG) -> frozenset[str]:
     """Every container declared in ``sdfg``'s whole program, nested ones included."""
     return frozenset(name for sd in sdfg.root_sdfg.all_sdfgs_recursive() for name in sd.arrays)
 
 
-def program_names(sdfg: dace.SDFG) -> frozenset[str]:
-    """Every name the whole program declares: containers, symbols, map parameters and loop variables."""
-    root = sdfg.root_sdfg
-    names = set(container_names(sdfg))
-    for sd in root.all_sdfgs_recursive():
-        names |= sd.symbols.keys()
-    for node, parent in root.all_nodes_recursive():
-        if isinstance(node, nodes.MapEntry):
-            names.update(strings(node.map.params))
-    for block in root.all_control_flow_regions(recursive=True):
-        if isinstance(block, LoopRegion) and block.loop_variable:
-            names.add(block.loop_variable)
-    return frozenset(names)
-
-
 def folded_renames(lines: list[str], containers: frozenset[str]) -> list[str]:
     """``lines`` without the top-level lines that only give a symbol a second name: each later use reads the first
-    name instead. A container copy (``a = b`` of data) stays, and so does a name assigned more than once."""
-    assigned = Counter(
-        match["name"]
-        for line in lines
-        for match in re.finditer(r"(?:^|\bfor )\s*(?P<name>[A-Za-z_]\w*)\s*(?:=[^=]| in )", line.strip())
-    )
+    name instead. A container copy (``a = b`` of data) stays, and so do a name assigned more than once and one whose
+    first name takes another value further down."""
+    writes = [{match["name"] for match in ASSIGNED.finditer(line)} for line in lines]
+    assigned = Counter(name for names in writes for name in names)
     renames: dict[str, str] = {}
     kept: list[str] = []
-    for line in lines:
+    for position, line in enumerate(lines):
         for name, value in renames.items():
             line = re.sub(rf"\b{name}\b", value, line)
         match = RENAME.match(line)
@@ -170,6 +159,7 @@ def folded_renames(lines: list[str], containers: frozenset[str]) -> list[str]:
             and assigned[match["name"]] == 1
             and not {match["name"], match["value"]} & containers
             and match["name"] != match["value"]
+            and not any(match["value"] in names for names in writes[position:])
         ):
             renames[match["name"]] = match["value"]
             continue
@@ -187,7 +177,7 @@ INDEX_LOCAL = re.compile(r"^\w+?_(?P<array>[A-Za-z][A-Za-z0-9]*)_index$")
 LOCAL = "v"
 
 
-def shortened_locals(lines: list[str], declared: frozenset[str]) -> list[str]:
+def shortened_locals(lines: list[str], declared: AbstractSet[str]) -> list[str]:
     """``lines`` with each local name DaCe made up (never a name the program declares) shortened: an index read to
     ``<array>_index`` unless another name holds that, any other to ``v<n>``, numbered in order of first use within the
     body."""
@@ -214,22 +204,15 @@ def shortened_locals(lines: list[str], declared: frozenset[str]) -> list[str]:
     return [IDENTIFIER.sub(lambda m: renames.get(m.group(0), m.group(0)), line) for line in lines]
 
 
-def body_lines(twin: Twin, state: SDFGState, entry: nodes.MapEntry) -> list[str]:
-    """What one iteration of ``entry`` computes, as Python. An emitter refusal becomes the line's text."""
+def body_lines(twin: Twin | UnsupportedNest, state: SDFGState, entry: nodes.MapEntry) -> list[str]:
+    """What one iteration of ``entry`` computes, as Python. An emitter refusal, of the whole program (``twin``) or of
+    this body, becomes the line's text."""
+    if isinstance(twin, UnsupportedNest):
+        return [f"<not emitted: {twin}>"]
     try:
         return map_python(twin[id(state)], twin[id(entry)], body_only=True)
     except UnsupportedNest as exc:
         return [f"<not emitted: {exc}>"]
-
-
-def kernel_source(state: SDFGState, sdfg: dace.SDFG, entry: nodes.MapEntry) -> str:
-    """One kernel as a runnable Python module: a ``def`` over the arrays it touches, then every symbol its scope
-    reads, each sorted."""
-    reads, writes = nest_reads_writes(state, entry)
-    arrays = sorted(set(reads) | set(writes))
-    symbols = sorted({str(sym) for sym in state.scope_subgraph(entry).free_symbols} - set(arrays))
-    twin = lowered_twin(sdfg)
-    return module(entry.map.label, arrays + symbols, map_python(twin[id(state)], twin[id(entry)]))
 
 
 #: ``ReductionType`` -> how the tree spells it. Anything absent renders its lowercased enum name.
@@ -472,16 +455,22 @@ def describe_graph(
     :param expanded: The :data:`View`: an opened state shows its kernels and maps as rows. An opened map shows
         everything below it (nested maps and states, leaf-kernel bodies) but what is closed in it, and the maps of an
         open state stay closed until opened themselves. A closed state is one row naming how many kernels it holds, a
-        closed map one row naming its nested states. Bare labels are opened ones. ``None`` shows every content.
+        closed map one row naming its nested states. Bare labels are opened ones. ``None`` shows every state, loop
+        and map, but the states nested in a map only by their number.
     :param costs: :func:`program_work_depth` of ``sdfg``, when the caller holds it already.
-    :param languages: The language leaf bodies under a state or map row are printed in (:data:`LANGUAGES`): its own
+    :param languages: The language leaf bodies under a state or map row are printed in: its own
         entry, else that of the nearest row around it, else Python.
     """
     header = f"SDFG '{sdfg.label}'"
     opened = (
         None if expanded is None else dict(expanded) if isinstance(expanded, Mapping) else dict.fromkeys(expanded, True)
     )
-    twin = lowered_twin(sdfg) if bodies or any(opened.values() if opened else ()) else None
+    twin: Twin | UnsupportedNest | None = None
+    if bodies or any(opened.values() if opened else ()):
+        try:
+            twin = lowered_twin(sdfg)
+        except UnsupportedNest as exc:
+            twin = exc
     known = program_work_depth(sdfg) if costs is None else costs
     tree = Tree(
         [header],
@@ -506,7 +495,7 @@ class Tree:
     lines: list[str]
     handle: Handle | None
     defs: dict[str, str]
-    twin: Twin | None
+    twin: Twin | UnsupportedNest | None
     notes: Notes | None
     expanded: dict[str, bool] | None
     bodies: bool
@@ -593,7 +582,9 @@ def walk_state(tree: Tree, state: SDFGState, prefix: str, language: Language) ->
                     assert tree.twin is not None, "with_bodies holds only with a lowered twin"
                     body = body_c(state, node) if own == C else body_lines(tree.twin, state, node)
                     containers = container_names(state.sdfg)
-                    body = shortened_locals(folded_renames(body, containers), program_names(state.sdfg))
+                    body = folded_renames(body, containers)
+                    if own != C:
+                        body = shortened_locals(body, program_names(state.sdfg.root_sdfg))
                     tree.lines.extend(below + BODY + line for line in body)
                 descend(node, below, opened, own)
                 if nested and tree.expanded is not None and opened:

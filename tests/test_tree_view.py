@@ -13,10 +13,9 @@ to be made deliberately rather than drifting out of an unrelated edit.
 
 import re
 from pathlib import Path
-from typing import Any, Never
+from typing import Never
 
 import dace as dc
-import numpy as np
 import pytest
 from dace.frontend.python.parser import DaceProgram
 from dace.sdfg.state import LoopRegion, SDFGState
@@ -364,7 +363,7 @@ def test_only_the_collapsed_axis_is_reported() -> None:
 
 
 def test_a_kernel_without_a_reduction_says_nothing() -> None:
-    assert "reduce=" not in tree_of(shaped)
+    assert "accum=" not in tree_of(shaped)
 
 
 def test_the_reduction_op_is_read_off_the_wcr() -> None:
@@ -395,9 +394,6 @@ def test_a_body_is_not_recovered_by_slicing_the_emitted_block() -> None:
     for line in body:
         assert not line.startswith(" "), f"a body line arrived still indented: {line!r}"
         assert not line.startswith("for "), f"a header leaked into the body: {line!r}"
-    # and it agrees with the full block the emitter produces for the same kernel
-    full = introspect.kernel_source(state, sdfg, entry)
-    assert all(f"    {line}\n" in full for line in body), (body, full)
 
 
 # one kernel's body
@@ -427,72 +423,7 @@ def test_a_reduction_body_is_folded() -> None:
     assert "np.sum" not in body
 
 
-# a kernel's representation: pure, runnable numpy
-
-
-def source_of_first_kernel(program: DaceProgram) -> tuple[dc.SDFG, SDFGState, str]:
-    sdfg, state, entry = first_nest(program)
-    return sdfg, state, introspect.kernel_source(state, sdfg, entry)
-
-
-def test_a_kernel_source_is_a_whole_module_not_a_fragment() -> None:
-    """`kernel_body` is the excerpt the tree prints; its statements reference loop variables that only
-    exist inside their headers. The representation has to be something an agent can run."""
-    _, _, source = source_of_first_kernel(shaped)
-    assert source.startswith("import numpy as np")
-    assert "\ndef doall" in source
-    compile(source, "<kernel>", "exec")  # syntactically a module, not a snippet
-
-
-def test_a_kernel_source_runs_with_nothing_injected() -> None:
-    """No `np` handed in -- the source imports what it calls or it does not count."""
-    _, _, source = source_of_first_kernel(matvec)
-    namespace: dict[str, Any] = {}  # what exec defines
-    exec(source, namespace)  # a bare dict: only what the source itself defines
-    assert "np" in namespace and any(k.startswith("doall") and callable(v) for k, v in namespace.items())
-
-
-def test_a_kernel_source_computes_what_the_sdfg_computes() -> None:
-    """The point of it being runnable: emit, execute, compare. A representation nothing can execute
-    cannot be shown to be correct."""
-    sdfg, _, source = source_of_first_kernel(matvec)
-    namespace: dict[str, Any] = {}  # what exec defines
-    exec(source, namespace)
-    kernel = next(v for k, v in namespace.items() if k.startswith("doall") and callable(v))
-
-    A = np.linspace(0.5, 4.0, 32).reshape(8, 4).copy()
-    B = np.linspace(1.0, 2.0, 4).copy()
-    from_source = np.zeros(8)
-    kernel(A, B, from_source)
-
-    from_sdfg = np.zeros(8)
-    # NumPy never contracts a*b+c into an FMA; without this the SDFG's result depends on the host CPU.
-    strict_args = dc.Config.get("compiler", "cpu", "args") + " -ffp-contract=off"
-    with dc.config.set_temporary("compiler", "cpu", "args", value=strict_args):
-        sdfg(A=A.copy(), B=B.copy(), C=from_sdfg)
-    assert np.array_equal(from_source, from_sdfg), (from_source, from_sdfg)
-
-
-N, M = dc.symbol("N", dtype=dc.int64), dc.symbol("M", dtype=dc.int64)
-
-
-@dc.program
-def last_column(A: dc.float64[N, M], B: dc.float64[N]) -> None:
-    for i in dc.map[0:N]:
-        B[i] = A[i, M - 1]
-
-
-def test_a_kernel_source_takes_a_symbol_only_its_body_reads() -> None:
-    """``M`` bounds no map, yet the body indexes with it, so the signature must take it."""
-    _, _, source = source_of_first_kernel(last_column)
-    namespace: dict[str, Any] = {}  # what exec defines
-    exec(source, namespace)
-    kernel = next(v for k, v in namespace.items() if k.startswith("doall") and callable(v))
-    A, B = np.arange(12, dtype=np.float64).reshape(3, 4).copy(), np.zeros(3)
-
-    kernel(A=A, B=B, M=4, N=3)
-
-    np.testing.assert_array_equal(B, A[:, 3])
+N = dc.symbol("N", dtype=dc.int64)
 
 
 def test_only_states_and_maps_expand() -> None:
@@ -602,3 +533,61 @@ def test_a_symbol_renamed_once_is_folded_and_a_container_copy_stays() -> None:
     folded = introspect.folded_renames(lines, frozenset({"a", "b", "c", "t"}))
 
     assert folded == ["t = a[k]", "b[k] = t", "c = t"]
+
+
+# Reproducer (never remove): the C view renamed vector types and intrinsics as locals DaCe made up
+# (tactics/ir/introspect.py walk_state)
+def test_the_c_view_prints_intrinsics_as_written() -> None:
+    sdfg = dc.SDFG("intrinsics")
+    sdfg.add_array("A", [8], dc.float64)
+    sdfg.add_array("B", [8], dc.float64)
+    code = "__m256d x = _mm256_loadu_pd(&a[0]);\n_mm256_storeu_pd(&b[0], x);"
+    sdfg.add_state().add_mapped_tasklet(
+        "copy",
+        {"i": "0:8:4"},
+        {"a": dc.Memlet("A[i:i+4]")},
+        code,
+        {"b": dc.Memlet("B[i:i+4]")},
+        language=dc.Language.CPP,
+        external_edges=True,
+    )
+
+    tree = describe_graph(sdfg, bodies=True, languages={sdfg.start_block.label: "c"}, costs={})
+
+    assert "__m256d x = _mm256_loadu_pd(" in tree and "_mm256_storeu_pd(" in tree, tree
+
+
+# Reproducer (never remove): a renaming was folded although its first name takes another value later
+# (tactics/ir/introspect.py folded_renames)
+@pytest.mark.parametrize("step", ["k = k + 1", "k += 1", "k++;", "for k in range(3):"])
+def test_a_renamed_value_is_kept_when_its_first_name_changes_later(step: str) -> None:
+    lines = ["k0 = k", step, "B[i] = k0"]
+
+    assert introspect.folded_renames(lines, frozenset({"B"})) == lines
+    assert introspect.folded_renames([step, "k0 = k", "B[i] = k0"], frozenset({"B"})) == [step, "B[i] = k"]
+
+
+# Reproducer (never remove): describe_graph raised UnsupportedNest on a program whose lowering is refused
+# (tactics/ir/introspect.py lowered_twin)
+def test_a_program_whose_lowering_is_refused_still_prints_with_the_reason_in_place_of_its_bodies() -> None:
+    inner = dc.SDFG("shadows")
+    inner.add_array("x", [4], dc.float64)
+    inner.add_array("q", [4], dc.float64, transient=True)
+    inner.add_symbol("i", dc.int64)
+    first = inner.add_state(is_start_block=True)
+    second = inner.add_state_after(first)
+    for state, code, read, write in ((first, "o = 2 * v", "x", "q"), (second, "o = v", "q", "x")):
+        tasklet = state.add_tasklet("t", {"v"}, {"o"}, code)
+        state.add_edge(state.add_read(read), None, tasklet, "v", dc.Memlet(f"{read}[i]"))
+        state.add_edge(tasklet, "o", state.add_write(write), None, dc.Memlet(f"{write}[i]"))
+    outer = dc.SDFG("shadowed")
+    outer.add_array("q", [4], dc.float64)
+    state = outer.add_state()
+    entry, exit_ = state.add_map("m", {"i": "0:4"})
+    node = state.add_nested_sdfg(inner, {"x"}, {"x"}, {"i": "i"})
+    state.add_memlet_path(state.add_read("q"), entry, node, dst_conn="x", memlet=dc.Memlet("q[0:4]"))
+    state.add_memlet_path(node, exit_, state.add_write("q"), src_conn="x", memlet=dc.Memlet("q[0:4]"))
+    outer.validate()
+
+    for tree in (describe_graph(outer, bodies=True), describe_graph(outer, expanded=[state.label, "m"])):
+        assert "<not emitted: nested SDFG" in tree and "private 'q'" in tree, tree
