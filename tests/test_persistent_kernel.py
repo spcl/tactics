@@ -196,6 +196,45 @@ def test_rows_of_two_regions_a_second_run_and_an_unknown_kernel_are_refused(tmp_
     assert (again.status, again.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
 
 
+def gpu_steps(tmp_path: Path) -> tuple[Session, str, str, str]:
+    """``steps``' time loop as one GPU kernel: the session, the kernel, the loop and one of its doalls."""
+    sut = Session(steps.to_sdfg(simplify=True), targets=Targets(gpu=True), work_dir=str(tmp_path))
+    sut.canonicalize()
+    (loop,) = [label for label in sut.row_index() if label.startswith("for")]
+    kernel = sut.set_scope([loop]).reason
+    assert sut.apply_move("run-on-gpu", [kernel]).status is MoveStatus.APPLIED
+    ((inner,),) = {run for run in sut.runs_of(kernel) if len(run) == 1}
+    doall = sut.list_moves("set-schedule-gpu", scope=kernel)[0].labels[0]
+    return sut, kernel, inner, doall
+
+
+# Reproducer (never remove): a block chosen for a doall of a persistent run was kept and had no effect
+def test_a_doall_takes_no_block_of_its_own_inside_a_persistent_gpu_kernel(tmp_path: Path) -> None:
+    sut, kernel, loop, doall = gpu_steps(tmp_path)
+    assert sut.apply_move("persistent-kernel", [loop], scope=kernel).status is MoveStatus.APPLIED
+
+    refused = sut.apply_move("set-schedule-gpu", [doall], scope=kernel, block=[128])
+
+    assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
+    assert "persistent kernel" in str(refused.reason)
+    assert sut.list_moves("set-schedule-gpu", scope=kernel) == []
+
+
+@pytest.mark.parametrize("persistent", ["persistent-kernel", "run-on-gpu-persistent"])
+def test_a_loop_whose_doall_has_a_block_of_its_own_does_not_run_persistent(persistent: str, tmp_path: Path) -> None:
+    sut, kernel, loop, doall = gpu_steps(tmp_path)
+    assert sut.apply_move("set-schedule-gpu", [doall], scope=kernel, block=[128]).status is MoveStatus.APPLIED
+
+    refused = (
+        sut.apply_move(persistent, [loop], scope=kernel)
+        if persistent == "persistent-kernel"
+        else sut.apply_move(persistent, [kernel])
+    )
+
+    assert refused.status is MoveStatus.ILLEGAL
+    assert doall in str(refused.reason) and sut.persistent == frozenset()
+
+
 # 2**20 doalls' iterations exceed the threads a GPU holds at once, so the size test takes the kernel-per-doall path
 @pytest.mark.gpu
 @pytest.mark.parametrize("size", [SIZE, 1 << 20])

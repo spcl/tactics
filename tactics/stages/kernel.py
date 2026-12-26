@@ -507,7 +507,6 @@ def scheduled_kernel(
     phase applied in order."""
     device = kernel_device(ext)
     if persistent and device == "gpu":
-        # shortcut: a block the agent set that is not 1-D still conflicts; refuse it at set-schedule-gpu if it shows
         boundary = with_megakernel_blocks(boundary, persistent)
     sdfg = kernel_form(device).schedule(boundary)
     if persistent:

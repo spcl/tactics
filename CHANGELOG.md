@@ -81,6 +81,8 @@
 
 ### Fixed
 
+- **`set-schedule-gpu` and persistent kernels**: a doall in a persistent GPU kernel takes no thread block of its own. The
+  block was accepted and had no effect.
 - **`python -m tactics.replay`**: runs a solution's own `CONFIGS`. It refused every solution script.
 - **GPU reductions**: a kernel that reduces into a scalar runs on the GPU by default. It ran on the CPU, with its
   arrays copied to the host.

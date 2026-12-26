@@ -21,6 +21,7 @@ import shutil
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import wraps
@@ -222,6 +223,7 @@ from tactics.stages.moves import (
     Rewrite,
     check_kind,
     chosen_sizes,
+    gpu_role,
     legal_moves,
     plan_move,
     plan_set_schedule_gpu,
@@ -381,6 +383,14 @@ def persistent_runs(body: dace.SDFG) -> list[tuple[str, ...]]:
 def external_calls_in(block: ControlFlowBlock) -> list[ExternalCall]:
     """The kernels ``block`` holds, at any depth."""
     return [n for n, _ in block.all_nodes_recursive() if isinstance(n, ExternalCall)]
+
+
+def lies_in(state: ControlFlowBlock | None, blocks: AbstractSet[str], body: dace.SDFG) -> bool:
+    """Whether the outermost block of ``body`` around ``state`` is one of ``blocks``."""
+    block = state
+    while block is not None and block.parent_graph is not body:
+        block = block.parent_graph
+    return block is not None and block.label in blocks
 
 
 def megakernel_refusal(ext: ExternalCall, device: str, blocks: Sequence[str]) -> Refused | None:
@@ -2023,7 +2033,11 @@ class Session:
             if self.scope_refusal(kind, scope) is not None:
                 return []
             assert scope is not None, "scope_refusal requires one"
-            entry = cast(nodes.MapEntry, rows[labels[0]][0])
+            entry, state = cast(nodes.MapEntry, rows[labels[0]][0]), rows[labels[0]][1]
+            if kind == SET_SCHEDULE_GPU and self.in_persistent_run(scope, state, self.move_programs(scope)[0]):
+                assert state is not None, "a doall row has its state"
+                if gpu_role(state, entry) == "kernel":  # it takes a block only, which the persistent kernel sets
+                    return []
             held = self.gpu_choices.get(scope, {}).get(labels[0], GpuChoice())
             current = schedule_text(entry) if kind == SET_SCHEDULE_CPU else held.text()
             return [Move.model_validate({"kind": kind, "labels": labels, "current": current, **scoped})]
@@ -2147,6 +2161,11 @@ class Session:
         choice = plan_set_schedule_gpu(rows[0], block, schedule, held, chunk)
         if not isinstance(choice, GpuChoice):
             return illegal(kind, names, choice)
+        if choice.block and self.in_persistent_run(scope, rows[0][1], structured):
+            reason = (
+                f"{names[0]} runs in the persistent kernel of {scope}, which sets the thread block for all its doalls."
+            )
+            return illegal(kind, names, Refused(reason, Refusal.ARGUMENT))
         with self.atomic():
             self.gpu_choices = {**self.gpu_choices, scope: {**held, names[0]: choice}}
             self.lower_again()
@@ -2214,11 +2233,25 @@ class Session:
 
     def in_persistent_run(self, scope: str | None, state: ControlFlowBlock | None, body: dace.SDFG) -> bool:
         """Whether ``state`` of kernel ``scope``'s ``body`` lies in a block that runs as the kernel's persistent run."""
-        blocks = {block for kernel, block in self.persistent if kernel == scope}
-        block = state
-        while block is not None and block.parent_graph is not body:
-            block = block.parent_graph
-        return block is not None and block.label in blocks
+        return lies_in(state, {block for kernel, block in self.persistent if kernel == scope}, body)
+
+    def own_block_refusal(self, scope: str, run: Sequence[str]) -> Refused | None:
+        """Why the blocks ``run`` of kernel ``scope`` cannot run persistent: a doall in them holds a thread block that
+        ``set-schedule-gpu`` chose, and a persistent kernel sets one block for all its doalls."""
+        body = self.move_programs(scope)[0]
+        rows = tree_rows(body)
+        chosen = [
+            label
+            for label, choice in self.gpu_choices.get(scope, {}).items()
+            if choice.block and lies_in(rows[label][1], set(run), body)
+        ]
+        if not chosen:
+            return None
+        return Refused(
+            f"{', '.join(chosen)} has a thread block of its own, and a persistent kernel sets one for all its doalls. "
+            "Roll set-schedule-gpu back first.",
+            Refusal.ARGUMENT,
+        )
 
     def make_persistent(self, names: tuple[str, ...], scope: str | None) -> MoveResult:
         """Run the rows ``names`` of kernel ``scope`` (for loops, states, doalls for their states, consecutive in one
@@ -2245,6 +2278,9 @@ class Session:
         blocks = run_blocks(rows)
         if isinstance(blocks, Refused):
             return illegal(PERSISTENT_KERNEL, names, blocks)
+        own_block = self.own_block_refusal(scope, blocks)
+        if own_block is not None:
+            return illegal(PERSISTENT_KERNEL, names, own_block)
         ext = kernels[scope]
         blocked = megakernel_refusal(ext, kernel_device(ext), blocks)
         if blocked is not None:
@@ -2368,7 +2404,7 @@ class Session:
         if not runs:
             return Refused(f"{merged} holds no for loop or run of blocks with doalls to run as one.", Refusal.ARGUMENT)
         run = max(runs, key=len)
-        blocked = megakernel_refusal(self.kernel(merged), device, run)
+        blocked = self.own_block_refusal(merged, run) or megakernel_refusal(self.kernel(merged), device, run)
         if blocked is not None:
             return blocked
         self.persistent = self.persistent | {(merged, block) for block in run}
