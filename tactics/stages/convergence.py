@@ -22,7 +22,6 @@ import dace
 import numpy as np
 from dace import data, dtypes, subsets, symbolic
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
-from dace.libraries.standard.nodes.reduce import Reduce
 from dace.memlet import Memlet
 from dace.properties import CodeBlock, ListProperty, Property, make_properties
 from dace.sdfg import graph as gr
@@ -50,13 +49,14 @@ def written(loop: LoopRegion) -> OrderedSet[str]:
 
 
 def accumulations(loop: LoopRegion) -> list[tuple[SDFGState, MultiConnectorEdge[Memlet]]]:
-    """Where the body adds onto a container of ``loop``'s SDFG: through a WCR edge, or as the output of a reduction
-    without an identity. Each as a state of that SDFG and the edge into the access node written."""
+    """Where the body adds onto a container of ``loop``'s SDFG: through a WCR edge, or as the output of a library node
+    that folds onto it (a contraction with a ``beta``, a reduction without an identity). Each as a state of that SDFG and
+    the edge into the access node written."""
     found: dict[tuple[SDFGState, nodes.Node], MultiConnectorEdge[Memlet]] = {}
     for edge, state in loop.all_edges_recursive():
         if not isinstance(state, SDFGState) or not isinstance(edge.data, Memlet):
             continue
-        if edge.data.wcr is None and not (isinstance(edge.src, Reduce) and edge.src.identity is None):
+        if edge.data.wcr is None and not (isinstance(edge.src, nodes.LibraryNode) and edge.src.folds_onto_output()):
             continue
         last = state.memlet_path(edge)[-1]
         while state.sdfg is not loop.sdfg and isinstance(last.dst, nodes.AccessNode):
