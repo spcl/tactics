@@ -11,28 +11,11 @@ import dace
 import numpy as np
 from dace import SDFG
 from dace.sdfg import nodes
-from helpers import fission_to_fixpoint, fusion_moves
+from helpers import fission_to_fixpoint, fusion_moves, producer_consumer_maps, sibling_maps
 
 from tactics.stages.canonicalize import Targets, canonicalize, fuse_and_finish
 
 N = dace.symbol("N")
-
-
-@dace.program
-def producer_consumer_maps(a: dace.float64[N], b: dace.float64[N]) -> None:
-    tmp = np.empty_like(a)
-    for i in dace.map[0:N]:
-        tmp[i] = a[i] * 2.0
-    for i in dace.map[0:N]:
-        b[i] = tmp[i] + 1.0
-
-
-@dace.program
-def sibling_maps(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
-    for i in dace.map[0:N]:
-        b[i] = a[i] * 2.0
-    for i in dace.map[0:N]:
-        c[i] = a[i] + 1.0
 
 
 def map_count(sdfg: SDFG) -> int:

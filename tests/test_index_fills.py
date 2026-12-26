@@ -15,7 +15,7 @@ from dace.transformation.passes.canonicalize.pipeline import canonicalize
 from helpers import corpus_kernel, extract_nest_to_sdfg, parallel_top_level_maps, validate_kernel
 from test_kernel_stage import lowered_kernel
 
-from tactics.build.arena import make_inputs, run_oracle
+from tactics.build.arena import INPUT_HIGH, make_inputs, positive_definite, run_oracle
 from tactics.corpus.bench import CorpusKernel, preset_sizes
 from tactics.corpus.translate import prepare
 from tactics.ir.extract import Boundary
@@ -65,6 +65,28 @@ def test_a_bool_input_takes_both_truth_values() -> None:
     _, _, boundary = lowered_kernel(masked_copy)
     mask = make_inputs(boundary, {"N": 64}, seed=0)["m"]
     assert mask.dtype == np.bool_ and mask.any() and not mask.all()
+
+
+@dace.program
+def conjugated(x: dace.complex128[N], y: dace.complex128[N]) -> None:
+    for i in dace.map[0:N]:
+        y[i] = np.conj(x[i])
+
+
+def test_a_complex_input_has_an_imaginary_part_and_stays_in_the_bound_of_a_real_one() -> None:
+    """Reproducer (never remove): every random complex input was real, so a kernel that lost a conjugate matched its
+    oracle."""
+    _, _, boundary = lowered_kernel(conjugated)
+    x = make_inputs(boundary, {"N": 64}, seed=0)["x"]
+    assert np.all(np.imag(x) != 0) and not np.array_equal(x.conj(), x)
+    assert np.abs(x).max() < INPUT_HIGH
+
+
+def test_a_complex_factorization_input_is_hermitian_positive_definite() -> None:
+    drawn = np.random.default_rng(0)
+    matrix = positive_definite(drawn.random((6, 6)) + 1j * drawn.random((6, 6)))
+    np.testing.assert_allclose(matrix, matrix.conj().T)
+    np.linalg.cholesky(matrix)
 
 
 @dace.program

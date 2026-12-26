@@ -6,22 +6,12 @@
 the rows it cares about; a label no row has is refused by name, never answered with an empty list."""
 
 import dace
-import numpy as np
 import pytest
-from helpers import canonicalize_unfused
+from helpers import canonicalize_unfused, vertical_pair
 
 from tactics.session import Session
 
 N = dace.symbol("N", dtype=dace.int64)
-
-
-@dace.program
-def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
-    tmp = np.empty_like(A)
-    for i in dace.map[0:N]:
-        tmp[i] = A[i] + B[i]
-    for i in dace.map[0:N]:
-        C[i] = tmp[i] * 2.0
 
 
 def canonical() -> tuple[Session, tuple[str, str]]:

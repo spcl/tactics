@@ -321,7 +321,7 @@ def unshadow_connectors(sdfg: dace.SDFG) -> None:
             node.sdfg.replace_dict(renames)
 
 
-def rename_connectors(state: SDFGState, node: nodes.NestedSDFG, renames: dict[str, str]) -> None:
+def rename_connectors(state: SDFGState, node: nodes.CodeNode, renames: dict[str, str]) -> None:
     """The connectors of ``node`` named in ``renames``, and the edges that end at them, under their new names."""
     for old, new in renames.items():
         if old in node.in_connectors:

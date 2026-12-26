@@ -52,7 +52,6 @@ from tactics.wire import StressMode
 N = dace.symbol("N", dtype=dace.int64)
 T = dace.symbol("T", dtype=dace.int64)
 SIZE, STEPS = 24, 4
-MANUAL = "manual"
 #: What the agent asserts for an assumed schedule move.
 BECAUSE = "a barrier more orders more; it cannot break an order"
 

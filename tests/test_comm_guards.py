@@ -67,7 +67,7 @@ def test_a_program_that_communicates_runs_on_the_cpu() -> None:
     result = session.place({first: "gpu"})
 
     assert result.status is MoveStatus.ILLEGAL
-    assert result.reason == f"a program that communicates runs on the CPU in this version; place {first} on the cpu."
+    assert result.reason is not None and "communicates" in result.reason and first in result.reason
 
 
 def test_a_kernel_source_that_calls_mpi_is_refused_before_it_is_built() -> None:

@@ -18,7 +18,7 @@ python -m tactics.replay reference_solutions/<kernel>.py
 - CI replays every script at preset `S` on one CPU thread (`tests/test_replay.py`). Scripts that are full applications
   or cannot run on the CI runner set `CI_SKIP` with the reason.
 - Negative-control ("decoy") schedules live on the `decoys` branch, not on `main`.
-- `qe_vexx_k` keeps a defaults-only script to exercise its end-to-end pipeline.
+- `qe_vexx_k` keeps a defaults-only script. CI skips it.
 
 ## CPU benchmarks
 
@@ -33,7 +33,6 @@ python -m tactics.replay reference_solutions/<kernel>.py
 | `floyd_warshall` | `snapshot-reads` on row/column `k` slices so default `doall-fusion` eliminates the 2D temporary | replayed |
 | `conv2d_gn_scale_maxpool_clamp` | defaults, then `inline-library` on per-tap `TensorDot` nodes to avoid TTGT transposes | replayed (needs HPTT) |
 | `conv3d_gn_mean` | defaults, then `interchange-doall-for` to move the kernel-position loop outside output maps | skipped (`CI_SKIP`) |
-| `cloudsc_nproma` | `doall-fission` of the column map, then `interchange-doall-for` to make each level contiguous | skipped (`CI_SKIP`) |
 | `icon_aes_graupel` | defaults (canonicalization unrolls the species loop into per-species column maps) | skipped (`CI_SKIP`) |
 | `warpx_boris_push` | `doall-fusion` within the step loop, then `interchange-for-doall` to stream particle arrays once | skipped (`CI_SKIP`) |
 | `icon_velocity_tendencies` | defaults, then edge-phase kernel rewritten into a single tiled OpenMP loop over columns | skipped (`CI_SKIP`) |

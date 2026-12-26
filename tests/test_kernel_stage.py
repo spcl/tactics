@@ -29,7 +29,7 @@ from dace.libraries.sort.nodes.scatter_conflict_check import (
     ScatterConflictCheck,
 )
 from dace.libraries.standard.nodes.external_call import ExternalCall
-from helpers import extern_declaration_and_call, lower_nests_to_external_call, validate_kernel
+from helpers import compile_linked_program, extern_declaration_and_call, lower_nests_to_external_call, validate_kernel
 from hpcagent_bench.harness.timer_audit import refused_imports
 
 import tactics.build.sdfg as build_sdfg
@@ -37,7 +37,6 @@ import tactics.stages.kernel as kernel_stage
 from tactics.build import toolchain
 from tactics.build.arena import make_inputs
 from tactics.build.isolation import Result, run_isolated, run_spawned
-from tactics.build.sdfg import compile_linked_program
 from tactics.build.toolchain import COMPILE_TIMEOUT_S, SymbolValue, needed_libraries, raw_signature, split_params
 from tactics.corpus.translate import prepare
 from tactics.ir.extract import Boundary

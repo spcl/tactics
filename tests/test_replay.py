@@ -34,7 +34,7 @@ from tactics.stages.canonicalize import Targets
 from tactics.stages.moves import ROLLBACK
 from tactics_bench import solution_paths
 
-# a solution with CI_SKIP cannot load on the bench pin; its CI_SKIP says why
+# CI does not replay a solution with CI_SKIP, which says why
 SOLUTIONS = [path for path in solution_paths() if not load_solution(path).ci_skip]
 S231 = REPO_ROOT / "reference_solutions" / "tsvc_2_s231.py"
 #: Where CI replays every solution: correctness only, so the smallest preset on one CPU thread.
@@ -180,16 +180,11 @@ def test_every_solution_replays_correctly_and_rolls_back_to_the_canonical_progra
     assert sut.history == []
 
 
-#: Solutions whose ``KERNEL`` is not present in the current HPCAgent-Bench corpus.
-NOT_IN_BENCH = frozenset({"cloudsc_nproma"})
-
-
 def test_every_solution_names_its_file_and_a_bench_kernel() -> None:
-    for path in SOLUTIONS:
+    for path in solution_paths():
         kernel = load_solution(path).kernel
         assert path.stem == kernel, f"{path.name} solves {kernel}"
-        resolves, exempt = corpus_kernel(kernel) is not None, kernel in NOT_IN_BENCH
-        assert resolves != exempt, f"{kernel}: bench kernel {resolves}, exempt {exempt}"
+        assert corpus_kernel(kernel) is not None, f"{kernel} is no bench kernel"
 
 
 def test_splice_replaces_only_its_kernels_section() -> None:

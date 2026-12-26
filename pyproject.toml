@@ -96,8 +96,8 @@ override-dependencies = ["dace ; sys_platform == 'never'"]
 
 # Until HPCAgent-Bench 1.2.1 is on PyPI. The release drops this table and raises both floors to 1.2.1.
 [tool.uv.sources]
-hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "5fcffbbf12dc9add3f6ddfabae73dea1fbecb511" }
-hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "5fcffbbf12dc9add3f6ddfabae73dea1fbecb511", subdirectory = "agent" }
+hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "bd52a81c14075c189096636aad9fc6e7d4a2f03f" }
+hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "bd52a81c14075c189096636aad9fc6e7d4a2f03f", subdirectory = "agent" }
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]

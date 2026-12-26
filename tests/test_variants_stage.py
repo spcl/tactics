@@ -13,10 +13,9 @@ import numpy as np
 import pytest
 from dace.codegen import cpf
 from dace.libraries.standard.nodes.external_call import ExternalCall
-from helpers import lower_nests_to_external_call
+from helpers import compile_linked_program, lower_nests_to_external_call
 
 from tactics.build import flags
-from tactics.build.sdfg import compile_linked_program
 from tactics.build.toolchain import CudaToolchain, Toolchain, needed_libraries
 from tactics.corpus.translate import prepare
 from tactics.ir.extract import Boundary

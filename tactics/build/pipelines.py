@@ -44,12 +44,16 @@ ERROR_TAIL = 2000
 @lru_cache(maxsize=None, typed=True)
 def cgeist_flags(compiler: str) -> tuple[str, ...]:
     """cgeist's flags, with the compiler's own builtin headers (``stddef.h``): Polygeist installs no clang resource
-    directory of its own, so without them every unit that includes a C++ standard header fails."""
+    directory of its own, so without them every unit that includes a C++ standard header fails.
+
+    :raises PipelineError: The compiler names no resource directory, or it holds no headers."""
     done = sealed_probe([compiler, "-print-resource-dir"])
     if done is None or done.returncode != 0:
-        return CGEIST_FLAGS
+        raise PipelineError(f"{compiler} -print-resource-dir failed: cgeist needs the compiler's builtin headers")
     resource = Path(done.stdout.strip()) / "include"
-    return (*CGEIST_FLAGS, "-I", str(resource)) if resource.is_dir() else CGEIST_FLAGS
+    if not resource.is_dir():
+        raise PipelineError(f"{compiler} has no builtin headers for cgeist: {resource} is no folder")
+    return (*CGEIST_FLAGS, "-I", str(resource))
 
 
 class PipelineError(RuntimeError):

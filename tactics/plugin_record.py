@@ -9,14 +9,11 @@ from typing import Any
 
 import pydantic
 
+from tactics.run_settings import RunSettings
+
 #: The record's file name in the episode's ``plugin_records`` folder, and the schema version of its shape.
 PLUGIN = "tactics"
-#: Schema v2 preserves monotonic labels across ``rewind`` (v1 reissued dropped labels on replay). Schema v3 records
-#: move categories.
 SCHEMA = 3
-#: The versions whose journals name labels as a rollback left them reissued.
-REISSUING_SCHEMAS = frozenset({1})
-
 
 #: One change of the journal: the tool's name and its arguments (``[tool, arguments]`` in JSON).
 JournalCall = tuple[str, dict[str, Any]]
@@ -25,8 +22,7 @@ JOURNAL_LINE: pydantic.TypeAdapter[JournalCall] = pydantic.TypeAdapter(JournalCa
 
 
 class CallEntry(pydantic.BaseModel):
-    """One call as the record counts it, without its arguments (``docs/plugin-record.rst``). A record written before a
-    field existed lacks it: the field's default reads it."""
+    """One call as the record counts it, without its arguments (``docs/plugin-record.rst``)."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
@@ -36,6 +32,8 @@ class CallEntry(pydantic.BaseModel):
     status: str
     refusal: str = ""
     forced: bool = False
+    #: The forced moves in the program after the call. ``None`` when no session answered it.
+    forced_moves: int | None
     phase: str = ""
     tokens: int | None = None
 
@@ -56,13 +54,16 @@ class Final(pydantic.BaseModel):
 
 class EpisodeRecord(pydantic.BaseModel):
     """The record of an episode so far (``docs/plugin-record.rst``). ``reference`` says whether the reference column
-    replayed reference moves, ``None`` for every other column. ``disabled_moves`` is what the run switched
-    off. ``truncated`` is written only when true."""
+    replayed reference moves, ``None`` for every other column. ``disabled_moves``, ``agent_phases`` and
+    ``sync_mode`` are what the run fixed, as a call carries them (:meth:`~tactics.run_settings.RunSettings.parse`).
+    ``truncated`` is written only when true."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
     kernel: str
     disabled_moves: list[str]
+    agent_phases: list[str]
+    sync_mode: list[str]
     reference: bool | None
     calls: list[LoggedCall]
     journal: list[JournalCall]
@@ -92,13 +93,15 @@ def episode_record(
     calls: Sequence[LoggedCall],
     journal: Sequence[JournalCall],
     kernels: int,
+    settings: RunSettings,
     reference: bool | None = None,
-    disabled_moves: Sequence[str] = (),
 ) -> EpisodeRecord:
-    """The record of an episode so far."""
+    """The record of an episode so far, which ran under ``settings``."""
     return EpisodeRecord(
         kernel=kernel,
-        disabled_moves=sorted(disabled_moves),
+        disabled_moves=sorted(map(str, settings.disabled)),
+        agent_phases=[str(phase) for phase in settings.phases],
+        sync_mode=[str(settings.sync_mode)],
         reference=reference,
         calls=list(calls),
         journal=list(journal),
@@ -108,13 +111,12 @@ def episode_record(
 
 
 def keep_capped(keep: Callable[[pydantic.JsonValue], object], record: EpisodeRecord) -> None:
-    """``keep(record)``. Over the bench's cap, again without the calls that changed nothing, marked ``truncated``. The
-    journal is never shortened and the calls that changed something stay, so a truncated record still replays the
-    program.
+    """``keep(record)``. Over the bench's cap, again without the calls that only read or measured, marked
+    ``truncated``. The journal is never shortened, and every change stays, a refused one too.
 
     :raises ValueError: The record is over the cap even so."""
     try:
         keep(record.data())
     except ValueError:
-        calls = [call for call in record.calls if call.status != "ok"]
+        calls = [call for call in record.calls if call.status != "ok" or call.tool == "write_kernel"]
         keep(record.model_copy(update={"calls": calls, "truncated": True}).data())

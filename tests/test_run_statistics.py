@@ -21,15 +21,13 @@ KERNEL = "tsvc_2_s212"  # any real, fast-loading kernel
 SETUP = "tactics-llr"
 
 
-def call(
-    index: int, tool: str, status: str, tokens: int, refusal: str = "", forced: bool = False, kind: str | None = None
-) -> JsonValue:
-    return {"index": index, "tool": tool, "kind": kind, "category": None, "status": status, "refusal": refusal,
-            "forced": forced, "phase": "moves", "tokens": tokens}  # fmt: skip
+def call(index: int, tool: str, status: str, tokens: int, refusal: str = "", forced_moves: int | None = 0) -> JsonValue:
+    return {"index": index, "tool": tool, "kind": None, "category": None, "status": status, "refusal": refusal,
+            "forced": False, "forced_moves": forced_moves, "phase": "moves", "tokens": tokens}  # fmt: skip
 
 
 def record(calls: list[JsonValue], first_write: int | None) -> dict[str, JsonValue]:
-    return {"kernel": KERNEL, "disabled_moves": [], "reference": None, "calls": calls, "journal": [],
+    return {"kernel": KERNEL, "disabled_moves": [], "agent_phases": [], "sync_mode": ["auto"], "reference": None, "calls": calls, "journal": [],
             "first_write_kernel": first_write, "final": {"kernels": 1}}  # fmt: skip
 
 
@@ -69,9 +67,9 @@ def test_two_episodes_give_two_rows_whose_token_split_adds_up(tmp_path: pathlib.
 
 def test_wrong_kernels_after_the_first_forced_move_are_counted_apart(tmp_path: pathlib.Path) -> None:
     db, out = tmp_path / "results.db", tmp_path / "stats.csv"
-    calls = [call(0, "write_kernel", "wrong", 10), call(1, "apply_move", "applied", 20, forced=True),
-             call(2, "write_kernel", "wrong", 30), call(3, "apply_move", "applied", 40, forced=True),
-             call(4, "finalize", "ok", 50)]  # fmt: skip
+    calls = [call(0, "write_kernel", "wrong", 10), call(1, "apply_move", "applied", 20, forced_moves=1),
+             call(2, "write_kernel", "wrong", 30, forced_moves=1), call(3, "apply_move", "applied", 40, forced_moves=2),
+             call(4, "finalize", "ok", 50, forced_moves=2)]  # fmt: skip
     folder = tmp_path / "w1"
     plugin_records.keep(folder, "tactics", SCHEMA, record(calls, 0))
     graded(db, folder, f"{SETUP}.n0.p1.w1")
@@ -85,9 +83,10 @@ def test_wrong_kernels_after_the_first_forced_move_are_counted_apart(tmp_path: p
 # Reproducer: a forced move a later rollback took back still counted as forced (run_statistics TODO, 0.1.1)
 def test_a_forced_move_a_rollback_took_back_is_not_counted(tmp_path: pathlib.Path) -> None:
     db, out = tmp_path / "results.db", tmp_path / "stats.csv"
-    calls = [call(0, "apply_move", "applied", 10, forced=True), call(1, "apply_move", "applied", 20, kind="rollback"),
-             call(2, "apply_move", "applied", 30), call(3, "apply_move", "applied", 40, forced=True),
-             call(4, "finalize", "ok", 50)]  # fmt: skip
+    calls = [call(0, "apply_move", "applied", 10, forced_moves=1), call(1, "write_kernel", "wrong", 15, forced_moves=1),
+             call(2, "apply_move", "applied", 20), call(3, "apply_move", "applied", 40, forced_moves=1),
+             call(4, "apply_move", "failed", 45, forced_moves=None),
+             call(5, "finalize", "ok", 50, forced_moves=1)]  # fmt: skip
     folder = tmp_path / "w1"
     plugin_records.keep(folder, "tactics", SCHEMA, record(calls, 0))
     graded(db, folder, f"{SETUP}.n0.p1.w1")
@@ -95,4 +94,4 @@ def test_a_forced_move_a_rollback_took_back_is_not_counted(tmp_path: pathlib.Pat
     run_script("run_statistics", db, "--setup", SETUP, "--out", out)
 
     (row,) = csv.DictReader(out.read_text().splitlines())
-    assert row["forced"] == "1", "only the forced move at index 3 stays"
+    assert (row["forced"], row["wrong_after_forced"]) == ("1", "0"), "only the forced move at index 3 stays"

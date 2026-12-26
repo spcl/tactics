@@ -11,7 +11,7 @@ program without the agent's moves."""
 import contextlib
 import sys
 import threading
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from http import HTTPMethod, HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -175,6 +175,7 @@ def call_entry(name: str, arguments: dict[str, Any], reply: Reply, tokens: objec
         status=status,
         refusal=str(outcome.get("refusal") or ""),
         forced=bool(outcome.get("forced", False)),
+        forced_moves=reply.forced_moves,
         phase=TOOLS[name].label,
         tokens=tokens if isinstance(tokens, int) else None,
     )
@@ -182,7 +183,7 @@ def call_entry(name: str, arguments: dict[str, Any], reply: Reply, tokens: objec
 
 def log_call(episode_id: str, kernel: str, entry: CallEntry) -> None:
     """Append ``entry`` to the episode's call log with its index. A log that cannot be written costs the record a
-    line, never the agent its call; :data:`DROPPED` counts what was lost."""
+    line, never the agent its call."""
     try:
         file = journal_file(episode_id, kernel, "calls")
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -190,16 +191,10 @@ def log_call(episode_id: str, kernel: str, entry: CallEntry) -> None:
         with file.open("a", encoding="utf-8") as log:
             log.write(LoggedCall(index=index, **entry.model_dump()).model_dump_json() + "\n")
     except OSError as err:
-        DROPPED["calls"] += 1
         print(f"tactics: call {entry.tool} not logged: {err}", file=sys.stderr)
 
 
-#: What the plugin failed to write because the disk refused it, by kind: dropped call-log lines and dropped
-#: episode records. The agent's calls still went out; the counters say what the record lost.
-DROPPED: dict[str, int] = {"calls": 0, "records": 0}
-
-
-def keep_episode_record(episode_id: str, kernel: str, final: object, moves: Collection[str]) -> None:
+def keep_episode_record(episode_id: str, kernel: str, final: object, settings: RunSettings) -> None:
     """The plugin record of the episode so far (``docs/plugin-record.rst``), written at every finalize, since a graded
     submission always follows one; a later write replaces it."""
     try:
@@ -209,12 +204,9 @@ def keep_episode_record(episode_id: str, kernel: str, final: object, moves: Coll
         dumped = final.model_dump(mode="json") if isinstance(final, pydantic.BaseModel) else final
         kernels = dumped.get("kernels") if isinstance(dumped, dict) else None
         journal = [journal_entry(*call) for call in journal_of(episode_id, kernel)]
-        kept = episode_record(
-            kernel, calls, journal, len(kernels) if isinstance(kernels, dict) else 0, disabled_moves=sorted(moves)
-        )
+        kept = episode_record(kernel, calls, journal, len(kernels) if isinstance(kernels, dict) else 0, settings)
         keep_capped(lambda data: keep_record(episode_root(episode_id), PLUGIN, SCHEMA, data), kept)
     except (LookupError, OSError, ValueError) as err:
-        DROPPED["records"] += 1
         print(f"tactics: the plugin record of {episode_id} was not written: {err}", file=sys.stderr)
 
 
@@ -410,10 +402,10 @@ def run_call(
 
     :raises LookupError: The session could not start or rebuild its program."""
     name, arguments = call
-    if name in CHANGING:
-        orphan = episode.orphans.pop(kernel, None)
-        if orphan is not None and orphan[0] == call:
-            return orphan[1]
+    # any other call means that the client moved on: the same change later is a new one
+    orphan = episode.orphans.pop(kernel, None)
+    if orphan is not None and orphan[0] == call:
+        return orphan[1]
     session = session_of(episode, judge, kernel, episode_id, gone, slot)
     reply = session.call(name, arguments, gone, slot=slot)
     if not session.alive:
@@ -488,7 +480,7 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
             # under the episode's lock, so the log's indices follow the order the calls ran in
             log_call(episode_id, kernel, call_entry(name, args.model_dump(), reply, tokens))
             if name == "finalize" and not reply.error:
-                keep_episode_record(episode_id, kernel, reply.result, settings.disabled)
+                keep_episode_record(episode_id, kernel, reply.result, settings)
         except LookupError as err:
             error = f"{name}: the session could not start: {err}"
             return HTTPStatus.INTERNAL_SERVER_ERROR, JudgeError(error=error, cause=JUDGE_FAULT_CAUSE)
@@ -499,7 +491,7 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
 
 @route(ROUTE, methods=(HTTPMethod.POST,))
 def serve(judge: Judge, request: RouteRequest) -> None:
-    """``POST /tactics/<tool>``: one tool call; ``POST /tactics/mcp``: the same tools over MCP (:mod:`.mcp`)."""
+    """``POST /tactics/<tool>``: one tool call; ``POST /tactics/mcp``: the same tools over MCP (:mod:`.mcp_endpoint`)."""
     name = request.parts[1] if len(request.parts) > 1 else ""
     if name == MCP_PATH:
         done = mcp_answer(judge, request, outcome)

@@ -13,6 +13,7 @@ import numpy as np
 from dace.frontend.python.parser import DaceProgram
 
 from tactics.ir.accumulation import Interval, accumulation_lengths, corners
+from tactics.session import Session
 
 M, N, K = (dace.symbol(name) for name in "MNK")
 
@@ -80,9 +81,18 @@ def library_matmul(a: dace.float64[M, K], b: dace.float64[K, N], c: dace.float64
     c[:] = a @ b
 
 
+@dace.program
+def row_sums(a: dace.float64[N, K], c: dace.float64[N]) -> None:
+    for i, k in dace.map[0:N, 0:K]:
+        c[i] += a[i, k]
+
+
 def lengths(program: DaceProgram, sizes: dict[str, int], outputs: list[str]) -> dict[str, int]:
     """``l`` of ``outputs`` of ``program`` at ``sizes``, its arrays allocated at those sizes."""
-    sdfg = program.to_sdfg(simplify=True)
+    return sdfg_lengths(program.to_sdfg(simplify=True), sizes, outputs)
+
+
+def sdfg_lengths(sdfg: dace.SDFG, sizes: dict[str, int], outputs: list[str]) -> dict[str, int]:
     arrays = {
         name: np.zeros(tuple(int(dace.symbolic.evaluate(dim, sizes)) for dim in desc.shape))
         for name, desc in sdfg.arrays.items()
@@ -98,6 +108,15 @@ def test_a_matmul_accumulates_over_its_contracted_extent_however_it_is_written()
     """In place, as a WCR, or in a scalar kept per output element: each element sums ``K`` products."""
     for program in (matmul_in_place, matmul_wcr, matmul_scalar):
         assert lengths(program, MATMUL_SIZES, ["c"]) == {"c": DEPTH}, program.name
+
+
+def test_a_canonical_reduction_that_leaves_its_map_through_a_scalar_counts_every_iteration() -> None:
+    """Reproducer (never remove): canonicalization writes each term to a scalar, which a WCR adds to the output as it
+    leaves the map. Only copies into an access node counted, so the output got length 1."""
+    session = Session(row_sums.to_sdfg(simplify=True))
+    session.canonicalize()
+
+    assert sdfg_lengths(session.sdfg, {"N": 4, "K": DEPTH}, ["c"]) == {"c": DEPTH}
 
 
 def test_a_full_reduction_has_the_length_of_its_input() -> None:

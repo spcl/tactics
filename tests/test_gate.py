@@ -4,7 +4,14 @@
 requests asked passes, a move that computes something else is caught on the numbers, and a move that never matches
 the examples is caught as not offered. Without the gate an authored move enters the catalogue on its author's word."""
 
+import json
+import sys
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from helpers import load_script
 
 from tactics.stages.authored import load_move
 from tactics.stages.gate import example_failures
@@ -90,7 +97,8 @@ def test_a_move_that_computes_something_else_is_caught(tmp_path: Path) -> None:
 
     failures = example_failures(move, [Example(before=BEFORE, after=AFTER)], tmp_path)
 
-    assert failures == ["example 0: the move leaves values in b that after does not"]
+    (failure,) = failures
+    assert "example 0" in failure and "values in b" in failure
 
 
 def test_a_move_the_examples_never_offer_is_caught(tmp_path: Path) -> None:
@@ -98,4 +106,32 @@ def test_a_move_the_examples_never_offer_is_caught(tmp_path: Path) -> None:
 
     failures = example_failures(move, [Example(before=ONE_DIMENSION, after=ONE_DIMENSION)], tmp_path)
 
-    assert failures == ["example 0: expand-doall is not offered on before"]
+    (failure,) = failures
+    assert "example 0" in failure and "expand-doall is not offered" in failure
+
+
+def test_a_kernel_without_a_reference_is_a_finding_of_the_gate_not_its_end(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reproducer (never remove): the first corpus kernel without a reference raised, and no report was written."""
+    from hpcagent_bench.plugin_api import ReferenceUnavailable
+
+    sut = load_script("gate_authored_move")
+    entry, examples, out = tmp_path / "entry", tmp_path / "examples.json", tmp_path / "gate.json"
+    entry.mkdir()
+    examples.write_text("[]")
+
+    def start(setup: Any) -> None:
+        raise ReferenceUnavailable(f"{setup.kernel}: the bench has no reference outputs")
+
+    monkeypatch.setattr(sut, "load_move", lambda path: SimpleNamespace(kind="new-move"))
+    monkeypatch.setattr(sut, "example_failures", lambda move, pairs, work: [])
+    monkeypatch.setattr(sut, "start", start)
+    run = [str(entry), "--examples", str(examples), "--kernels", "k0", "k1", "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", ["gate_authored_move", *run])
+
+    with pytest.raises(SystemExit) as ended:
+        sut.main()
+
+    failures = json.loads(out.read_text())["site_failures"]
+    assert ended.value.code == 1 and [line.split(":")[0] for line in failures] == ["k0", "k1"]

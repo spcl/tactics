@@ -26,7 +26,6 @@ from tactics.stages.blocked_fp import BlockedArraySpec, lower_blocked_fp
 
 N = dace.symbol("N")
 GRID = 5
-TSTEPS = 2
 TILE = (4, 2, 2)
 
 

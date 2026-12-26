@@ -24,7 +24,14 @@ from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, LoopRegion, SDFG
 from dace.sdfg.utils import set_nested_sdfg_parent_references
 from dace.transformation.helpers import nest_state_subgraph
 from dace.transformation.passes.canonicalize.guards import hoist_map_invariant_guards
-from helpers import apply_listed, assert_same_values, canonicalize_unfused, listed_move, session_and_reference
+from helpers import (
+    apply_listed,
+    assert_same_values,
+    canonicalize_unfused,
+    listed_move,
+    session_and_reference,
+    vertical_pair,
+)
 
 from tactics.answer_models import MoveResult
 from tactics.ir.names import normalize_labels, top_level_map_entries
@@ -69,15 +76,6 @@ def read_ahead(a: dace.float64[N], b: dace.float64[N]) -> None:
         a[i] = a[i - 1] + 1.0
     for i in range(1, N - 1):
         b[i] = b[i - 1] + a[i + 1]
-
-
-@dace.program
-def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
-    tmp = np.empty_like(A)
-    for i in dace.map[0:N]:
-        tmp[i] = A[i] + B[i]
-    for i in dace.map[0:N]:
-        C[i] = tmp[i] * 2.0
 
 
 @dace.program
@@ -308,15 +306,6 @@ def digest(sdfg: dace.SDFG) -> str:
 def loops(sdfg: dace.SDFG) -> list[LoopRegion]:
     return [
         b for cfg in sdfg.all_control_flow_regions(recursive=True) for b in cfg.nodes() if isinstance(b, LoopRegion)
-    ]
-
-
-def conditionals(sdfg: dace.SDFG) -> list[ConditionalBlock]:
-    return [
-        b
-        for cfg in sdfg.all_control_flow_regions(recursive=True)
-        for b in cfg.nodes()
-        if isinstance(b, ConditionalBlock)
     ]
 
 

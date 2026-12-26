@@ -9,7 +9,7 @@ from pathlib import Path
 
 import dace
 import pytest
-from helpers import canonicalize_unfused
+from helpers import canonicalize_unfused, two_time_loops
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import packets
 
@@ -19,8 +19,6 @@ from tactics.session import Session
 from tactics.stages.canonicalize import Targets
 
 N = dace.symbol("N", dtype=dace.int64)
-# More steps than canonicalization's unroll limit, so each time loop stays a loop a persistent kernel can run.
-STEPS = 12
 
 #: What every Tactics arm reads and finishes with.
 COMMON = ("get_cpf", "view_tree", "get_performance", "applied_moves", "finalize", "profile", "score", "submit")
@@ -83,16 +81,6 @@ def test_study_packets_offer_request_transformation(tactics_plugin: tuple[Plugin
     resolved = packets.resolve(packet, "cpp")
 
     assert "request_transformation" in resolved.tools
-
-
-@dace.program
-def two_time_loops(A: dace.float64[N], B: dace.float64[N]) -> None:
-    for _t in range(STEPS):
-        for i in dace.map[0:N]:
-            A[i] = A[i] * 0.5 + 1.0
-    for _t in range(STEPS):
-        for i in dace.map[0:N]:
-            B[i] = B[i] * 0.5 + A[i]
 
 
 def cpu_offload_session(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> tuple[Session, list[str]]:

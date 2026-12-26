@@ -12,6 +12,7 @@ collectives, one per row; and two programs that break the rules of a request in 
 name. Parsed and canonicalized only; no test here launches ranks."""
 
 import dace
+from dace.sdfg import nodes
 from mpi4py import MPI
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -95,6 +96,55 @@ def read_last_step_before_wait(
         MPI.COMM_WORLD.Isend(a[i], right, 0, req[0])
         MPI.COMM_WORLD.Irecv(b[i], left, 0, req[1])
     MPI.Request.Waitall(req)
+
+
+@dace.program
+def break_with_a_receive(ghost: dace.float64[1], flag: dace.int32[1], left: dace.int32) -> None:
+    """A step may leave the loop between its receive and the wait for it, so the wait after the loop completes it."""
+    req = dace.define_local([1], dtype=MPI.Request)
+    for _ in range(K):
+        MPI.COMM_WORLD.Irecv(ghost, left, 0, req[0])
+        if flag[0] > 0:
+            break
+        MPI.Request.Waitall(req)
+    MPI.Request.Waitall(req)
+
+
+@dace.program
+def continue_with_a_receive(ghost: dace.float64[1], flag: dace.int32[1], left: dace.int32) -> None:
+    """A step may skip the wait for its receive, so the wait after the loop completes the last one."""
+    req = dace.define_local([1], dtype=MPI.Request)
+    for _ in range(K):
+        MPI.COMM_WORLD.Irecv(ghost, left, 0, req[0])
+        if flag[0] > 0:
+            continue
+        MPI.Request.Waitall(req)
+    MPI.Request.Waitall(req)
+
+
+@dace.program
+def return_with_a_receive(ghost: dace.float64[1], flag: dace.int32[1], left: dace.int32) -> None:
+    """The program ends with its receive in flight, so the wait further down never completes it."""
+    req = dace.define_local([1], dtype=MPI.Request)
+    if flag[0] > 0:
+        MPI.COMM_WORLD.Irecv(ghost, left, 0, req[0])
+        return
+    MPI.Request.Waitall(req)
+
+
+def scalar_input(state: dace.SDFGState, node: nodes.LibraryNode, connector: str, name: str) -> None:
+    state.add_edge(state.add_read(name), None, node, connector, dace.Memlet(f"{name}[0]"))
+
+
+def doall(state: dace.SDFGState, read: str, write: str) -> None:
+    state.add_mapped_tasklet(
+        f"from_{read}_to_{write}",
+        {"i": f"0:{N}"},
+        {"x": dace.Memlet(f"{read}[i]")},
+        "y = x + 1.0",
+        {"y": dace.Memlet(f"{write}[i]")},
+        external_edges=True,
+    )
 
 
 #: Every fixture, by name.

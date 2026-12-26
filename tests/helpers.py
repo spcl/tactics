@@ -17,7 +17,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -29,6 +28,7 @@ import dace
 import numpy as np
 import yaml
 from dace import SDFG, symbolic
+from dace.codegen import compiler as dace_compiler
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import ExpandExternCall, ExternalCall
 from dace.sdfg import nodes
@@ -39,10 +39,9 @@ from tactics.build import toolchain
 from tactics.build.sdfg import (
     BuildOptions,
     BuiltSDFG,
-    build_archive,
     build_commands,
+    build_linked_program,
     generate_program,
-    link_shared,
 )
 from tactics.build.toolchain import CType, SymbolValue, parse_params, raw_signature, signature
 from tactics.corpus import bench
@@ -58,7 +57,7 @@ from tactics.ir.emit_python import (
     scratch_arrays,
     widen_scratch,
 )
-from tactics.ir.extract import Boundary, CfgNest, NestNode, extract_cfg_nest, extract_map_nest
+from tactics.ir.extract import Boundary, CfgNest, extract_cfg_nest, extract_map_nest
 from tactics.ir.introspect import body_lines, lowered_twin, tree_rows
 from tactics.ir.names import ScopeChildren, in_order, normalize_labels, top_level_map_entries
 from tactics.session import Session
@@ -210,17 +209,16 @@ def extern_declaration_and_call(ext: ExternalCall, state: dace.SDFGState) -> tup
     return tasklet.code_global.as_string, tasklet.code.as_string
 
 
-def compile_frame(frame: Path, folder: Path, name: str, opts: BuildOptions) -> tuple[Path, float]:
-    """Compile the generated frame into ``lib<name>.so``, directly or, with ``link_external``, through an archive."""
+def compile_frame(frame: Path, folder: Path, name: str, opts: BuildOptions) -> Path:
+    """Compile the generated frame into ``lib<name>.so``."""
     so = folder / f"lib{name}.so"
-    if opts.link_external:
-        return so, build_archive([frame], folder, folder / f"lib{name}_nest.a", so, opts)
     cmds = build_commands(folder, opts)
     obj = folder / f"{name}.o"
-    t0 = time.perf_counter()
     toolchain.run([cmds.compiler, *cmds.cflags, "-c", *cmds.compile_extra, str(frame), "-o", str(obj)])
-    link_shared(cmds.compiler, [*cmds.cflags, str(obj)], cmds.link_libs, so)
-    return so, time.perf_counter() - t0
+    toolchain.run(
+        [cmds.compiler, "-shared", toolchain.AS_NEEDED, *cmds.cflags, str(obj), *cmds.link_libs, "-o", str(so)]
+    )
+    return so
 
 
 def build_sdfg(sdfg: dace.SDFG, out_dir: Path, opts: BuildOptions | None = None) -> BuiltSDFG:
@@ -228,16 +226,29 @@ def build_sdfg(sdfg: dace.SDFG, out_dir: Path, opts: BuildOptions | None = None)
     gen = generate_program(sdfg, out_dir)
     init_params = parse_params(signature(gen.source, f"__dace_init_{gen.name}"))
     prog_params = parse_params(signature(gen.source, f"__program_{gen.name}"))
-    so, compile_seconds = compile_frame(gen.frame, gen.folder, gen.name, opts or BuildOptions())
+    so = compile_frame(gen.frame, gen.folder, gen.name, opts or BuildOptions())
     return BuiltSDFG(
         name=gen.name,
         so_path=so,
         lib=ctypes.CDLL(str(so)),
         init_params=init_params,
         prog_params=prog_params,
-        codegen_seconds=gen.codegen_seconds,
-        compile_seconds=compile_seconds,
     )
+
+
+def run_built(built: BuiltSDFG, buffers: dict[str, np.ndarray], sizes: Mapping[str, SymbolValue]) -> None:
+    """Init, one program call, exit."""
+    built.init(sizes)
+    try:
+        built.program(buffers, sizes)
+    finally:
+        built.close()
+
+
+def compile_linked_program(sdfg: dace.SDFG, build_folder: Path) -> Any:
+    """:func:`~tactics.build.sdfg.build_linked_program`, then the program loaded into this process."""
+    build_linked_program(sdfg, build_folder)
+    return dace_compiler.load_precompiled_sdfg(sdfg.build_folder, sdfg)
 
 
 def emit_sources(prep: BenchKernel, out_dir: str | Path, target: str = "c") -> list[Path]:
@@ -261,7 +272,7 @@ def nest_to_python(boundary: Boundary, fn_name: str = "kernel") -> str:
     return render(fn_name, kernel_args(boundary, kernel_arrays(boundary, sdfg)), sdfg)
 
 
-def extract_nest_to_sdfg(parent_sdfg: dace.SDFG, node: NestNode, name: str | None = None) -> Boundary:
+def extract_nest_to_sdfg(parent_sdfg: dace.SDFG, node: nodes.MapEntry | CfgNest, name: str | None = None) -> Boundary:
     """Outline a map nest or a control-flow nest; see :func:`extract_map_nest` and :func:`extract_cfg_nest`."""
     if isinstance(node, nodes.MapEntry):
         return extract_map_nest(parent_sdfg, node, name=name)
@@ -440,24 +451,22 @@ def blocks_of(sdfg: dace.SDFG, kind: type) -> int:
     return sum(isinstance(block, kind) for block in sdfg.all_control_flow_blocks())
 
 
-def same_result(session: Session, reference: dace.SDFG, sizes: Mapping[str, int], **arrays: np.ndarray | int) -> None:
-    """Run ``reference`` and the session's program on copies of ``arrays`` at ``sizes``; every array matches."""
-    expected = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in arrays.items()}
-    reference(**expected, **sizes)
-    session.sdfg(**arrays, **sizes)
-    for name, value in arrays.items():
-        if isinstance(value, np.ndarray):
-            np.testing.assert_allclose(value, expected[name], rtol=1e-14)
-
-
-def assert_same_values(reference: dace.SDFG, moved: dace.SDFG, arrays: dict[str, np.ndarray], **symbols: int) -> None:
-    """Run ``reference`` and ``moved`` on copies of ``arrays`` at ``symbols``; every array matches."""
+def assert_same_values(
+    reference: dace.SDFG,
+    moved: dace.SDFG,
+    arrays: Mapping[str, np.ndarray],
+    rtol: float = 1e-13,
+    context: str = "",
+    **symbols: int,
+) -> None:
+    """Run ``reference`` and ``moved`` on copies of ``arrays`` at ``symbols``; every array matches. ``context`` heads
+    the message of a mismatch."""
     expected = {name: value.copy() for name, value in arrays.items()}
     actual = {name: value.copy() for name, value in arrays.items()}
     reference(**expected, **symbols)
     moved(**actual, **symbols)
     for name in arrays:
-        np.testing.assert_allclose(actual[name], expected[name], rtol=1e-13, err_msg=name)
+        np.testing.assert_allclose(actual[name], expected[name], rtol=rtol, err_msg=f"{context}{name}")
 
 
 def without_guids(value: object) -> object:
@@ -545,6 +554,104 @@ def two_kernels(tmp_path: Path, gpu: bool) -> tuple[Session, str, str]:
     session = Session(chain.to_sdfg(simplify=True), targets=Targets(gpu=gpu), work_dir=str(tmp_path))
     first, second = (kernel.name for kernel in session.default_scopes())
     return session, first, second
+
+
+@dace.program
+def three_stages(A: dace.float64[N], C: dace.float64[N]) -> None:
+    T = np.empty_like(A)
+    U = np.empty_like(A)
+    for i in dace.map[0:N]:
+        T[i] = A[i] + 1.0
+    for i in dace.map[0:N]:
+        U[i] = T[i] * 2.0
+    for i in dace.map[0:N]:
+        C[i] = U[i] - 3.0
+
+
+@dace.program
+def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
+    tmp = np.empty_like(A)
+    for i in dace.map[0:N]:
+        tmp[i] = A[i] + B[i]
+    for i in dace.map[0:N]:
+        C[i] = tmp[i] * 2.0
+
+
+@dace.program
+def add_then_double(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
+    t = np.empty_like(a)
+    for i in dace.map[0:N]:
+        t[i] = a[i] + b[i]
+    for i in dace.map[0:N]:
+        c[i] = t[i] * 2.0
+
+
+#: More steps than canonicalization's unroll limit (10), so each time loop of ``two_time_loops`` stays a loop a
+#: persistent kernel can run.
+STEPS = 12
+
+
+@dace.program
+def two_time_loops(A: dace.float64[N], B: dace.float64[N]) -> None:
+    for _t in range(STEPS):
+        for i in dace.map[0:N]:
+            A[i] = A[i] * 0.5 + 1.0
+    for _t in range(STEPS):
+        for i in dace.map[0:N]:
+            B[i] = B[i] * 0.5 + A[i]
+
+
+#: The size of the programs below: a 32-bit ``N``, DaCe's default for a symbol without a dtype.
+N32 = dace.symbol("N")
+
+
+@dace.program
+def vertical_pair_int32(A: dace.float64[N32], B: dace.float64[N32], C: dace.float64[N32]) -> None:
+    T = np.empty_like(A)  # transient -> the two maps fuse vertically
+    for i in dace.map[0:N32]:
+        T[i] = A[i] + B[i]
+    for i in dace.map[0:N32]:
+        C[i] = T[i] * 2.0
+
+
+@dace.program
+def live_and_transient(
+    A: dace.float64[N32], B: dace.float64[N32], live_out: dace.float64[N32], C: dace.float64[N32]
+) -> None:
+    T = np.empty_like(A)  # transient producer output
+    for i in dace.map[0:N32]:
+        T[i] = A[i] + B[i]
+        live_out[i] = A[i] * 3.0  # a second, non-transient producer output
+    for i in dace.map[0:N32]:
+        C[i] = T[i] * 2.0 + live_out[i]  # consumer reads both
+
+
+@dace.program
+def producer_consumer_maps(a: dace.float64[N32], b: dace.float64[N32]) -> None:
+    tmp = np.empty_like(a)
+    for i in dace.map[0:N32]:
+        tmp[i] = a[i] * 2.0
+    for i in dace.map[0:N32]:
+        b[i] = tmp[i] + 1.0
+
+
+@dace.program
+def sibling_maps(a: dace.float64[N32], b: dace.float64[N32], c: dace.float64[N32]) -> None:
+    for i in dace.map[0:N32]:
+        b[i] = a[i] * 2.0
+    for i in dace.map[0:N32]:
+        c[i] = a[i] + 1.0
+
+
+def scaled(body: str) -> str:
+    """A small program of an agent's request: ``b[i] = <body>`` over a doall."""
+    return (
+        "N = dace.symbol('N')\n\n"
+        "@dace.program\n"
+        "def scaled(a: dace.float64[N], b: dace.float64[N]):\n"
+        "    for i in dace.map[0:N]:\n"
+        f"        b[i] = {body}\n"
+    )
 
 
 def parallel_top_level_maps(sdfg: dace.SDFG) -> list[tuple[dace.SDFG, nodes.MapEntry]]:

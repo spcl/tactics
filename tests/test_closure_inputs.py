@@ -10,7 +10,7 @@ from pathlib import Path
 
 import dace
 import numpy as np
-from helpers import build_sdfg
+from helpers import build_sdfg, run_built
 
 from tactics.server import closure_inputs
 from tactics.stages.performance import program_buffers
@@ -40,6 +40,6 @@ def test_the_whole_program_runs_on_the_closure_value_not_zeros(tmp_path: Path) -
     a = np.array([10, 20, 30], dtype=np.int64)
     buffers = program_buffers(sdfg, {"a": a} | closure_inputs(add_offsets, sdfg), {})
 
-    build_sdfg(sdfg, tmp_path).run(buffers, {})
+    run_built(build_sdfg(sdfg, tmp_path), buffers, {})
 
     np.testing.assert_array_equal(buffers["b"].reshape(N, N), a[:, None] + np.arange(N)[None, :])

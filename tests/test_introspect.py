@@ -15,6 +15,7 @@ from dace import SDFG
 from dace.sdfg.nodes import MapEntry
 from dace.sdfg.state import LoopRegion, SDFGState
 from helpers import fusion_moves
+from helpers import vertical_pair_int32 as vertical_pair
 
 from tactics.ir.introspect import Row, describe_graph, nest_reads_writes
 from tactics.ir.names import top_level_map_entries
@@ -27,15 +28,6 @@ def can_fuse(first: Row, second: Row) -> str:
     """``"yes"`` when ``doall-fusion`` plans a move for the two ``(node, state)`` rows, else its reason."""
     plan = plan_move("doall-fusion", [first, second])
     return "yes" if isinstance(plan, Rewrite) else plan
-
-
-@dace.program
-def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
-    T = np.empty_like(A)  # transient intermediate -> vertical fusion is legal
-    for i in dace.map[0:N]:
-        T[i] = A[i] + B[i]
-    for i in dace.map[0:N]:
-        C[i] = T[i] * 2.0
 
 
 @dace.program

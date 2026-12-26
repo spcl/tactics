@@ -12,25 +12,33 @@ from typing import Any
 import pytest
 from hpcagent_bench.harness.routes import ROUTES
 
+from tactics.answer_models import MoveResult
+from tactics.records import KernelStatus, MoveStatus
 from tactics.server import MEASURING, Reply, Setup
-from tactics.session import KernelFocus
+from tactics.session import KernelFocus, KernelOutcome, PlaceResult
 
 #: Each tool's predefined answer, shaped as the session's own.
 REPLIES: dict[str, Reply] = {
     "get_cpf": Reply(result="`- state0\n   |- kernel map_0 [i=0:N]\n   `- kernel map_1 [i=0:N]"),
     "view_tree": Reply(result="`- state0"),
     "list_moves": Reply(result=[{"kind": "fuse", "labels": ["map_0", "map_1"]}]),
-    "apply_move": Reply(result={"status": "applied", "kind": "fuse", "labels": ["map_0", "map_1"], "reason": ""}),
-    "run_defaults": Reply(result={"status": "applied", "reason": ""}),
-    "set_scope": Reply(result={"status": "applied", "reason": "kernel_0"}),
-    "unset_scope": Reply(result={"status": "applied", "reason": ""}),
+    "apply_move": Reply(
+        result=MoveResult(status=MoveStatus.APPLIED, kind="fuse", labels=("map_0", "map_1"), reason="")
+    ),
+    "run_defaults": Reply(result=PlaceResult(status=MoveStatus.APPLIED)),
+    "set_scope": Reply(
+        result=MoveResult(status=MoveStatus.APPLIED, kind="define-scope", labels=("map_0",), reason="kernel_0")
+    ),
+    "unset_scope": Reply(
+        result=MoveResult(status=MoveStatus.APPLIED, kind="undefine-scope", labels=("kernel_0",), reason="")
+    ),
     "list_kernels": Reply(result=[{"name": "kernel_0", "device": "cpu", "arguments": ["A", "B"]}]),
     "focus_kernel": Reply(
         result=KernelFocus(
             kernel="kernel_0", files={"kernel_0.cpp": "void kernel_0(double* A, double* B) {}"}, read_only=()
         )
     ),
-    "write_kernel": Reply(result={"status": "ok", "reason": ""}),
+    "write_kernel": Reply(result=KernelOutcome(kernel="kernel_0", status=KernelStatus.OK)),
     "get_performance": Reply(result=None),
     "applied_moves": Reply(result=[]),
     "finalize": Reply(result={"library": "/shared/tactics/libfuse_diamond.so", "workspace_bytes": "0"}),

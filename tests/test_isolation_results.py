@@ -18,7 +18,3 @@ def test_an_infinite_or_nan_number_comes_back_as_sent() -> None:
     sent = KernelNumbers(md_rel=math.nan, within=True, time_us=20.9)
     back = parse_result(sent.model_dump_json().encode(), KernelNumbers)
     assert isinstance(back, KernelNumbers) and math.isnan(back.md_rel) and back.within
-
-
-if __name__ == "__main__":
-    test_an_infinite_or_nan_number_comes_back_as_sent()

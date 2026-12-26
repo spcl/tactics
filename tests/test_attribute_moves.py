@@ -5,14 +5,16 @@ first written kernel, whose source the record keeps only as a hash."""
 
 import json
 import pathlib
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from helpers import run_script
+from helpers import load_script, run_script
 
-from tactics.stages.moves import journaled_arguments
-
-pytestmark = pytest.mark.e2e
+from tactics.records import MoveStatus
+from tactics.run_settings import RunSettings
+from tactics.server import Reply
+from tactics.session import PlaceResult
 
 #: Two moves of two categories on jacobi_1d's canonical form as the route journals them, then a written kernel; each
 #: replayed call builds and times the program, so the journal stays short.
@@ -23,6 +25,7 @@ JOURNAL = [
 ]
 
 
+@pytest.mark.e2e
 def test_each_replayed_call_is_timed_and_named_by_category_up_to_the_first_written_kernel(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -41,17 +44,51 @@ def test_each_replayed_call_is_timed_and_named_by_category_up_to_the_first_writt
     assert set(result["log_share_per_category"]) == {"locality", "isa"}
 
 
-def test_a_journal_from_before_the_renames_replays_under_the_current_names() -> None:
-    old: list[dict[str, Any]] = [
-        {"kind": "auto-vectorize-scope", "labels": ["doall3"], "tile_sizes": [8], "isa": "avx2"},
-        {"kind": "expand-library", "labels": ["lib_blas0"]},
-        {"kind": "tile-doall", "labels": ["doall1"], "tile_sizes": [32]},
-    ]
+def measuring(reports: list[tuple[float, bool]]) -> Any:
+    """A session stand-in whose programs measure as ``reports``, in turn."""
 
-    current = [journaled_arguments(arguments) for arguments in old]
+    def performance(*data: object, codegen: object) -> SimpleNamespace:
+        time_us, correct = reports.pop(0)
+        return SimpleNamespace(structured=SimpleNamespace(time_us=time_us, correct=correct, error=""))
 
-    assert current == [
-        {"kind": "vectorize-doall", "labels": ["doall3"], "lanes": [8], "isa": "avx2"},
-        {"kind": "inline-library", "labels": ["lib_blas0"]},
-        {"kind": "tile-doall", "labels": ["doall1"], "tile_sizes": [32]},
-    ]
+    return SimpleNamespace(performance=performance, measured=None)
+
+
+def test_a_step_that_computes_wrong_outputs_gets_no_speedup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reproducer (never remove): a wrong program was timed and credited like a correct one."""
+    sut = load_script("attribute_moves")
+    moved = Reply(result=PlaceResult(status=MoveStatus.APPLIED))
+    monkeypatch.setattr(sut, "answer", lambda *args, **options: moved)
+    journal = [("apply_move", {"kind": kind, "labels": []}) for kind in ("tile-for", "vectorize-doall")]
+
+    done = sut.attribute(measuring([(100.0, True), (1.0, False), (50.0, True)]), ({}, None), journal, 1, "k", "S")
+
+    assert [(row.correct, row.ratio) for row in done.rows] == [(False, None), (True, 2.0)]
+    assert set(done.log_share_per_category) == {"isa"}
+    with pytest.raises(RuntimeError, match="wrong outputs"):
+        sut.attribute(measuring([(100.0, False)]), ({}, None), journal, 1, "k", "S")
+
+
+def test_the_replay_session_runs_under_the_settings_of_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Reproducer (never remove): the replay started from the default settings, so a run whose agent began in a later
+    phase was attributed against another program."""
+    sut = load_script("attribute_moves")
+    journal = tmp_path / "journal.jsonl"
+    journal.write_text("")
+
+    class Started(Exception):
+        pass
+
+    def start(setup: Any, codegen: object) -> None:
+        raise Started(setup.settings)
+
+    monkeypatch.setattr(sut, "start", start)
+    run = ["--journal", str(journal), "--kernel", "k", "--out", str(tmp_path / "out.json")]
+    with pytest.raises(Started) as started:
+        sut.main([*run, "--disabled-moves", "all", "--agent-phases", "scopes", "kernels"])
+
+    assert started.value.args[0] == RunSettings.parse(
+        {"disabled_moves": ["all"], "agent_phases": ["scopes", "kernels"]}
+    )
