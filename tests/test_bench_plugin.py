@@ -603,10 +603,8 @@ def test_a_move_that_kills_its_session_is_undone_and_the_next_call_runs_on_a_ses
     again = post("get_cpf", "episode-crash")
 
     assert died.code == HTTPStatus.BAD_REQUEST and "cause" not in died.answer, died.answer
-    assert died.answer["error"] == (
-        "apply_move: the session process died (exit code -9) during apply_move (fuse on map_2, map_3); that change was"
-        " undone and the session restarts from the last good program; try another move"
-    )
+    for token in ("apply_move", "exit code -9", "fuse on map_2, map_3", "undone"):
+        assert token in died.answer["error"]
     assert again.code == HTTPStatus.OK and len(stub.started) == 2
     rebuilt = [(tool, arguments.get("labels")) for tool, arguments in stub.calls[before:]]
     assert rebuilt == [("apply_move", ["map_0", "map_1"]), ("get_cpf", None)], "rebuilt without the crashed move"

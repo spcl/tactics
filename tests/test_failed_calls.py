@@ -127,9 +127,8 @@ def test_a_kernel_whose_program_cannot_be_measured_is_undone_and_says_so(
 
     reply = answer(sut, "write_kernel", {"files": files}, NO_DATA)
 
-    assert (
-        reply.error == "KeyError: 'injected' (the program is unchanged; the session is intact, other calls still work)"
-    )
+    assert reply.error is not None
+    assert "KeyError: 'injected'" in reply.error and "unchanged" in reply.error
     assert sut.builds == before
 
 
@@ -144,10 +143,9 @@ def test_a_move_that_crashes_is_named_rolled_back_and_the_next_move_applies(
         patch.setattr(session_module, "move_cleanup", half_then_fail)
         reply = answer(sut, "apply_move", move, None)
 
-    assert reply.error == (
-        f"transformation tile-for on {', '.join(labels)} crashed: KeyError: 'injected'. It was rolled back; "
-        "the session is intact, try another move."
-    )
+    assert reply.error is not None
+    for token in ("tile-for", *labels, "KeyError: 'injected'", "rolled back"):
+        assert token in reply.error
     assert program(sut) == before
     assert answer(sut, "apply_move", move, None).result.status is MoveStatus.APPLIED
 

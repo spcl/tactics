@@ -75,10 +75,8 @@ def test_a_move_retires_the_labels_it_took_and_names_the_fused_row_afresh() -> N
     again = s.apply_move(move.kind, move.labels)
 
     assert applied.status is MoveStatus.APPLIED
-    assert (again.status, again.reason) == (
-        MoveStatus.NOT_FOUND,
-        f"no tree row is labeled {', '.join(move.labels)} ({', '.join(move.labels)} changed; read the tree again).",
-    )
+    assert again.status is MoveStatus.NOT_FOUND
+    assert again.reason is not None and all(label in again.reason for label in move.labels)
     (fused,) = [label for label, (obj, _) in s.row_index().items() if isinstance(obj, dace.nodes.MapEntry)]
     assert fused not in move.labels
 

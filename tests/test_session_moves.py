@@ -311,15 +311,6 @@ def loops(sdfg: dace.SDFG) -> list[LoopRegion]:
     ]
 
 
-def conditionals(sdfg: dace.SDFG) -> list[ConditionalBlock]:
-    return [
-        b
-        for cfg in sdfg.all_control_flow_regions(recursive=True)
-        for b in cfg.nodes()
-        if isinstance(b, ConditionalBlock)
-    ]
-
-
 def top_level_maps(sdfg: dace.SDFG) -> list[nodes.MapEntry]:
     return [entry for state in sdfg.states() for entry in top_level_map_entries(state)]
 

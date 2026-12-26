@@ -5,7 +5,6 @@
 """Scope metrics: the work and depth a scheduling agent reads per scope."""
 
 import dace
-import numpy as np
 import sympy
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
@@ -29,15 +28,6 @@ def stencil_sweeps(A: dace.float64[N], B: dace.float64[N]) -> None:
     for t in range(TSTEPS):
         for i in dace.map[1 : N - 1]:
             B[i] = A[i - 1] + A[i] + A[i + 1]
-
-
-@dace.program
-def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
-    T = np.empty_like(A)
-    for i in dace.map[0:N]:
-        T[i] = A[i] + B[i]
-    for i in dace.map[0:N]:
-        C[i] = T[i] * 2.0
 
 
 def top_level_maps(sdfg: dace.SDFG) -> list[dace.nodes.MapEntry]:
