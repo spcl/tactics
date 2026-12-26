@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
 
+from tactics.ir.introspect import tree_rows
 from tactics.records import MoveStatus, Refusal
 from tactics.server import Setup, started_session
 from tactics.session import Codegen, Session
@@ -67,6 +68,14 @@ def steps_with_if(a: dace.float64[N], b: dace.float64[N]) -> None:
 def offered(sut: Session, kernel: str) -> list[tuple[str, ...]]:
     """The rows of ``kernel`` that list_moves offers to persistent-kernel, one tuple per offer."""
     return [move.labels for move in sut.list_moves("persistent-kernel", scope=kernel)]
+
+
+def loops(sut: Session, kernel: str) -> list[str]:
+    return [label for label in tree_rows(sut.move_programs(kernel)[0]) if label.startswith("for")]
+
+
+def tree_doalls(sut: Session, kernel: str) -> list[str]:
+    return [label for label in tree_rows(sut.move_programs(kernel)[0]) if label.startswith("doall")]
 
 
 def two_loops_scoped(tmp_path: Path) -> tuple[Session, str, str, str]:
@@ -131,7 +140,8 @@ def test_a_doall_and_its_persistent_kernel_do_not_both_set_a_schedule(tmp_path: 
 
     sut.apply_move("rollback", [])
     scheduled = sut.apply_move("set-schedule-cpu", first.labels, scope=kernel, schedule="dynamic")
-    ((loop,),) = offered(sut, kernel)  # the move renamed the rows
+    assert offered(sut, kernel) == [], "what is refused is not offered"
+    (loop,) = loops(sut, kernel)  # the move renamed the rows
     after = sut.apply_move("persistent-kernel", [loop], scope=kernel)
 
     assert scheduled.status is MoveStatus.APPLIED, scheduled
@@ -140,9 +150,46 @@ def test_a_doall_and_its_persistent_kernel_do_not_both_set_a_schedule(tmp_path: 
     assert sut.default_kernel(kernel).unit.read_text().count("schedule(dynamic)") == 1
 
 
-def test_a_move_in_a_persistent_kernel_keeps_it_persistent(tmp_path: Path) -> None:
-    """Reproducer (never remove): any later move relabeled the blocks, and the persistent run was silently lost."""
+def test_a_schedule_set_before_the_kernel_moved_to_the_gpu_still_counts(tmp_path: Path) -> None:
+    """Reproducer (never remove): the kernel became persistent on the GPU, and back on the CPU its schedule was gone."""
+    sut = Session(
+        steps.to_sdfg(simplify=True), Targets(gpu=True), work_dir=str(tmp_path), sizes={"N": SIZE, "T": STEPS}
+    )
+    sut.canonicalize()
+    assert sut.set_scope([label for label in sut.row_index() if label.startswith("for")]).status is MoveStatus.APPLIED
+    (kernel,) = sut.kernels()
+    first = sut.list_moves("set-schedule-cpu", scope=kernel)[0]
+    sut.apply_move("set-schedule-cpu", first.labels, scope=kernel, schedule="dynamic")
+    assert sut.apply_move("run-on-gpu", [kernel]).status is MoveStatus.APPLIED
+
+    done = sut.apply_move("persistent-kernel", loops(sut, kernel), scope=kernel)
+
+    assert (done.status, done.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT), done
+
+
+def test_a_persistent_loop_inside_another_keeps_its_schedule(tmp_path: Path) -> None:
+    """Reproducer (never remove): the check looked at the outermost loop only, and tiling puts the persistent one in
+    another."""
     sut, kernel = scoped(tmp_path)
+    sut.apply_move("persistent-kernel", loops(sut, kernel), scope=kernel)
+
+    tiled = sut.apply_move("tile-for", loops(sut, kernel), scope=kernel, tile_sizes=[2])
+
+    assert tiled.status is MoveStatus.APPLIED, tiled
+    assert len(loops(sut, kernel)) == 2
+    assert sut.list_moves("set-schedule-cpu", scope=kernel) == []
+    (doall, *_) = tree_doalls(sut, kernel)
+    refused = sut.apply_move("set-schedule-cpu", [doall], scope=kernel, schedule="dynamic")
+    assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT), refused
+
+
+@pytest.mark.parametrize("placed", [False, True], ids=["unplaced", "placed"])
+def test_a_move_in_a_persistent_kernel_keeps_it_persistent(placed: bool, tmp_path: Path) -> None:
+    """Reproducer (never remove): any later move relabeled the blocks, and the persistent run was silently lost. In a
+    placed kernel the move was refused, since the check read the body from before it."""
+    sut, kernel = scoped(tmp_path)
+    if placed:
+        assert sut.apply_move("run-on-cpu", [kernel]).status is MoveStatus.APPLIED
     ((loop,),) = offered(sut, kernel)
     sut.apply_move("persistent-kernel", [loop], scope=kernel)
 

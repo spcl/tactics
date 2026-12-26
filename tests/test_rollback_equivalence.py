@@ -42,6 +42,7 @@ from helpers import (
     only_move,
     state_of,
     two_kernels,
+    two_time_loops,
 )
 
 from tactics.answer_models import Move, MoveResult
@@ -215,7 +216,7 @@ def test_rollback_after_a_persistent_kernel(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("kind", ["run-on-cpu", "run-on-gpu", "run-on-cpu-persistent", "run-on-gpu-persistent"])
 def test_rollback_after_a_placement_move(tmp_path: Path, kind: str) -> None:
-    session, kernels = test_run_on.scoped(test_run_on.two_time_loops, tmp_path, gpu=True)
+    session, kernels = test_run_on.scoped(two_time_loops, tmp_path, gpu=True)
 
     assert differs_after_rollback(session, lambda: session.apply_move(kind, kernels)) == ""
 

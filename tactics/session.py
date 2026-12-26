@@ -383,11 +383,13 @@ def external_calls_in(block: ControlFlowBlock) -> list[ExternalCall]:
 
 
 def lies_in(state: ControlFlowBlock | None, blocks: AbstractSet[str], body: dace.SDFG) -> bool:
-    """Whether the outermost block of ``body`` around ``state`` is one of ``blocks``."""
+    """Whether ``state`` of ``body`` is one of ``blocks`` or lies in one, at any depth."""
     block = state
-    while block is not None and block.parent_graph is not body:
+    while block is not None and block is not body:
+        if block.label in blocks:
+            return True
         block = block.parent_graph
-    return block is not None and block.label in blocks
+    return False
 
 
 def megakernel_refusal(ext: ExternalCall, device: str, blocks: Sequence[str]) -> Refused | None:
@@ -1948,8 +1950,8 @@ class Session:
             for move in self.row_moves(k, names, device_rows if k in DEVICE_KINDS else rows, scope)
         ]
         moves += self.authored_moves(kind, structured, scope)
-        if kind in (None, PERSISTENT_KERNEL) and scope is not None and not self.persistent_of(scope):
-            moves += [Move(kind=PERSISTENT_KERNEL, labels=run, scope=scope) for run in persistent_runs(structured)]
+        if kind in (None, PERSISTENT_KERNEL) and scope is not None:
+            moves += [Move(kind=PERSISTENT_KERNEL, labels=run, scope=scope) for run in self.runs_of(scope)]
         moves += self.program_moves(kind, scope)
         moves = self.unstaged(moves, scope)
         return [
@@ -2248,8 +2250,7 @@ class Session:
                 "doalls. Roll set-schedule-gpu back first.",
                 Refusal.ARGUMENT,
             )
-        if kernel_device(self.kernel(scope)) != "cpu":
-            return None
+        # on a GPU kernel too: the schedule comes back into force when the kernel moves to the CPU
         scheduled = [
             label
             for label, (node, state) in rows.items()
@@ -2339,7 +2340,8 @@ class Session:
         """What kernel ``name`` could run as one persistent kernel: none once it does."""
         if self.persistent_of(name):
             return []
-        return persistent_runs(self.move_programs(name)[0])
+        runs = persistent_runs(self.move_programs(name)[0])
+        return [run for run in runs if self.own_schedule_refusal(name, run) is None]
 
     def consecutive_kernels(self) -> list[tuple[str, ...]]:
         """Every longest run of two or more kernels in consecutive blocks of one region, each block holding one kernel
@@ -2949,7 +2951,8 @@ class Session:
                 if persistent:
                     left = set(target.all_control_flow_blocks(recursive=True))
                     renamed = [b.label for b in persistent if b in left]
-                    ext, device = self.kernels()[scope], self.devices().get(scope, "cpu")
+                    rewritten = self.sdfg if self.unplaced is None else self.unplaced
+                    ext, device = kernel_named(rewritten, scope), self.devices().get(scope, "cpu")
                     if len(renamed) != len(persistent) or megakernel_refusal(ext, device, renamed) is not None:
                         self.restore(self.checkpoint)
                         why = f"{kind} would take apart the persistent run {sorted(ran_persistent)} of {scope}: roll it back first."

@@ -31,6 +31,7 @@ from tactics.ir.comm import comm_class
 from tactics.ir.dace_types import strings
 from tactics.ir.extract import (
     Boundary,
+    custom_reduction,
     extract_blocks,
     extract_map_nest,
     extract_state_nodes,
@@ -264,6 +265,11 @@ def plan_scope(sdfg: dace.SDFG, rows: Sequence[Row]) -> Extract | str:
             Refusal.WRONG_ROW_KIND,
         )
     if all(isinstance(obj, nodes.MapEntry) or (state is not None and is_call(state, obj)) for obj, state in rows):
+        for obj, state in rows:
+            if isinstance(obj, nodes.MapEntry) and state is not None:
+                custom = custom_reduction(state, state.exit_node(obj))
+                if custom is not None:
+                    return Refused(custom, Refusal.WRONG_ROW_KIND)
         extract = map_group(sdfg, rows)
     elif all(isinstance(obj, ControlFlowBlock) for obj, scope in rows):
         if all(isinstance(obj, SDFGState) and obj.number_of_nodes() == 0 for obj, scope in rows):
@@ -309,11 +315,16 @@ def default_units(sdfg: dace.SDFG | ControlFlowRegion) -> list[Row]:
     """The default scopes, in program order: every top-level parallel map with its state, wherever it sits in the
     control flow, and each loop holding no parallel map taken whole (state ``None``). Conditions and the loops around
     a map stay in the program, on the host. A block holding a communication row or a built kernel is never taken
-    whole."""
+    whole, and a map that reduces by an operator without identity stays outside kernels."""
     units: list[Row] = []
     for block in in_order(sdfg):
         if isinstance(block, SDFGState):
-            units += [(entry, block) for entry in top_level_doalls(block) if is_parallel_nest(entry)]
+            units += [
+                (entry, block)
+                for entry in top_level_doalls(block)
+                if is_parallel_nest(entry)
+                and not (isinstance(entry, nodes.MapEntry) and custom_reduction(block, block.exit_node(entry)))
+            ]
         elif isinstance(block, LoopRegion) and not holds_parallel_map(block):
             if not comm_rows_in(block) and not holds_kernel(block):
                 units.append((block, None))

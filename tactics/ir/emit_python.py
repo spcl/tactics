@@ -82,7 +82,7 @@ class RuntimeSizedScratch(UnsupportedNest):
 NP_FUNCTIONS = {
     **{fn: fn for fn in ("sqrt", "cbrt", "exp", "exp2", "expm1", "log", "log2", "log10", "log1p", "sin", "cos")},
     **{fn: fn for fn in ("tan", "sinh", "cosh", "tanh", "floor", "ceil", "sign", "power", "abs", "arctan2")},
-    **{fn: fn for fn in ("copysign", "fmin", "fmax", "hypot", "trunc", "conj")},
+    **{fn: fn for fn in ("copysign", "fmin", "fmax", "hypot", "trunc", "conj", "real", "imag")},
     **{"asin": "arcsin", "acos": "arccos", "atan": "arctan", "atan2": "arctan2", "fabs": "abs", "pow": "power"},
     **{"re": "real", "im": "imag"},  # the frontend spells z.real and z.imag as SymPy's re and im
     **{"CMod": "fmod", "FtnMod": "fmod", "bitwise_invert": "invert"},  # C's truncating modulo is fmod
@@ -219,6 +219,13 @@ def ceiling_call(node: ast.Call) -> ast.AST | None:
     return None
 
 
+def choice_call(node: ast.Call) -> ast.AST | None:
+    """``node`` as a conditional expression: ``ITE``, SymPy's name for a choice in an index or a size."""
+    if not isinstance(node.func, ast.Name) or node.func.id != "ITE" or len(node.args) != 3:
+        return None
+    return ast.copy_location(ast.IfExp(*node.args), node)
+
+
 def round_call(node: ast.Call) -> ast.AST | None:
     """``node`` as a rounding: ``round`` and ``iround`` round half away from zero, as ``std::round`` does."""
     name = node.func.id if isinstance(node.func, ast.Name) else ""
@@ -307,7 +314,7 @@ class Normalize(ast.NodeTransformer):
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
         self.generic_visit(node)
-        for spelling in (binary_call(node), ceiling_call(node), round_call(node)):
+        for spelling in (binary_call(node), ceiling_call(node), choice_call(node), round_call(node)):
             if spelling is not None:
                 return spelling
         name = node.func.id if isinstance(node.func, ast.Name) else ""

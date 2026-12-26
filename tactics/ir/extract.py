@@ -151,6 +151,24 @@ def find_state_of_node(sdfg: dace.SDFG, node: nodes.Node) -> SDFGState:
     raise ValueError(f"node {node} not found in any state of SDFG {sdfg.label}")
 
 
+def custom_reduction(state: SDFGState, node: nodes.Node) -> str | None:
+    """Why the nest ``node`` ends (a map's exit, or the nested SDFG it became) is no kernel, or ``None``: it reduces
+    into one element by an operator without a known identity, which a kernel would have to start from."""
+    for edge in state.out_edges(node):
+        memlet = edge.data
+        if memlet.wcr is None or not one_element(memlet):
+            continue
+        kind = detect_reduction_type(memlet.wcr)
+        if kind is dtypes.ReductionType.Exchange:  # it replaces the target, so nothing is started
+            continue
+        if dtypes.reduction_identity(state.sdfg.arrays[memlet.data].dtype, kind) is None:
+            return (
+                f"the nest reduces into {memlet.data!r} through {memlet.wcr!r}, which has no known identity to start a "
+                "kernel from. It stays outside kernels."
+            )
+    return None
+
+
 def separate_reductions(nsdfg_node: nodes.NestedSDFG, state: SDFGState) -> None:
     """Let the nest reduce into a transient of its own, which the program then combines into the target. A kernel's call
     takes a one-element output from a local nothing sets, so the nest has to start it at the reduction's identity. In
@@ -166,10 +184,7 @@ def separate_reductions(nsdfg_node: nodes.NestedSDFG, state: SDFGState) -> None:
             continue
         identity = dtypes.reduction_identity(inner.arrays[connector].dtype, kind)
         if identity is None:
-            raise ValueError(
-                f"nest {inner.name!r} reduces into {memlet.data!r} through {memlet.wcr!r}, which has no known identity "
-                "to start a kernel from; keep it out of a kernel"
-            )
+            raise ValueError(f"{inner.name}: {custom_reduction(state, nsdfg_node)}")
         start = inner.add_state_before(inner.start_block, is_start_block=True)
         tasklet = start.add_tasklet("start_reduction", {}, {"out"}, f"out = {identity}")
         started = dace.Memlet(data=connector, subset=copy.deepcopy(memlet.subset))
@@ -335,11 +350,6 @@ def nest_defined_symbol_dtypes(
             if target not in loop_variables:
                 define_symbol(dtypes, table, target, str(rhs))  # a later right-hand side may read this target
     return dtypes
-
-
-def extract_cfg_nest(parent_sdfg: dace.SDFG, region: CfgNest, name: str | None = None) -> Boundary:
-    """Outline a ``LoopRegion``, or a ``ConditionalBlock`` with all its branches, into a nested SDFG."""
-    return extract_blocks(parent_sdfg, [region], name)
 
 
 def blocks_defined_symbol_dtypes(

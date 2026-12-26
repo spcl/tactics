@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import signal
 from http import HTTPStatus
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -754,7 +755,7 @@ def test_every_reply_counts_the_forced_moves_the_program_still_has(monkeypatch: 
 
     monkeypatch.setattr(server, "started_session", lambda setup: session)
     monkeypatch.setattr(server, "pin", lambda *args: None)
-    monkeypatch.setattr(server.signal, "signal", lambda *args: None)
+    monkeypatch.setattr(signal, "signal", lambda *args: None)
     pipe = cast(Any, SimpleNamespace(recv=recv, send=sent.append))
     serve(pipe, Setup(kernel="k0", preset="S", datatype="float64", gpu=False))
 

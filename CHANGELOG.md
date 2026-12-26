@@ -91,8 +91,8 @@
 - **Moves that changed results are refused**: `compress-indices` on C++ tasklets, library nodes, views, copies and doall
   ranges, `sink-invariant-code` where the loop sets a symbol the code reads or the state writes beside the doall, and
   `unroll-for`, `untile-for` and `interchange-for-doall` where the loop variable is read after the loop.
-- **Reductions**: a kernel that reduces into a scalar or array keeps the value the target had. A reduction operator
-  without a known identity is refused.
+- **Reductions**: a kernel that reduces into a scalar or array keeps the value the target had. A map that
+  reduces by an operator without a known identity stays outside kernels.
 - **Python view**: integer division, `%`, write conflicts and library calls compute what the compiled program computes,
   or are refused by name. The C view prints intrinsics as written. Waits after a `break` list their requests.
 - **Persistent kernels**: a later move in the kernel keeps its persistent run, or is refused where it would take the run

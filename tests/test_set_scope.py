@@ -17,6 +17,9 @@ from dace.libraries.standard.nodes.external_call import ExternalCall, external_c
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion, SDFGState
 from helpers import (
+    add_then_double as chain,
+)
+from helpers import (
     assert_same_values,
     canonicalize_unfused,
     content_of,
@@ -25,7 +28,6 @@ from helpers import (
     three_stages,
 )
 from test_fusion_fuzz import load_program
-from test_placement import chain
 
 from tactics.records import MoveStatus
 from tactics.server import Setup, started_session

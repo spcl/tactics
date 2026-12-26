@@ -59,7 +59,9 @@ def test_a_step_that_computes_wrong_outputs_gets_no_speedup(monkeypatch: pytest.
     sut = load_script("attribute_moves")
     moved = Reply(result=PlaceResult(status=MoveStatus.APPLIED))
     monkeypatch.setattr(sut, "answer", lambda *args, **options: moved)
-    journal = [("apply_move", {"kind": kind, "labels": []}) for kind in ("tile-for", "vectorize-doall")]
+    journal: list[tuple[str, dict[str, Any]]] = [
+        ("apply_move", {"kind": kind, "labels": []}) for kind in ("tile-for", "vectorize-doall")
+    ]
 
     done = sut.attribute(measuring([(100.0, True), (1.0, False), (50.0, True)]), ({}, None), journal, 1, "k", "S")
 

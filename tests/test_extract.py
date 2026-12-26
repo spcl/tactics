@@ -25,6 +25,7 @@ from tactics.ir.extract import (
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
+from tactics.stages.scopes import default_units, lower_group_to_external_call
 
 N = dace.symbol("N")
 
@@ -278,5 +279,8 @@ def test_a_nest_that_reduces_by_an_operator_without_identity_is_refused() -> Non
     )
     entry = next(node for node in state.nodes() if isinstance(node, nodes.MapEntry))
 
+    assert default_units(sdfg) == [], "the default scopes leave it outside kernels"
+    refused = lower_group_to_external_call(sdfg, [(entry, state)])
+    assert isinstance(refused, str) and "no known identity" in refused
     with pytest.raises(ValueError, match=r"'s' through .*no known identity"):
         extract_map_nest(sdfg, entry, name="combine")

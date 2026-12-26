@@ -3,6 +3,7 @@
 """What a session keeps besides its program: the tuning of each kernel, the changes ``rollback`` reaches, the labels an
 agent read and the fastest version. Each goes, comes back or stays with the program it belongs to."""
 
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -15,9 +16,9 @@ from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.sdfg import nodes, utils
 from dace.sdfg.state import ControlFlowRegion, SDFGState
 from dace.transformation import transformation as xf
-from helpers import only_move, two_kernels
+from helpers import only_move, two_kernels, two_time_loops
 from test_authored_moves import session as authored_session
-from test_run_on import scoped, two_time_loops
+from test_run_on import scoped
 from test_scope_moves import placed_on_gpu, shared_tiles
 from test_session_cleanup import session as fusable_session
 
@@ -198,7 +199,7 @@ def test_an_authored_move_names_the_rows_it_makes_in_a_kernel_and_retires_the_on
     assert not set(move.labels) & set(doalls)
 
 
-class DropCommunication(xf.MultiStateTransformation):
+class DropCommunication(xf.MultiStateTransformation):  # type: ignore[misc]  # DaCe is untyped
     """Unsound on purpose: empties a state that communicates."""
 
     state = xf.PatternNode(SDFGState)
@@ -306,7 +307,7 @@ def test_the_fastest_version_is_told_from_one_with_another_tile_size(tmp_path: P
 def test_each_child_of_a_tuned_size_gets_the_whole_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     """Reproducer (never remove): the children of one size shared its limit, so the second was cut as too slow."""
     clock = [0.0]
-    monkeypatch.setattr(isolation.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
 
     with isolation.run_limit(600.0), isolation.child_limit(130.0):
         clock[0] = 100.0
