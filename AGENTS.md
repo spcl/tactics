@@ -1,3 +1,6 @@
+<!-- Copyright 2021-2026 ETH Zurich and the Tactics authors. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # AGENTS.md
 
 Guide for LLM agents that drive Tactics and for coding agents that change it. Stage details live in
@@ -5,7 +8,7 @@ Guide for LLM agents that drive Tactics and for coding agents that change it. St
 
 ## Driving Tactics
 
-The bench plugin's tools are listed in the [README](README.md#agent-plugin--mcp-server); the
+The bench plugin's tools are listed in the [README](README.md#agent-plugin-and-mcp-server); the
 [prompt texts](plugin/tactics/prompt/), with the skill page built for each packet's phases, are what the agent reads.
 
 - Never edit SDFG nodes or memlets; request moves. Each move is checked for legality before it applies.

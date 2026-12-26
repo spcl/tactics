@@ -28,7 +28,7 @@ v3 records only.
      "reference": null,
      "calls": [
        {"index": 0, "tool": "apply_move", "kind": "doall-fusion", "category": "locality", "status": "illegal",
-        "refusal": "dependence", "forced": false, "phase": "moves", "tokens": 41210}
+        "refusal": "dependence", "forced": false, "phase": "structured|scoped", "tokens": 41210}
      ],
      "journal": [["apply_move", {"kind": "doall-fusion", "labels": ["doall2", "doall4"]}]],
      "first_write_kernel": null,

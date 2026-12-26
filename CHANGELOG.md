@@ -16,8 +16,10 @@
 - **`early-exit`**: assumed move (`algorithmic`) that leaves a sequential loop once the agent's `condition` holds at
   the end of an iteration. `lib-after` and `lib-before` no longer move a call across a break, `persistent-kernel` refuses
   a loop with a jump, and work and depth count a loop with a break at all its iterations.
-- **`tactics-phases-*` packets**: one packet per setup, with its prompt, tool texts and phase guides
-  (`plugin/tactics/guides`), since HPCAgent-Bench 1.2.1 takes no `TACTICS_*` settings in a site file.
+- **`tactics-phases-*` packets**: one packet per setup, with its prompt, tool texts and phase guides, since
+  HPCAgent-Bench 1.2.1 takes no `TACTICS_*` settings in a site file. The files moved from
+  `plugin/tactics/studies/tactics-phases` to `plugin/tactics/guides`.
+- **`compress-indices-assumed`**: move that narrows index arrays without the range check, on the agent's word.
 - **`specialize-symbol`**: assumed move (`algorithmic`) fixing one scalar argument or free symbol to a constant
   value via DaCe's `specialize_variant` (requires `because`; refused for written containers or once kernels exist).
 - **Argument casts** *(breaking)*: `change-precision` also casts a program argument (float64, float32, float16 on a CPU
@@ -28,14 +30,17 @@
 ### Changed
 
 - **Move catalogue in the prompt**: the page an agent reads once lists every move of its setup with what it does.
-- **Typed answers**: the answers an agent reads are rendered from typed models (`tactics.answer_models`, moved from the
-  session and stages). A judge answer that does not fit its model raises with the tool's name.
+- **Typed answers**: the answers an agent reads are rendered from typed models. `MoveResult`, `Performance`,
+  `MoveKind` and the other answer classes are defined in `tactics.answer_models`, no longer in the session and stages.
+  A judge answer that does not fit its model raises with the tool's name.
 - **Move categories** *(breaking)*: eight categories with a device and reach per move replace the move families. Rename
-  `disabled_families` to `disabled_moves` and `TACTICS_DISABLED_FAMILIES` to `TACTICS_DISABLED_MOVES`. One-node bench
-  sessions offer no communication move, and plugin records use schema 3.
-- **Typed settings** *(breaking)*: `Session` and `Setup` take one `RunSettings` model in place of `disabled_moves`,
-  `agent_phases`, `requests_at`, `sync_mode` and the catalogue folder. `Setup` takes keywords only. Stages, codegen,
-  verify modes and the ICON VT target are string enums. A `requests_at` of `schedule` now works in the manual mode.
+  `TACTICS_DISABLED_FAMILIES` to `TACTICS_DISABLED_MOVES`, and name categories or move kinds in it
+  (`docs/move-categories.rst`). `tactics.stages.families` is now `tactics.stages.categories`. One-node bench sessions
+  offer no communication move, and plugin records use schema 3.
+- **Typed settings** *(breaking)*: `Session` and `Setup` take `settings=RunSettings(...)` (`tactics.run_settings`) in
+  place of `disabled_families` (now `disabled`), `agent_phases` (now `phases`), `requests_at` and `sync_mode`, and
+  `Setup`'s `catalogue` folder. `Setup` takes keywords only. Stages, codegen, verify modes and the ICON VT target are
+  string enums. A `requests_at` of `schedule` now works in the manual mode.
 - **Install** *(breaking)*: `pip install "dace-tactics[dace-extended]"` is the one supported way. Without the extra, or
   with spcl's `dace`, `import tactics` raises an error that names it.
 - **Plugin API 2**: `plugin.yaml` declares `api: 2`, which HPCAgent-Bench 1.2.1 requires.
@@ -52,21 +57,17 @@
 - **YAML manifests**: `plugin/tactics/plugin.toml` and the setups' `tools.toml` files are now `plugin.yaml` and
   `tools.yaml`, matching HPCAgent-Bench v1.2.0. `TACTICS_TOOL_TEXTS` names a YAML file.
 
-- **User moves in a judge**: a judge loads a packet's `TACTICS_CATALOGUE` only from below its own
+- **User moves in a judge** *(breaking)*: set `TACTICS_CATALOGUE_ROOT` in the judge's environment. A judge loads a packet's `TACTICS_CATALOGUE` only from below its own
   `TACTICS_CATALOGUE_ROOT`, since the files run in the judge.
 - **Default scopes**: descend all conditionals and loops so every top-level parallel map becomes its own kernel; only
   loops with no parallel maps stay whole. Removed `OPEN_DEPTH` / `open_block` heuristics.
-- **Loop lifting**: use DaCe's `ParallelizeLoops` in the ICON VT recipe and blocked-FP preparation; emit `break`
-  directly for inlined returns.
 - **Dependencies**: require `dace-relayout>=0.6.0`; declare all direct imports with current minimum floors; use
   `OrderedSet` and `networkx` for reachability.
-- **`get_performance` `measure` argument** *(breaking, replaces `timing`)*: `correctness|half|full` (`MeasureData`).
-  `half` delegates size scaling to `numerical_oracle.scaled_sizes` and caches half-size draws/references per session.
-- **Guard-hoist trial**: test `MoveMapInvariantIfUp` on a state copy when top-level, copying the whole SDFG only for
-  nested states.
-- **`compress-indices` & `compress-indices-assumed`**: accept a list of read-only integer `containers` and one `dtype`;
-  run the range check once per array extent on the first call (`guard` argument removed).
-- **`propagate-config`**: accept lists of values per symbol (`{name: [values]}`).
+- **`get_performance`** *(breaking)*: the argument `timing` is now `measure`, with `correctness` (was `check`), `half`
+  (was `fast`, sizes scaled by the bench) and `full`.
+- **`compress-indices`** *(breaking)*: pass a list of read-only integer `containers` and one `dtype` in place of
+  `container`, and drop `guard`. The range check runs once per array extent on the first call.
+- **`propagate-config`** *(breaking)*: `config_values` takes a list of values per symbol (`{name: [values]}`).
 
 - **`flatten-doalls`** also takes two doalls with an array handed on between their ends, and a doall whose body is one
   nested program with one doall. **`doall-fission`** splits a doall over several nests, and **`sink-invariant-guard`**
@@ -77,7 +78,7 @@
 
 - **`mark-nowait`**: DaCe v1.2.0 derives `nowait` from the team's barriers, so a persistent CPU kernel with a team
   barrier runs its worksharing loops without implicit barriers.
-- Dead abort/symbolic-guard compression path (`fold_index_accesses`, `append_abort_check`, `ensure_check_state`,
+- The abort-on-overflow path of index compression (`fold_index_accesses`, `append_abort_check`, `ensure_check_state`,
   `IndexConstraint`).
 
 ### Fixed

@@ -107,6 +107,6 @@ Transformation requests & study overlays
   until a request or ``no_requests`` reason is recorded.
 - **Configuration via packet env**: ``TACTICS_AGENT_PHASES``, ``TACTICS_SYNC_MODE``, ``TACTICS_PHASE_GUIDES``, and
   ``TACTICS_TOOL_TEXTS`` travel from packet definitions to the judge via MCP ``_meta`` (``judge_mcp.meta`` in
-  ``plugin.yaml``). Paths are relative to the plugin's folder. The ``tactics-phases-*`` packets are the arms of the
-  tactics-phases study. The server gates every tool against ``TOOL_PHASES`` (``tactics/server.py``) except during journal
+  ``plugin.yaml``). Paths are relative to the plugin's folder. The ``tactics-phases-*`` packets explain the phases up
+  front, with their own texts under ``plugin/tactics/guides``. The server gates every tool against ``TOOL_PHASES`` (``tactics/server.py``) except during journal
   replay.
