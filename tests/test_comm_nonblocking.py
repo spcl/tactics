@@ -10,7 +10,14 @@ applies every move the session lists for a row of the same fixtures and runs eac
 
 import dace
 import pytest
-from comm_programs import overwrite_in_flight, read_before_wait, read_last_step_before_wait
+from comm_programs import (
+    break_with_a_receive,
+    continue_with_a_receive,
+    overwrite_in_flight,
+    read_before_wait,
+    read_last_step_before_wait,
+    return_with_a_receive,
+)
 from comm_rank_programs import (
     halo_split_waitall,
     halo_steps,
@@ -205,6 +212,20 @@ def test_a_path_around_the_loop_compares_what_the_last_step_received_by_containe
     assert between is not None, "the receive of a step reaches the wait of the next"
     readers = [stepped for state, stepped in between if "b" in accessed(state)[0]]
     assert readers == [True], between
+
+
+@pytest.mark.parametrize(
+    ("program", "completed"),
+    [(break_with_a_receive, 1), (continue_with_a_receive, 1), (return_with_a_receive, 0)],
+    ids=["break", "continue", "return"],
+)
+def test_a_wait_completes_the_receive_a_jump_leaves_in_flight(program: DaceProgram, completed: int) -> None:
+    """Reproducer (never remove): break, continue and return fell through to the block after them, so the wait after
+    the loop completed nothing and moves could cross the received buffer."""
+    sdfg = canonical(program).sdfg
+    ((wait, state),) = waits_in_order(sdfg)
+
+    assert len(starts_of(sdfg, state, wait)) == completed
 
 
 def test_a_request_stored_in_the_state_of_its_wait_is_complete_there() -> None:

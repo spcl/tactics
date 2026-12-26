@@ -97,6 +97,40 @@ def read_last_step_before_wait(
     MPI.Request.Waitall(req)
 
 
+@dace.program
+def break_with_a_receive(ghost: dace.float64[1], flag: dace.int32[1], left: dace.int32) -> None:
+    """A step may leave the loop between its receive and the wait for it, so the wait after the loop completes it."""
+    req = dace.define_local([1], dtype=MPI.Request)
+    for _ in range(K):
+        MPI.COMM_WORLD.Irecv(ghost, left, 0, req[0])
+        if flag[0] > 0:
+            break
+        MPI.Request.Waitall(req)
+    MPI.Request.Waitall(req)
+
+
+@dace.program
+def continue_with_a_receive(ghost: dace.float64[1], flag: dace.int32[1], left: dace.int32) -> None:
+    """A step may skip the wait for its receive, so the wait after the loop completes the last one."""
+    req = dace.define_local([1], dtype=MPI.Request)
+    for _ in range(K):
+        MPI.COMM_WORLD.Irecv(ghost, left, 0, req[0])
+        if flag[0] > 0:
+            continue
+        MPI.Request.Waitall(req)
+    MPI.Request.Waitall(req)
+
+
+@dace.program
+def return_with_a_receive(ghost: dace.float64[1], flag: dace.int32[1], left: dace.int32) -> None:
+    """The program ends with its receive in flight, so the wait further down never completes it."""
+    req = dace.define_local([1], dtype=MPI.Request)
+    if flag[0] > 0:
+        MPI.COMM_WORLD.Irecv(ghost, left, 0, req[0])
+        return
+    MPI.Request.Waitall(req)
+
+
 #: Every fixture, by name.
 PROGRAMS = {
     "halo_exchange": halo_exchange,
