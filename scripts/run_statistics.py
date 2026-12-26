@@ -16,23 +16,11 @@ from typing import Any
 from hpcagent_bench.harness import results_db
 from hpcagent_bench.stats import plugin_records
 
-from tactics.plugin_record import EpisodeRecord, LoggedCall
+from tactics.plugin_record import PLUGIN, SCHEMA, EpisodeRecord, LoggedCall
+from tactics.records import Refusal, spelled
 
-#: The plugin whose records this script reads, and the record schema it understands.
-PLUGIN = "tactics"
-#: The record versions this script reads: the earlier ones name move families.
-SCHEMAS = frozenset({3})
-#: Every refusal class (``tactics.records.Refusal``), spelled as the record stores it.
-REFUSALS = (
-    "unknown-label",
-    "wrong-row-kind",
-    "category-off",
-    "dependence",
-    "effects",
-    "communication",
-    "argument",
-    "other",
-)
+#: Every refusal class, spelled as the record stores it.
+REFUSALS = tuple(map(spelled, Refusal))
 #: Call outcomes that refused a change, and kernel outcomes that wasted an attempt.
 REFUSED = frozenset({"illegal", "not-found", "refused"})
 BUILD_FAILED = "build-failed"
@@ -48,18 +36,15 @@ def episode_tokens(db: pathlib.Path) -> dict[tuple[str, str], dict[str, int]]:
         return {(str(row[0]), str(row[1])): dict(zip(TOKEN_COLUMNS, map(int, row[2:]))) for row in conn.execute(query)}
 
 
-def forced_moves_kept(calls: list[LoggedCall]) -> list[int]:
-    """The indices of the forced moves no later ``rollback`` took back; each rollback takes back the last applied change."""
-    kept: list[tuple[int, bool]] = []
+def forced_since(calls: list[LoggedCall]) -> int | None:
+    """The index of the call that applied the first forced move the program still has, ``None`` when it has none."""
+    since = None
     for call in calls:
-        if call.status != "applied":
-            continue
-        if call.kind == "rollback":
-            if kept:
-                kept.pop()
-        else:
-            kept.append((call.index, call.forced))
-    return [index for index, forced in kept if forced]
+        if call.forced_moves == 0:
+            since = None
+        elif call.forced_moves and since is None:
+            since = call.index
+    return since
 
 
 def row_of(record: EpisodeRecord) -> dict[str, Any]:
@@ -73,7 +58,7 @@ def row_of(record: EpisodeRecord) -> dict[str, Any]:
     first = record.first_write_kernel
     before = next((call.tokens for call in calls if call.index == first), None) if first is not None else None
     last = tokens[-1] if tokens else None
-    forced = forced_moves_kept(calls)
+    since = forced_since(calls)
     return {
         "calls": len(calls),
         "applied": applied,
@@ -82,8 +67,10 @@ def row_of(record: EpisodeRecord) -> dict[str, Any]:
         "refusal_rate": refused / (applied + refused) if applied + refused else 0.0,
         "build_failures": statuses[BUILD_FAILED],
         "wrong_results": statuses[WRONG],
-        "forced": len(forced),
-        "wrong_after_forced": sum(1 for call in calls if forced and call.index > forced[0] and call.status == WRONG),
+        "forced": next((call.forced_moves for call in reversed(calls) if call.forced_moves is not None), 0),
+        "wrong_after_forced": sum(
+            1 for call in calls if since is not None and call.index > since and call.status == WRONG
+        ),
         "tokens_at_last_call": last,
         "tokens_before_write": before,
         "tokens_after_write": last - before if last is not None and isinstance(before, int) else None,
@@ -100,10 +87,8 @@ def rows(db: pathlib.Path, setup_prefix: str) -> list[dict[str, Any]]:
     tokens = episode_tokens(db)
     out = []
     for (setup, episode, kernel), kept in newest.items():
-        if kept.record.schema_version not in SCHEMAS:
-            raise ValueError(
-                f"{episode}: record schema {kept.record.schema_version}, this script reads {sorted(SCHEMAS)}"
-            )
+        if kept.record.schema_version != SCHEMA:
+            raise ValueError(f"{episode}: record schema {kept.record.schema_version}, this script reads {SCHEMA}")
         record = EpisodeRecord.model_validate(kept.record.data)
         spent = tokens.get((setup, episode), dict.fromkeys(TOKEN_COLUMNS, 0))
         out.append({"setup": setup, "episode": episode, "kernel": kernel, **row_of(record), **spent})

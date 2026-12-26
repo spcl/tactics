@@ -69,6 +69,7 @@ from tactics.run_settings import RunSettings
 from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply, Setup, size_rung
 from tactics.session import Codegen, KernelOutcome, Session
 from tactics.stages.categories import GROUPS
+from tactics.stages.phases import AUTO_PHASE_ORDER
 from tactics_bench import DefaultOptimizer, NoWaveOptimizer, ReferenceOptimizer
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
@@ -797,6 +798,7 @@ def test_an_episode_switches_moves_off_at_its_first_call_for_its_whole_length(st
     assert changed.code == HTTPStatus.BAD_REQUEST and "at its first call" in changed.answer["error"]
     data = json.loads((route.agent_root(episode) / RECORDS_FOLDER / RECORD).read_text())["data"]
     assert data["disabled_moves"] == sorted(GROUPS)
+    assert (data["agent_phases"], data["sync_mode"]) == ([str(phase) for phase in AUTO_PHASE_ORDER], ["auto"])
     assert [(c["tool"], c["category"], c["status"]) for c in data["calls"]] == [
         ("apply_move", None, "applied"),  # MOVE's kind "fuse" is the stub's, in no category
         ("view_tree", None, "failed"),
@@ -996,7 +998,7 @@ def test_a_rebuild_out_of_budget_fails_loudly_and_the_next_call_tries_again(stub
     judge = post("finalize", "episode-out")
 
     assert (judge.code, judge.answer["cause"]) == (HTTPStatus.INTERNAL_SERVER_ERROR, JUDGE_FAULT_CAUSE), judge.answer
-    stub.replies["write_kernel"] = Reply(result={"status": "ok", "reason": ""})
+    stub.replies["write_kernel"] = Reply(result=KernelOutcome(kernel="kernel_0", status=KernelStatus.OK))
     assert post("finalize", "episode-out").code == HTTPStatus.OK
 
 
@@ -1036,9 +1038,30 @@ def test_a_retry_reads_the_answer_of_a_change_whose_client_left_instead_of_apply
 
     retried = post("apply_move", "episode-retry", **move)
 
-    assert reply.result == {"status": "applied", "kind": "fuse", "labels": ["map_0", "map_1"], "reason": ""}
-    assert retried.code == HTTPStatus.OK and retried.answer["result"] == reply.result
+    assert reply.result.status is MoveStatus.APPLIED
+    assert retried.code == HTTPStatus.OK
+    assert MoveResult.model_validate(retried.answer["result"]) == reply.result
     assert [tool for tool, _ in stub.calls].count("apply_move") == 1, "the retry did not move the program again"
+
+
+def test_a_change_made_again_after_a_read_runs_again(stub: Stub) -> None:
+    """Reproducer (never remove): the kept answer of a change whose client left was dropped by the next change only, so
+    a second rollback after a read got the first one's answer and never ran."""
+    from tactics.wire import ApplyMove
+
+    route = sys.modules[ROUTES["tactics"].handler.__module__]
+    back: dict[str, Any] = {"kind": "rollback", "labels": []}
+    judge = FakeJudge()
+    judge.gone.set()
+    episode = route.episode_of("episode-moved-on")
+    assert route.fix_first_call(episode, {}) is None
+    request = RouteRequest(HTTPMethod.POST, [], {}, {}, "episode-moved-on")
+    route.run_call(episode, judge, request, KERNEL, ("apply_move", ApplyMove(**back).model_dump()), judge.gone)
+
+    post("view_tree", "episode-moved-on")
+    post("apply_move", "episode-moved-on", **back)
+
+    assert [tool for tool, _ in stub.calls] == ["apply_move", "view_tree", "apply_move"]
 
 
 def test_a_measuring_call_that_ran_out_of_budget_says_so_and_keeps_the_session(stub: Stub) -> None:

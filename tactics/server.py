@@ -187,11 +187,6 @@ def offered_kinds(session: Session) -> list[MoveKind]:
     return kinds_offered(session.disabled_moves, session.targets.gpu, session.agent_phases, get_gpu_backend())
 
 
-#: Statuses of serialized records that changed the program. Live results go through :func:`may_have_changed`. Dicts
-#: from older journals go through this set in :func:`applied`.
-APPLIED_STATUSES = frozenset({"applied", "moved", "ok", "unchecked", "kept"})
-
-
 def may_have_changed(result: object) -> bool:
     """Whether a call's result may have changed the program: an applied move, scope, kernel source or phase step did,
     and a tuning or restore may have (:func:`repeats_of` repeats only a kept size or a rollback). Any other shape (a
@@ -331,19 +326,14 @@ CALLS: dict[str, Callable[..., object]] = {
     "finalize": finalize,
 }
 
-#: The ``apply_moves`` check the batch path runs by default. ``none`` checks nothing.
-VERIFY_DEFAULT = VerifyMode.BATCH
-#: The ``apply_moves`` spelling that checks nothing. ``get_performance`` checks later.
-VERIFY_NONE = VerifyMode.NONE
-
 
 def wants_check(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
     """Whether the call checks the program at the check sizes: an ``apply_moves`` or ``apply_schedule_move`` whose
-    ``verify`` is not :data:`VERIFY_NONE`, unless the call is a rebuild's repeat (``timed`` false), which never
+    ``verify`` is not ``none``, unless the call is a rebuild's repeat (``timed`` false), which never
     checks."""
     if tool == "apply_schedule_move":
-        return timed and arguments.get("verify", StressMode.STRESS) != VERIFY_NONE
-    return tool == "apply_moves" and timed and arguments.get("verify", VERIFY_DEFAULT) != VERIFY_NONE
+        return timed and arguments.get("verify", StressMode.STRESS) != StressMode.NONE
+    return tool == "apply_moves" and timed and arguments.get("verify", VerifyMode.BATCH) != VerifyMode.NONE
 
 
 def parse_measure(arguments: Mapping[str, Any]) -> MeasureData:
@@ -492,13 +482,15 @@ class Setup(Record):
 class Reply(Record):
     """One call's answer: the session's result and, for a timed tool, its performance. ``error`` instead on failure.
     ``stopped``: the call was stopped, nothing is wrong and the session keeps what it did. ``ended``: the session
-    process is gone, this call's change with it."""
+    process is gone, this call's change with it. ``forced_moves`` counts the moves of the session's program that were
+    forced past a check, ``None`` when no session answered."""
 
     result: Any = None
     performance: Performance | None = None
     error: str = ""
     stopped: bool = False
     ended: bool = False
+    forced_moves: int | None = None
 
 
 #: The tools that hand the session agent code (a kernel, or a request's examples): every child from then on is sealed.
@@ -578,10 +570,20 @@ def session_preset(preset: str) -> str:
     return f"{config.current().fuzz.anchor.text}+{FUZZ_SUFFIX}"
 
 
-def start(setup: Setup, codegen: Codegen = Codegen.SWEEP) -> tuple[Session, dict[str, np.ndarray], Reference | None]:
+def start(setup: Setup, codegen: Codegen = Codegen.SWEEP) -> tuple[Session, dict[str, np.ndarray], Reference]:
     """The canonicalized session of ``setup``'s kernel, and the data its whole program runs on."""
     session = started_session(setup, codegen)
     return session, *session_data(setup, session)
+
+
+def required_kernel(name: str) -> CorpusKernel:
+    """The corpus kernel ``name``.
+
+    :raises LookupError: Tactics has no program of it."""
+    kernel = corpus_kernel(name)
+    if kernel is None:
+        raise LookupError(f"{name!r} has no DaCe program Tactics can start from")
+    return kernel
 
 
 def started_session(setup: Setup, codegen: Codegen = Codegen.SWEEP) -> Session:
@@ -592,9 +594,7 @@ def started_session(setup: Setup, codegen: Codegen = Codegen.SWEEP) -> Session:
     from hpcagent_bench import config
     from hpcagent_bench.support.bindings.contract import graded_datatype
 
-    kernel = corpus_kernel(setup.kernel)
-    if kernel is None:
-        raise LookupError(f"{setup.kernel!r} has no DaCe program Tactics can start from")
+    kernel = required_kernel(setup.kernel)
     graded = graded_datatype(kernel.spec, setup.datatype)
     if graded != graded_datatype(kernel.spec, CORPUS_DATATYPE):  # the programs are built in it (CorpusKernel.program)
         raise LookupError(
@@ -638,9 +638,7 @@ def bench_draw(
     from hpcagent_bench.categories import Preset
     from hpcagent_bench.frameworks.benchmark import Benchmark
 
-    kernel = corpus_kernel(setup.kernel)
-    if kernel is None:
-        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load bench data from")
+    kernel = required_kernel(setup.kernel)
     data: dict[str, Any] = Benchmark(kernel.short_name).get_data(
         preset=Preset.parse(size_rung(setup.preset)), sizes=sizes
     )
@@ -661,29 +659,33 @@ def with_closure(
     """``drawn``, the bench's inputs and reference, with the program's closure arrays added to a copy of the inputs.
     The inputs are kept on ``session`` for kernel probes."""
     inputs, reference = drawn
-    kernel = corpus_kernel(setup.kernel)
-    if kernel is None:
-        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load inputs from")
-    inputs = inputs | closure_inputs(kernel.program(), session.sdfg)
+    inputs = inputs | closure_inputs(required_kernel(setup.kernel).program(), session.sdfg)
     session.keep_bench_inputs(inputs)
     return inputs, reference
 
 
-def session_data(setup: Setup, session: Session) -> tuple[dict[str, np.ndarray], Reference | None]:
+def session_data(setup: Setup, session: Session) -> tuple[dict[str, np.ndarray], Reference]:
     """The data ``session``'s whole program runs on. Binds the sizes that come from it. Only code that runs needs it,
     so a read never waits for the reference. Call it after canonicalization: that promotes a scalar input to a
     symbol."""
     inputs, reference = with_closure(setup, session, bench_data(setup))
     session.sizes = session.sizes | symbol_inputs(session.sdfg, inputs)
-    session.check_sizes = check_rung_sizes(setup, session)
-    keep_check_rung_inputs(setup, session)
+    keep_check_rung(setup, session)
     return inputs, reference
 
 
-def keep_check_rung_inputs(setup: Setup, session: Session) -> None:
-    """Keep the bench's inputs at :data:`CHECK_RUNG` on ``session``, where kernel probes check (no reference runs)."""
+def keep_check_rung(setup: Setup, session: Session) -> None:
+    """Keep the bench's inputs at :data:`CHECK_RUNG` and the sizes they bind on ``session``, where kernel probes check
+    (no reference runs)."""
     kernel, _, inputs = bench_draw(setup.model_copy(update={"preset": CHECK_RUNG}))
+    session.check_sizes = check_rung_sizes(kernel, session, inputs)
     session.keep_bench_inputs(inputs | closure_inputs(kernel.program(), session.sdfg))
+
+
+def check_rung_sizes(kernel: CorpusKernel, session: Session, inputs: dict[str, np.ndarray]) -> dict[str, SymbolValue]:
+    """:attr:`~tactics.session.Session.sizes` at :data:`CHECK_RUNG`: ``inputs`` decides, then the rung, and what
+    neither names keeps the session's value."""
+    return session.sizes | preset_sizes(kernel, CHECK_RUNG) | symbol_inputs(session.sdfg, inputs)
 
 
 def check_data(setup: Setup, session: Session) -> CheckData:
@@ -693,30 +695,7 @@ def check_data(setup: Setup, session: Session) -> CheckData:
     if session.check_draw is None:
         session.check_draw = bench_data(setup.model_copy(update={"preset": CHECK_RUNG}))
     inputs, reference = with_closure(setup, session, session.check_draw)
-    kernel = corpus_kernel(setup.kernel)
-    if kernel is None:
-        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load check sizes from")
-    sizes = session.sizes | preset_sizes(kernel, CHECK_RUNG) | symbol_inputs(session.sdfg, inputs)
-    return CheckData(inputs, reference, sizes)
-
-
-def check_rung_sizes(setup: Setup, session: Session) -> dict[str, SymbolValue]:
-    """:attr:`~tactics.session.Session.sizes` at :data:`CHECK_RUNG` where the rung gives a value."""
-    from hpcagent_bench.categories import Preset
-    from hpcagent_bench.frameworks.benchmark import Benchmark
-
-    kernel = corpus_kernel(setup.kernel)
-    if kernel is None:
-        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load check sizes from")
-    data: dict[str, Any] = Benchmark(kernel.short_name).get_data(preset=Preset.parse(CHECK_RUNG))
-    renames = kernel.renames()
-    # a scalar argument comes back as an array in the program; a rung that names no value keeps the graded one
-    scalars: dict[str, np.ndarray] = {
-        renames.get(k, k): np.asarray(v)
-        for k, v in data.items()
-        if k is not None and isinstance(v, (np.generic, int, float))
-    }
-    return session.sizes | symbol_inputs(session.sdfg, scalars) | preset_sizes(kernel, CHECK_RUNG)
+    return CheckData(inputs, reference, check_rung_sizes(required_kernel(setup.kernel), session, inputs))
 
 
 def half_scaled(setup: Setup) -> ScaledSizes:
@@ -726,10 +705,7 @@ def half_scaled(setup: Setup) -> ScaledSizes:
     # hpcagent_bench is the optional 'bench' extra: importing tactics must never load it, hence deferred
     from hpcagent_bench.numerical_oracle import scaled_sizes
 
-    kernel = corpus_kernel(setup.kernel)
-    if kernel is None:
-        raise LookupError(f"{setup.kernel!r} has no corpus kernel to scale sizes of")
-    return scaled_sizes(kernel.spec, size_rung(setup.preset), HALF_FACTOR)
+    return scaled_sizes(required_kernel(setup.kernel).spec, size_rung(setup.preset), HALF_FACTOR)
 
 
 def half_sizes(setup: Setup) -> dict[str, int]:
@@ -749,7 +725,7 @@ def half_sizes(setup: Setup) -> dict[str, int]:
 
 def half_availability(setup: Setup) -> str:
     """Whether ``measure=half`` is available for ``setup``'s kernel, and the bench's reason when it is not, from the
-    manifest alone (no build, no probe), so the first answer of a session can say it before the agent asks. Empty
+    manifest alone (no build, no probe), so every ``get_cpf`` answer, the call an agent starts with, says it. Empty
     when the kernel has no corpus kernel to judge."""
     if corpus_kernel(setup.kernel) is None:
         return ""
@@ -776,8 +752,7 @@ def half_data(setup: Setup, session: Session) -> HalfBundle:
     inputs, reference = with_closure(setup, session, session.half_draw)
     sizes = session.sizes | half | symbol_inputs(session.sdfg, inputs)
     if session.check_sizes is None:
-        session.check_sizes = check_rung_sizes(setup, session)
-        keep_check_rung_inputs(setup, session)
+        keep_check_rung(setup, session)
     return inputs, reference, sizes
 
 
@@ -831,9 +806,8 @@ def move_text(arguments: dict[str, Any]) -> str:
 
 def applied(tool: str, reply: Reply) -> bool:
     """Whether the change of ``tool`` that ``reply`` answers changed the program, or the session's requests: a refused
-    move or kernel is an answer and changes nothing. Any text (a tree, a listing) is not, and neither is any other shape but a
-    serialized record whose status says it changed. A recorded transformation request counts, since the requests
-    gate (:meth:`~tactics.session.Session.requests_refusal`) reads it and a rebuilt session must hold it. A default
+    move or kernel, a tree and a listing are answers and change nothing. A recorded transformation request counts,
+    since the requests gate (:meth:`~tactics.session.Session.requests_refusal`) reads it and a rebuilt session must hold it. A default
     stage that answers the tree or its new kernels counts too: repeating one that changed nothing changes nothing."""
     if reply.error:
         return False
@@ -841,11 +815,7 @@ def applied(tool: str, reply: Reply) -> bool:
         return True
     if isinstance(reply.result, RequestResult):
         return reply.result.status == "recorded"
-    if may_have_changed(reply.result):
-        return True
-    if isinstance(reply.result, dict):
-        return str(reply.result.get("status")) in APPLIED_STATUSES
-    return False
+    return may_have_changed(reply.result)
 
 
 def timed_call(
@@ -870,7 +840,6 @@ def timed_call(
         arguments = {**arguments, "inputs": data[0], "reference": data[1], "codegen": FEEDBACK_CODEGEN}
     result = CALLS[tool](session, **arguments)
     if tool == "get_cpf" and setup is not None and isinstance(result, str):
-        # the session's first answer says whether measure=half is available for this kernel, before the agent asks
         if line := half_availability(setup):
             result = f"{result}\n{line}"
     if tool not in TIMED or not timed:
@@ -1036,7 +1005,7 @@ def answer(
 ) -> Reply:
     """The reply to one call. A change stays only if its whole answer succeeds, and its error says so. A tool of
     another phase is refused (:func:`phase_refusal`), unless the call is a rebuild's repeat (``timed`` false): it
-    passed the gate when the agent made it, and a journal from before the phases has no phase calls.
+    passed the gate when the agent made it.
 
     :param setup: The kernel the session serves. A ``correctness`` or ``half`` ``get_performance`` loads its data
         through it.
@@ -1145,7 +1114,8 @@ def serve(connection: Connection, setup: Setup) -> None:
                 with session.stopper.armed():
                     half = half_data(setup, session)
                 half_at = session.program_version
-            connection.send(answer(session, tool, arguments, data, timed, setup, half))
+            reply = answer(session, tool, arguments, data, timed, setup, half)
+            connection.send(reply.model_copy(update={"forced_moves": sum(move.forced for move in session.applied)}))
         except Stopped:
             connection.send(Reply(stopped=True))
         except CRASHES as err:  # the caller reads it as the tool's error
