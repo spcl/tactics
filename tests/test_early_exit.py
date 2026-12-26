@@ -440,11 +440,11 @@ def test_a_call_does_not_move_past_the_break(tmp_path: Path) -> None:
 def test_a_loop_with_an_exit_is_costed_at_all_its_iterations(tmp_path: Path) -> None:
     sut = session(sweeps, tmp_path)
     loop = labels(sut, LoopRegion)[0]
-    full = sut.metrics(loop).split(": ")[1]
+    full = sut.work_depth([loop]).splitlines()[1].removeprefix(loop)
     leave(sut, "a[0] > -1.0", loop)
     loop = labels(sut, LoopRegion)[0]  # a move renames the rows
 
-    assert sut.metrics(loop).split(": ")[1] == full
+    assert sut.work_depth([loop]).splitlines()[1].removeprefix(loop) == full
     assert f"{loop}  work=" in sut.work_depth()
     assert "a loop with a break is costed at all its iterations" in sut.work_depth()
 

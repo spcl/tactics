@@ -81,8 +81,8 @@ def computes_like(session: Session, after: tuple[DaceProgram, dict[str, Any]], w
     sdfg = copy.deepcopy(session.sdfg)
     sdfg.name = "gate_" + re.sub(r"\W+", "_", where)
 
-    def trial_call(**buffers: Any) -> None:
-        sdfg(**buffers, **{name: value for name, value in symbols.items() if name in sdfg.symbols})
+    def trial_call(**buffers: Any) -> Any:
+        return sdfg(**buffers, **{name: value for name, value in symbols.items() if name in sdfg.symbols})
 
     compared = compare_runnables(runnable(*after), trial_call, args)
     if compared.mismatched is not None:

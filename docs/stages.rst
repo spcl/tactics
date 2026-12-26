@@ -85,9 +85,6 @@ state boundaries before outlining.
   GPU body). ``apply_scope_move`` configures CPU OpenMP schedules (``set-schedule-cpu``), GPU block/threadblock
   schedules (``set-schedule-gpu``), and persistent kernels (``persistent-kernel``).
 
-- **Persistent temporaries**: ``persist_temporaries(min_bytes)`` allocates large statically-sized heap temporaries once
-  at program init and skips the per-call allocation.
-
 - **ABI conventions**: scalar inputs pass by value; arrays (including length-1 arrays) pass by pointer; loop iterators
   captured by an inner scope are promoted to kernel arguments.
 

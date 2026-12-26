@@ -60,7 +60,7 @@ def test_set_fp_mode_builds_one_kernel_in_that_mode_until_rollback(tmp_path: Pat
     assert sut.mode_of(second) is None, "the other kernel's sweep still picks its mode"
     assert [move.fp_mode for move in sut.list_moves("set-fp-mode", scope=first)] == ["strict-ieee", "contract-fma"]
     sut.apply_move("rollback", [])
-    assert sut.kernel_modes == frozenset()
+    assert sut.mode_of(first) is None
 
 
 def test_a_mode_the_target_does_not_build_and_a_program_without_kernels_are_refused(tmp_path: Path) -> None:
@@ -74,7 +74,7 @@ def test_a_mode_the_target_does_not_build_and_a_program_without_kernels_are_refu
     assert sut.list_moves("set-fp-mode") == [], "set-fp-mode is offered inside a kernel only"
     assert (unscoped.status, unscoped.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
     assert (loose.status, loose.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
-    assert sut.kernel_modes == frozenset()
+    assert sut.mode_of(kernel) is None
 
 
 def test_change_precision_stores_an_internal_array_in_float32_and_the_program_computes_in_it(tmp_path: Path) -> None:

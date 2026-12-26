@@ -148,7 +148,7 @@ def test_the_time_loop_runs_in_one_parallel_region_and_computes_the_same(tmp_pat
     assert row.endswith(f"persistent: {loop}"), "the tree names the loop that runs persistent"
     assert offered(sut, kernel) == [], "a kernel holds one persistent run"
     sut.apply_move("rollback", [])
-    assert sut.persistent == frozenset()
+    assert sut.persistent_of(kernel) == frozenset()
 
 
 def test_only_the_named_loop_runs_persistent(tmp_path: Path) -> None:
@@ -159,7 +159,7 @@ def test_only_the_named_loop_runs_persistent(tmp_path: Path) -> None:
 
     source = sut.default_kernel(kernel).unit.read_text()
     assert done.status is MoveStatus.APPLIED
-    assert sut.persistent == frozenset({(kernel, second)})
+    assert sut.persistent_of(kernel) == {second}
     assert source.count("nowait") == 2, "only the second loop's two doalls share work without an implicit barrier"
 
 
@@ -170,7 +170,7 @@ def test_two_consecutive_loops_run_as_one_persistent_kernel_and_compute_the_same
 
     source = sut.default_kernel(kernel).unit.read_text()
     assert done.status is MoveStatus.APPLIED
-    assert sut.persistent == frozenset({(kernel, first), (kernel, second)})
+    assert sut.persistent_of(kernel) == {first, second}
     assert parallel_regions(source) == 1 and source.count("nowait") == 4, "one team runs both loops' four doalls"
     assert sut.performance(*two_loops_data()).structured.correct is True
 
@@ -232,7 +232,7 @@ def test_a_loop_whose_doall_has_a_block_of_its_own_does_not_run_persistent(persi
     )
 
     assert refused.status is MoveStatus.ILLEGAL
-    assert doall in str(refused.reason) and sut.persistent == frozenset()
+    assert doall in str(refused.reason) and sut.persistent_of(kernel) == frozenset()
 
 
 # 2**20 doalls' iterations exceed the threads a GPU holds at once, so the size test takes the kernel-per-doall path

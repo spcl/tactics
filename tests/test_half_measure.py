@@ -477,9 +477,9 @@ def test_origins_are_listed_again_when_state_the_listing_reads_is_replaced(
     sut.origins()
     calls = counted_listings(monkeypatch)
 
-    sut.gpu_choices = dict(sut.gpu_choices)
+    sut.tune("extcall_doall0", gpu_choices={})
     sut.origins()
-    sut.kernel_modes = frozenset({("extcall_doall0", "strict-ieee")})
+    sut.tune("extcall_doall0", fp_mode="strict-ieee")
     sut.origins()
 
     assert len(calls) == 2, "a GPU choice or a kernel mode can change which moves are offered"
