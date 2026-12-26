@@ -325,10 +325,12 @@ def test_a_total_the_body_adds_onto_is_carried_and_keeps_its_value(tmp_path: Pat
     sut = session(summing, tmp_path)
     (loop,) = [r for r in sut.sdfg.all_control_flow_regions() if isinstance(r, LoopRegion)]
     assert list(carried(loop)) == ["a", "total"]
-    full, _ = run(sut.sdfg)
+    # Threads add up the total in any order, so its terms are multiples of 1/1024, whose sums never round
+    given = {"a": np.random.default_rng(0).integers(1, 1024, SIZE) / 1024, "total": np.array([0.5])}
+    full, _ = run(sut.sdfg, **given)
 
     reason = exit_loop(sut)
-    early, stopped = run(sut.sdfg)
+    early, stopped = run(sut.sdfg, **given)
 
     assert "proven" in reason, reason
     assert stopped == ITERATIONS
