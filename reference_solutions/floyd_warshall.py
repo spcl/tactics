@@ -5,7 +5,7 @@
 Each step computes ``outer = path[:, k] + path[k, :]`` in one doall and ``path = min(path, outer)`` in another. The
 first reads ``path`` and the second writes it, so the default cannot fuse them and writes the N x N ``outer`` every
 step. Once the two slices are copied, the first doall no longer touches ``path`` and the default's own fusion removes
-``outer``. The gain grows with N (the vectors cost more than the saved traffic at small N): see the README row."""
+``outer``. The gain grows with N (the vectors cost more than the saved traffic at small N)."""
 
 from tactics.replay import Context, Script
 

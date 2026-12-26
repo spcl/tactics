@@ -9,4 +9,3 @@ from tactics.recipes.icon_vt import IconVtConfig as IconVtConfig
 from tactics.recipes.icon_vt import RecipeReport as RecipeReport
 from tactics.recipes.icon_vt import RecipeStep as RecipeStep
 from tactics.recipes.icon_vt import apply_icon_vt_recipe as apply_icon_vt_recipe
-from tactics.recipes.icon_vt import optimize_icon_vt_sdfg as optimize_icon_vt_sdfg
