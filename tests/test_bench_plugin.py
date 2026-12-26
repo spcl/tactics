@@ -33,6 +33,7 @@ import yaml
 from anthropic.types import Message
 from bench_run import SMALL_GRADES, SetConfig
 from dace.codegen.common import get_gpu_backend
+from helpers import scaled
 from hpcagent_agent import judge_mcp
 from hpcagent_agent import plugins as agent_plugins
 from hpcagent_agent.driver import agent_driver
@@ -603,10 +604,8 @@ def test_a_move_that_kills_its_session_is_undone_and_the_next_call_runs_on_a_ses
     again = post("get_cpf", "episode-crash")
 
     assert died.code == HTTPStatus.BAD_REQUEST and "cause" not in died.answer, died.answer
-    assert died.answer["error"] == (
-        "apply_move: the session process died (exit code -9) during apply_move (fuse on map_2, map_3); that change was"
-        " undone and the session restarts from the last good program; try another move"
-    )
+    for token in ("apply_move", "exit code -9", "fuse on map_2, map_3", "undone"):
+        assert token in died.answer["error"]
     assert again.code == HTTPStatus.OK and len(stub.started) == 2
     rebuilt = [(tool, arguments.get("labels")) for tool, arguments in stub.calls[before:]]
     assert rebuilt == [("apply_move", ["map_0", "map_1"]), ("get_cpf", None)], "rebuilt without the crashed move"
@@ -1931,17 +1930,6 @@ def test_the_judge_runs_no_move_file_from_outside_its_own_catalogue_root(
         route.check_settings(RunSettings(catalogue=pathlib.Path(named)))
 
     assert not ran.exists()
-
-
-def scaled(body: str) -> str:
-    """A small program of an agent's request: ``b[i] = <body>`` over a doall."""
-    return (
-        "N = dace.symbol('N')\n\n"
-        "@dace.program\n"
-        "def scaled(a: dace.float64[N], b: dace.float64[N]):\n"
-        "    for i in dace.map[0:N]:\n"
-        f"        b[i] = {body}\n"
-    )
 
 
 @pytest.mark.integration

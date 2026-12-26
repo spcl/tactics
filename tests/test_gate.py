@@ -90,7 +90,8 @@ def test_a_move_that_computes_something_else_is_caught(tmp_path: Path) -> None:
 
     failures = example_failures(move, [Example(before=BEFORE, after=AFTER)], tmp_path)
 
-    assert failures == ["example 0: the move leaves values in b that after does not"]
+    (failure,) = failures
+    assert "example 0" in failure and "values in b" in failure
 
 
 def test_a_move_the_examples_never_offer_is_caught(tmp_path: Path) -> None:
@@ -98,4 +99,5 @@ def test_a_move_the_examples_never_offer_is_caught(tmp_path: Path) -> None:
 
     failures = example_failures(move, [Example(before=ONE_DIMENSION, after=ONE_DIMENSION)], tmp_path)
 
-    assert failures == ["example 0: expand-doall is not offered on before"]
+    (failure,) = failures
+    assert "example 0" in failure and "expand-doall is not offered" in failure

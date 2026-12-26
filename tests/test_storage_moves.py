@@ -331,21 +331,3 @@ def test_a_journal_of_storage_moves_replays_to_the_same_program(tmp_path: Path) 
     assert all(applied("apply_move", reply) for reply in made + again), made + again
     assert content_of(replayed.sdfg) == content_of(sut.sdfg)
     assert [m.kind for m in replayed.applied] == [call["kind"] for call in calls]
-
-
-if __name__ == "__main__":
-    import tempfile
-
-    test_lift_transient_is_listed_on_the_doall_with_the_body_temporary()
-    for case in (
-        test_a_lifted_temporary_holds_one_slab_per_iteration_and_the_results_stay,
-        test_privatize_transient_moves_a_lifted_temporary_back_into_the_body,
-        test_privatize_refuses_a_temporary_whose_value_crosses_calls_of_the_body,
-        test_set_lifetime_refuses_a_program_lifetime_for_a_shape_an_assigned_symbol_sizes,
-        test_set_lifetime_refuses_the_lifetime_the_array_has,
-        test_each_storage_move_rolls_back_to_the_program_before_it,
-        test_the_storage_moves_add_no_tasklet_and_leave_every_tasklet_python,
-        test_a_journal_of_storage_moves_replays_to_the_same_program,
-    ):
-        with tempfile.TemporaryDirectory() as folder:
-            case(Path(folder))

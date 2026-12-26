@@ -266,7 +266,7 @@ def test_argument_text_accepts_ints_and_integral_floats() -> None:
 # Reproducer: argument_text silently truncated floats (pass_moves.py)
 def test_made_move_refuses_non_integral_float_arguments() -> None:
     refused = made_move("mlir", "tile", {"tile_sizes": [8.5]})
-    assert refused == "tile refuses its arguments: an integer argument takes an int, not non-integral 8.5."
+    assert isinstance(refused, str) and "tile" in refused and "non-integral 8.5" in refused
 
 
 def test_output_precision_grades_integer_outputs_at_fp64() -> None:

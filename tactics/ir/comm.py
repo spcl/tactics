@@ -33,7 +33,16 @@ from dace.libraries.comm.nodes.node import CommNode, NonblockingCommNode
 from dace.sdfg import nodes
 from dace.sdfg import utils as sdutil
 from dace.sdfg.graph import MultiConnectorEdge, SubgraphView
-from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
+from dace.sdfg.state import (
+    BreakBlock,
+    ConditionalBlock,
+    ContinueBlock,
+    ControlFlowBlock,
+    ControlFlowRegion,
+    LoopRegion,
+    ReturnBlock,
+    SDFGState,
+)
 from dace.transformation.helpers import state_fission
 from dace.transformation.passes.analysis import loop_analysis
 
@@ -246,33 +255,37 @@ type FlowNode = SDFGState | Junction
 #: The edges of :func:`control_flow` out of each node, by ``id``: the node they lead to, and whether the edge steps a
 #: loop (its back edge), after which the loop's variable holds another value.
 type FlowEdges = dict[int, list[tuple[FlowNode, bool]]]
+#: Where a ``continue`` and a ``break`` lead: the loop's head, and the point after it.
+type LoopEnds = tuple[Junction, Junction]
 
 
 def control_flow(sdfg: dace.SDFG) -> FlowEdges:
-    """The program's control flow over its states, every region flattened: a loop is a head that enters its body and
-    leaves it (a zero-trip loop runs no body), and each end of the body steps back to the head. A branch forks into
-    each body and joins after them, or past them without an ``else``."""
+    """The program's control flow over its states, every region flattened: a loop is a head that enters its body or
+    goes on after the loop (a zero-trip loop runs no body), and each end of the body steps back to the head. A branch
+    forks into each body and joins after them, or past them without an ``else``. A ``break`` goes on after its loop,
+    a ``continue`` steps to the head, and nothing follows a ``return``."""
     successors: FlowEdges = {}
 
     def link(source: FlowNode, target: FlowNode, step: bool) -> None:
         successors.setdefault(id(source), []).append((target, step))
 
-    def ends(block: ControlFlowBlock) -> tuple[list[FlowNode], list[FlowNode]]:
-        """Where control enters ``block``, and where it leaves."""
+    def ends(block: ControlFlowBlock, loop: LoopEnds | None) -> tuple[list[FlowNode], list[FlowNode]]:
+        """Where control enters ``block``, and where it leaves. ``loop`` is the innermost loop around it."""
         if isinstance(block, SDFGState):
             return [block], [block]
         if isinstance(block, LoopRegion):
-            head = Junction(f"{block.label} head")
-            entries, exits = region(block)
+            head, after = Junction(f"{block.label} head"), Junction(f"{block.label} after")
+            link(head, after, False)
+            entries, exits = region(block, (head, after))
             for entry in entries:
                 link(head, entry, False)
             for exit_ in exits:
                 link(exit_, head, True)
-            return [head], [head]
+            return [head], [after]
         if isinstance(block, ConditionalBlock):
             fork, join = Junction(f"{block.label} fork"), Junction(f"{block.label} join")
             for condition_branch, body in block.branches:
-                entries, exits = region(body)
+                entries, exits = region(body, loop)
                 for entry in entries:
                     link(fork, entry, False)
                 for exit_ in exits:
@@ -283,16 +296,22 @@ def control_flow(sdfg: dace.SDFG) -> FlowEdges:
                 link(fork, join, False)
             return [fork], [join]
         if isinstance(block, ControlFlowRegion):
-            entries, exits = region(block)
+            entries, exits = region(block, loop)
             if entries:
                 return entries, exits
         passing = Junction(str(block.label))
+        if isinstance(block, BreakBlock) and loop is not None:
+            link(passing, loop[1], False)
+        if isinstance(block, ContinueBlock) and loop is not None:
+            link(passing, loop[0], True)
+        if isinstance(block, (BreakBlock, ContinueBlock, ReturnBlock)):
+            return [passing], []
         return [passing], [passing]
 
-    def region(graph: ControlFlowRegion) -> tuple[list[FlowNode], list[FlowNode]]:
+    def region(graph: ControlFlowRegion, loop: LoopEnds | None) -> tuple[list[FlowNode], list[FlowNode]]:
         if not graph.nodes():
             return [], []
-        parts = {id(block): ends(block) for block in graph.nodes()}
+        parts = {id(block): ends(block, loop) for block in graph.nodes()}
         for edge in graph.edges():
             for exit_ in parts[id(edge.src)][1]:
                 for entry in parts[id(edge.dst)][0]:
@@ -300,7 +319,7 @@ def control_flow(sdfg: dace.SDFG) -> FlowEdges:
         sinks = [block for block in graph.nodes() if graph.out_degree(block) == 0]
         return parts[id(graph.start_block)][0], [exit_ for block in sinks for exit_ in parts[id(block)][1]]
 
-    region(sdfg)
+    region(sdfg, None)
     return successors
 
 
@@ -528,28 +547,17 @@ def comm_fields(state: SDFGState, node: nodes.Node) -> list[str]:
 
 def exchanged(state: SDFGState, node: nodes.Node) -> tuple[list[str], list[str]]:
     """The containers a communication row sends and receives, sorted: its request, peer and tag left out."""
-    skipped = {REQUEST, *PEER_FIELDS}
-    sent = {
-        container(state, e.src, str(e.data.data))
-        for e in state.in_edges(node)
-        if not e.data.is_empty() and e.dst_conn not in skipped
-    }
-    received = {
-        container(state, e.dst, str(e.data.data))
-        for e in state.out_edges(node)
-        if not e.data.is_empty() and e.src_conn not in skipped
-    }
+    sent, received = buffers(state, node)
     return sorted(sent), sorted(received)
 
 
 def comm_line(state: SDFGState, node: nodes.LibraryNode) -> str:
     """A communication row: ``COMM`` in place of ``LIBNODE``, the buffers it sends (``reads``) and receives
     (``writes``) without its request, peer and tag, then :func:`comm_fields`. Empty lists are left out."""
-    kind = type(node).__name__
+    parts = [f"{node.label}  COMM {type(node).__name__} [{node.implementation or 'auto'}]"]
     if comm_class(node) is CommClass.QUERY:
-        return f"{node.label}  COMM {kind} [{node.implementation or 'auto'}]"
+        return parts[0]
     sent, received = exchanged(state, node)
-    parts = [f"{node.label}  COMM {kind} [{node.implementation or 'auto'}]"]
     parts += [f"reads={sent}"] if sent else []
     parts += [f"writes={received}"] if received else []
     return "  ".join(parts + comm_fields(state, node))

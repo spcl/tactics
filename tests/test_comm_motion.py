@@ -6,6 +6,7 @@ another (R1), and a wait moves only where no block touches what is in flight (R3
 answer is the plan, made on the program and checked before anything changes."""
 
 import dace
+from comm_programs import doall, scalar_input
 from comm_rank_programs import halo_overlap
 from dace.libraries.comm.nodes import Barrier, Irecv, Isend, Waitall
 from dace.sdfg import nodes
@@ -15,21 +16,6 @@ from tactics.session import Session
 from tactics.stages.lib_motion import accessed, plan_lib_motion
 
 N = 16
-
-
-def scalar_input(state: dace.SDFGState, node: nodes.LibraryNode, connector: str, name: str) -> None:
-    state.add_edge(state.add_read(name), None, node, connector, dace.Memlet(f"{name}[0]"))
-
-
-def doall(state: dace.SDFGState, read: str, write: str) -> None:
-    state.add_mapped_tasklet(
-        f"from_{read}_to_{write}",
-        {"i": f"0:{N}"},
-        {"x": dace.Memlet(f"{read}[i]")},
-        "y = x + 1.0",
-        {"y": dace.Memlet(f"{write}[i]")},
-        external_edges=True,
-    )
 
 
 def halo() -> tuple[dace.SDFG, dict[str, tuple[nodes.Node, dace.SDFGState]], dict[str, dace.SDFGState]]:

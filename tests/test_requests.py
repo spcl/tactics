@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 
 import dace
+from helpers import scaled
 from hpcagent_bench.categories import Language
 from hpcagent_bench.harness.agent import starting_source
 
@@ -32,16 +33,6 @@ def session(tmp_path: Path) -> Session:
     sut = Session(doubled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": 64})
     sut.canonicalize()
     return sut
-
-
-def scaled(body: str) -> str:
-    return (
-        "N = dace.symbol('N')\n\n"
-        "@dace.program\n"
-        "def scaled(a: dace.float64[N], b: dace.float64[N]):\n"
-        "    for i in dace.map[0:N]:\n"
-        f"        b[i] = {body}\n"
-    )
 
 
 def division_by_reciprocal(divisors: tuple[float, ...] = (2.0, 4.0, 8.0, 0.5, 0.25)) -> list[Example]:
