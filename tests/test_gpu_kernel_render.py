@@ -1,5 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations take sizes (dace.float64[1]), which are not classes.
+# pyright: reportGeneralTypeIssues=false
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
 """The kernel stage's GPU source on each DaCe GPU backend, chosen and not probed, rendered without a GPU or a GPU
