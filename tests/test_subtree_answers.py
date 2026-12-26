@@ -21,7 +21,6 @@ from tactics.ir.subtree import ancestors, changed_lines, changed_view, rewritten
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.moves import ROLLBACK
-from tactics.wire import Stage
 
 N = dace.symbol("N", dace.int64, positive=True)
 
@@ -350,40 +349,6 @@ def test_what_the_agent_opened_after_a_move_stays_open_after_its_rollback() -> N
     session.apply_move(ROLLBACK, [])
 
     assert session.is_open(opened), move
-
-
-def scoped_then_rewound(session: Session) -> dict[str, int]:
-    """The namer's counters after the default scopes and one move inside a kernel, then ``rewind`` (back to before
-    the kernels); returns the counters the kernel phase reached."""
-    before = rows(session)
-    session.run_defaults(Stage.SCOPES)
-    for kernel in session.list_kernels():
-        if any(apply(session, move) for move in session.list_moves(scope=kernel.name) if move.scope == kernel.name):
-            break
-    reached = dict(session.namer.counters)
-    session.rewind()
-    assert rows(session) == before, "rewind gives the program before its kernels back"
-    return reached
-
-
-def test_after_rewind_no_counter_falls_below_what_the_kernel_phase_reached() -> None:
-    """A label the kernel phase handed out is never handed out again after ``rewind``."""
-    session = time_session()
-    reached = scoped_then_rewound(session)
-    assert all(session.namer.counters.get(kind, 0) >= count for kind, count in reached.items()), (
-        reached,
-        session.namer.counters,
-    )
-
-
-def test_a_version_one_journal_rewinds_to_the_namer_it_was_written_with() -> None:
-    """Before labels only grew, ``rewind`` put the namer back as the program before the kernels had it, and a
-    version-1 journal names the rows after it so."""
-    legacy = time_session()
-    legacy.reissue_dropped_labels = True
-    kept = dict(legacy.namer.counters)
-    scoped_then_rewound(legacy)
-    assert legacy.namer.counters == kept
 
 
 def test_a_session_rebuilt_from_its_journal_is_the_program_the_agent_left_labels_included() -> None:

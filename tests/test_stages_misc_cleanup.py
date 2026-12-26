@@ -244,12 +244,15 @@ def catalogue_entry(tmp_path: Path) -> Path:
 
 
 # Reproducer: computes_like ignored what the programs return (stages review, gate.py).
-def test_gate_reports_a_return_the_trial_does_not_match(tmp_path: Path) -> None:
+@pytest.mark.parametrize("returned, differs", [("b", False), ("b + 1.0", True), ("b[0]", True), ("(b, a)", True)])
+def test_gate_compares_what_the_move_and_after_return(tmp_path: Path, returned: str, differs: bool) -> None:
+    """Reproducer (never remove): the trial dropped its return value, so every returning example failed the gate."""
     move = load_move(catalogue_entry(tmp_path))
+    after = RETURNING_AFTER.replace("return b", f"return {returned}")
 
-    failures = example_failures(move, [Example(before=RETURNING_BEFORE, after=RETURNING_AFTER)], tmp_path)
+    failures = example_failures(move, [Example(before=RETURNING_BEFORE, after=after)], tmp_path)
 
-    assert failures == ["example 0: the move and after return different values"]
+    assert failures == (["example 0: the move and after return different values"] if differs else [])
 
 
 # Reproducer: after_fusion indexed the fuse stage with no named error (stages review, canonicalize.py).
@@ -522,6 +525,14 @@ def test_same_result_matches_none_only_with_none() -> None:
     assert not same_result(None, np.zeros(2))
     assert not same_result(np.zeros(2), None)
     assert same_result(np.zeros(2), np.zeros(2))
+
+
+def test_same_result_compares_shapes_and_several_returns() -> None:
+    """Reproducer (never remove): allclose broadcasts, so a scalar matched an array of its value."""
+    assert not same_result(0.0, np.zeros(7))
+    assert same_result(0.0, np.zeros(1)), "DaCe returns a scalar as an array of one element"
+    assert same_result((np.zeros(2), 1.0), (np.zeros(2), np.ones(1)))
+    assert not same_result((np.zeros(2),), (np.zeros(2), 1.0))
 
 
 # Reproducer: named_code duplicated canonical_code (stages review, requests.py).
