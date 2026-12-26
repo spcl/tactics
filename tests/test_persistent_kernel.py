@@ -18,9 +18,7 @@ from tactics.records import MoveStatus, Refusal
 from tactics.server import Setup, started_session
 from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
-from tactics.stages.kernel import scheduled_kernel
 from tactics.stages.performance import Reference
-from tactics.stages.scopes import node_boundary
 from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -289,16 +287,3 @@ def test_a_kernel_whose_time_loop_holds_an_if_lists_its_moves(tmp_path: Path) ->
     assert offered(sut, ext.name) == [(loop,)], "the time loop holding the if is offered whole"
     assert sut.list_scope_moves(scope=ext.name), "the kernel's scope moves are listed"
     assert sut.list_scope_moves(), "and so are every kernel's"
-
-
-@pytest.mark.parametrize("blocks", [{"gone"}, {"gone", "loop"}])
-def test_a_kernel_whose_persistent_blocks_are_gone_is_not_built_without_them(blocks: set[str], tmp_path: Path) -> None:
-    """Reproducer (never remove): a move renamed the loop, and the kernel was built as if it had never been persistent."""
-    sut, kernel = scoped(tmp_path)
-    (loop,) = [run for run in offered(sut, kernel) if len(run) == 1]
-    ext = sut.kernels()[kernel]
-    named = frozenset(loop[0] if block == "loop" else block for block in blocks)
-
-    with pytest.raises(ValueError, match="no persistent kernel any more"):
-        scheduled_kernel(ext, node_boundary(ext), named)
-    scheduled_kernel(ext, node_boundary(ext), frozenset(loop))

@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 2: fusion, fission and interchange moves on the tree rows labels name, judged and applied by DaCe's own
-transformations, and the symbolic work and depth of a scope."""
+transformations."""
 
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ from dace.libraries.standard.nodes.copy.common import memory_engine_bulk_reason
 from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg import nodes
 from dace.sdfg.graph import MultiConnectorEdge, SubgraphView
-from dace.sdfg.performance_evaluation import work_depth
 from dace.sdfg.propagation import propagate_memlets_sdfg, propagate_memlets_state
 from dace.sdfg.scope import is_devicelevel_gpu
 from dace.sdfg.state import (
@@ -94,9 +93,8 @@ from ordered_set import OrderedSet
 
 from tactics.answer_models import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL, Legality, MoveKind
 from tactics.ir.comm import comm_class
-from tactics.ir.extract import detach, detached_twin, extract_cfg_nest, extract_map_nest, find_state_of_node, state_twin
+from tactics.ir.extract import detached_twin, find_state_of_node, state_twin
 from tactics.ir.introspect import Row
-from tactics.ir.loops import at_full_count
 from tactics.ir.names import in_order, inside_map, is_call, top_level_map_entries
 from tactics.records import CRASHES, Refusal, Refused
 from tactics.stages.categories import INVERSE, MOVES, MoveName, category_of
@@ -339,30 +337,6 @@ def chosen_sizes(
     if wrong:
         return Refused(f"{kind} takes its sizes as {wanted}, not {', '.join(wrong)}.", Refusal.ARGUMENT)
     return given[wanted]
-
-
-#: Move kinds renamed since runs were journaled: old name -> current one.
-RENAMED_KINDS = {
-    "collapse-doalls": "flatten-doalls",
-    "expand-doall": "unflatten-doall",
-    "expand-library": "inline-library",
-    "auto-vectorize-scope": "vectorize-doall",
-    "hoist-invariant-for": "hoist-invariant-code",
-    "hoist-invariant-doall": "hoist-invariant-code",
-}
-
-
-def journaled_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
-    """A journaled move's arguments in today's names: a renamed kind, and sizes under the argument the kind takes."""
-    kind = arguments.get("kind")
-    if not isinstance(kind, str):
-        return arguments
-    current = RENAMED_KINDS.get(kind, kind)
-    upgraded = {**arguments, "kind": current}
-    wanted = size_argument(current)
-    if wanted != "tile_sizes" and upgraded.get("tile_sizes"):
-        upgraded[wanted] = upgraded.pop("tile_sizes")
-    return upgraded
 
 
 #: The move kinds that take ``max_iterations``: the largest trip count the agent accepts to unroll.
@@ -3178,41 +3152,3 @@ def legal_moves(sdfg: dace.SDFG, kind: str | None = None, target: str = "cpu") -
             if isinstance(probe, Rewrite):
                 found.add((name, labels))
     return list(found)
-
-
-@dataclass(frozen=True, slots=True)
-class ScopeMetrics:
-    """Symbolic cost of one scope: its work and its depth."""
-
-    work: sympy.Expr
-    depth: sympy.Expr
-
-    def suffix(self) -> str:
-        return f"work={self.work} depth={self.depth}"
-
-
-def sdfg_metrics(scope: dace.SDFG) -> ScopeMetrics:
-    """Work and depth of a standalone SDFG, by DaCe's work-depth analysis."""
-    # analyze_sdfg is unannotated and returns (work, depth) when not asked for average parallelism
-    work, depth = cast(
-        tuple[sympy.Expr, sympy.Expr],
-        work_depth.analyze_sdfg(at_full_count(scope), {}, work_depth.get_tasklet_work_depth, [], False),
-    )
-    return ScopeMetrics(work, depth)
-
-
-def scope_metrics(sdfg: dace.SDFG, node: nodes.MapEntry | LoopRegion) -> ScopeMetrics:
-    """:func:`sdfg_metrics` of a top-level map of a state, or of a loop block of ``sdfg`` itself, analyzed on a
-    detached copy so ``sdfg`` is never mutated."""
-    if isinstance(node, nodes.MapEntry):
-        state = find_state_of_node(sdfg, node)
-        if state.entry_node(node) is not None:
-            raise TypeError(f"map {node} is nested in another map; metrics are per top-level map")
-        twin_sdfg, twin_state, twin = detached_twin(sdfg, state, node)
-        return sdfg_metrics(extract_map_nest(twin_sdfg, twin).standalone_sdfg)
-    if isinstance(node, LoopRegion) and node.parent_graph is sdfg:
-        twin_sdfg = detach(sdfg)
-        twin_loop = twin_sdfg.nodes()[sdfg.nodes().index(node)]
-        assert isinstance(twin_loop, LoopRegion), "a deep copy keeps block order"
-        return sdfg_metrics(extract_cfg_nest(twin_sdfg, twin_loop).standalone_sdfg)
-    raise TypeError(f"{node} is neither a top-level map of a state nor a loop at the top of the SDFG")
