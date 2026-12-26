@@ -1263,15 +1263,13 @@ def oracle_sdfg(boundary: Boundary) -> dace.SDFG:
 
 
 def rename_bound(sdfg: dace.SDFG, name: str, fresh: str) -> None:
-    """Rename the array ``name`` of ``sdfg``, and of every nest below that binds it through a connector of its name."""
+    """Rename the array ``name`` of ``sdfg`` and of every nest below it is bound to, where :func:`bind_nested_data`
+    gave it the same name."""
     sdfg.replace(name, fresh)
     for state in sdfg.states():
         for node in state.nodes():
-            if isinstance(node, nodes.NestedSDFG) and any(
-                e.data.data == fresh and name in (e.src_conn, e.dst_conn) for e in state.all_edges(node)
-            ):
+            if isinstance(node, nodes.NestedSDFG) and any(e.data.data == fresh for e in state.all_edges(node)):
                 rename_bound(node.sdfg, name, fresh)
-                rename_connectors(state, node, {name: fresh})
 
 
 def hoist_nested_scratch(sdfg: dace.SDFG) -> None:

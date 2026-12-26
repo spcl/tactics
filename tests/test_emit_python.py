@@ -1105,14 +1105,15 @@ def test_a_library_output_no_spelling_combines_is_refused() -> None:
             sdfg_to_python(unspelled, "k")
 
 
-def test_a_nest_reads_the_scratch_the_nest_around_it_wrote_when_a_kernel_array_has_its_name() -> None:
-    """Reproducer (never remove): the outer nest's ``s`` was renamed, the inner nest's connector ``s`` was not, so the
+@pytest.mark.parametrize("connector", ["s", "t"])
+def test_a_nest_reads_the_scratch_the_nest_around_it_wrote_when_a_kernel_array_has_its_name(connector: str) -> None:
+    """Reproducer (never remove): the outer nest's ``s`` was renamed, the inner nest's array for it was not, so the
     inner one read a scratch of its own."""
     leaf = dace.SDFG("leaf")
     leaf.add_symbol("j", dace.int64)
-    leaf.add_array("s", [2], dace.float64)
+    leaf.add_array(connector, [2], dace.float64)
     leaf.add_array("out", [N], dace.float64)
-    leaf.add_state_after(assign_state(leaf, None, "o = v + 1", {"v": "s[j]"}, "out[j]"))
+    leaf.add_state_after(assign_state(leaf, None, "o = v + 1", {"v": f"{connector}[j]"}, "out[j]"))
     middle = dace.SDFG("middle")
     middle.add_array("s", [2], dace.float64, transient=True)
     middle.add_array("out", [N], dace.float64)
@@ -1120,8 +1121,8 @@ def test_a_nest_reads_the_scratch_the_nest_around_it_wrote_when_a_kernel_array_h
     second = assign_state(middle, first, "o = 42", {}, "s[1]")
     call = middle.add_state_after(second)
     entry, exit_ = call.add_map("inner", {"j": "0:2"})
-    node = call.add_nested_sdfg(leaf, {"s"}, {"out"}, {"j": "j", "N": "N"})
-    call.add_memlet_path(call.add_read("s"), entry, node, dst_conn="s", memlet=dace.Memlet("s[0:2]"))
+    node = call.add_nested_sdfg(leaf, {connector}, {"out"}, {"j": "j", "N": "N"})
+    call.add_memlet_path(call.add_read("s"), entry, node, dst_conn=connector, memlet=dace.Memlet("s[0:2]"))
     call.add_memlet_path(node, exit_, call.add_write("out"), src_conn="out", memlet=dace.Memlet("out[0:N]"))
     outer = dace.SDFG("outer")
     outer.add_array("s", [N], dace.float64)
