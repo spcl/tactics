@@ -20,7 +20,6 @@ from fp_arena.blocked import decode as reference_decode
 from fp_arena.blocked import encode as reference_encode
 from fp_arena.blocked import rescale as reference_rescale
 from fp_arena.corpus.heat3d import heat3d_kernel
-from relayout.passes.sdfg.common import LayoutError
 from relayout.passes.sdfg.zip_arrays import zip_arrays
 
 from tactics.stages.blocked_fp import BlockedArraySpec, lower_blocked_fp
@@ -70,9 +69,9 @@ def point_program(factor: float = 2.0) -> tuple[dace.SDFG, str]:
 
 
 def copy_program() -> dace.SDFG:
-    """A direct copy between two interface arguments: the pattern that survives preparation and that blocked
-    lowering rejects. A write-reduce store is not a case here: preparation's job is to leave no WCR store, so it
-    eliminates one before the lowering ever sees it."""
+    """A direct copy between two interface arguments, a pattern that survives preparation. A write-reduce store
+    is not a case here: preparation's job is to leave no WCR store, so it eliminates one before the lowering ever sees
+    it."""
     sdfg = dace.SDFG("blocked_fp_copy")
     sdfg.add_symbol("N", dace.int64)
     sdfg.add_array("A", (N,), dace.float64)
@@ -536,15 +535,25 @@ def test_in_place_tasklet_source_lowers() -> None:
     result.sdfg.validate()
 
 
-def test_direct_copies_are_refused_without_mutation() -> None:
-    """A direct copy of blocked values between interfaces survives preparation, is refused by the composition's
-    record pass or the lowering -- whichever sees the plain copy first -- and the refusal leaves the caller's
-    serialized graph unchanged."""
+def test_a_direct_copy_reads_the_stored_values() -> None:
+    """A direct copy of a blocked argument into another one decodes each cell: the copy holds the values that the
+    storage keeps of the input, and the caller's serialized graph never changes. relayout makes the copy a
+    pointwise map since 0.7.0; before, this program was refused."""
     program = copy_program()
     before = snapshot(program)
-    with pytest.raises((BlockedLoweringError, LayoutError)):
-        lower_blocked_fp(program, rank_one_request("A"))
+    request = rank_one_request("A")
+    result = lower_blocked_fp(program, request)
     assert snapshot(program) == before
+
+    initial = np.random.default_rng(0).normal(0.0, 10.0, GRID)
+    fmt = BlockedFormat(tile=request["A"].tile)
+    tile = request["A"].tile[0]
+    status = np.full(((GRID + tile - 1) // tile, tile), -1, dtype=np.int32)
+    source, copied = initial.copy(), np.zeros(GRID)
+    result.sdfg(A=source, B=copied, N=GRID, **{result.arrays["A"].status: status})
+    check_blocked_status({result.arrays["A"].status: status})
+    np.testing.assert_array_equal(copied, reference_decode(reference_encode(initial, fmt)))
+    np.testing.assert_array_equal(source, initial)
 
 
 def test_pointwise_store_refits_a_tile_that_outgrows_its_first_scale() -> None:
