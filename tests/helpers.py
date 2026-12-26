@@ -58,7 +58,7 @@ from tactics.ir.emit_python import (
     scratch_arrays,
     widen_scratch,
 )
-from tactics.ir.extract import Boundary, CfgNest, NestNode, extract_cfg_nest, extract_map_nest
+from tactics.ir.extract import Boundary, CfgNest, extract_cfg_nest, extract_map_nest
 from tactics.ir.introspect import body_lines, lowered_twin, tree_rows
 from tactics.ir.names import ScopeChildren, in_order, normalize_labels
 from tactics.session import Session
@@ -259,7 +259,7 @@ def nest_to_python(boundary: Boundary, fn_name: str = "kernel") -> str:
     return render(fn_name, kernel_args(boundary, kernel_arrays(boundary, sdfg)), sdfg)
 
 
-def extract_nest_to_sdfg(parent_sdfg: dace.SDFG, node: NestNode, name: str | None = None) -> Boundary:
+def extract_nest_to_sdfg(parent_sdfg: dace.SDFG, node: nodes.MapEntry | CfgNest, name: str | None = None) -> Boundary:
     """Outline a map nest or a control-flow nest; see :func:`extract_map_nest` and :func:`extract_cfg_nest`."""
     if isinstance(node, nodes.MapEntry):
         return extract_map_nest(parent_sdfg, node, name=name)
