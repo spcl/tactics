@@ -1299,7 +1299,9 @@ class Session:
             self.check_schedule(done.kind)
         done = self.justified(done)
         self.applied.append(done)
-        self.program_version += 1
+        # a schedule move leaves the program and its serial schedule as they were
+        if done.kind not in SCHEDULE_KINDS:
+            self.program_version += 1
         self.made_by_last = (-1, frozenset())
         self.remember()
         return done

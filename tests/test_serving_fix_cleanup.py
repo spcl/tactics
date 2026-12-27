@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import signal
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -67,6 +68,7 @@ from tactics.server import (
     wants_check,
 )
 from tactics.session import Codegen, KernelFocus, KernelOutcome, PlaceResult, Session
+from tactics.stages.moves import ROLLBACK
 from tactics.stages.phases import PhaseName
 from tactics.stages.schedule import SyncMode
 from tactics.wire import TOOLS as wire_tools
@@ -117,6 +119,9 @@ def test_wants_check_is_the_one_verify_gate() -> None:
     assert not wants_check("apply_moves", {}, False)
     assert not wants_check("list_moves", {}, True)
     assert not wants_check("finalize", {}, True)
+    assert wants_check("apply_schedule_move", {"kind": "insert-sync"}, True)
+    # Reproducer (never remove): a rollback loaded the check data first, and failed where no reference could be built.
+    assert not wants_check("apply_schedule_move", {"kind": ROLLBACK}, True)
     assert needs_data("apply_moves", {}, True)
     assert not needs_data("apply_moves", {"verify": "none"}, True)
 
@@ -486,6 +491,22 @@ def test_unwritable_calls_and_records_are_reported(
     assert "view_tree not logged: disk full" in capsys.readouterr().err
     routes.keep_episode_record("episode-full", "k0", {"kernels": {}}, RunSettings())
     assert "the plugin record of episode-full was not written: disk full" in capsys.readouterr().err
+
+
+# Reproducer (never remove): a call refused before it takes the episode's lock counted the log's lines while another
+# call was being logged, and both got the same index.
+def test_calls_logged_at_once_have_an_index_each(
+    tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    routes = load_routes(tactics_plugin)
+    monkeypatch.setattr(routes, "journal_file", lambda episode_id, kernel, log="journal": tmp_path / f"{log}.jsonl")
+    entry = routes.CallEntry(tool="view_tree", status="ok", forced_moves=0)
+
+    with ThreadPoolExecutor(8) as pool:
+        for logged_call in [pool.submit(routes.log_call, "episode-busy", "k0", entry) for _ in range(200)]:
+            logged_call.result()
+
+    assert [call.index for call in routes.logged_calls("episode-busy", "k0")] == list(range(200))
 
 
 # Reproducer: the error's cause never reached the agent over MCP (plugin/tactics/mcp_endpoint.py call_result).

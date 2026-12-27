@@ -182,25 +182,30 @@ def call_entry(name: str, arguments: dict[str, Any], reply: Reply, tokens: objec
 
 
 def log_call(episode_id: str, kernel: str, entry: CallEntry) -> None:
-    """Append ``entry`` to the episode's call log with its index. A log that cannot be written costs the record a
-    line, never the agent its call."""
+    """Append ``entry`` to the episode's call log. A log that cannot be written costs the record a line, never the
+    agent its call."""
     try:
         file = journal_file(episode_id, kernel, "calls")
         file.parent.mkdir(parents=True, exist_ok=True)
-        index = len(file.read_text("utf-8").splitlines()) if file.exists() else 0
         with file.open("a", encoding="utf-8") as log:
-            log.write(LoggedCall(index=index, **entry.model_dump()).model_dump_json() + "\n")
+            log.write(entry.model_dump_json() + "\n")
     except OSError as err:
         print(f"tactics: call {entry.tool} not logged: {err}", file=sys.stderr)
+
+
+def logged_calls(episode_id: str, kernel: str) -> list[LoggedCall]:
+    """The episode's call log. A call's index is its line, since calls refused early are logged outside the lock."""
+    file = journal_file(episode_id, kernel, "calls")
+    lines = file.read_text("utf-8").splitlines() if file.exists() else []
+    entries = [CallEntry.model_validate_json(line) for line in lines]
+    return [LoggedCall(index=index, **entry.model_dump()) for index, entry in enumerate(entries)]
 
 
 def keep_episode_record(episode_id: str, kernel: str, final: object, settings: RunSettings) -> None:
     """The plugin record of the episode so far (``docs/plugin-record.rst``), written at every finalize, since a graded
     submission always follows one; a later write replaces it."""
     try:
-        file = journal_file(episode_id, kernel, "calls")
-        lines = file.read_text("utf-8").splitlines() if file.exists() else []
-        calls = [LoggedCall.model_validate_json(line) for line in lines]
+        calls = logged_calls(episode_id, kernel)
         dumped = final.model_dump(mode="json") if isinstance(final, pydantic.BaseModel) else final
         kernels = dumped.get("kernels") if isinstance(dumped, dict) else None
         journal = [journal_entry(*call) for call in journal_of(episode_id, kernel)]
@@ -477,7 +482,7 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
         held = slot if isinstance(slot, DeviceSlot) else None
         try:
             reply = run_call(episode, judge, episode_id, kernel, (name, args.model_dump()), gone, held)
-            # under the episode's lock, so the log's indices follow the order the calls ran in
+            # under the episode's lock, so the log follows the order the calls ran in
             log_call(episode_id, kernel, call_entry(name, args.model_dump(), reply, tokens))
             if name == "finalize" and not reply.error:
                 keep_episode_record(episode_id, kernel, reply.result, settings)

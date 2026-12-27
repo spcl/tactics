@@ -562,6 +562,14 @@ def test_serial_digest_is_built_once_per_program(tmp_path: Path, monkeypatch: py
     assert stress_check(sut, edits, check).refusal == ""
     assert runs == [1], "only the manual schedule builds again; the serial digest is kept"
 
+    # Reproducer (never remove): an applied schedule move counted as a new program and dropped the serial digest.
+    applied = apply_schedule_move(
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", because=BECAUSE, check=check
+    )
+    assert applied.status is MoveStatus.APPLIED, applied.reason
+    assert stress_check(sut, edits, check).refusal == ""
+    assert runs == [1, 1, 1], "a schedule move leaves the serial schedule as it was"
+
 
 def noisy_digests(offsets: list[float]) -> Callable[..., list[str] | str]:
     """A stand-in for program_digests whose every call adds the next of ``offsets`` (and 1e-15 per run) to the float

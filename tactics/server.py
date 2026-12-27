@@ -329,10 +329,13 @@ CALLS: dict[str, Callable[..., object]] = {
 
 def wants_check(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
     """Whether the call checks the program at the check sizes: an ``apply_moves`` or ``apply_schedule_move`` whose
-    ``verify`` is not ``none``, unless the call is a rebuild's repeat (``timed`` false), which never
-    checks."""
+    ``verify`` is not ``none``. A rollback and a rebuild's repeat (``timed`` false) never check."""
     if tool == "apply_schedule_move":
-        return timed and arguments.get("verify", StressMode.STRESS) != StressMode.NONE
+        return (
+            timed
+            and arguments.get("kind") != ROLLBACK
+            and arguments.get("verify", StressMode.STRESS) != StressMode.NONE
+        )
     return tool == "apply_moves" and timed and arguments.get("verify", VerifyMode.BATCH) != VerifyMode.NONE
 
 
