@@ -278,7 +278,7 @@ def test_unknown_kernel_answers_agree(tmp_path: Path) -> None:
     for done in (scoped, persistent, mode, placed, unset):
         assert done.status is MoveStatus.NOT_FOUND and missing in done.reason
     assert scoped.reason == persistent.reason == mode.reason == unset.reason
-    assert "kernels are ." in scoped.reason and "kernels are ." in placed.reason
+    assert "no kernel yet" in scoped.reason and "no kernel yet" in placed.reason
 
 
 # Reproducer: restore() dropped the agent's view, so reopening after a rollback showed a closed tree

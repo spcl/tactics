@@ -1885,10 +1885,15 @@ def specialized_program(program: dace.SDFG, symbol: str | None, value: int | flo
 
 
 def state_of_map(sdfg: dace.SDFG, label: str) -> tuple[SDFGState, nodes.MapEntry]:
-    """The map labeled ``label``, anywhere in ``sdfg``, and the state holding it."""
-    for node, graph in sdfg.all_nodes_recursive():
-        if isinstance(node, nodes.MapEntry) and node.map.label == label and isinstance(graph, SDFGState):
-            return graph, node
+    """The map labeled ``label``, anywhere in ``sdfg``, and the state holding it.
+
+    :raises KeyError: no map has that label, or two of one state do, as after a split."""
+    for state in (state for owner in sdfg.all_sdfgs_recursive() for state in owner.states()):
+        found = [n for n in state.nodes() if isinstance(n, nodes.MapEntry) and n.map.label == label]
+        if len(found) == 1:
+            return state, found[0]
+        if found:
+            break
     raise KeyError(label)
 
 
