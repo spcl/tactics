@@ -280,35 +280,36 @@ def test_an_exit_without_because_is_refused(tmp_path: Path) -> None:
     assert done.status is MoveStatus.ILLEGAL and "because" in done.reason, done
 
 
-@pytest.mark.parametrize(
-    ("condition", "why"),
-    [
-        (None, "takes condition"),
-        ("rs <", "does not parse"),
-        ("rs", "is no test"),
-        ("residual < tol", "no scalar, symbol or array"),
-        ("y[0] < tol", "is no array"),
-        ("x < tol", "is an array"),
-        ("rs[0] < tol", "is a scalar"),
-        ("x[0, 0] < tol", "does not name one element"),
-        ("x[0:2] < tol", "takes symbols"),
-        ("x[rs] < tol", "no symbol"),
-        ("x[-1] < tol", "takes symbols"),
-        ("rs / tol < 1", "not supported"),
-        ("min(rs, tol) < 1", "not supported"),
-        ("x.sum() < tol", "not supported"),
-        ("0 < rs < tol", "not supported"),
-    ],
-)
-def test_a_condition_the_host_cannot_test_is_refused(condition: str | None, why: str, tmp_path: Path) -> None:
+#: A condition the host cannot test, and what the refusal says about it.
+UNTESTABLE: list[tuple[str | None, str]] = [
+    (None, "takes condition"),
+    ("rs <", "does not parse"),
+    ("rs", "is no test"),
+    ("residual < tol", "no scalar, symbol or array"),
+    ("y[0] < tol", "is no array"),
+    ("x < tol", "is an array"),
+    ("rs[0] < tol", "is a scalar"),
+    ("x[0, 0] < tol", "does not name one element"),
+    ("x[0:2] < tol", "takes symbols"),
+    ("x[rs] < tol", "no symbol"),
+    ("x[-1] < tol", "takes symbols"),
+    ("rs / tol < 1", "not supported"),
+    ("min(rs, tol) < 1", "not supported"),
+    ("x.sum() < tol", "not supported"),
+    ("0 < rs < tol", "not supported"),
+]
+
+
+def test_a_condition_the_host_cannot_test_is_refused_and_changes_nothing(tmp_path: Path) -> None:
     sut = session(conjugate_gradient, tmp_path)
     before = sut.view()
 
-    done = sut.apply_move(EXIT, [the_loop(sut)], condition=condition, because=BECAUSE)
+    for condition, why in UNTESTABLE:
+        done = sut.apply_move(EXIT, [the_loop(sut)], condition=condition, because=BECAUSE)
 
-    assert (done.status, done.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT), done
-    assert why in done.reason
-    assert sut.view() == before
+        assert (done.status, done.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT), (condition, done)
+        assert why in done.reason, (condition, done.reason)
+        assert sut.view() == before, condition
 
 
 def test_an_array_in_gpu_memory_is_not_read(tmp_path: Path) -> None:

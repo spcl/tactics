@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``rollback`` after any move gives back the program before it: the same SDFG, the same row labels and the same tree
 text. apply_move's description tells the agent to prefer ``rollback`` over an inverse move, so this must hold
-for every move kind. Each listed move of every fixture program of the session tests is applied and rolled back."""
+for every move kind. One listed move of each kind is applied and rolled back on every fixture program of the session
+tests."""
 
 import inspect
 from collections.abc import Callable
@@ -140,6 +141,8 @@ def uncovered_moves_after(session: Session, name: str, found: list[Outcome], out
     a kind only a move makes possible is covered one move deep. The exact inverse of ``outer`` is left out: the
     session answers it with ``rollback`` itself (its own test below)."""
     covered = {kind for _, kind, _, _ in found}
+    if MOVE_SHAPES.keys() <= covered | OWN_CASES.keys():
+        return
     for move in session.list_moves():
         answered_by_rollback = move.kind == INVERSE.get(outer.kind) and move.kind not in SIZED
         if move.kind in OWN_CASES or move.kind in covered or answered_by_rollback:
@@ -152,21 +155,24 @@ def uncovered_moves_after(session: Session, name: str, found: list[Outcome], out
 
 @pytest.fixture(scope="module")
 def outcomes(tmp_path_factory: pytest.TempPathFactory) -> list[Outcome]:
-    """Every listed move that applied, over every fixture program, and the uncovered kinds one move deep.
+    """The first listed move of each kind that applied, on every fixture program, and the uncovered kinds one move
+    deep. ``rollback`` restores a kept copy, so a second row of a kind in one program repeats the first.
 
     Module-scoped and built once, by design: listing and rolling back every fixture program takes minutes, and both
     tests only read the found rows, never mutate them."""
     found: list[Outcome] = []
     for name, sdfg in fixture_programs():
         session = Session(sdfg, work_dir=str(tmp_path_factory.mktemp(name.replace(".", "_"))))
+        tried: set[str] = set()
         for move in session.list_moves():
-            if move.kind in OWN_CASES:
+            if move.kind in OWN_CASES or move.kind in tried:
                 continue
             applied, differs = applied_then_rolled_back(
                 session, move, lambda: uncovered_moves_after(session, name, found, move)
             )
             if applied:
                 found.append((name, move.kind, move.labels, differs))
+                tried.add(move.kind)
     return found
 
 

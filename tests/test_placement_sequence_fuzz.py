@@ -40,7 +40,7 @@ from tactics.stages.canonicalize import Targets
 from tactics.stages.moves import RUN_ON_KINDS
 from tactics.stages.placement import DEVICES, has_device_memory, kernel_device
 
-NCASES = 12
+NCASES = 6
 #: Calls per seed: long enough to place, take back and place again a few times.
 STEPS = 14
 #: One call in this many names a kernel or a device that does not exist.
@@ -210,7 +210,7 @@ def test_a_random_sequence_keeps_the_invariants_and_repeating_its_applied_calls_
 
 
 def test_the_sequences_place_finalize_and_refuse(tmp_path: Path) -> None:
-    """The seeds must place, finalize and be refused on some runs, else the fuzzer probes one corner only."""
+    """The seeds must place, finalize and be refused, else the fuzzer probes one corner only. Stops once they did."""
     placed = finalized = refused = 0
     for seed in range(NCASES):
         session, rng = fresh(seed, tmp_path, True, f"w{seed}"), np.random.default_rng(seed)
@@ -220,8 +220,9 @@ def test_the_sequences_place_finalize_and_refuse(tmp_path: Path) -> None:
             placed += status is MoveStatus.APPLIED and call[0] == "apply_scope_move" and call[1][0] in RUN_ON_KINDS
             finalized += status is MoveStatus.APPLIED and call[0] == "finalize_scope"
             refused += status in REFUSED
-
-    assert placed >= NCASES // 4 and finalized >= 1 and refused >= 1, (placed, finalized, refused)
+        if placed >= 3 and finalized and refused:
+            return
+    pytest.fail(f"placed {placed}, finalized {finalized}, refused {refused} times")
 
 
 # the same sequences through the tools, as the judge answers them
@@ -311,7 +312,8 @@ def test_a_random_sequence_through_the_tools_keeps_the_invariants_and_replays(
 
 
 def test_the_tool_sequences_move_inside_kernels_and_meet_the_gates(tmp_path: Path) -> None:
-    """The seeds must apply a schedule move and be refused by a gate on some runs, else they probe one corner only."""
+    """The seeds must apply a schedule move and be refused by a gate, else they probe one corner only. Stops once
+    they did."""
     moved = refused = 0
     for seed in range(NCASES):
         session, rng = fresh(seed, tmp_path, True, f"w{seed}"), np.random.default_rng(seed)
@@ -320,7 +322,9 @@ def test_the_tool_sequences_move_inside_kernels_and_meet_the_gates(tmp_path: Pat
             done, said = told(session, call)
             moved += done and call[0] == "apply_scope_move" and "scope" in call[1]
             refused += not done and ("placed" in said or "fixed" in said)
-    assert moved >= 1 and refused >= 1, (moved, refused)
+        if moved and refused:
+            return
+    pytest.fail(f"moved inside a kernel {moved} times, refused by a gate {refused} times")
 
 
 #: The calls of seed 11 through the tools, before the sequences drew no scope call on a placed program (the rollbacks

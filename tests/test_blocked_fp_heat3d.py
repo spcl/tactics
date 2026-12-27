@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import dace
 import numpy as np
 import pytest
+from dace.codegen.compiled_sdfg import CompiledSDFG
 from fp_arena import BlockedLoweringResult, BlockedStoreError, check_blocked_status
 from fp_arena.corpus.heat3d import heat3d_kernel
 
@@ -157,13 +158,9 @@ def native() -> dace.SDFG:
     return sdfg
 
 
-def lowered(policy: str) -> BlockedLoweringResult:
-    """The Heat3D kernel lowered once per policy, for the cases that share it."""
-    return lower_blocked_fp(native(), specifications(policy))
-
-
 def invoke(
     result: BlockedLoweringResult,
+    program: CompiledSDFG,
     initial_a: np.ndarray,
     initial_b: np.ndarray,
     state_a: Blocked,
@@ -174,7 +171,6 @@ def invoke(
         result.arrays["A"].status: np.full(state_a.values.shape, -1, dtype=np.int32),
         result.arrays["B"].status: np.full(state_b.values.shape, -1, dtype=np.int32),
     }
-    program = result.sdfg.compile()
     a = initial_a.copy()
     b = initial_b.copy()
     program(TSTEPS=TSTEPS, A=a, B=b, N=GRID, **statuses)
@@ -197,79 +193,47 @@ def spike_fields() -> tuple[np.ndarray, np.ndarray]:
     return a, np.zeros_like(a)
 
 
-@pytest.mark.parametrize("policy", POLICIES)
-def test_smooth_field_matches_the_refit_simulation(policy: str) -> None:
-    """A tightly bounded field runs end to end with every store encoded, and the result is exactly the
-    independent refit simulation."""
-    result = lowered(policy)
-    initial_a, initial_b = smooth_fields()
-    expected_a, expected_b, state_a, state_b = refit_reference(initial_a, initial_b, policy)
-    actual_a, actual_b, statuses = invoke(result, initial_a, initial_b, state_a, state_b)
-    check_blocked_status(statuses)
-    assert all(np.all(status == 0) for status in statuses.values())
-    np.testing.assert_array_equal(actual_a, expected_a)
-    np.testing.assert_array_equal(actual_b, expected_b)
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_block_scales_stay_local_to_their_own_blocks(policy: str) -> None:
-    """Blocks with deliberately different maxima fit deliberately different scales, the boundaries between
-    them never blend, and the result is still exactly the independent simulation."""
-    result = lowered(policy)
-    initial_a, initial_b = spike_fields()
-    expected_a, expected_b, state_a, state_b = refit_reference(initial_a, initial_b, policy)
-    assert set(np.unique(encode(initial_a, TILE, policy).scales)) >= {1.0, 2.0}
-    assert len(np.unique(state_a.scales)) > 1
-    actual_a, actual_b, statuses = invoke(result, initial_a, initial_b, state_a, state_b)
-    check_blocked_status(statuses)
-    assert all(np.all(status == 0) for status in statuses.values())
-    np.testing.assert_array_equal(actual_a, expected_a)
-    np.testing.assert_array_equal(actual_b, expected_b)
-
-
-def test_ragged_partial_tiles_never_reach_the_result() -> None:
-    """A grid edge no tile width divides leaves partial tiles in every axis; the padded lanes stay zero and
-    never reach the native result, which stays exactly the independent simulation."""
-    result = lowered("linear")
-    initial_a, initial_b = smooth_fields()
-    expected_a, expected_b, state_a, state_b = refit_reference(initial_a, initial_b, "linear")
-    padded = np.prod(state_a.values.shape) - GRID**3
-    assert padded > 0
-    actual_a, actual_b, statuses = invoke(result, initial_a, initial_b, state_a, state_b)
-    check_blocked_status(statuses)
-    assert all(np.all(status == 0) for status in statuses.values())
-    np.testing.assert_array_equal(actual_a, expected_a)
-    np.testing.assert_array_equal(actual_b, expected_b)
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_values_outgrowing_the_first_scale_are_stored(policy: str) -> None:
-    """A destination whose first fit cannot hold its output is refitted by the store: no failure, a larger scale,
-    and exactly the independent simulation."""
-    result = lowered(policy)
+def outgrowing_fields() -> tuple[np.ndarray, np.ndarray]:
+    """An input whose update outgrows the scale its destination was first fitted by."""
     a = np.zeros((GRID, GRID, GRID), dtype=np.float64)
     a[2, 2, 2] = 16129.0
-    b = np.zeros_like(a)
-    expected_a, expected_b, state_a, state_b = refit_reference(a, b, policy)
-    assert np.max(np.abs(expected_b)) > QUANTUM * np.max(encode(b, TILE, policy).scales)
-    actual_a, actual_b, statuses = invoke(result, a, b, state_a, state_b)
-    check_blocked_status(statuses)
-    assert all(np.all(status == 0) for status in statuses.values())
-    np.testing.assert_array_equal(actual_a, expected_a)
-    np.testing.assert_array_equal(actual_b, expected_b)
+    return a, np.zeros_like(a)
 
 
 @pytest.mark.parametrize("policy", POLICIES)
-def test_non_finite_store_is_reported_and_keeps_its_tile(policy: str) -> None:
+def test_blocked_heat3d_is_the_refit_simulation_on_every_field(policy: str) -> None:
+    """The program is built once per policy (a build takes half a minute) and run on every field. The grid leaves
+    partial tiles in every axis, so padded lanes that reached a result would show in each comparison."""
+    result = lower_blocked_fp(native(), specifications(policy))
+    program = result.sdfg.compile()
+
+    for fields in (smooth_fields, spike_fields, outgrowing_fields):
+        initial_a, initial_b = fields()
+        expected_a, expected_b, state_a, state_b = refit_reference(initial_a, initial_b, policy)
+        assert np.prod(state_a.values.shape) > GRID**3, "no partial tile"
+        actual_a, actual_b, statuses = invoke(result, program, initial_a, initial_b, state_a, state_b)
+        check_blocked_status(statuses)
+        assert all(np.all(status == 0) for status in statuses.values()), fields.__name__
+        np.testing.assert_array_equal(actual_a, expected_a, err_msg=fields.__name__)
+        np.testing.assert_array_equal(actual_b, expected_b, err_msg=fields.__name__)
+        # B's input is zero and therefore exact: the error is that of A's input fit and of both store fits.
+        native_a, native_b = native_reference(initial_a, initial_b)
+        bound = error_bound(encode(initial_a, TILE, policy), state_b, state_a)
+        assert np.max(np.abs(actual_a - native_a)) <= bound, fields.__name__
+        assert np.max(np.abs(actual_b - native_b)) <= bound, fields.__name__
+
+    check_non_finite_store(result, program, policy)
+
+
+def check_non_finite_store(result: BlockedLoweringResult, program: CompiledSDFG, policy: str) -> None:
     """An update that overflows FP64 has no scale: the store reports the non-finite code, no other code appears,
     and the refused tile keeps its old values rather than wrapping to -128 or saturating to 127."""
-    result = lowered(policy)
     a = np.zeros((GRID, GRID, GRID), dtype=np.float64)
     a[2, 2, 2] = 1e308
     b = np.zeros_like(a)
     with np.errstate(over="ignore"):
         expected_a, expected_b, state_a, state_b = refit_reference(a, b, policy)
-    actual_a, actual_b, statuses = invoke(result, a, b, state_a, state_b)
+    actual_a, actual_b, statuses = invoke(result, program, a, b, state_a, state_b)
     with pytest.raises(BlockedStoreError) as failure:
         check_blocked_status(statuses)
     assert failure.value.code == 2
@@ -282,16 +246,12 @@ def test_non_finite_store_is_reported_and_keeps_its_tile(policy: str) -> None:
 
 
 @pytest.mark.parametrize("policy", POLICIES)
-def test_native_error_stays_within_the_quantization_bound(policy: str) -> None:
-    """The blocked result stays within the L-infinity quantization bound of the unquantized FP64 reference:
-    half the largest scale of A's input fit and of both store fits, summed along the B<-A then A<-B path. B's input
-    is zero and therefore exact."""
-    result = lowered(policy)
+def test_the_fields_fit_different_scales_and_outgrow_a_first_fit(policy: str) -> None:
+    """The fields above hold the cases they are there for."""
     initial_a, initial_b = spike_fields()
-    _, _, state_a, state_b = refit_reference(initial_a, initial_b, policy)
-    native_a, native_b = native_reference(initial_a, initial_b)
-    actual_a, actual_b, statuses = invoke(result, initial_a, initial_b, state_a, state_b)
-    check_blocked_status(statuses)
-    bound = error_bound(encode(initial_a, TILE, policy), state_b, state_a)
-    assert np.max(np.abs(actual_a - native_a)) <= bound
-    assert np.max(np.abs(actual_b - native_b)) <= bound
+    assert set(np.unique(encode(initial_a, TILE, policy).scales)) >= {1.0, 2.0}
+    assert len(np.unique(refit_reference(initial_a, initial_b, policy)[2].scales)) > 1
+
+    initial_a, initial_b = outgrowing_fields()
+    stored_b = refit_reference(initial_a, initial_b, policy)[1]
+    assert np.max(np.abs(stored_b)) > QUANTUM * np.max(encode(initial_b, TILE, policy).scales)

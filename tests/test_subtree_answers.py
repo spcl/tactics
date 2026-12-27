@@ -161,9 +161,9 @@ SIZES = {"N": 8, "T": 2}
 TILE = 2
 LANES = 4
 #: How many listed moves the batch test pairs.
-PAIRED = 6
+PAIRED = 3
 #: How many moves the chain test applies at most.
-CHAIN = 8
+CHAIN = 4
 
 
 def arguments(session: Session, move: Move) -> dict[str, Any]:

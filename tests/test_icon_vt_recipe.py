@@ -168,6 +168,15 @@ def test_an_index_of_an_offloaded_copy_is_compressed() -> None:
     optimized.validate()
 
 
+@pytest.fixture(scope="module")
+def bench_vt() -> Session:
+    """The bench's ICON VT as an episode for the GPU starts on it, started once: the start takes minutes. A test works
+    on a ``trial()`` of it, and the tests share an xdist group so that one worker runs them all."""
+    return started_session(
+        Setup(kernel="icon_velocity_tendencies", preset="S", datatype="float64", gpu=True), codegen=Codegen.FIRST
+    )
+
+
 def exclusive(one: SDFGState, other: SDFGState) -> bool:
     """Whether the states sit in different branches of one conditional, so a run reaches at most one of them."""
 
@@ -209,12 +218,13 @@ def round_trips(copies: list[tuple[str, str]], storage: dict[str, dace.data.Data
 
 @pytest.mark.integration
 @pytest.mark.timeout(1800)
-def test_the_bench_vt_kernel_runs_on_the_gpu_and_sends_only_a_one_element_array_back_mid_program() -> None:
+@pytest.mark.xdist_group("bench_vt")
+def test_the_bench_vt_kernel_runs_on_the_gpu_and_sends_only_a_one_element_array_back_mid_program(
+    bench_vt: Session,
+) -> None:
     # Owner ruling (2026-12-16): ICON VT runs fully on the GPU, as its OpenACC version does; only a length-1 array is
     # copied back to the host. Static: every kernel is rendered for the GPU, nothing is compiled or run.
-    session = started_session(
-        Setup(kernel="icon_velocity_tendencies", preset="S", datatype="float64", gpu=True), codegen=Codegen.FIRST
-    )
+    session = bench_vt.trial()
     names = config_names(session.sdfg)
     fixed = {**ICON_VT_FIXED_CONFIG, "istep": 1, "lvn_only": 0}
     session.apply_move(PROPAGATE_CONFIG, (), config_values={n: [v] for n, v in fixed.items() if n in names})
@@ -238,10 +248,9 @@ def test_the_bench_vt_kernel_runs_on_the_gpu_and_sends_only_a_one_element_array_
 # thread per level, each running 94752 cells: 1332 ms at preset L against 0.7 ms at S.
 @pytest.mark.integration
 @pytest.mark.timeout(1800)
-def test_the_recipe_leaves_no_kernel_of_the_bench_vt_that_loops_over_the_cells_in_one_thread() -> None:
-    session = started_session(
-        Setup(kernel="icon_velocity_tendencies", preset="S", datatype="float64", gpu=True), codegen=Codegen.FIRST
-    )
+@pytest.mark.xdist_group("bench_vt")
+def test_the_recipe_leaves_no_kernel_of_the_bench_vt_that_loops_over_the_cells_in_one_thread(bench_vt: Session) -> None:
+    session = bench_vt.trial()
 
     run_perfect_nests(session)
 
@@ -291,10 +300,9 @@ def fills_not_before_their_reduction(sdfg: dace.SDFG) -> list[str]:
 # sets lextra_diffu to 0, which switches that diffusion off, so the values did not show it.
 @pytest.mark.integration
 @pytest.mark.timeout(1800)
-def test_the_recipe_keeps_every_fill_of_the_bench_vt_before_the_reduction_into_it() -> None:
-    session = started_session(
-        Setup(kernel="icon_velocity_tendencies", preset="S", datatype="float64", gpu=True), codegen=Codegen.FIRST
-    )
+@pytest.mark.xdist_group("bench_vt")
+def test_the_recipe_keeps_every_fill_of_the_bench_vt_before_the_reduction_into_it(bench_vt: Session) -> None:
+    session = bench_vt.trial()
     assert fills_not_before_their_reduction(session.sdfg) == []
 
     apply_icon_vt_recipe(
