@@ -91,6 +91,10 @@ class MoveName(Name):
     ASSIGN_STREAM = "assign-stream"
     INSERT_SYNC = "insert-sync"
     REMOVE_SYNC = "remove-sync"
+    #: What the scope and kernel tools record, no rows of the table either.
+    DEFINE_SCOPE = "define-scope"
+    UNSET_SCOPE = "unset-scope"
+    WRITE_KERNEL = "write-kernel"
 
 
 class Backend(Name):

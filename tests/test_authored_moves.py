@@ -152,10 +152,12 @@ def test_an_authored_move_inside_a_placed_kernel_changes_that_kernel(tmp_path: P
     assert sum(isinstance(n, dace.nodes.MapEntry) for n, _ in body.all_nodes_recursive()) == before + 1
 
 
-def test_an_entry_named_like_a_built_in_move_does_not_load(tmp_path: Path) -> None:
-    """Reproducer (never remove): the entry replaced the built-in, even one the run had switched off."""
-    with pytest.raises(CatalogueError, match="tile-doall: a built-in move has this name"):
-        load_catalogue(catalogue(tmp_path, {"tile-doall": EXPAND}))
+@pytest.mark.parametrize("taken", ["tile-doall", "define-scope", "unset-scope", "write-kernel"])
+def test_an_entry_named_like_a_built_in_move_does_not_load(tmp_path: Path, taken: str) -> None:
+    """Reproducer (never remove): the entry replaced the built-in, even one the run had switched off. One named
+    like a scope change made every such change count as the agent's own code."""
+    with pytest.raises(CatalogueError, match=f"{taken}: a built-in move has this name"):
+        load_catalogue(catalogue(tmp_path, {taken: EXPAND}))
 
 
 def test_a_catalogue_that_is_no_folder_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

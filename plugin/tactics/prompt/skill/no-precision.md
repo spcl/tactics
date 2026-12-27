@@ -168,7 +168,7 @@ set-lifetime() container lifetime [layout] checked: the temporary is allocated p
 rollback() checked: back to the program before the last move or default stage.
 stage-loads-shared(doall) block [locality] device=gpu reach=kernel checked: a GPU kernel runs one thread block per tile, staging reused tiles in shared memory.
 set-pipeline-depth(for) depth? [schedule] device=gpu reach=kernel checked: a kernel loop's staged loads run as a pipeline of depth stages.
-skew-wavefront(for) tile_sizes [schedule] checked: a wavefront nest becomes a sequential loop over diagonals, each run as a doall.
+skew-wavefront(for) tile_sizes? [schedule] checked: a wavefront nest becomes a sequential loop over diagonals, each run as a doall.
 for-to-doall(for) force? [schedule] checked inverse=doall-to-for: for i: B becomes doall i: B where DaCe proves independence (force vouches for the arrays).
 set-schedule-cpu(doall) scope schedule chunk? threads? [mapping] device=cpu reach=kernel checked: an outermost doall of a kernel runs under the schedule, chunk and team size.
 set-schedule-gpu(doall) scope block? schedule? chunk? [mapping] device=gpu reach=kernel checked: block sets the threads of one block, and a doall inside it takes sequential, static, dynamic or guided.

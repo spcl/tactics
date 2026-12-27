@@ -347,10 +347,8 @@ UNROLLS = frozenset({MoveName.UNROLL_FOR, MoveName.UNROLL_DOALL})
 #: and every name a parameter of ``Session.apply_move``.
 MOVE_ARGS: dict[str, tuple[str, ...]] = {
     **dict.fromkeys(MOVE_SHAPES, ()),
-    **{
-        kind: (size_argument(kind),)
-        for kind in (MoveName.TILE_DOALL, MoveName.TILE_FOR, MoveName.STAGE_LOADS_SHARED, MoveName.SKEW_WAVEFRONT)
-    },
+    **{kind: (size_argument(kind),) for kind in (MoveName.TILE_DOALL, MoveName.TILE_FOR, MoveName.STAGE_LOADS_SHARED)},
+    MoveName.SKEW_WAVEFRONT: ("tile_sizes?",),
     **dict.fromkeys(UNROLLS, ("max_iterations?",)),
     VECTORIZE_DOALL: ("lanes", "isa?"),
     MoveName.SET_LIBRARY_IMPLEMENTATION: ("implementation",),

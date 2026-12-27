@@ -95,6 +95,11 @@ def test_every_move_kind_lists_its_arguments_and_category() -> None:
     assert sut["rollback"].category is None
 
 
+# Reproducer (never remove): the kinds listing and the skill pages named tile_sizes as required.
+def test_the_wavefront_skew_lists_its_tile_sizes_as_optional() -> None:
+    assert MOVE_ARGS["skew-wavefront"] == ("tile_sizes?",)
+
+
 def test_moves_doc_matches_the_registry() -> None:
     """``docs/moves.rst`` and the prompts' skill pages are generated: run ``python scripts/gen_moves_doc.py`` after a
     change to the move kinds or the skill page."""

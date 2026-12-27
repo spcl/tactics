@@ -565,7 +565,7 @@ Tactics proves the application, else assumed. An argument ending in ``?`` may be
      - a kernel loop's staged loads run as a pipeline of depth stages.
    * - ``skew-wavefront``
      - for
-     - ``tile_sizes``
+     - ``tile_sizes?``
      - schedule
      - both
      - both

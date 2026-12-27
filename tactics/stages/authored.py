@@ -31,7 +31,7 @@ from tactics.stages.categories import MoveName
 CATALOGUE_ENV = "TACTICS_CATALOGUE"
 DEFAULT_CATALOGUE = REPO_ROOT / "catalogue"
 #: The kinds ``Session.applied`` holds already. An entry of such a name would replace the built-in.
-TAKEN_KINDS = frozenset({*MoveName, "write-kernel"})
+TAKEN_KINDS = frozenset(MoveName)
 #: The row keyword of each pattern node type, as the tree and ``list_move_kinds`` name rows.
 ROW_KINDS: dict[type, str] = {
     nodes.MapEntry: "doall",

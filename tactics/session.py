@@ -139,7 +139,7 @@ from tactics.stages.canonicalize import (
     narrow_nested_memlets,
     skew_wavefronts,
 )
-from tactics.stages.categories import INVERSE, MOVES, Group, switched_off
+from tactics.stages.categories import INVERSE, MOVES, Group, MoveName, switched_off
 from tactics.stages.compress_indices import (
     NARROW_DTYPES,
     compress_index_arrays,
@@ -1313,7 +1313,7 @@ class Session:
         :raises ValueError: A kind that is checked or assumed by its arguments came without the planner's finding."""
         if done.legality is not None:
             return done
-        authored = done.kind in self.authored or done.kind == "write-kernel"
+        authored = done.kind in self.authored or done.kind == MoveName.WRITE_KERNEL
         if done.forced or authored or done.kind in ASSUMED_KINDS:
             legality = Legality.ASSUMED
         else:
@@ -3228,14 +3228,14 @@ class Session:
         """
         names = tuple(labels)
         self.end_moves()
-        rows = self.named_rows("define-scope", names)
+        rows = self.named_rows(MoveName.DEFINE_SCOPE, names)
         if isinstance(rows, MoveResult):
             return rows
         before = self.kernels()
         lowered = lower_group_to_external_call(self.sdfg, rows)
         if isinstance(lowered, str):
             reason = lowered if isinstance(lowered, Refused) else Refused(lowered, Refusal.WRONG_ROW_KIND)
-            return illegal("define-scope", names, reason)
+            return illegal(MoveName.DEFINE_SCOPE, names, reason)
         self.unplaced = None
         # by identity: the new kernel may have the name of one it took in
         kept = self.kernels()
@@ -3243,7 +3243,9 @@ class Session:
         self.bump(names)
         name = lowered[0].name
         return self.recorded(
-            MoveResult(status=MoveStatus.APPLIED, kind="define-scope", labels=names, reason=name, warning=warning)
+            MoveResult(
+                status=MoveStatus.APPLIED, kind=MoveName.DEFINE_SCOPE, labels=names, reason=name, warning=warning
+            )
         )
 
     @undone_on_failure
@@ -3255,12 +3257,12 @@ class Session:
         """
         calls = self.kernels()
         if name not in calls:
-            missing = self.unknown_scope("unset-scope", (name,), name)
+            missing = self.unknown_scope(MoveName.UNSET_SCOPE, (name,), name)
             assert missing is not None, "an unknown scope is not found"
             return missing
         if calls[name].standalone_sdfg is None:
             reason = Refused(f"{name} keeps no SDFG of its nest to inline.", Refusal.WRONG_ROW_KIND)
-            return illegal("unset-scope", (name,), reason)
+            return illegal(MoveName.UNSET_SCOPE, (name,), reason)
         if self.unplaced is not None:
             self.sdfg, self.unplaced = copy.deepcopy(self.unplaced), None
         ext = self.kernel(name)
@@ -3277,7 +3279,9 @@ class Session:
         warning = self.drop_tuning([name])
         self.bump()
         return self.recorded(
-            MoveResult(status=MoveStatus.APPLIED, kind="unset-scope", labels=(name,), reason=name, warning=warning)
+            MoveResult(
+                status=MoveStatus.APPLIED, kind=MoveName.UNSET_SCOPE, labels=(name,), reason=name, warning=warning
+            )
         )
 
     def kernel_graph(self) -> KernelGraph:
@@ -3820,7 +3824,7 @@ class Session:
         build = KernelBuild(src, variant, archive, verdict, written=True)
         with self.atomic():
             self.bind(name, build)
-            self.recorded(MoveResult(status=MoveStatus.APPLIED, kind="write-kernel", labels=(name,), reason=""))
+            self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=MoveName.WRITE_KERNEL, labels=(name,), reason=""))
         if verdict.unchecked:
             return KernelOutcome(kernel=name, status=KernelStatus.UNCHECKED, reason=verdict.unchecked)
         return KernelOutcome(kernel=name, status=KernelStatus.OK, time_us=verdict.time_us)

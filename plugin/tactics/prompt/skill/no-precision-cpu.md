@@ -162,7 +162,7 @@ lift-transient(doall) container [layout] checked inverse=privatize-transient: a 
 privatize-transient() container [layout] checked inverse=lift-transient: the inverse of lift-transient: the temporary moves into the one doall body that uses it.
 set-lifetime() container lifetime [layout] checked: the temporary is allocated per scope, once per call, or once across calls.
 rollback() checked: back to the program before the last move or default stage.
-skew-wavefront(for) tile_sizes [schedule] checked: a wavefront nest becomes a sequential loop over diagonals, each run as a doall.
+skew-wavefront(for) tile_sizes? [schedule] checked: a wavefront nest becomes a sequential loop over diagonals, each run as a doall.
 for-to-doall(for) force? [schedule] checked inverse=doall-to-for: for i: B becomes doall i: B where DaCe proves independence (force vouches for the arrays).
 set-schedule-cpu(doall) scope schedule chunk? threads? [mapping] device=cpu reach=kernel checked: an outermost doall of a kernel runs under the schedule, chunk and team size.
 ```
