@@ -568,6 +568,7 @@ def test_the_requests_of_a_program_reach_the_judge_and_a_profile_says_why_it_has
         posted.append(route)
         return {"result": {"library": "/shared/lib.so", "workspace_bytes": "0", "requests": requests}}
 
+    monkeypatch.setenv("LANGUAGE", "cpp")
     monkeypatch.setattr(http_json, "post_judge", fake_post_judge)
     delivered = agent_tools.delivering(http_json.submission_body)({"kernel": "k0"})
     profiled = agent_tools.delivering(agent_tools.profile_run)({"kernel": "k0"})

@@ -371,6 +371,7 @@ def test_profile_takes_no_code_and_sends_the_library_finalize_built_with_its_scr
         calls.append((route, body))
         return {"result": {"library": "/shared/lib.so", "workspace_bytes": "16*K + 128"}, "profiled": True}
 
+    monkeypatch.setenv("LANGUAGE", "cpp")
     monkeypatch.setattr(http_json, "post_judge", judge)
     setup = registry.Setup.read({"LANGUAGE": "cpp", registry.PACKET_TOOLS_ENV: ",".join(PACKETS["tactics"].tools)})
     sut = registry.served(setup)["profile"]
@@ -483,6 +484,7 @@ def test_profile_refuses_an_instrument_the_target_does_not_serve_before_any_judg
 def test_profile_sends_the_targets_instrument_through_finalize_to_the_judge(
     over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig
 ) -> None:
+    monkeypatch.setenv("LANGUAGE", "cuda")
     calls = recording_judge(monkeypatch)
     sut = registry.served(gpu_setup(tmp_path, run_config, "cuda", "library"))["profile"]
 
@@ -502,6 +504,7 @@ def test_profile_offers_ranks_on_a_distributed_task_only_and_sends_them_to_the_j
         calls.append((route, body))
         return {"result": {"library": "/shared/lib.so", "workspace_bytes": "0"}, "runs": []}
 
+    monkeypatch.setenv("LANGUAGE", "cpp")
     monkeypatch.setattr(http_json, "post_judge", judge)
     packet = {"LANGUAGE": "cpp", registry.PACKET_TOOLS_ENV: ",".join(PACKETS["tactics"].tools)}
     distributed = {**packet, http_json.REQUEST_ACTIONS_ENV: json.dumps({"operations": ["distribute"]})}
@@ -900,6 +903,7 @@ def test_only_the_finalize_of_a_submission_queues_as_the_submission_does(
         calls.append(route)
         return {"result": {"library": "/shared/lib.so", "workspace_bytes": "0"}}
 
+    monkeypatch.setenv("LANGUAGE", "cpp")
     monkeypatch.setattr(http_json, "post_judge", judge)
     monkeypatch.setattr(submit, "SPENT_MARKER", tmp_path / "submission-spent")
     setup = registry.Setup.read({"LANGUAGE": "cpp", registry.PACKET_TOOLS_ENV: ",".join(PACKETS["tactics"].tools)})
@@ -1606,7 +1610,7 @@ def scripted_episode(
     monkeypatch.setattr(anthropic, "AsyncAnthropic", lambda **options: model)
     (work / "prompt.txt").write_text("Optimize the program.")
     args = SimpleNamespace(
-        mcp_config=agent_driver.write_mcp_config(work, work, {"kernel": KERNEL}, 0, 0),
+        mcp_config=agent_driver.write_mcp_config(work, work, {"kernel": KERNEL, "language": "cpp"}, 0, 0),
         prompt=work / "prompt.txt",
         workdir=work,
         command_dir=work,
