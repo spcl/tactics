@@ -170,6 +170,8 @@ class MoveResult(Record):
     legality: Legality | None = None
     #: What the agent should know about an applied move. ``None`` without anything to say.
     warning: str | None = None
+    #: The move as it was called, on :attr:`Session.applied <tactics.session.Session.applied>` alone: no answer has it.
+    move: Move | None = pydantic.Field(default=None, exclude=True, repr=False)
     #: After an applied move, the subtree it rewrote (or the whole tree when the change reaches the top level).
     tree: str = ""
 

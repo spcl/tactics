@@ -15,7 +15,6 @@ import shutil
 import sys
 import tempfile
 import weakref
-from collections.abc import Sequence
 from typing import Any, ClassVar
 
 import pydantic
@@ -31,13 +30,13 @@ from hpcagent_bench.harness.tools import JudgeClient
 from hpcagent_bench.spec import resolve_preset
 
 import reference_solutions
-from tactics.plugin_record import SCHEMA, JournalCall, episode_record, keep_capped
+from tactics.plugin_record import SCHEMA, JournalCall, episode_record, journal_entry, keep_capped
 from tactics.replay import Context, Script, Solution, baseline, load_solution
 from tactics.records import KernelStatus, MoveStatus, spelled
 from tactics.run_settings import RunSettings
 from tactics.server import Setup, session_preset, start
-from tactics.stages.categories import Group
-from tactics.session import DEFAULTS_PREFIX
+from tactics.stages.categories import Group, MoveName
+from tactics.session import DEFAULTS_PREFIX, Session
 from tactics.answer_models import MoveResult
 
 __all__ = [
@@ -65,14 +64,25 @@ def reference_solution(kernel: str) -> Solution | None:
     return load_solution(path) if path.is_file() else None
 
 
-def applied_journal(applied: Sequence[MoveResult]) -> list[JournalCall]:
+def applied_journal(session: Session) -> list[JournalCall]:
     """The changes a column made, as the plugin record's journal holds an agent's tool calls."""
-    return [
-        ("run_defaults", {"stage": move.kind.removeprefix(DEFAULTS_PREFIX)})
-        if move.kind.startswith(DEFAULTS_PREFIX)
-        else ("apply_move", {"kind": move.kind, "labels": list(move.labels)})
-        for move in applied
-    ]
+    return [journal_call(session, done) for done in session.applied]
+
+
+def journal_call(session: Session, done: MoveResult) -> JournalCall:
+    """The tool call that makes the change ``done``, with its arguments. A written kernel's files are the last ones."""
+    if done.move is not None:
+        return "apply_move", done.move.model_dump(mode="json", exclude_defaults=True)
+    if done.kind.startswith(DEFAULTS_PREFIX):
+        return "run_defaults", {"stage": done.kind.removeprefix(DEFAULTS_PREFIX)}
+    match done.kind:
+        case MoveName.DEFINE_SCOPE:
+            return "set_scope", {"labels": list(done.labels)}
+        case MoveName.UNSET_SCOPE:
+            return "unset_scope", {"name": done.labels[0]}
+        case MoveName.WRITE_KERNEL:
+            return journal_entry("write_kernel", {"files": session.kernel_files(done.labels[0])})
+    raise ValueError(f"no tool call makes the change {done.kind}")
 
 
 class ReferenceOptimizer(FlavorOptimizer):
@@ -105,9 +115,7 @@ class ReferenceOptimizer(FlavorOptimizer):
         root.mkdir(parents=True, exist_ok=True)
         out = pathlib.Path(tempfile.mkdtemp(prefix=f"reference-{pathlib.PurePath(task.kernel).name}-", dir=root))
         final = session.finalize(out)
-        self.keep_episode_record(
-            task.kernel, applied_journal(session.applied), len(final.kernels), solution is not None
-        )
+        self.keep_episode_record(task.kernel, applied_journal(session), len(final.kernels), solution is not None)
         submission = Submission(
             language=task.language,
             library=str(final.library),

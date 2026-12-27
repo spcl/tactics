@@ -2722,7 +2722,45 @@ class Session:
         :returns: The outcome. Nothing but ``applied`` touches the program, and a move that raises leaves it as it was.
         :raises ValueError: ``kind`` is unknown or ``labels`` has the wrong count.
         """
-        names = tuple(labels)
+        move = Move(
+            kind=kind,
+            labels=tuple(labels),
+            tile_sizes=tuple(tile_sizes),
+            lanes=tuple(lanes),
+            block=tuple(block),
+            implementation=implementation,
+            max_iterations=max_iterations,
+            config_values={name: list(values) for name, values in (config_values or {}).items()},
+            symbol=symbol,
+            value=value,
+            scope=scope,
+            operation=dict(operation or {}),
+            isa=isa,
+            force=force,
+            schedule=schedule,
+            chunk=chunk,
+            threads=threads,
+            container=container,
+            containers=list(containers),
+            fp_mode=fp_mode,
+            dtype=dtype,
+            depth=depth,
+            at=dict(at or {}),
+            because=because,
+            lifetime=lifetime,
+            condition=condition,
+            tolerance=tolerance,
+            every=every,
+        )
+        made = len(self.applied)
+        done = self.dispatch(move)
+        if len(self.applied) > made:  # a rollback and an inverse take a change back and add none
+            self.applied[-1] = self.applied[-1].model_copy(update={"move": move})
+        return done
+
+    def dispatch(self, move: Move) -> MoveResult:
+        """``move`` applied by what makes its kind, or why it is refused."""
+        kind, names, scope = move.kind, move.labels, move.scope
         if kind in self.authored:
             missing = self.unknown_scope(kind, names, scope)
             if missing is not None:
@@ -2738,16 +2776,13 @@ class Session:
             return self.undo()
         if kind in RUN_ON_KINDS:
             return self.run_on(kind, names)
-        sizes = chosen_sizes(kind, tile_sizes, lanes, block)
+        sizes = chosen_sizes(kind, move.tile_sizes, move.lanes, move.block)
         if isinstance(sizes, Refused):
             return illegal(kind, names, sizes)
-        tile_sizes = sizes
-        undone = self.inverse_of_last(kind, names, scope, force)
+        undone = self.inverse_of_last(kind, names, scope, move.force)
         if undone is not None:
             return undone
-        program = self.apply_program_kind(
-            kind, names, scope, container, containers, dtype, operation, fp_mode, lifetime
-        )
+        program = self.apply_program_kind(move)
         if program is not None:
             return program
         refusal = self.where_refusal(kind, scope)
@@ -2755,33 +2790,8 @@ class Session:
             return illegal(kind, names, refusal)
         if kind == SET_SCHEDULE_GPU:
             assert scope is not None, "scope_refusal requires one"
-            return self.set_gpu_schedule(names, scope, tile_sizes, schedule, chunk)
-        return self.commit_structured(
-            Move(
-                kind=kind,
-                labels=names,
-                tile_sizes=tuple(tile_sizes),
-                implementation=implementation,
-                max_iterations=max_iterations,
-                config_values={name: list(values) for name, values in (config_values or {}).items()},
-                symbol=symbol,
-                value=value,
-                scope=scope,
-                isa=isa,
-                force=force,
-                schedule=schedule,
-                chunk=chunk,
-                threads=threads,
-                container=container,
-                depth=depth,
-                at=dict(at or {}),
-                condition=condition,
-                containers=list(containers),
-                tolerance=tolerance,
-                every=every,
-                because=because,
-            )
-        )
+            return self.set_gpu_schedule(names, scope, sizes, move.schedule, move.chunk)
+        return self.commit_structured(move.model_copy(update={"tile_sizes": tuple(sizes)}))
 
     def unknown_scope(self, kind: str, names: tuple[str, ...], scope: str | None) -> MoveResult | None:
         """``not-found`` when ``scope`` names no kernel of the program, else ``None``: a scoped move names its
@@ -2795,37 +2805,27 @@ class Session:
         if scope is not None and scope not in self.kernels():
             raise ValueError(unknown_kernel((scope,), self.kernels()))
 
-    def apply_program_kind(
-        self,
-        kind: str,
-        names: tuple[str, ...],
-        scope: str | None,
-        container: str | None,
-        containers: Sequence[str],
-        dtype: str | None,
-        operation: Mapping[str, object] | None,
-        fp_mode: str | None,
-        lifetime: str | None,
-    ) -> MoveResult | None:
-        """The program-wide ``kind`` on ``names``, or ``None`` when ``kind`` is none of them: a persistent run, a
-        kernel's floating-point mode, an array's precision, index-set compression, or a relayout, each rewriting the
-        whole program."""
-        if kind == PERSISTENT_KERNEL:
-            return self.make_persistent(names, scope)
-        if kind == SET_FP_MODE:
-            return self.set_fp_mode(scope, fp_mode)
-        if kind == CHANGE_PRECISION:
-            return self.change_precision(container, dtype)
-        if kind in (COMPRESS_INDICES, COMPRESS_INDICES_ASSUMED):
-            return self.compress_indices(kind, containers, dtype)
-        if kind == RELAYOUT:
-            return self.relayout(operation or {})
-        if kind == COMPLEX_TO_REAL:
-            return self.complex_to_real()
-        if kind == PRIVATIZE_TRANSIENT:
-            return self.privatize_transient(container)
-        if kind == SET_LIFETIME:
-            return self.set_lifetime(container, lifetime)
+    def apply_program_kind(self, move: Move) -> MoveResult | None:
+        """The program-wide ``move``, or ``None`` when its kind is none of them: a persistent run, a kernel's
+        floating-point mode, an array's precision, index-set compression, or a relayout, each rewriting the whole
+        program."""
+        match move.kind:
+            case MoveName.PERSISTENT_KERNEL:
+                return self.make_persistent(move.labels, move.scope)
+            case MoveName.SET_FP_MODE:
+                return self.set_fp_mode(move.scope, move.fp_mode)
+            case MoveName.CHANGE_PRECISION:
+                return self.change_precision(move.container, move.dtype)
+            case MoveName.COMPRESS_INDICES | MoveName.COMPRESS_INDICES_ASSUMED:
+                return self.compress_indices(move.kind, move.containers, move.dtype)
+            case MoveName.RELAYOUT:
+                return self.relayout(move.operation)
+            case MoveName.COMPLEX_TO_REAL:
+                return self.complex_to_real()
+            case MoveName.PRIVATIZE_TRANSIENT:
+                return self.privatize_transient(move.container)
+            case MoveName.SET_LIFETIME:
+                return self.set_lifetime(move.container, move.lifetime)
         return None
 
     def commit_structured(self, move: Move) -> MoveResult:

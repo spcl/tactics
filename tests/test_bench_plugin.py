@@ -68,7 +68,7 @@ from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal, Refused
 from tactics.run_settings import RunSettings
 from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply, Setup, size_rung
-from tactics.session import Codegen, KernelOutcome, Session
+from tactics.session import DEFAULTS_PREFIX, Codegen, KernelOutcome, Session
 from tactics.stages.categories import GROUPS
 from tactics.stages.phases import AUTO_PHASE_ORDER
 from tactics_bench import DefaultOptimizer, NoWaveOptimizer, ReferenceOptimizer
@@ -1431,7 +1431,8 @@ class FinalizedSession:
 
 
 def applied(kind: str, *labels: str) -> MoveResult:
-    return MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=labels, reason="")
+    move = None if kind.startswith(DEFAULTS_PREFIX) else Move(kind=kind, labels=labels)
+    return MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=labels, reason="", move=move)
 
 
 def column_record(

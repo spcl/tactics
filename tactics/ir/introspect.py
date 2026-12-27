@@ -215,6 +215,14 @@ def body_lines(twin: Twin | UnsupportedNest, state: SDFGState, entry: nodes.MapE
         return [f"<not emitted: {exc}>"]
 
 
+def body_c_lines(state: SDFGState, entry: nodes.MapEntry) -> list[str]:
+    """:func:`~tactics.ir.emit_c.body_c`, its refusal of a body the line's text, as :func:`body_lines` has it."""
+    try:
+        return body_c(state, entry)
+    except ValueError as exc:
+        return [f"<not emitted: {exc}>"]
+
+
 #: ``ReductionType`` -> how the tree spells it. Anything absent renders its lowercased enum name.
 REDUCTION_SPELLING = {dtypes.ReductionType.Sum: "+", dtypes.ReductionType.Product: "*"}
 
@@ -580,7 +588,7 @@ def walk_state(tree: Tree, state: SDFGState, prefix: str, language: Language) ->
                 leaf = not any(isinstance(child, nodes.MapEntry) for child in children[node])
                 if leaf and tree.with_bodies(opened):
                     assert tree.twin is not None, "with_bodies holds only with a lowered twin"
-                    body = body_c(state, node) if own == C else body_lines(tree.twin, state, node)
+                    body = body_c_lines(state, node) if own == C else body_lines(tree.twin, state, node)
                     containers = container_names(state.sdfg)
                     body = folded_renames(body, containers)
                     if own != C:

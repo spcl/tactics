@@ -46,8 +46,8 @@ class GateOutcome(pydantic.BaseModel):
     review: Literal["pending"] = "pending"
 
 
-#: The tests the suite step runs: the unit marker set of CI (``pyproject.toml``).
-SUITE_MARKERS = "not integration and not judge and not e2e and not cloudsc and not gpu and not vendor and not mpi"
+#: The tests the suite step runs: the marker expression of CI's unit job (``.github/workflows/ci.yml``).
+SUITE_MARKERS = "not integration and not judge and not bench_episodes and not cloudsc and not gpu and not vendor"
 #: Seconds a suite test may take before pytest-timeout stops it, as CI's unit job.
 SUITE_TIMEOUT = 900
 #: A catalogue kind is a folder name: lowercase, digits and hyphens only.

@@ -68,6 +68,18 @@ def test_an_nvcc_that_fails_its_probe_is_probed_once_per_path(tmp_path: Path, mo
     assert log.read_text().splitlines() == ["link"]
 
 
+# Reproducer (never remove): the message named TOOLCHAIN_G++, which no shell can set and nothing reads.
+@pytest.mark.parametrize(
+    ("tool", "hint"), [(toolchain.DEFAULT_COMPILER, r" \(set TOOLCHAIN_CXX to its path\)"), ("opt", "")]
+)
+def test_a_missing_tool_names_the_variable_that_sets_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, hint: str
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(toolchain.ToolchainMissing, match=f"on PATH{hint}$"):
+        toolchain.resolve_command([tool, "-c"])
+
+
 STATUS_LIBRARY = """
 #include <stddef.h>
 static int handle;

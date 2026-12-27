@@ -91,6 +91,9 @@
 - **Schedule moves**: a `rollback` no longer needs the bench's reference data, and an applied move keeps the serial
   schedule's runs instead of building and running them again.
 - **`skew-wavefront`**: the listings and skill pages show `tile_sizes` as optional, which it always was.
+- **Plugin record of the columns without a model**: the journal holds every move's arguments and the scope and kernel
+  tools under their own names, so it replays. It had a move's kind and labels alone.
+- **`view_tree` in C**: a body C cannot show is named in its place. The call failed, and so did every later view.
 - **Grading**: every output of a kernel is graded and a wrong one is always reported. A float format the grader does not
   know raises. Random complex inputs have imaginary parts.
 - **Moves that changed results are refused**: `compress-indices` on C++ tasklets, library nodes, views, copies and doall

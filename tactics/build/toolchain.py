@@ -118,14 +118,18 @@ class ToolchainMissing(RuntimeError):
     """A build tool neither on PATH nor under its ``TOOLCHAIN_*`` override. The message names the override to set."""
 
 
-def tool_path(name: str, env_var: str) -> str:
-    """``name`` under ``env_var`` when set, else on PATH. :class:`ToolchainMissing` when neither names it."""
-    configured = os.environ.get(env_var)
-    if configured:
-        return configured
+#: The tools :class:`ToolchainSettings` names, and the variable that names another.
+OVERRIDES = {DEFAULT_COMPILER: "TOOLCHAIN_CXX", AR: "TOOLCHAIN_AR", READELF: "TOOLCHAIN_READELF"}
+
+
+def tool_path(name: str) -> str:
+    """``name`` on PATH.
+
+    :raises ToolchainMissing: PATH has none. The message names the variable that sets another, for a tool with one."""
     found = shutil.which(name)
     if found is None:
-        raise ToolchainMissing(f"no {name} on PATH (set {env_var} to its path)")
+        override = f" (set {OVERRIDES[name]} to its path)" if name in OVERRIDES else ""
+        raise ToolchainMissing(f"no {name} on PATH{override}")
     return found
 
 
@@ -553,7 +557,7 @@ def hip_link_flags(directory: str) -> list[str]:
 
 def needed_libraries(shared: Path) -> list[str]:
     """The ``NEEDED`` sonames of a shared object, in ``readelf -d`` order."""
-    done = sealed_probe([tool_path(READELF, "TOOLCHAIN_READELF"), "-d", str(shared)])
+    done = sealed_probe([tool_path(READELF), "-d", str(shared)])
     if done is None or done.returncode != 0:
         detail = "" if done is None else (done.stdout + done.stderr)[-ERROR_TAIL:]
         raise LookupError(f"{READELF} -d {shared} failed: {detail!r}")
@@ -661,7 +665,7 @@ def resolve_command(cmd: list[str]) -> list[str]:
         raise ToolchainMissing("no command to run")
     if os.path.dirname(cmd[0]):
         return cmd
-    return [tool_path(cmd[0], f"TOOLCHAIN_{cmd[0].upper()}"), *cmd[1:]]
+    return [tool_path(cmd[0]), *cmd[1:]]
 
 
 def run(cmd: list[str], timeout: float | None = COMPILE_TIMEOUT_S) -> None:

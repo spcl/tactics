@@ -11,8 +11,10 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import yaml
 from helpers import load_script
 
+from tactics.paths import REPO_ROOT
 from tactics.stages.authored import load_move
 from tactics.stages.gate import example_failures
 from tactics.stages.requests import Example
@@ -108,6 +110,15 @@ def test_a_move_the_examples_never_offer_is_caught(tmp_path: Path) -> None:
 
     (failure,) = failures
     assert "example 0" in failure and "expand-doall is not offered" in failure
+
+
+# Reproducer (never remove): the suite step left out CI's e2e and mpi tests and ran the bench episodes, which need an
+# installed plugin.
+def test_the_suite_step_selects_the_tests_of_cis_unit_job() -> None:
+    unit = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]["unit"]
+    commands = "\n".join(step.get("run", "") for step in unit["steps"])
+
+    assert f'pytest -m "{load_script("gate_authored_move").SUITE_MARKERS}"' in commands
 
 
 def test_a_kernel_without_a_reference_is_a_finding_of_the_gate_not_its_end(

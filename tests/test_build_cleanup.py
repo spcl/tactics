@@ -375,7 +375,7 @@ def test_a_scalar_loop_is_not_vectorized_by_its_namesake_in_another_function(tmp
     """Reproducer (never remove): view_ir kept vector widths by block name over the whole module."""
     ir = tmp_path / "two.ll"
     ir.write_text(TWO_FUNCTIONS)
-    assert llvm_outline(ir, toolchain.tool_path("opt", "TOOLCHAIN_OPT")) == [
+    assert llvm_outline(ir, toolchain.tool_path("opt")) == [
         ("loop0", 0, "%for.body vec=4"),
         ("loop1", 0, "%for.body"),
     ]
