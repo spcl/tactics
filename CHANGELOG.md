@@ -94,7 +94,8 @@
 - **Reductions**: a kernel that reduces into a scalar or array keeps the value the target had. A map that
   reduces by an operator without a known identity stays outside kernels.
 - **Python view**: integer division, `%`, write conflicts and library calls compute what the compiled program computes,
-  or are refused by name. The C view prints intrinsics as written. Waits after a `break` list their requests.
+  or are refused by name. A literal beside a `float32` or `float16` value is a double as in C, so right kernels
+  that read a lowered temporary are no longer reported wrong. The C view prints intrinsics as written. Waits after a `break` list their requests.
 - **Persistent kernels**: a later move in the kernel keeps its persistent run, or is refused where it would take the run
   apart. The run was silently lost. `set-schedule-cpu` and `persistent-kernel` refuse each other on the same doall, since
   the team shares that work out statically.

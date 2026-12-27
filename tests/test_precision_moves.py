@@ -170,6 +170,20 @@ def test_a_program_with_a_float16_array_builds_and_computes_in_it(tmp_path: Path
     assert report.error == "" and report.correct is True, report
 
 
+@pytest.mark.parametrize("dtype", ["float16", "float32"])
+def test_a_kernel_that_reads_a_lowered_temporary_is_checked_in_double(tmp_path: Path, dtype: str) -> None:
+    """Reproducer (never remove): the oracle added ``1.0`` in the temporary's type where C adds in double, so a right
+    kernel was reported wrong."""
+    sut = session(tmp_path)
+    sut.apply_move("change-precision", [], container=internal(sut), dtype=dtype, because=ROUNDING)
+    a = np.linspace(0.1, 1.7, SIZE)
+    want = Reference({"b": a * 3.0 + 1.0}, 2e-3, 0.0)
+
+    report = sut.performance({"a": a, "b": np.zeros(SIZE)}, want, codegen=Codegen.FIRST)
+
+    assert [(kernel.correct, kernel.error) for kernel in report.kernels] == [(True, ""), (True, "")]
+
+
 @dace.program
 def running_sum(a: dace.float64[N], b: dace.float64[N]) -> None:
     b[0] = a[0]

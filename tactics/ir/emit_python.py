@@ -238,14 +238,23 @@ def round_call(node: ast.Call) -> ast.AST | None:
 
 class Normalize(ast.NodeTransformer):
     """Rewrite DaCe spellings to NumPy and Python, and data names to how the emitted function holds them. With the
-    dtypes of the names the code reads (``types``), it divides and takes remainders as C does."""
+    dtypes of the names the code reads (``types``), it divides and takes remainders as C does. ``doubles``: a literal
+    is a double as in C, where NumPy would keep ``float32 + 1.0`` a ``float32``."""
 
-    __slots__ = ("names", "types")
+    __slots__ = ("doubles", "names", "types")
     names: Names
     types: Mapping[str, dtypes.typeclass] | None
+    doubles: bool
 
-    def __init__(self, names: Names, types: Mapping[str, dtypes.typeclass] | None = None) -> None:
-        self.names, self.types = names, types
+    def __init__(
+        self, names: Names, types: Mapping[str, dtypes.typeclass] | None = None, doubles: bool = False
+    ) -> None:
+        self.names, self.types, self.doubles = names, types, doubles
+
+    def visit_Constant(self, node: ast.Constant) -> ast.AST:
+        if not self.doubles or not isinstance(node.value, float):
+            return node
+        return ast.copy_location(ast.Call(func=numpy_attr("float64"), args=[node], keywords=[]), node)
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
         base = node.value
@@ -288,7 +297,11 @@ class Normalize(ast.NodeTransformer):
         return assigned
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST:
+        literal = isinstance(node.value, ast.Constant)  # stored as it is: nothing is computed with it
+        value = node.value
         self.generic_visit(node)
+        if literal:
+            node.value = value
         target = node.targets[0]
         name = target.id if isinstance(target, ast.Name) and len(node.targets) == 1 else ""
         if name in self.names.locals and name in self.names.arrays:  # a local is a C variable of its dtype
@@ -313,11 +326,19 @@ class Normalize(ast.NodeTransformer):
         return self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
-        self.generic_visit(node)
+        cast = ast.unparse(node.func).removeprefix("dace.") in NP_DTYPES
+        if not (cast and all(isinstance(arg, ast.Constant) for arg in node.args)):
+            self.generic_visit(node)
+        elif isinstance(node.func, ast.Attribute):
+            named = self.visit_Attribute(node.func)
+            assert isinstance(named, ast.expr)
+            node.func = named
         for spelling in (binary_call(node), ceiling_call(node), choice_call(node), round_call(node)):
             if spelling is not None:
                 return spelling
         name = node.func.id if isinstance(node.func, ast.Name) else ""
+        if name == "round_to_half" and len(node.args) == 1:  # NumPy rounds a double to a half once by itself
+            return node.args[0]
         if name in BUILTINS:
             node.func = ast.Name(id=BUILTINS[name], ctx=ast.Load())
         elif name in NP_FUNCTIONS:
@@ -350,7 +371,11 @@ def python(
     except SyntaxError as exc:
         raise UnsupportedNest(f"not Python: {code!r}") from exc
     types = c_types(tree, names, connectors) if compiled else None
-    return ast.unparse(ast.fix_missing_locations(Normalize(names, types).visit(tree))).splitlines()
+    read = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    known = [desc.dtype for name, desc in names.arrays.items() if name in read]
+    known += [dtype for name, dtype in (connectors or {}).items() if name in read]
+    doubles = compiled and any(dtype in (dtypes.float16, dtypes.float32) for dtype in known)
+    return ast.unparse(ast.fix_missing_locations(Normalize(names, types, doubles).visit(tree))).splitlines()
 
 
 def expr(value: object, names: Names, compiled: bool = False) -> str:

@@ -131,7 +131,7 @@ def test_a_cast_argument_whose_working_name_is_taken_gets_a_fresh_name() -> None
 
     assert working == "A_float32_0" and working != "A_float32"
     assert sdfg.arrays["A_float32"] is existing, "the existing transient keeps its descriptor"
-    assert existing.dtype == dace.float64 and existing.transient
+    assert existing.dtype == dace.float32 and existing.transient, "the cast reaches it, so its type changes with it"
     assert access_count(sdfg, "A_float32") == accesses, "the existing transient keeps its uses"
     assert sdfg.arrays[working].dtype == dace.float32 and sdfg.arrays[working].transient
     assert sdfg.arrays["A"].dtype == dace.float64, "the interface keeps its declared type"

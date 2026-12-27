@@ -24,6 +24,7 @@ from dace.codegen.common import get_gpu_backend
 from dace.libraries.sort.nodes.scatter_conflict_check import SCRATCH_CONNECTOR_NAME, ScatterConflictCheck
 from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.libraries.standard.nodes.reduce import Reduce
+from dace.properties import CodeBlock
 from dace.sdfg import infer_types, nodes
 from dace.sdfg.state import LoopRegion, SymbolResolver
 from dace.transformation.dataflow.map_for_loop import MapToForLoop
@@ -510,6 +511,14 @@ def scheduled_kernel(
     return sdfg
 
 
+def round_halves_in_the_language(sdfg: dace.SDFG) -> None:
+    """Drop FP-Arena's ``round_to_half`` calls from ``sdfg``. DaCe's half converts a double through float, which rounds
+    twice. The kernel's text has ``_Float16``, which rounds a double once by itself, and no FP-Arena header."""
+    for node, _ in sdfg.all_nodes_recursive():
+        if isinstance(node, nodes.Tasklet) and "round_to_half(" in node.code.as_string:
+            node.code = CodeBlock(re.sub(r"\b(fp_arena::)?round_to_half\(", "(", node.code.as_string), node.language)
+
+
 def schedule_kernel(
     ext: ExternalCall,
     boundary: Boundary,
@@ -528,6 +537,7 @@ def schedule_kernel(
     sdfg = scheduled_kernel(ext, boundary, persistent, edits)
     if manual and (found := check_happens_before(sdfg)):
         raise ValueError(f"kernel {ext.name} is not built: its schedule races: {violations_text(found)}")
+    round_halves_in_the_language(sdfg)
     sdfg.name = ext.name  # pyright: ignore[reportAttributeAccessIssue]  # a DaCe Property, not read-only
     # DaCe's offloading pins every stream to the default one (-1); streams the agent assigned run concurrently
     streams = SCHEDULE_STREAMS if any(edit.kind == ASSIGN_STREAM for edit in edits) else -1
