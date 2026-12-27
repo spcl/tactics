@@ -86,6 +86,8 @@
 
 ### Fixed
 
+- **`change-precision` to `float16`**: statements read a half as a `float32`. Their literals were rounded to a half, and a
+  kernel's arithmetic was done in halves on CPUs that have the instructions, so results depended on the CPU.
 - **Grading**: every output of a kernel is graded and a wrong one is always reported. A float format the grader does not
   know raises. Random complex inputs have imaginary parts.
 - **Moves that changed results are refused**: `compress-indices` on C++ tasklets, library nodes, views, copies and doall

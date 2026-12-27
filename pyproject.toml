@@ -94,10 +94,11 @@ Changelog = "https://github.com/spcl/tactics/blob/main/CHANGELOG.md"
 # spcl's PyPI `dace` installs the same `dace` package as dace-extended: never install it.
 override-dependencies = ["dace ; sys_platform == 'never'"]
 
-# Until HPCAgent-Bench 1.2.1 is on PyPI. The release drops this table and raises both floors to 1.2.1.
+# Until HPCAgent-Bench 1.2.1 and Relayout 0.8.0 are on PyPI. The release drops this table and raises the floors to them.
 [tool.uv.sources]
 hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "3a272263981b87e07be1590cc8d34f88d38797cc" }
 hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "3a272263981b87e07be1590cc8d34f88d38797cc", subdirectory = "agent" }
+dace-relayout = { git = "https://github.com/ThrudPrimrose/dace-relayout", rev = "02b449e7421814d83dbe166a4481c2022d6f06c4" }
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]

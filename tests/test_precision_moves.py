@@ -6,6 +6,7 @@
 ``change-precision`` stores an array in another floating-point type, an argument by a ``cast`` request. Both are undone
 by ``rollback``."""
 
+import copy
 from pathlib import Path
 
 import dace
@@ -182,6 +183,41 @@ def test_a_kernel_that_reads_a_lowered_temporary_is_checked_in_double(tmp_path: 
     report = sut.performance({"a": a, "b": np.zeros(SIZE)}, want, codegen=Codegen.FIRST)
 
     assert [(kernel.correct, kernel.error) for kernel in report.kernels] == [(True, ""), (True, "")]
+
+
+@dace.program
+def tenth_added(a: dace.float64[N], b: dace.float64[N]) -> None:
+    t = np.empty((N,), dtype=np.float64)
+    for i in dace.map[0:N]:
+        t[i] = a[i] * 3.0
+    for i in dace.map[0:N]:
+        b[i] = t[i] * t[i] + 0.1
+
+
+# Reproducer (never remove): a statement that read a half computed in halves, its literals rounded to a half too. The
+# program lost digits everywhere, a kernel only on a CPU with half arithmetic (the CI runner, no laptop).
+@pytest.mark.parametrize("cast", ["a", "t"])
+def test_a_half_is_only_stored_as_one_and_computed_in_float(tmp_path: Path, cast: str) -> None:
+    sut = Session(tenth_added.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
+    canonicalize_unfused(sut)
+    name = internal(sut)
+    a, b = np.linspace(0.1, 1.7, SIZE), np.zeros(SIZE)
+    sut.apply_move("change-precision", [], container="a" if cast == "a" else name, dtype="float16", because=ROUNDING)
+    program = copy.deepcopy(sut.sdfg)
+    sut.default_scopes()
+
+    stored = a.astype(np.float16) if cast == "a" else a
+    program(a=stored, b=b, N=SIZE)
+    kernels = "".join(sut.default_kernel(ext.name).unit.read_text() for ext in external_calls(sut.sdfg))
+
+    t = (stored.astype(np.float64) * 3.0).astype(np.float16).astype(np.float32)
+    want = np.float64(t * t) + 0.1
+    if cast == "a":  # an argument's cast stores the temporaries its statements write as halves too
+        want = np.float64((np.float64((t * t).astype(np.float16)) + 0.1).astype(np.float16))
+    np.testing.assert_allclose(b, want, rtol=1e-6, atol=0)
+    assert "_Float16" in kernels
+    assert f"float({name}[" in kernels
+    assert "_Float16(0.1" not in kernels and "_Float16(3.0" not in kernels
 
 
 @dace.program

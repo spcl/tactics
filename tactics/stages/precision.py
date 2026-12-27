@@ -14,7 +14,7 @@ from relayout.ops import Precision
 
 from tactics.build.flags import CUDA_FP, FP_LEVELS
 from tactics.records import Refusal, Refused
-from tactics.stages.fp_arena import PRECISION_TYPES
+from tactics.stages.fp_arena import PRECISION_TYPES, compute_halves_in_float
 
 #: The precisions ``change-precision`` takes, by the element type the agent writes.
 DTYPES: dict[str, Precision] = {precision.element: precision for precision in PRECISION_TYPES}
@@ -111,6 +111,7 @@ def set_precision(sdfg: dace.SDFG, container: str, dtype: str) -> None:
     sdfg.arrays[container].dtype = PRECISION_TYPES[DTYPES[dtype]]
     for nested_sdfg, local in nested_arrays(sdfg, container):
         nested_sdfg.arrays[local].dtype = PRECISION_TYPES[DTYPES[dtype]]
+    compute_halves_in_float(sdfg)
 
 
 def precision_candidates(sdfg: dace.SDFG) -> list[str]:
