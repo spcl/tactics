@@ -40,6 +40,7 @@ from ordered_set import OrderedSet
 from tactics.ir.comm import (
     CommClass,
     Extent,
+    Place,
     buffers,
     comm_class,
     container,
@@ -454,7 +455,7 @@ def exit_chain(state: SDFGState, target: ControlFlowBlock) -> tuple[list[LoopReg
     return loops, anchor
 
 
-def plan_lib_motion(row: Row, target_row: Row, place: str) -> Callable[[], object] | str:
+def plan_lib_motion(row: Row, target_row: Row, place: Place) -> Callable[[], object] | str:
     """The move of the library call ``row`` into a fresh state before or after (``place``) ``target_row``'s block,
     or ``into`` that state, or why it is illegal. Nothing is mutated."""
     node, state = row
@@ -465,7 +466,7 @@ def plan_lib_motion(row: Row, target_row: Row, place: str) -> Callable[[], objec
         return why
     if target is state:
         return Refused(f"{node.label} is in {state.label} already; name another block.", Refusal.WRONG_ROW_KIND)
-    if place == "into" and not isinstance(target, SDFGState):
+    if place is Place.INTO and not isinstance(target, SDFGState):
         return Refused(f"{target.label} is not a state; a call joins only a state.", Refusal.WRONG_ROW_KIND)
     chain = exit_chain(state, target)
     if isinstance(chain, str):
@@ -473,15 +474,15 @@ def plan_lib_motion(row: Row, target_row: Row, place: str) -> Callable[[], objec
     loops, anchor = chain
     region = target.parent_graph
     assert region is not None, "exit_chain found the target's region"
-    earlier = target in reaching(region, anchor, forward=False) or (target is anchor and place == "before")
+    earlier = target in reaching(region, anchor, forward=False) or (target is anchor and place is Place.BEFORE)
     if not earlier and target is not anchor and target not in reaching(region, anchor, forward=True):
         return Refused(f"{target.label} is neither before nor after the call on any path.", Refusal.WRONG_ROW_KIND)
     effect = effect_of(state, node)
     why = path_refusal(state, node, effect, loops, earlier) or span_refusal(
         node, effect, region, anchor, target, earlier, place
     )
-    if place != "into":
-        return why or (lambda: move_call(state, node, target, place == "after"))
+    if place is not Place.INTO:
+        return why or (lambda: move_call(state, node, target, place is Place.AFTER))
     joint = why or joint_of(cast(SDFGState, target), node, effect, earlier)
     if isinstance(joint, str):
         return joint
@@ -507,14 +508,14 @@ def span_refusal(
     anchor: ControlFlowBlock,
     target: ControlFlowBlock,
     earlier: bool,
-    place: str,
+    place: Place,
 ) -> str | None:
     """Whether the call may cross every block and interstate edge of ``region`` between ``anchor`` (the block it
     leaves) and ``target``."""
     first, last = (target, anchor) if earlier else (anchor, target)
     span = (reaching(region, first, forward=True) & reaching(region, last, forward=False)) | {first, last}
     # the target is crossed when the call lands on its far side
-    crossed = span - {anchor} - ({target} if place == "into" or earlier == (place == "after") else set())
+    crossed = span - {anchor} - ({target} if place is Place.INTO or earlier == (place is Place.AFTER) else set())
     for block in crossed:
         if jumps_out(block):
             return Refused(

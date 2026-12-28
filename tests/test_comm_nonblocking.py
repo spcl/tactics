@@ -34,6 +34,7 @@ from dace.sdfg.state import LoopRegion
 
 from tactics.ir.comm import (
     CommClass,
+    Place,
     Skeleton,
     comm_class,
     in_flight,
@@ -82,14 +83,14 @@ def test_each_wait_completes_only_its_own_start_and_moves_only_past_what_does_no
     (wait, state), *_ = waits_in_order(sdfg)
     order = program_order(sdfg)
     reader = next(s for s in order[order.index(state) + 1 :] if "ghost" in accessed(s)[0])
-    refused = plan_lib_motion((wait, state), (reader, None), "after")
+    refused = plan_lib_motion((wait, state), (reader, None), Place.AFTER)
     assert isinstance(refused, str) and "ghost" in refused, refused
 
     wait, state = waits_in_order(sdfg)[2]
     compute = next(s for s in reversed(order[: order.index(state)]) if not holds_row(s))
     reads, writes = accessed(compute)
     assert "a" in reads and "a" not in writes, "the compute reads the sent buffer and does not write it"
-    move = plan_lib_motion((wait, state), (compute, None), "before")
+    move = plan_lib_motion((wait, state), (compute, None), Place.BEFORE)
     assert callable(move), move
 
 
@@ -101,7 +102,7 @@ def test_one_waitall_completes_all_four_starts_and_stays_before_the_reader_of_th
 
     order = program_order(sdfg)
     reader = next(s for s in order[order.index(state) + 1 :] if "ghost" in accessed(s)[0])
-    refused = plan_lib_motion((wait, state), (reader, None), "after")
+    refused = plan_lib_motion((wait, state), (reader, None), Place.AFTER)
     assert isinstance(refused, str) and "ghost" in refused, refused
 
 
@@ -120,7 +121,7 @@ def test_a_waitall_over_a_slice_completes_only_its_starts_and_the_sends_wait_mov
     compute = next(s for s in reversed(order[: order.index(state)]) if not holds_row(s))
     reads, writes = accessed(compute)
     assert "a" in reads and "a" not in writes, "the compute reads the sent buffer and does not write it"
-    move = plan_lib_motion((wait, state), (compute, None), "before")
+    move = plan_lib_motion((wait, state), (compute, None), Place.BEFORE)
     assert callable(move), move
 
 
@@ -139,9 +140,9 @@ def test_two_exchanges_waited_in_opposite_order_each_complete_and_move_by_their_
     between = [s for s in order[order.index(first_state) + 1 : order.index(second_state)] if not holds_row(s)]
     use_x = next(s for s in between if "ghost_x" in accessed(s)[0])
     use_a = next(s for s in order[order.index(second_state) + 1 :] if "ghost_a" in accessed(s)[0])
-    earlier = plan_lib_motion((second, second_state), (use_x, None), "before")
-    past_own_use = plan_lib_motion((second, second_state), (use_a, None), "after")
-    first_past_its_use = plan_lib_motion((first, first_state), (use_x, None), "after")
+    earlier = plan_lib_motion((second, second_state), (use_x, None), Place.BEFORE)
+    past_own_use = plan_lib_motion((second, second_state), (use_a, None), Place.AFTER)
+    first_past_its_use = plan_lib_motion((first, first_state), (use_x, None), Place.AFTER)
     assert callable(earlier), earlier
     assert isinstance(past_own_use, str) and "ghost_a" in past_own_use, past_own_use
     assert isinstance(first_past_its_use, str) and "ghost_x" in first_past_its_use, first_past_its_use
@@ -160,7 +161,7 @@ def test_a_halo_exchanged_every_step_stays_in_the_loop_and_its_wait_before_the_s
     body = state.parent_graph
     after = [b for b in body.bfs_nodes(state) if isinstance(b, dace.SDFGState) and b is not state]
     stencil = next(s for s in after if "ap" in accessed(s)[0])
-    refused = plan_lib_motion((wait, state), (stencil, None), "after")
+    refused = plan_lib_motion((wait, state), (stencil, None), Place.AFTER)
     assert isinstance(refused, str) and "ap" in refused, refused
 
 

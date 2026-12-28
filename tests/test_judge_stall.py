@@ -26,8 +26,10 @@ from dace.sdfg import nodes
 from helpers import canonicalize_unfused
 
 from tactics import session as session_module
+from tactics.answer_models import Device
 from tactics.build import arena
 from tactics.build.arena import bounded_oracle, make_inputs, reps_within_budget, run_oracle
+from tactics.build.flags import FpMode
 from tactics.build.isolation import Failure, Result, run_isolated
 from tactics.build.toolchain import SymbolValue
 from tactics.corpus.translate import Prepared, prepare
@@ -392,10 +394,10 @@ def test_a_kernel_wrong_at_the_small_sizes_is_wrong_whatever_it_costs_at_the_lar
     timed = Workload(make_inputs(src.boundary, {"N": SIZE}), {"N": SIZE})
     checked = Workload(make_inputs(src.boundary, {"N": SMALL}), {"N": SMALL})
     expected = run_oracle(sut.prepare_kernel(name), src.boundary, checked.inputs, checked.sizes)
-    right = measure_kernel(library.library, src, Probe(timed, checked, expected), 1, "strict-ieee")
+    right = measure_kernel(library.library, src, Probe(timed, checked, expected), 1, FpMode.STRICT_IEEE)
 
     spoiled = Probe(timed, checked, {key: value + 1.0 for key, value in expected.items()})
-    wrong = measure_kernel(library.library, src, spoiled, 1, "strict-ieee")
+    wrong = measure_kernel(library.library, src, spoiled, 1, FpMode.STRICT_IEEE)
 
     assert right.ok and right.time_us > 0.0, right
     assert not wrong.ok
@@ -410,7 +412,7 @@ def test_a_kernel_whose_oracle_never_finishes_is_unchecked_not_refused(tmp_path:
     timed = Workload({}, {"N": SIZE})
 
     verdict = measure_kernel(
-        library.library, src, Probe(timed, timed, {}, "its oracle did not finish"), 1, "strict-ieee"
+        library.library, src, Probe(timed, timed, {}, "its oracle did not finish"), 1, FpMode.STRICT_IEEE
     )
 
     assert verdict.unchecked == "its oracle did not finish" and not verdict.error and not verdict.ok
@@ -706,7 +708,7 @@ def test_two_filtered_sweeps_of_one_source_build_in_different_folders(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     built: list[str] = []
-    gcc, clang = device_variants("cpu")[:2]
+    gcc, clang = device_variants(Device.CPU)[:2]
 
     def building(src: KernelSource, variant: Variant, out_dir: Path) -> Path:
         built.append(out_dir.name)
@@ -715,7 +717,7 @@ def test_two_filtered_sweeps_of_one_source_build_in_different_folders(
     def measured(
         src: KernelSource, probe: Probe, reps: int, variant: Variant, out_dir: Path, archive: Path | str
     ) -> variants.VariantCell:
-        return variants.VariantCell(variant, unchecked_verdict("strict-ieee", "stub"), out_dir)
+        return variants.VariantCell(variant, unchecked_verdict(FpMode.STRICT_IEEE, "stub"), out_dir)
 
     monkeypatch.setattr(variants, "build_variant", building)
     monkeypatch.setattr(variants, "measure_variant", measured)
@@ -732,7 +734,7 @@ def test_two_filtered_sweeps_of_one_source_build_in_different_folders(
 def test_a_sweep_builds_its_cells_at_once_and_times_them_one_after_another(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    gcc, clang = device_variants("cpu")[:2]
+    gcc, clang = device_variants(Device.CPU)[:2]
     both_building = threading.Barrier(2, timeout=30)  # a serial sweep never has two builds waiting here
     timing: list[str] = []
     timed_at_once: list[bool] = []
@@ -746,7 +748,7 @@ def test_a_sweep_builds_its_cells_at_once_and_times_them_one_after_another(
     ) -> variants.VariantCell:
         timed_at_once.append(bool(timing))
         timing.append(out_dir.name)
-        result = variants.VariantCell(variant, unchecked_verdict("strict-ieee", "stub"), out_dir)
+        result = variants.VariantCell(variant, unchecked_verdict(FpMode.STRICT_IEEE, "stub"), out_dir)
         timing.pop()
         return result
 

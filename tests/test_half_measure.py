@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from tactics import server
 from tactics.answer_models import OffloadReport, Performance, ProgramReport
 from tactics.corpus.bench import corpus_kernel
-from tactics.server import FEEDBACK_CODEGEN, HALF_REPS, HalfBundle, Setup, timed_call
+from tactics.server import FEEDBACK_CODEGEN, HALF_REPS, Setup, timed_call
 from tactics.session import (
     CheckData,
     Codegen,
@@ -157,24 +157,18 @@ def test_a_half_call_times_once_at_half_the_sizes_with_its_own_guard(monkeypatch
 # Reproducer: a second half call remeasured on fresh data (tactics/server.py timed_performance, spcl/tactics#131).
 def test_a_half_call_reuses_its_bundle_instead_of_reloading(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: dict[str, Any] = {}
-    bundle: HalfBundle = ({"a": np.zeros(50)}, None, {"N": 50})
+    _, draws = stubbed_half_data(monkeypatch, {"N": 4})
+    session = recording_stub(calls)
+    session.sizes, session.check_sizes, session.half_draw = {"N": 100}, {"N": 4}, None
+    session.sdfg = cast("dace.SDFG", SimpleNamespace(free_symbols=set()))
+    setup = Setup(kernel="k", preset="L", datatype="float64", gpu=False)
 
-    def no_load(setup: Setup, session: Session) -> HalfBundle:
-        raise AssertionError("a cached half bundle is measured on, not reloaded")
+    for _ in range(2):
+        reply = timed_call(session, "get_performance", {"measure": "half"}, None, setup=setup)
+        assert calls.pop("performance") == (({}, None, HALF_REPS, FEEDBACK_CODEGEN), {"sizes": {"N": 50}})
+        assert reply.performance is not None
 
-    monkeypatch.setattr(server, "half_data", no_load)
-
-    reply = timed_call(
-        recording_stub(calls),
-        "get_performance",
-        {"measure": "half"},
-        None,
-        setup=Setup(kernel="k", preset="L", datatype="float64", gpu=False),
-        half=bundle,
-    )
-
-    assert calls["performance"] == ((bundle[0], bundle[1], HALF_REPS, FEEDBACK_CODEGEN), {"sizes": bundle[2]})
-    assert reply.performance is not None
+    assert draws == [{"N": 50}], "one draw, kept on the session and measured on again"
 
 
 # Reproducer: the full measure stopped measuring at the session's sizes (tactics/server.py timed_performance,
@@ -198,7 +192,7 @@ def test_half_times_keep_their_own_fastest_version(tmp_path: Path) -> None:
     before = sut.describe()
 
     assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), Measure.HALF) is None
-    assert sut.fastest is None and sut.fastest_half is not None and sut.fastest_half[0] == 10.0
+    assert Measure.FULL not in sut.fastest and sut.fastest[Measure.HALF].time_us == 10.0
 
     move = sut.list_moves("tile-doall")[0]
     sut.apply_move("tile-doall", move.labels, tile_sizes=[8])
@@ -206,7 +200,7 @@ def test_half_times_keep_their_own_fastest_version(tmp_path: Path) -> None:
 
     assert restored is not None and restored.rolled_back == 1
     assert sut.describe() == before, "a slow half measure rolls back to the fastest half one"
-    assert sut.fastest is None, "half times never touch the full version"
+    assert Measure.FULL not in sut.fastest, "half times never touch the full version"
 
 
 # Reproducer: a rollback past the half version orphaned its bucket, neutering the guard (spcl/tactics#131).
@@ -218,7 +212,7 @@ def test_a_rollback_past_the_half_version_adopts_what_stands(tmp_path: Path) -> 
     sut.undo()
 
     assert sut.keep_fastest(ProgramReport(time_us=50.0, correct=True), Measure.HALF) is None
-    assert sut.fastest_half is not None and sut.fastest_half[0] == 50.0
+    assert sut.fastest[Measure.HALF].time_us == 50.0
     assert sut.applied == [], "adopting the version that stands changes nothing"
 
 
@@ -229,8 +223,8 @@ def test_a_correctness_and_a_full_time_leave_the_other_buckets_alone(tmp_path: P
     assert sut.keep_fastest(ProgramReport(time_us=1000.0, correct=True), Measure.FULL) is None
     assert sut.keep_fastest(ProgramReport(time_us=5.0, correct=True), Measure.CORRECTNESS) is None
 
-    assert sut.fastest_half is not None and sut.fastest_half[0] == 10.0
-    assert sut.fastest is not None and sut.fastest[0] == 1000.0
+    assert sut.fastest[Measure.HALF].time_us == 10.0
+    assert sut.fastest[Measure.FULL].time_us == 1000.0
 
 
 def doubled_session(tmp_path: Path) -> Session:
@@ -350,9 +344,9 @@ def test_a_half_rollback_restores_the_program_a_full_measure_then_measures(tmp_p
 
     assert restored is not None and restored.rolled_back == 1
     assert sut.describe() == before, "the half guard restores the program"
-    assert sut.fastest is None, "the half guard never touches the full version"
+    assert Measure.FULL not in sut.fastest, "the half guard never touches the full version"
     assert sut.keep_fastest(ProgramReport(time_us=1000.0, correct=True), Measure.FULL) is None
-    assert sut.fastest is not None and sut.fastest[0] == 1000.0
+    assert sut.fastest[Measure.FULL].time_us == 1000.0
 
 
 def stubbed_half_data(monkeypatch: pytest.MonkeyPatch, check_sizes: dict[str, int] | None) -> tuple[Any, list[Any]]:

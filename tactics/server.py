@@ -35,6 +35,7 @@ from pydantic import BaseModel
 
 from tactics.answer_models import (
     BatchResult,
+    BatchStatus,
     Device,
     Legality,
     Move,
@@ -44,10 +45,17 @@ from tactics.answer_models import (
     PhaseStep,
     Reach,
     Restored,
+    StepStatus,
     TuneResult,
 )
 from tactics.build.grading import ProgramRule
-from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, apply_offload_env, bind_children_memory, restrict_cpus
+from tactics.build.isolation import (
+    CHILD_PLACEMENT,
+    SEAL_KEEP_ENV,
+    apply_offload_env,
+    bind_children_memory,
+    restrict_cpus,
+)
 from tactics.build.toolchain import SymbolValue
 from tactics.corpus.bench import CORPUS_DATATYPE, CorpusKernel, corpus_kernel, preset_sizes
 from tactics.records import CRASHES, KernelStatus, MoveStatus, Name, Record
@@ -79,7 +87,7 @@ from tactics.stages.moves import (
 )
 from tactics.stages.performance import Reference
 from tactics.stages.phases import PhaseName
-from tactics.stages.requests import Example, RequestResult
+from tactics.stages.requests import Example, RequestResult, RequestStatus
 from tactics.wire import TOOLS, Effect, Measure, Stage, StressMode, VerifyMode
 
 if TYPE_CHECKING:
@@ -156,7 +164,7 @@ def authored_kinds(session: Session) -> list[MoveKind]:
             runs=m.transformation.__name__,
             does=m.text,
             category=Group.AUTHORED,
-            device=Device.BOTH,
+            device="both",
             reach=Reach.BOTH,
             legality=Legality.ASSUMED,
         )
@@ -196,9 +204,9 @@ def may_have_changed(result: object) -> bool:
     if isinstance(result, KernelOutcome):
         return result.status is KernelStatus.OK or result.status is KernelStatus.UNCHECKED
     if isinstance(result, PhaseStep):
-        return result.status == "moved"
+        return result.status is StepStatus.MOVED
     if isinstance(result, BatchResult):
-        return result.status == "applied"
+        return result.status is BatchStatus.APPLIED
     # a focus or a done kernel changes where the kernel phase stands, which a rebuild repeats
     return isinstance(result, (TuneResult, Restored, KernelFocus, KernelDone))
 
@@ -348,7 +356,7 @@ def parse_measure(arguments: Mapping[str, Any]) -> Measure:
 
 def wants_half(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
     """Whether the call measures at half the session's sizes: a timed ``get_performance`` with ``measure`` half, for
-    which ``serve`` builds the half bundle (:func:`half_data`) itself. A rebuild's repeat (``timed`` false) measures
+    which ``serve`` draws the half bundle (:func:`half_data`) first. A rebuild's repeat (``timed`` false) measures
     nothing."""
     return tool == "get_performance" and timed and parse_measure(arguments) is Measure.HALF
 
@@ -802,7 +810,7 @@ def applied(tool: str, reply: Reply) -> bool:
     if tool == "run_defaults" and not isinstance(reply.result, PlaceResult):
         return True
     if isinstance(reply.result, RequestResult):
-        return reply.result.status == "recorded"
+        return reply.result.status is RequestStatus.RECORDED
     return may_have_changed(reply.result)
 
 
@@ -813,15 +821,13 @@ def timed_call(
     data: tuple[dict[str, np.ndarray], Reference | None] | None,
     timed: bool = True,
     setup: Setup | None = None,
-    half: HalfBundle | None = None,
 ) -> Reply:
     """``tool``'s result on ``session``, and its performance when it is timed. A stop during that measurement does not
     undo the tool: its result stands, without the feedback.
 
     :param timed: False for a rebuild's repeat: nobody reads its performance.
     :param setup: The kernel the session serves. A ``correctness`` or ``half`` ``get_performance`` loads its data
-        through it.
-    :param half: What a half ``get_performance`` measures on. Loaded through ``setup`` when ``None``."""
+        through it."""
     if tool in TAKES_DATA:
         if data is None:
             raise LookupError(f"{tool} measures, so its data must be loaded first")
@@ -833,7 +839,7 @@ def timed_call(
     if tool not in TIMED or not timed:
         return Reply(result=result)
     if tool == "get_performance":
-        return timed_performance(session, arguments, data, setup, half)
+        return timed_performance(session, arguments, data, setup)
     if data is None:
         raise LookupError(f"{tool} is timed, so its data must be loaded first")
     try:
@@ -848,15 +854,12 @@ def timed_performance(
     arguments: dict[str, Any],
     data: tuple[dict[str, np.ndarray], Reference | None] | None,
     setup: Setup | None,
-    half: HalfBundle | None = None,
 ) -> Reply:
     """``get_performance``'s answer on ``session``: a stop during it stops the call, leaving no result. A
     ``correctness`` measure (the default) builds the program and runs it once at the small check sizes, answering only
     whether it is correct. A ``half`` one adds the whole-program, offloading and per-kernel times at half the session's
     sizes, and is refused when the bench cannot scale the kernel down. A ``full`` one times them at the session's
-    sizes, as ``score`` grades it.
-
-    :param half: What the half measure runs on. Loaded through ``setup`` when ``None``."""
+    sizes, as ``score`` grades it."""
     measure = parse_measure(arguments)
     if measure is Measure.FULL:
         if data is None:
@@ -864,11 +867,9 @@ def timed_performance(
         performance = session.performance(*data, codegen=FEEDBACK_CODEGEN)
         return Reply(result=session.keep_fastest(performance.structured, Measure.FULL), performance=performance)
     if measure is Measure.HALF:
-        if half is None:
-            if setup is None:
-                raise LookupError("get_performance is timed, so its data must be loaded first")
-            half = half_data(setup, session)
-        inputs, reference, sizes = half
+        if setup is None:
+            raise LookupError("get_performance is timed, so its data must be loaded first")
+        inputs, reference, sizes = half_data(setup, session)
         performance = session.performance(inputs, reference, HALF_REPS, FEEDBACK_CODEGEN, sizes=sizes)
         return Reply(result=session.keep_fastest(performance.structured, Measure.HALF), performance=performance)
     if setup is None:
@@ -983,23 +984,21 @@ def answer(
     data: tuple[dict[str, np.ndarray], Reference | None] | None,
     timed: bool = True,
     setup: Setup | None = None,
-    half: HalfBundle | None = None,
 ) -> Reply:
     """The reply to one call. A change stays only if its whole answer succeeds, and its error says so. A tool of
     another phase is refused (:func:`phase_refusal`), unless the call is a rebuild's repeat (``timed`` false): it
     passed the gate when the agent made it.
 
     :param setup: The kernel the session serves. A ``correctness`` or ``half`` ``get_performance`` loads its data
-        through it.
-    :param half: What a half ``get_performance`` measures on. Loaded through ``setup`` when ``None``."""
+        through it."""
     refused = phase_refusal(session, tool, arguments) if timed else None
     if refused is not None:
         return Reply(error=refused)
     try:
         if tool not in CHANGING:
-            return timed_call(session, tool, arguments, data, timed, setup, half)
+            return timed_call(session, tool, arguments, data, timed, setup)
         with session.atomic():
-            return timed_call(session, tool, arguments, data, timed, setup, half)
+            return timed_call(session, tool, arguments, data, timed, setup)
     except CRASHES as err:  # the caller reads it as the tool's error
         if tool not in CHANGING:
             return failure(err)
@@ -1057,10 +1056,8 @@ def serve(connection: Connection, setup: Setup) -> None:
     data: tuple[dict[str, np.ndarray], Reference | None] | None = None
     check: CheckData | None = None
     checked_at: int | None = None
-    half: HalfBundle | None = None
-    half_at: int | None = None
     # the session's own mask, not the current one: libomp may have bound this thread to one CPU already
-    cores, environment = set(CHILD_CPUS.cpus), dict(os.environ)
+    cores, environment = set(CHILD_PLACEMENT.cpus), dict(os.environ)
     while True:
         try:
             received = connection.recv()
@@ -1092,11 +1089,10 @@ def serve(connection: Connection, setup: Setup) -> None:
                 if check is None:  # unreachable: only a built bundle is not stale
                     raise LookupError("a checked call builds its check bundle first")
                 arguments = {**arguments, "check": check}
-            if wants_half(tool, arguments, timed) and (half is None or session.program_version != half_at):
-                with session.stopper.armed():
-                    half = half_data(setup, session)
-                half_at = session.program_version
-            reply = answer(session, tool, arguments, data, timed, setup, half)
+            if wants_half(tool, arguments, timed):
+                with session.stopper.armed():  # drawn once, before the call: a refused half measure is no failed change
+                    half_data(setup, session)
+            reply = answer(session, tool, arguments, data, timed, setup)
             connection.send(reply.model_copy(update={"forced_moves": sum(move.forced for move in session.applied)}))
         except Stopped:
             connection.send(Reply(stopped=True))

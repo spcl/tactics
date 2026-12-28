@@ -16,7 +16,7 @@ from pathlib import Path
 import dace
 import numpy as np
 
-from tactics.answer_models import KernelReport, OffloadReport, ProgramReport, TransferReport
+from tactics.answer_models import Device, KernelReport, OffloadReport, ProgramReport, TransferReport
 from tactics.build.arena import US_PER_S, reps_within_budget, rewind
 from tactics.build.grading import ProgramRule, grade_program
 from tactics.build.isolation import Failure, Result, run_isolated, run_spawned
@@ -79,7 +79,7 @@ class Reference:
 
 
 @dataclass(frozen=True, slots=True)
-class ProgramCall:
+class BuiltProgram:
     """A built program and its arguments. Plain data, so it pickles into a spawned child."""
 
     so_path: str
@@ -87,27 +87,38 @@ class ProgramCall:
     name: str
     buffers: dict[str, np.ndarray]
     sizes: Mapping[str, SymbolValue]
+
+    def load(self) -> BuiltSDFG:
+        """The program loaded into this process."""
+        return BuiltSDFG(
+            self.name,
+            Path(self.so_path),
+            ctypes.CDLL(self.so_path),
+            parse_params(signature(self.source, f"__dace_init_{self.name}")),
+            parse_params(signature(self.source, f"__program_{self.name}")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ProgramCall:
+    """A program to time, how often, and the outputs it must reproduce."""
+
+    program: BuiltProgram
     reps: int
     reference: Reference | None
 
 
 def run_program(call: ProgramCall) -> ProgramTime:
     """Init once, one call checked against the reference, then the mean of up to ``reps`` timed calls."""
-    built = BuiltSDFG(
-        call.name,
-        Path(call.so_path),
-        ctypes.CDLL(call.so_path),
-        parse_params(signature(call.source, f"__dace_init_{call.name}")),
-        parse_params(signature(call.source, f"__program_{call.name}")),
-    )
-    built.init(call.sizes)
-    pristine = [(buf, buf.copy()) for buf in call.buffers.values()]  # every call starts from the same inputs
+    built, buffers, sizes = call.program.load(), call.program.buffers, call.program.sizes
+    built.init(sizes)
+    pristine = [(buf, buf.copy()) for buf in buffers.values()]  # every call starts from the same inputs
     try:
         start = time.perf_counter()
-        built.program(call.buffers, call.sizes)
+        built.program(buffers, sizes)
         reps = reps_within_budget(call.reps, time.perf_counter() - start)
-        mismatched, detail = call.reference.graded(call.buffers) if call.reference is not None else (None, "")
-        call_once = built.bind(call.buffers, call.sizes)  # rewind restores in place, so the bound pointers stay valid
+        mismatched, detail = call.reference.graded(buffers) if call.reference is not None else (None, "")
+        call_once = built.bind(buffers, sizes)  # rewind restores in place, so the bound pointers stay valid
         total = 0.0
         for rep in range(reps):
             rewind(pristine)
@@ -150,6 +161,21 @@ def program_symbols(
     return {**sizes, **scalars}
 
 
+def built_program(
+    sdfg: dace.SDFG, out_dir: Path, inputs: dict[str, np.ndarray], sizes: Mapping[str, SymbolValue]
+) -> BuiltProgram | str:
+    """``sdfg`` built under ``out_dir``, linking its kernels' libraries (:func:`build_linked_program`, which stay
+    unloaded here), with its arguments at ``sizes``, or the error of a refused build."""
+    program = copy.deepcopy(sdfg)
+    try:
+        so_path = str(build_linked_program(program, out_dir))
+    except Exception as err:  # noqa: BLE001 -- a refused build is feedback, not a crash
+        return f"{type(err).__name__}: {err}"
+    source = (out_dir / "src" / "cpu" / f"{program.name}.cpp").read_text()
+    buffers, symbols = program_buffers(sdfg, inputs, sizes), program_symbols(sdfg, inputs, sizes)
+    return BuiltProgram(so_path, source, program.name, buffers, symbols)
+
+
 def time_program(
     sdfg: dace.SDFG,
     out_dir: Path,
@@ -159,25 +185,19 @@ def time_program(
     reps: int,
     gpu: bool,
 ) -> ProgramReport:
-    """Build ``sdfg`` linking its kernels' libraries (:func:`build_linked_program`, which stay unloaded here) and time
-    it in an isolated child: forked on the CPU, spawned once a GPU context is needed."""
-    program = copy.deepcopy(sdfg)
-    try:
-        so_path = str(build_linked_program(program, out_dir))
-    except Exception as err:  # noqa: BLE001 -- a refused build is feedback, not a crash
-        return ProgramReport(error=f"{type(err).__name__}: {err}")
-    frame = out_dir / "src" / "cpu" / f"{program.name}.cpp"
-    symbols = program_symbols(sdfg, inputs, sizes)
-    call = ProgramCall(
-        so_path, frame.read_text(), program.name, program_buffers(sdfg, inputs, sizes), symbols, reps, reference
-    )
+    """Build ``sdfg`` (:func:`built_program`) and time it in an isolated child: forked on the CPU, spawned once a GPU
+    context is needed."""
+    program = built_program(sdfg, out_dir, inputs, sizes)
+    if isinstance(program, str):
+        return ProgramReport(error=program)
+    call = ProgramCall(program, reps, reference)
     timed = (
         run_spawned(run_program, call, result=ProgramTime, gpu=True)
         if gpu
         else run_isolated(lambda: run_program(call), ProgramTime)
     )
     if isinstance(timed, Failure):
-        return ProgramReport(error=timed.error)
+        return ProgramReport(error=timed.error, timeout_s=timed.timeout_s)
     return timed_report(timed, reference)
 
 
@@ -194,7 +214,7 @@ def timed_report(timed: ProgramTime, reference: Reference | None) -> ProgramRepo
 
 
 def offload_report(
-    sdfg: dace.SDFG, devices: dict[str, str], moves: tuple[Transfer, ...] | None, sizes: Mapping[str, SymbolValue]
+    sdfg: dace.SDFG, devices: dict[str, Device], moves: tuple[Transfer, ...] | None, sizes: Mapping[str, SymbolValue]
 ) -> OffloadReport:
     """Where each kernel runs and what crosses memory spaces, with bytes at ``sizes``."""
     transfers = None
@@ -228,13 +248,13 @@ def array_bytes(sdfg: dace.SDFG, name: str, sizes: Mapping[str, SymbolValue]) ->
     return int(dace.symbolic.evaluate(total, sizes)) * int(desc.dtype.bytes)
 
 
-def kernel_reports(evidence: list[Evidence], devices: dict[str, str]) -> list[KernelReport]:
+def kernel_reports(evidence: list[Evidence], devices: dict[str, Device]) -> list[KernelReport]:
     """Each kernel's verdict, with its share of the correct kernels' time."""
     total = sum(ev.verdict.time_us for ev in evidence if ev.verdict.ok)
     return [
         KernelReport(
             name=ev.kernel,
-            device=devices.get(ev.kernel, "cpu"),
+            device=devices.get(ev.kernel, Device.CPU),
             correct=None if ev.verdict.unchecked or ev.verdict.error else ev.verdict.ok,
             time_us=ev.verdict.time_us if ev.verdict.ok else None,
             share=ev.verdict.time_us / total if ev.verdict.ok and total > 0 else None,

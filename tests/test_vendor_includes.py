@@ -9,6 +9,7 @@ from typing import cast
 
 import pytest
 
+from tactics.answer_models import Device
 from tactics.build.sdfg import BuildOptions
 from tactics.ir.extract import Boundary
 from tactics.stages import kernel as kernel_stage
@@ -34,7 +35,7 @@ def test_a_kernel_source_builds_with_its_include_flags(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(kernel_stage, "build_archive", archive)
     unit = tmp_path / "k.cpp"
-    src = KernelSource("k", unit, [], cast(Boundary, None), "cpu", link=["-lopenblas"], includes=[INCLUDE])
+    src = KernelSource("k", unit, [], cast(Boundary, None), Device.CPU, link=["-lopenblas"], includes=[INCLUDE])
 
     build_kernel_library(src, "g++", ["-O3"], tmp_path)
 

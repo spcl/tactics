@@ -11,7 +11,7 @@ explicit ISA SIMD tiles via DaCe (verified at whole-program level since its C++ 
 FP modes
 --------
 
-``FP_LEVELS`` defines three modes, strictest first (GPU sweeps use ``strict-ieee`` and ``contract-fma`` only; oneAPI
+``FpMode`` defines three modes, strictest first (GPU sweeps use ``strict-ieee`` and ``contract-fma`` only; oneAPI
 sets an explicit model because it defaults to fast-math):
 
 .. list-table::

@@ -36,6 +36,7 @@ from dace.sdfg.state import SDFGState
 
 from tactics.answer_models import Move, MoveResult
 from tactics.build import toolchain
+from tactics.build.flags import FpMode
 from tactics.build.sdfg import (
     BuildOptions,
     BuiltSDFG,
@@ -675,4 +676,4 @@ def validate_kernel(
     archive: Path, src: KernelSource, prep: Prepared, sizes: Mapping[str, SymbolValue], reps: int
 ) -> KernelVerdict:
     """The kernel on seeded inputs at the strict rung, against its NumPy oracle."""
-    return measure_kernel(archive, src, full_probe(prep, src.boundary, sizes), reps, "strict-ieee")
+    return measure_kernel(archive, src, full_probe(prep, src.boundary, sizes), reps, FpMode.STRICT_IEEE)

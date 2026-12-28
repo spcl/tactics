@@ -13,7 +13,8 @@ import numpy as np
 import pytest
 from helpers import canonicalize_unfused
 
-from tactics.answer_models import MoveResult, Performance, TunedValue, TunedValueStatus
+from tactics.answer_models import BatchStatus, BatchSubstep, MoveResult, Performance, TunedValue, TunedValueStatus
+from tactics.build.flags import FpMode
 from tactics.ir.introspect import C
 from tactics.records import MoveStatus, Refusal
 from tactics.session import VERIFY_MODES, Session, arrays_equal, references_equal, stopped_reason
@@ -59,7 +60,7 @@ def test_a_batch_with_an_unknown_kind_refuses_whole_and_rolls_back_the_prefix(tm
 
     done = sut.apply_moves([first_fusion(sut), {"kind": "no-such-move", "labels": []}])
 
-    assert (done.status, done.failed_at, done.substep) == ("refused", 1, "apply")
+    assert (done.status, done.failed_at, done.substep) == (BatchStatus.REFUSED, 1, BatchSubstep.APPLY)
     assert "unknown move kind" in done.reason
     assert sut.describe() == tree and sut.applied == []
 
@@ -71,7 +72,7 @@ def test_a_batch_with_a_wrong_label_count_refuses_whole_and_rolls_back_the_prefi
 
     done = sut.apply_moves([first_fusion(sut), {"kind": "doall-fusion", "labels": ["doall0"]}])
 
-    assert (done.status, done.failed_at, done.substep) == ("refused", 1, "apply")
+    assert (done.status, done.failed_at, done.substep) == (BatchStatus.REFUSED, 1, BatchSubstep.APPLY)
     assert "takes 2 label" in done.reason
     assert sut.describe() == tree and sut.applied == []
 
@@ -108,13 +109,13 @@ def test_moves_without_a_scope_stay_argument_refusals(tmp_path: Path) -> None:
 def test_a_refused_batch_restores_made_by_last(tmp_path: Path) -> None:
     sut = session(tmp_path)
     applied = sut.apply_moves([first_fusion(sut)], verify=VerifyMode.NONE)
-    assert applied.status == "applied"
+    assert applied.status == BatchStatus.APPLIED
     before = sut.made_by_last
     assert before[0] == len(sut.applied) - 1 and len(before[1]) > 0
 
     refused = sut.apply_moves([{"kind": "doall-fusion", "labels": ["no_such_row", "doall0"]}], verify=VerifyMode.NONE)
 
-    assert refused.status == "refused"
+    assert refused.status == BatchStatus.REFUSED
     assert sut.made_by_last == before
 
 
@@ -127,7 +128,7 @@ def test_a_verify_spelling_outside_the_modes_is_refused_not_silently_skipped(tmp
 
     done = sut.apply_moves([first_fusion(sut)], verify=cast(VerifyMode, spelling))
 
-    assert done.status == "refused" and done.failed_at is None and done.substep == "apply"
+    assert done.status == BatchStatus.REFUSED and done.failed_at is None and done.substep == BatchSubstep.APPLY
     assert ", ".join(VERIFY_MODES) in done.reason and spelling in done.reason
     assert done.unchecked == "not checked (verify refused)"
     assert sut.describe() == tree and sut.applied == []
@@ -158,7 +159,7 @@ def test_a_stopped_size_without_a_baseline_time_names_it() -> None:
 # Reproducer: saved() shared KernelBuild objects so restore could not bring verdicts back
 def test_a_saved_checkpoint_keeps_its_own_build_verdicts(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    cut = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 10s (runaway kernel)"))
+    cut = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 10s (runaway kernel)", 10.0))
     sut.builds.update({"a": cut})  # type: ignore[dict-item]
 
     saved = sut.saved()
@@ -300,9 +301,9 @@ def test_restore_keeps_view_entries_made_after_the_checkpoint(tmp_path: Path) ->
 # Reproducer: forget_stopped_verdicts prefix-matched "timeout after 10s" past its stamp
 def test_forget_matches_the_full_limit_stamp(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    proper = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 10s (runaway kernel)"))
-    bare = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 10sextra"))
-    other = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 100s (runaway kernel)"))
+    proper = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 10s (runaway kernel)", 10.0))
+    bare = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 10sextra"))
+    other = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 100s (runaway kernel)", 100.0))
     sut.builds.update({"proper": proper, "bare": bare, "other": other})  # type: ignore[dict-item]
 
     sut.forget_stopped_verdicts(10.0)

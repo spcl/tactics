@@ -149,7 +149,7 @@ def test_hip_flags_carry_the_bench_gfx_target_never_native(monkeypatch: pytest.M
 
     assert "--offload-arch=gfx-marker" in built
     assert not any("native" in flag for flag in built)
-    assert all("--offload-arch=gfx-marker" in cells for _, cells in matrix)
+    assert all("--offload-arch=gfx-marker" in cell.flags for cell in matrix)
 
 
 # Reproducer (never remove): hip_base_flags ran the bench's detect_gfx (a rocminfo subprocess) on every HIP build.

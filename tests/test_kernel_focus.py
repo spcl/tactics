@@ -13,7 +13,7 @@ from dace import dtypes
 
 from tactics.records import KernelStatus
 from tactics.server import CALLS
-from tactics.session import CONTRACT_SUFFIX, KernelOutcome, Session
+from tactics.session import CONTRACT_SUFFIX, KernelOutcome, KernelProgress, Session
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -94,7 +94,10 @@ def test_write_kernel_answer_names_scope_and_times(tmp_path: Path) -> None:
 
     assert (written.kernel, written.status, written.remaining) == (first, KernelStatus.OK, (second,))
     assert written.before_us is not None and written.time_us is not None
-    assert {info.name: info.status for info in sut.list_kernels()} == {first: "edited", second: "untouched"}
+    assert {info.name: info.status for info in sut.list_kernels()} == {
+        first: KernelProgress.EDITED,
+        second: KernelProgress.UNTOUCHED,
+    }
 
 
 def test_write_kernel_refuses_the_read_only_contract(tmp_path: Path) -> None:
@@ -103,7 +106,7 @@ def test_write_kernel_refuses_the_read_only_contract(tmp_path: Path) -> None:
     refused = sut.write_kernel({f"{first}{CONTRACT_SUFFIX}": "anything"}, reps=1)
 
     assert refused.status is KernelStatus.REFUSED and "read-only" in refused.reason
-    assert {info.name: info.status for info in sut.list_kernels()}[first] == "untouched"
+    assert {info.name: info.status for info in sut.list_kernels()}[first] == KernelProgress.UNTOUCHED
 
 
 def test_done_kernel_clears_the_focus_and_names_the_next_untouched_kernel(tmp_path: Path) -> None:
@@ -113,7 +116,10 @@ def test_done_kernel_clears_the_focus_and_names_the_next_untouched_kernel(tmp_pa
 
     assert (done.kernel, done.next, done.remaining) == (first, second, (second,))
     assert sut.focus is None
-    assert {info.name: info.status for info in sut.list_kernels()} == {first: "done", second: "untouched"}
+    assert {info.name: info.status for info in sut.list_kernels()} == {
+        first: KernelProgress.DONE,
+        second: KernelProgress.UNTOUCHED,
+    }
 
 
 @pytest.mark.parametrize(

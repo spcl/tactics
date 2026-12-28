@@ -12,6 +12,7 @@ from typing import Any, cast
 import pytest
 from test_apply_moves import check, counted_checks, fusions, session, tiles
 
+from tactics.answer_models import BatchStatus, BatchSubstep
 from tactics.wire import VerifyMode
 
 #: A verify value that is none of batch, each or none, as a misconfigured or creative caller sends.
@@ -30,7 +31,7 @@ def test_an_unrecognized_verify_value_refuses_the_batch_and_applies_nothing(tmp_
 
     done = sut.apply_moves(tiles(sut, BATCH_MOVES), check(), verify=cast(VerifyMode, bad))
 
-    assert done.status == "refused" and f"not {bad!r}" in done.reason
+    assert done.status == BatchStatus.REFUSED and f"not {bad!r}" in done.reason
     assert sut.describe() == before and sut.applied == []
 
 
@@ -42,7 +43,9 @@ def test_verify_each_names_the_first_wrong_move(tmp_path: Path, monkeypatch: pyt
 
     done = sut.apply_moves(tiles(sut, 3), check(), verify=VerifyMode.EACH)
 
-    assert (done.status, done.failed_at, done.substep) == ("refused", 0, "check"), "the first wrong move is named"
+    assert (done.status, done.failed_at, done.substep) == (BatchStatus.REFUSED, 0, BatchSubstep.CHECK), (
+        "the first wrong move is named"
+    )
     assert seen == [1], "a check after the first move, the wrong one"
 
 
@@ -55,7 +58,7 @@ def test_a_batch_of_one_wrong_move_names_it(tmp_path: Path, monkeypatch: pytest.
 
     done = sut.apply_moves(tiles(sut, 1), check())
 
-    assert (done.status, done.failed_at, done.substep) == ("refused", 0, "check")
+    assert (done.status, done.failed_at, done.substep) == (BatchStatus.REFUSED, 0, BatchSubstep.CHECK)
     assert seen == [1], "the whole program the one move left"
 
 
@@ -69,7 +72,7 @@ def test_a_not_found_label_mid_batch_is_refused_and_restores_even_unchecked(tmp_
 
     done = sut.apply_moves(moves, check(), verify=VerifyMode.NONE)
 
-    assert (done.status, done.failed_at, done.substep) == ("refused", 1, "apply")
+    assert (done.status, done.failed_at, done.substep) == (BatchStatus.REFUSED, 1, BatchSubstep.APPLY)
     assert "no_such_row" in done.reason
     assert sut.describe() == before and sut.applied == []
 
@@ -81,11 +84,11 @@ def test_a_refused_batch_keeps_the_undo_stack_usable(tmp_path: Path, monkeypatch
     sut = session(tmp_path)
     before = sut.describe()
     first = sut.apply_moves(fusions(sut), verify=VerifyMode.NONE)
-    assert first.status == "applied"
+    assert first.status == BatchStatus.APPLIED
     seen = counted_checks(sut, monkeypatch, wrong_from=1)
 
     refused = sut.apply_moves(tiles(sut, 2), check())
 
-    assert refused.status == "refused" and refused.failed_at == 0, "the scanned prefix is named"
+    assert refused.status == BatchStatus.REFUSED and refused.failed_at == 0, "the scanned prefix is named"
     sut.apply_move("rollback", [])
     assert sut.describe() == before, "the change before the refused batch comes back"

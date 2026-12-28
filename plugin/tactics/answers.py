@@ -14,8 +14,19 @@ from typing import Any
 
 import pydantic
 
-from .answer_models import BatchResult, Move, MoveKind, MoveResult, Performance, PhaseStep, Restored, TuneResult
-from .records import Record, spelled
+from .answer_models import (
+    BatchResult,
+    Device,
+    Move,
+    MoveKind,
+    MoveResult,
+    Performance,
+    PhaseStep,
+    Restored,
+    StepStatus,
+    TuneResult,
+)
+from .records import Record
 
 #: What a list with nothing in it reads as.
 NONE = "none"
@@ -129,7 +140,7 @@ def shaped_line(status: str, fields: Sequence[str], reason: str, warning: str | 
 def result_line(result: MoveResult) -> str:
     """What a move did: its status, kind and labels, the rest as ``name=value``, then its reason and any warning."""
     fields = [result.kind, *result.labels, *extras(shown(result), RESULT_HEAD, {})]
-    return shaped_line(spelled(result.status), fields, result.reason, result.warning)
+    return shaped_line(result.status, fields, result.reason, result.warning)
 
 
 def lines[T](answer: dict[str, Any], model: type[Answer[list[T]]], line: Callable[[T], str]) -> dict[str, Any]:
@@ -306,7 +317,7 @@ def performance_answer(answer: dict[str, Any]) -> dict[str, Any]:
         text += table("kernels", [shown(kernel) for kernel in performance.kernels], ("name", "device"))
     text.append(" ".join(["program", *fields(shown(performance.structured))]))
     offloading = performance.offloading
-    if "gpu" in offloading.devices.values():
+    if Device.GPU in offloading.devices.values():
         text.append(" ".join(["offloading", *fields(shown(offloading), ("transfers",))]))
         if offloading.transfers:
             transfers = [shown(transfer) for transfer in offloading.transfers]
@@ -391,9 +402,9 @@ def phase_answer(answer: dict[str, Any], asks: bool = False, guides: str = "") -
     text = [f"{line}: {step.reason}" if step.reason else line, *fields(shown(step), PHASE_OWN)]
     if step.summary:
         text.append(step.summary)
-    if step.status == "moved" and (guide := guide_text(step.phase, guides)):
+    if step.status is StepStatus.MOVED and (guide := guide_text(step.phase, guides)):
         text.append(guide)
-    if asks and (step.status, step.phase) == ("moved", "kernels"):
+    if asks and step.status is StepStatus.MOVED and step.phase == "kernels":
         text.append(MISSED_MOVE)
     return {**wrapper(answer, ("result",)), "text": "\n".join(text)}
 

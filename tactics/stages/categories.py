@@ -108,7 +108,8 @@ class MoveTraits(Record):
     """Where one move kind acts and who answers for it."""
 
     kind: MoveName
-    device: Device = Device.BOTH
+    #: The device it is for. ``None``: either.
+    device: Device | None = None
     reach: Reach = Reach.BOTH
     #: The GPU backend that alone has the hardware. ``None``: every backend.
     backend: Backend | None = None

@@ -16,7 +16,7 @@ import pytest
 from dace.sdfg import nodes
 from helpers import canonicalize_unfused, three_stages
 
-from tactics.answer_models import ProgramReport
+from tactics.answer_models import BatchStatus, BatchSubstep, ProgramReport
 from tactics.records import Refusal
 from tactics.session import CheckData, Session
 from tactics.stages.performance import Reference
@@ -58,7 +58,7 @@ def test_a_batch_applies_every_move_and_rollback_takes_back_the_last(tmp_path: P
 
     done = sut.apply_moves([fusion, tile], check())
 
-    assert (done.status, len(done.results), done.unchecked) == ("applied", 2, "")
+    assert (done.status, len(done.results), done.unchecked) == (BatchStatus.APPLIED, 2, "")
     assert doalls(sut) == before - 1 + 1, "one fusion took a doall away, the tile added one"
     sut.apply_move("rollback", [])
     assert doalls(sut) == before - 1, "rollback takes back the tile only"
@@ -71,7 +71,7 @@ def test_a_refused_move_names_its_index_and_takes_the_whole_batch_back(tmp_path:
 
     done = sut.apply_moves([fusion, {"kind": "doall-fusion", "labels": ["no_such_row", "doall0"]}], check())
 
-    assert (done.status, done.failed_at, done.substep) == ("refused", 1, "apply")
+    assert (done.status, done.failed_at, done.substep) == (BatchStatus.REFUSED, 1, BatchSubstep.APPLY)
     assert "no_such_row" in done.reason
     assert sut.describe() == tree and sut.applied == []
 
@@ -82,7 +82,7 @@ def test_a_move_that_leaves_wrong_numbers_is_named_and_taken_back(tmp_path: Path
 
     done = sut.apply_moves(fusions(sut), check(offset=1.0))
 
-    assert (done.status, done.failed_at, done.substep) == ("refused", 0, "check")
+    assert (done.status, done.failed_at, done.substep) == (BatchStatus.REFUSED, 0, BatchSubstep.CHECK)
     assert "['C'] differ" in done.reason
     assert sut.describe() == tree
 
@@ -93,7 +93,7 @@ def test_without_a_reference_the_batch_applies_and_says_it_went_unchecked(tmp_pa
 
     done = sut.apply_moves(fusions(sut), CheckData(data.inputs, None, data.sizes))
 
-    assert done.status == "applied" and "no reference" in done.unchecked
+    assert done.status == BatchStatus.APPLIED and "no reference" in done.unchecked
 
 
 def tiles(sut: Session, count: int) -> list[dict[str, Any]]:
@@ -133,7 +133,7 @@ def test_a_right_batch_is_checked_once(tmp_path: Path, monkeypatch: pytest.Monke
 
     done = sut.apply_moves(tiles(sut, 3), check())
 
-    assert done.status == "applied"
+    assert done.status == BatchStatus.APPLIED
     assert seen == [3], "one check, of the program the batch leaves"
 
 
@@ -145,7 +145,7 @@ def test_a_wrong_batch_names_its_first_wrong_move(tmp_path: Path, monkeypatch: p
 
     done = sut.apply_moves(tiles(sut, 3), check())
 
-    assert (done.status, done.failed_at, done.substep) == ("refused", 1, "check")
+    assert (done.status, done.failed_at, done.substep) == (BatchStatus.REFUSED, 1, BatchSubstep.CHECK)
     assert seen == [3, 1, 2], "the last program, then prefixes from the first"
     assert sut.describe() == tree and sut.applied == []
 
@@ -167,7 +167,7 @@ def test_a_repaired_wrong_prefix_does_not_hide_the_first_failure_of_a_wrong_batc
 
     done = sut.apply_moves(tiles(sut, 4), check())
 
-    assert (done.status, done.failed_at) == ("refused", 0)
+    assert (done.status, done.failed_at) == (BatchStatus.REFUSED, 0)
     assert seen == [4, 1], "the second prefix is correct, but the first was already wrong"
 
 
@@ -187,7 +187,7 @@ def test_a_correct_final_batch_is_accepted_without_checking_a_wrong_intermediate
 
     done = sut.apply_moves(tiles(sut, 3), check())
 
-    assert done.status == "applied" and seen == [3]
+    assert done.status == BatchStatus.APPLIED and seen == [3]
 
 
 # Reproducer: a refused batch replaced a saturated undo history instead of restoring it (spcl/tactics#128)
@@ -196,7 +196,7 @@ def test_a_refused_batch_restores_a_full_rollback_history(tmp_path: Path) -> Non
     trees = [sut.describe()]
     for _ in range(UNDO_DEPTH):
         done = sut.apply_moves(tiles(sut, 1), verify=VerifyMode.NONE)
-        assert done.status == "applied"
+        assert done.status == BatchStatus.APPLIED
         trees.append(sut.describe())
 
     refused = sut.apply_moves(
@@ -204,7 +204,7 @@ def test_a_refused_batch_restores_a_full_rollback_history(tmp_path: Path) -> Non
         check(),
     )
 
-    assert refused.status == "refused" and sut.describe() == trees[-1]
+    assert refused.status == BatchStatus.REFUSED and sut.describe() == trees[-1]
     sut.apply_move("rollback", [])
     assert sut.describe() == trees[-2]
 
@@ -215,7 +215,7 @@ def test_verify_each_checks_after_every_move(tmp_path: Path, monkeypatch: pytest
 
     done = sut.apply_moves(tiles(sut, 3), check(), verify=VerifyMode.EACH)
 
-    assert (done.status, done.failed_at) == ("refused", 1)
+    assert (done.status, done.failed_at) == (BatchStatus.REFUSED, 1)
     assert seen == [1, 2], "a check after each move, up to the first wrong one"
 
 
@@ -225,7 +225,7 @@ def test_verify_none_checks_nothing_and_says_so(tmp_path: Path, monkeypatch: pyt
 
     done = sut.apply_moves(tiles(sut, 2), check(), verify=VerifyMode.NONE)
 
-    assert done.status == "applied" and seen == []
+    assert done.status == BatchStatus.APPLIED and seen == []
     assert "verify none" in done.unchecked
 
 
@@ -237,7 +237,7 @@ def test_a_batch_longer_than_the_cap_is_refused(tmp_path: Path) -> None:
 
     done = sut.apply_moves(too_long, verify=VerifyMode.NONE)
 
-    assert (done.status, done.failed_at, done.refusal) == ("refused", None, Refusal.ARGUMENT)
+    assert (done.status, done.failed_at, done.refusal) == (BatchStatus.REFUSED, None, Refusal.ARGUMENT)
     assert f"at most {UNDO_DEPTH} moves" in done.reason
     assert sut.describe() == tree and sut.applied == []
     assert ApplyMoves.model_json_schema()["properties"]["moves"]["maxItems"] == UNDO_DEPTH
@@ -257,7 +257,7 @@ def test_a_batch_build_error_is_not_blamed_on_move_zero(tmp_path: Path, monkeypa
 
     done = sut.apply_moves(tiles(sut, 2), check())
 
-    assert (done.status, done.failed_at, done.substep) == ("refused", 1, "check")
+    assert (done.status, done.failed_at, done.substep) == (BatchStatus.REFUSED, 1, BatchSubstep.CHECK)
     assert "could not build or run the program: c++: command not found" in done.reason
     assert len(builds) == 1, "no prefix is rebuilt to find a move to blame"
     assert sut.describe() == tree and sut.applied == []
@@ -280,6 +280,11 @@ def test_a_move_whose_build_fails_refuses_the_batch(tmp_path: Path, monkeypatch:
 
     done = sut.apply_moves(moves, check(), verify=VerifyMode.NONE)
 
-    assert (done.status, done.failed_at, done.substep, done.refusal) == ("refused", 1, "apply", Refusal.OTHER)
+    assert (done.status, done.failed_at, done.substep, done.refusal) == (
+        BatchStatus.REFUSED,
+        1,
+        BatchSubstep.APPLY,
+        Refusal.OTHER,
+    )
     assert "nvcc: build failed" in done.reason
     assert sut.describe() == tree and sut.applied == []

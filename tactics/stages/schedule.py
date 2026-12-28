@@ -22,6 +22,7 @@ from dace.libraries.standard.nodes.sync import (
     omp_nowait,
     reached,
 )
+from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion
 from dace.transformation.interstate.loop_to_map import control_flow_reads
 from dace.transformation.passes.analysis.analysis import StateReachability
@@ -68,11 +69,11 @@ class ScheduleEdit:
     stood for, which must still hold when the edit is applied again."""
 
     kernel: str
-    kind: str
+    kind: MoveName
     label: str
     what: str
     stream: int | None = None
-    sync: str | None = None
+    sync: SyncScope | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,7 +113,7 @@ class SyncNode:
 class DataEdge:
     """An edge leaving GPU work in a state the host issues it from: a host wait goes after its destination."""
 
-    edge: object  # a MultiConnectorEdge of ``state``
+    edge: MultiConnectorEdge[dace.Memlet]
     state: dace.SDFGState
 
 
@@ -152,7 +153,7 @@ def item_text(item: Item) -> str:
         return f"{item.node.scope.value}{stream} sync {item.state.label} in {item.state.parent_graph.label}"
     if isinstance(item, DataEdge):
         edge = item.edge
-        src, dst = node_name(item.state, edge.src), node_name(item.state, edge.dst)  # type: ignore[attr-defined]
+        src, dst = node_name(item.state, edge.src), node_name(item.state, edge.dst)
         return f"edge {src} -> {dst} in {item.state.label}"
     end = item.before.label if item.before is not None else "next iteration"
     return f"edge {item.after.label} -> {end} in {item.region.label}"
@@ -278,11 +279,11 @@ def apply_edit(sdfg: dace.SDFG, edit: ScheduleEdit, items: Mapping[str, Item] | 
             Refusal.UNKNOWN_LABEL,
         )
     match edit.kind:
-        case "assign-stream":
+        case MoveName.ASSIGN_STREAM:
             return assign_stream(found, edit.stream)
-        case "insert-sync":
+        case MoveName.INSERT_SYNC:
             return insert_sync(found, edit.sync)
-        case "remove-sync":
+        case MoveName.REMOVE_SYNC:
             return remove_sync(found)
     raise ValueError(f"no schedule move {edit.kind!r}; the moves are {', '.join(SCHEDULE_KINDS)}")
 
@@ -308,13 +309,16 @@ def component(state: dace.SDFGState, start: nodes.Node) -> list[nodes.Node]:
     return [start, *(n for n in reached(start, state.neighbors) if n is not start)]
 
 
-def insert_sync(item: Item, sync: str | None) -> Refused | None:
+def unknown_sync(sync: str | SyncScope | None) -> Refused:
+    return Refused(f"insert-sync takes sync {', '.join(SYNC_SCOPES)}, not {sync}.", Refusal.ARGUMENT)
+
+
+def insert_sync(item: Item, sync: SyncScope | None) -> Refused | None:
     """A host wait (``stream`` or ``device``) after a data edge leaving GPU work, or a grid barrier on a stage edge."""
-    scope = SYNC_SCOPES.get(sync or "")
-    if scope is None:
-        return Refused(f"insert-sync takes sync {', '.join(SYNC_SCOPES)}, not {sync}.", Refusal.ARGUMENT)
+    if sync not in SYNC_SCOPES.values():  # DaCe's scopes inside a thread block order no kernels
+        return unknown_sync(sync)
     if isinstance(item, StageEdge):
-        if scope != SyncScope.GRID:
+        if sync is not SyncScope.GRID:
             return Refused(
                 "an edge of a persistent kernel takes sync grid: a host wait cannot run inside it.", Refusal.ARGUMENT
             )
@@ -322,19 +326,19 @@ def insert_sync(item: Item, sync: str | None) -> Refused | None:
         return None
     if not isinstance(item, DataEdge):
         return wrong_item(INSERT_SYNC, item, "an edge")
-    if scope == SyncScope.GRID:
+    if sync is SyncScope.GRID:
         return Refused(
             "sync grid orders the stages of a persistent kernel; this edge leaves a launch.", Refusal.ARGUMENT
         )
     state, edge = item.state, item.edge
-    source = edge.src  # type: ignore[attr-defined]
+    source = edge.src
     issuer = state.entry_node(source) if isinstance(source, nodes.MapExit) else source
-    waits = Sync(f"wait_{node_name(state, source)}", scope=scope)
+    waits = Sync(f"wait_{node_name(state, source)}", scope=sync)
     state.add_node(waits)
-    if scope == SyncScope.STREAM:
+    if sync is SyncScope.STREAM:
         # the wiring of the streams gives it the connector of this stream, as it does every stream user
         waits.gpu_stream_id = stream_of(issuer)
-    after = edge.dst  # type: ignore[attr-defined]
+    after = edge.dst
     for successor in list(OrderedSet(state.successors(after))):
         state.add_nedge(waits, successor, dace.Memlet())
     state.add_nedge(after, waits, dace.Memlet())

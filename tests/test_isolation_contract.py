@@ -23,7 +23,9 @@ from typing import Any, Never, cast
 import dace
 import pytest
 
+from tactics.answer_models import Device
 from tactics.build import isolation
+from tactics.build.flags import FpMode
 from tactics.build.isolation import (
     ERROR_CHARS,
     HAS_AFFINITY,
@@ -37,7 +39,6 @@ from tactics.build.isolation import (
 from tactics.build.sdfg import build_linked_program
 from tactics.stages import kernel as kernel_stage
 from tactics.stages.kernel import (
-    KILLED_ERRORS,
     KILLED_REASON,
     KernelNumbers,
     KernelSource,
@@ -127,7 +128,7 @@ def test_a_segfault_is_reported_as_a_signal_and_the_parent_survives() -> None:
         return Done(ok=False)
 
     result = run_isolated(crash, Done, timeout=ISOLATION_TIMEOUT_S)
-    assert result == Failure(error=f"crashed (signal {int(signal.SIGSEGV)})")
+    assert result == Failure(error=f"crashed (signal {int(signal.SIGSEGV)})", signal=signal.SIGSEGV)
     assert run_isolated(lambda: Done(ok=True), Done, timeout=ISOLATION_TIMEOUT_S) == Done(ok=True)  # the sweep moves on
 
 
@@ -154,7 +155,9 @@ def test_an_explicit_timeout_cannot_extend_the_aggregate_run_limit(monkeypatch: 
     elapsed = time.perf_counter() - started
 
     assert isinstance(result, Failure)
-    assert isolation.timeout_reached(result.error, REMAINING_LIMIT_S), "the stopped child must not read as a failure"
+    assert isolation.timeout_reached(result.timeout_s, REMAINING_LIMIT_S), (
+        "the stopped child must not read as a failure"
+    )
     assert elapsed < ISOLATION_WAIT_S / 2, "the explicit timeout extended the aggregate call"
 
 
@@ -164,22 +167,28 @@ def killed_by_sigkill(payload: object = None) -> Done:
     return Done(ok=False)
 
 
+#: How a child killed by SIGKILL fails: a forked one and a spawned one.
+KILLED = (
+    Failure(error="crashed (signal 9)", signal=signal.SIGKILL),
+    Failure(error="crashed (exit code -9)", signal=signal.SIGKILL),
+)
+
+
 def test_a_child_killed_by_sigkill_fails_as_the_kernel_stage_reads_a_kill() -> None:
-    """Issue #126: the kernel stage tells a killed check (unchecked: out of memory) from a broken kernel by these
-    errors, so a forked and a spawned child must keep failing exactly so."""
+    """Issue #126: the kernel stage tells a killed check (unchecked: out of memory) from a broken kernel by its
+    signal, so a forked and a spawned child must keep failing exactly so."""
     forked = run_isolated(killed_by_sigkill, Done, timeout=ISOLATION_TIMEOUT_S)
     spawned = run_spawned(killed_by_sigkill, None, Done, timeout=ISOLATION_TIMEOUT_S)
-    assert isinstance(forked, Failure) and isinstance(spawned, Failure)
-    assert (forked.error, spawned.error) == KILLED_ERRORS
+    assert (forked, spawned) == KILLED
 
 
 class KilledForm:
-    """A kernel form whose measurement fails with ``error``, as a killed or crashed child does."""
+    """A kernel form whose measurement fails with ``failure``, as a killed or crashed child does."""
 
-    __slots__ = ("calls", "error", "succeed_first")
+    __slots__ = ("calls", "failure", "succeed_first")
 
-    def __init__(self, error: str, succeed_first: bool = False) -> None:
-        self.error = error
+    def __init__(self, failure: Failure, succeed_first: bool = False) -> None:
+        self.failure = failure
         self.succeed_first = succeed_first
         self.calls = 0
 
@@ -187,38 +196,37 @@ class KilledForm:
         self.calls += 1
         if self.succeed_first and self.calls == 1:
             return KernelNumbers(md_rel=0.0, within=True, time_us=1.0)
-        return Failure(error=self.error)
+        return self.failure
 
 
 # Reproducer: poisson_cg_3d extcall_for0's OOM-killed check was reported as a kernel bug (spcl/tactics#126)
-@pytest.mark.parametrize("error", KILLED_ERRORS)
+@pytest.mark.parametrize("failure", KILLED)
 def test_a_killed_kernel_check_is_unchecked_and_a_crash_is_still_a_failure(
-    monkeypatch: pytest.MonkeyPatch, error: str
+    monkeypatch: pytest.MonkeyPatch, failure: Failure
 ) -> None:
     """Issue #126: poisson_cg_3d's extcall_for0, about 63 GB in its check child at XL, was killed on its slot's NUMA
     node, and the agent was told to fix the kernel. A kill now says the whole program checks it; a segfault still
     asks for a fix."""
     workload = Workload({}, {})
     probe = Probe(workload, workload, {})
-    src = cast(KernelSource, SimpleNamespace(device="cpu"))
-    monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: KilledForm(error))
-    killed = measure_kernel(Path("k.a"), src, probe, 1, "strict-ieee")
+    src = cast(KernelSource, SimpleNamespace(device=Device.CPU))
+    monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: KilledForm(failure))
+    killed = measure_kernel(Path("k.a"), src, probe, 1, FpMode.STRICT_IEEE)
     assert killed.unchecked == KILLED_REASON and not killed.error
-    monkeypatch.setattr(
-        kernel_stage, "kernel_form", lambda device: KilledForm(f"crashed (signal {int(signal.SIGSEGV)})")
-    )
-    crashed = measure_kernel(Path("k.a"), src, probe, 1, "strict-ieee")
+    segfault = Failure(error=f"crashed (signal {int(signal.SIGSEGV)})", signal=signal.SIGSEGV)
+    monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: KilledForm(segfault))
+    crashed = measure_kernel(Path("k.a"), src, probe, 1, FpMode.STRICT_IEEE)
     assert crashed.error and not crashed.unchecked
 
 
 # Reproducer: a SIGKILL in the second, timed measurement was reported as a kernel bug (spcl/tactics#126)
 def test_a_kill_in_the_timed_measurement_is_also_unchecked(monkeypatch: pytest.MonkeyPatch) -> None:
     probe = Probe(Workload({}, {}), Workload({}, {}), {})
-    src = cast(KernelSource, SimpleNamespace(device="cpu"))
-    form = KilledForm(KILLED_ERRORS[0], succeed_first=True)
+    src = cast(KernelSource, SimpleNamespace(device=Device.CPU))
+    form = KilledForm(KILLED[0], succeed_first=True)
     monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: form)
 
-    killed = measure_kernel(Path("k.a"), src, probe, 1, "strict-ieee")
+    killed = measure_kernel(Path("k.a"), src, probe, 1, FpMode.STRICT_IEEE)
 
     assert form.calls == 2 and killed.unchecked == KILLED_REASON and not killed.error
 
@@ -428,10 +436,10 @@ def test_without_a_cpu_mask_call_a_child_runs_on_every_cpu_and_restricting_is_a_
     """On an OS with no CPU-mask call (macOS) the import must not fail: a child gets every CPU, and narrowing only
     records the set."""
     monkeypatch.setattr(isolation, "HAS_AFFINITY", False)
-    monkeypatch.setattr(isolation, "CHILD_CPUS", isolation.ChildCpus(isolation.process_cpus()))
+    monkeypatch.setattr(isolation, "CHILD_PLACEMENT", isolation.ChildPlacement(isolation.process_cpus(), set()))
 
-    assert isolation.CHILD_CPUS.cpus == set(range(os.cpu_count() or 1))
+    assert isolation.CHILD_PLACEMENT.cpus == set(range(os.cpu_count() or 1))
     restrict_cpus({0})
-    assert isolation.CHILD_CPUS.cpus == {0}
+    assert isolation.CHILD_PLACEMENT.cpus == {0}
     child = run_isolated(lambda: Answer(value=1, name="ok"), Answer)
     assert child == Answer(value=1, name="ok")

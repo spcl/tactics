@@ -61,7 +61,7 @@ def applied_everywhere(session: Session, kind: str, where: str) -> tuple[int, li
         done = trial.apply_move(kind, list(move.labels))
         site = f"{where} site {index} {list(move.labels)}"
         if done.status is not MoveStatus.APPLIED:
-            failures.append(f"{site}: offered but {done.status.name.lower()}: {done.reason}")
+            failures.append(f"{site}: offered but {done.status}: {done.reason}")
             continue
         failed = fixed_point_failure(trial, site)
         if failed:

@@ -35,6 +35,9 @@
 - **Typed answers**: the answers an agent reads are rendered from typed models. `MoveResult`, `Performance`,
   `MoveKind` and the other answer classes are defined in `tactics.answer_models`, no longer in the session and stages.
   A judge answer that does not fit its model raises with the tool's name.
+- **Outcomes are string enums** *(breaking)*: `MoveStatus`, `KernelStatus` and `Refusal` members are their JSON text, so
+  `print(result.status)` reads `applied`. A device, an FP mode and the status of a batch, phase step, request and kernel
+  are enums too, and `Session.fastest` holds the fastest version by measure (`fastest_half` is gone).
 - **Move categories** *(breaking)*: eight categories with a device and reach per move replace the move families. Rename
   `TACTICS_DISABLED_FAMILIES` to `TACTICS_DISABLED_MOVES`, and name categories or move kinds in it
   (`docs/move-categories.rst`). `tactics.stages.families` is now `tactics.stages.categories`. One-node bench sessions
@@ -82,7 +85,8 @@
   `IndexConstraint`).
 
 - `optimize_icon_vt_sdfg` and `offset_fortran_loops` (the ICON VT recipe is the one way), `gpu_block`, the solution
-  `cloudsc_nproma`, `Script.apply(scope=)`, `attribute_moves --schema`, `maxdiff` and `preserve_interface`.
+  `cloudsc_nproma`, `IconTarget` (`tactics.answer_models.Device` replaces it), `Script.apply(scope=)`,
+  `attribute_moves --schema`, `maxdiff` and `preserve_interface`.
 
 ### Fixed
 

@@ -13,8 +13,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from tactics.answer_models import Device
 from tactics.build.isolation import sealed_argv
-from tactics.build.toolchain import COMPILE_TIMEOUT_S, captured, compiler_family, openmp_compile_flags
+from tactics.build.toolchain import COMPILE_TIMEOUT_S, Family, captured, compiler_family, openmp_compile_flags
 from tactics.stages.kernel import KernelSource, KernelVerdict
 from tactics.stages.scopes import KERNEL_PREFIX
 
@@ -99,7 +100,7 @@ def remark_flags(compiler: str) -> list[str]:
         return ["-Xptxas", "-v"]
     if Path(compiler).name.startswith("hipcc"):
         return ["-Rpass-analysis=kernel-resource-usage"]
-    if compiler_family(compiler) == "llvm":
+    if compiler_family(compiler) is Family.LLVM:
         return ["-Rpass-missed=loop-vectorize", "-Rpass-analysis=loop-vectorize"]
     return ["-fopt-info-vec-missed"]
 
@@ -107,7 +108,7 @@ def remark_flags(compiler: str) -> list[str]:
 def compiler_remarks(src: KernelSource, compiler: str, flags: list[str]) -> str:
     """The remarks of one extra compile of each of the kernel's units, to objects that are thrown away. The build
     error text when one does not compile. A GPU kernel's register use and spills are in its device unit."""
-    extra = [] if src.device == "gpu" else openmp_compile_flags(compiler)
+    extra = [] if src.device == Device.GPU else openmp_compile_flags(compiler)
     kept = [f for f in flags if f != "-shared"]
     with tempfile.TemporaryDirectory(prefix="nf_remarks_") as scratch:
         cmds = [

@@ -14,6 +14,7 @@ from dace.sdfg.state import LoopRegion, SDFGState
 from dace.transformation.helpers import nest_state_subgraph
 from dace.transformation.passes.canonicalize.untile_loops import UntileLoops
 
+from tactics.ir.comm import Place
 from tactics.ir.introspect import Row
 from tactics.records import Refusal, Refused
 from tactics.stages.lib_motion import split_at, split_part, started
@@ -90,7 +91,7 @@ def test_a_lost_call_row_is_refused_not_lost() -> None:
     _, state, ghost, entry = ghost_call()
     row: Row = (ghost, state)
 
-    result = plan_lib_move_at_doall(row, (entry, state), "after")
+    result = plan_lib_move_at_doall(row, (entry, state), Place.AFTER)
 
     assert isinstance(result, Refused)
     assert result.refusal is Refusal.UNKNOWN_LABEL
@@ -109,7 +110,7 @@ def test_a_duplicated_call_label_is_refused() -> None:
     _, state, first, _, entry = duplicated_calls()
     row: Row = (first, state)
 
-    result = plan_lib_move_at_doall(row, (entry, state), "after")
+    result = plan_lib_move_at_doall(row, (entry, state), Place.AFTER)
 
     assert isinstance(result, Refused)
     assert result.refusal is Refusal.UNKNOWN_LABEL
@@ -184,7 +185,7 @@ def copy_setup() -> tuple[dace.SDFG, SDFGState, nodes.Tasklet, nodes.MapEntry]:
 def test_a_stale_lib_after_is_refused_and_changes_nothing() -> None:
     sdfg, state, call, entry = copy_setup()
     row: Row = (call, state)
-    plan = plan_lib_move_at_doall(row, (entry, state), "after")
+    plan = plan_lib_move_at_doall(row, (entry, state), Place.AFTER)
     assert isinstance(plan, Rewrite)
     split = plan_split_doall((entry, state), {"i": "2"})
     assert isinstance(split, Rewrite)
@@ -220,10 +221,8 @@ def test_schedule_text_refuses_an_unknown_schedule() -> None:
     _, _, entry = one_map()
     setattr(entry.map, "_omp_schedule", "bogus")  # bypasses the property guard, as stale state can
 
-    result = schedule_text(entry)
-
-    assert isinstance(result, Refused)
-    assert result.refusal is Refusal.ARGUMENT
+    with pytest.raises(ValueError, match="has schedule bogus, which set-schedule-cpu does not take; it takes"):
+        schedule_text(entry)
 
 
 # Reproducer (item 12): `started` was not idempotent: starting an already-started row hit the `Send`/`Recv`

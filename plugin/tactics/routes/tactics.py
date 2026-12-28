@@ -34,7 +34,15 @@ from hpcagent_bench.plugin_api import (
 )
 from hpcagent_bench_plugins.tactics.mcp_endpoint import Outcome, mcp_answer
 
-from tactics.answer_models import Performance, Restored, TuneResult
+from tactics.answer_models import (
+    BatchResult,
+    MoveResult,
+    Performance,
+    PhaseStep,
+    Restored,
+    TunedValueStatus,
+    TuneResult,
+)
 from tactics.plugin_record import (
     JOURNAL_LINE,
     PLUGIN,
@@ -59,10 +67,13 @@ from tactics.server import (
     move_text,
     session_preset,
 )
+from tactics.session import KernelOutcome, PlaceResult
 from tactics.settings import TacticsSettings
 from tactics.stages.authored import load_catalogue
 from tactics.stages.categories import category_of
+from tactics.stages.finalize import Final
 from tactics.stages.moves import ROLLBACK, size_argument
+from tactics.stages.requests import RequestResult
 from tactics.wire import CALL_REPORT, IDENTITY, MCP_PATH, ROUTE, TOOLS
 
 #: What a tool that needs no device holds instead of a slot.
@@ -154,27 +165,26 @@ def call_entry(name: str, arguments: dict[str, Any], reply: Reply, tokens: objec
     the agent forced a move past the compiler's check, and the agent's cumulative tokens when it made the call (the
     bench sends them with every call)."""
     result = reply.result
-    dumped = result.model_dump(mode="json") if isinstance(result, pydantic.BaseModel) else result
-    outcome = dumped if isinstance(dumped, dict) and "status" in dumped else {}
     if reply.error:
         status = "failed"
-    elif outcome:
-        status = str(outcome["status"])
+    elif isinstance(result, (MoveResult, PlaceResult, KernelOutcome, PhaseStep, BatchResult, RequestResult)):
+        status = result.status.value
     elif name == "get_performance":
         status = "restored" if isinstance(result, Restored) and result.rolled_back else "ok"
     elif name == "tune_move":
-        kept = list(result.values) if isinstance(result, TuneResult) else []
-        status = "kept" if any(value.status == "kept" for value in kept) else "ok"
+        tried = result.values if isinstance(result, TuneResult) else []
+        status = "kept" if any(value.status is TunedValueStatus.KEPT for value in tried) else "ok"
     else:
         status = "applied" if name in CHANGING else "ok"
     kind = arguments.get("kind")
+    refusal = result.refusal if isinstance(result, (MoveResult, BatchResult, RequestResult)) else None
     return CallEntry(
         tool=name,
         kind=kind if isinstance(kind, str) else None,
         category=category_of(kind) if isinstance(kind, str) else None,
         status=status,
-        refusal=str(outcome.get("refusal") or ""),
-        forced=bool(outcome.get("forced", False)),
+        refusal=refusal.value if refusal is not None else "",
+        forced=isinstance(result, (MoveResult, BatchResult)) and result.forced,
         forced_moves=reply.forced_moves,
         phase=TOOLS[name].label,
         tokens=tokens if isinstance(tokens, int) else None,
@@ -201,15 +211,13 @@ def logged_calls(episode_id: str, kernel: str) -> list[LoggedCall]:
     return [LoggedCall(index=index, **entry.model_dump()) for index, entry in enumerate(entries)]
 
 
-def keep_episode_record(episode_id: str, kernel: str, final: object, settings: RunSettings) -> None:
+def keep_episode_record(episode_id: str, kernel: str, final: Final, settings: RunSettings) -> None:
     """The plugin record of the episode so far (``docs/plugin-record.rst``), written at every finalize, since a graded
     submission always follows one; a later write replaces it."""
     try:
         calls = logged_calls(episode_id, kernel)
-        dumped = final.model_dump(mode="json") if isinstance(final, pydantic.BaseModel) else final
-        kernels = dumped.get("kernels") if isinstance(dumped, dict) else None
         journal = [journal_entry(*call) for call in journal_of(episode_id, kernel)]
-        kept = episode_record(kernel, calls, journal, len(kernels) if isinstance(kernels, dict) else 0, settings)
+        kept = episode_record(kernel, calls, journal, len(final.kernels), settings)
         keep_capped(lambda data: keep_record(episode_root(episode_id), PLUGIN, SCHEMA, data), kept)
     except (LookupError, OSError, ValueError) as err:
         print(f"tactics: the plugin record of {episode_id} was not written: {err}", file=sys.stderr)
@@ -332,7 +340,7 @@ def repeats_of(call: Call, reply: Reply) -> list[Call]:
     if name == "tune_move":
         if not isinstance(reply.result, TuneResult):
             raise LookupError(f"repeating {name} needs what it measured, got {reply.result!r}")
-        kept = [value.sizes for value in reply.result.values if value.status == "kept"]
+        kept = [value.sizes for value in reply.result.values if value.status is TunedValueStatus.KEPT]
         if not kept:
             return []
         move = {
@@ -484,7 +492,7 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
             reply = run_call(episode, judge, episode_id, kernel, (name, args.model_dump()), gone, held)
             # under the episode's lock, so the log follows the order the calls ran in
             log_call(episode_id, kernel, call_entry(name, args.model_dump(), reply, tokens))
-            if name == "finalize" and not reply.error:
+            if isinstance(reply.result, Final):
                 keep_episode_record(episode_id, kernel, reply.result, settings)
         except LookupError as err:
             error = f"{name}: the session could not start: {err}"

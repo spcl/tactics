@@ -19,7 +19,6 @@ import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -138,7 +137,7 @@ def status_of(reply: Reply) -> str:
     if reply.error:
         return "error"
     status = vars(reply.result).get("status") if isinstance(reply.result, BaseModel) else None
-    return str(status.name.lower() if isinstance(status, Enum) else status) if status is not None else "ok"
+    return str(status) if status is not None else "ok"
 
 
 def tool_name(name: str) -> str:

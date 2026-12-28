@@ -19,6 +19,7 @@ from dace.sdfg import nodes
 from tactics.answer_models import OffloadReport, Performance, ProgramReport, TunedValue, TunedValueStatus
 from tactics.build import isolation
 from tactics.build.arena import TIMED_BUDGET_S
+from tactics.build.flags import FpMode
 from tactics.records import MoveStatus
 from tactics.server import answer
 from tactics.session import (
@@ -196,7 +197,7 @@ def faked_by_tile_size(
         clock[0] += seconds_each
         size = tile_size(self.sdfg)
         if size in runaway:
-            program = ProgramReport(error=f"timeout after {limit:.0f}s (runaway kernel)")
+            program = ProgramReport(error=f"timeout after {limit:.0f}s (runaway kernel)", timeout_s=limit)
         else:
             correct = now_correct or size != 0
             program = first[0].structured.model_copy(update={"time_us": times_us[size], "correct": correct})
@@ -260,10 +261,10 @@ def test_without_a_correct_program_to_compare_a_size_gets_only_the_budget(
 
 def test_a_kernel_check_the_lowered_limit_cut_is_measured_again_later(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    cut = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 100s (runaway kernel)"))
-    hung = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 900s (runaway kernel)"))
-    fine = SimpleNamespace(verdict=failed_verdict("strict-ieee", "crashed (signal 9)"))
-    remaining = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 75s (runaway kernel)"))
+    cut = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 100s (runaway kernel)", 100.0))
+    hung = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 900s (runaway kernel)", 900.0))
+    fine = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "crashed (signal 9)"))
+    remaining = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 75s (runaway kernel)", 75.0))
     sut.builds.update({"a": cut, "b": hung, "c": fine, "d": remaining})  # type: ignore[dict-item]
 
     sut.forget_stopped_verdicts(100.0)
@@ -318,7 +319,7 @@ def test_all_size_children_share_one_absolute_tuning_deadline(tmp_path: Path, mo
 def test_a_child_stopped_by_the_remaining_call_budget_is_not_a_failure(tmp_path: Path) -> None:
     sut = session(tmp_path)
     remaining = 0.25 * TUNE_BUDGET_S
-    report = ProgramReport(error=f"timeout after {remaining:.0f}s (runaway kernel)")
+    report = ProgramReport(error=f"timeout after {remaining:.0f}s (runaway kernel)", timeout_s=remaining)
     now = TunedValue(status=TunedValueStatus.NOW, time_us=200e6, correct=True)
 
     value = sut.tuned_value([4], report, TUNE_BUDGET_S, now, budget_bound=True)

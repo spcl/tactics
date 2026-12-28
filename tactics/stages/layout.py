@@ -26,7 +26,6 @@ from relayout.ops import Action, ArraySpec, Operation, Requests, Unzip, UnzipCom
 from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.passes.sdfg.split_complex import complex_arrays, split_complex, with_copies
 from relayout.passes.single_node import unapplied
-from relayout.requests import parse_operation
 
 from tactics.stages.categories import MoveName
 from tactics.stages.expand import gpu_backend
@@ -108,28 +107,23 @@ def arrays_named(op: Operation, program: dace.SDFG) -> set[str]:
     return Requests(operations=(op,)).named()
 
 
-def names_locals(raw: Mapping[str, object], program: dace.SDFG) -> bool:
-    """Whether the operation ``raw`` names only arrays ``program`` makes itself (else it lays out arguments)."""
-    try:
-        op = parse_operation(dict(raw), "operation")
-    except ValueError:
-        return False
+def names_locals(op: Operation, program: dace.SDFG) -> bool:
+    """Whether ``op`` names only arrays ``program`` makes itself (else it lays out arguments)."""
     existing = arrays_named(op, program) & set(program.arrays)
     return bool(existing) and existing <= set(locals_of(program))
 
 
-def checked_operation(raw: Mapping[str, object], allowed: tuple[Action, ...], scope: str) -> Operation:
-    """``raw`` as an operation in ``allowed``: one relayout rewrites the program for."""
-    op = parse_operation(dict(raw), "operation")
+def checked_operation(op: Operation, allowed: tuple[Action, ...], scope: str) -> Operation:
+    """``op``, which is one of ``allowed``: one relayout rewrites the program for."""
     if op.action not in allowed:
         other = " (an array's type changes with change-precision)" if op.action is Action.CAST else ""
         raise ValueError(f"relayout takes one of {[a.value for a in allowed]}{scope}; not {op.action.value!r}{other}.")
     return op
 
 
-def local_operation(raw: Mapping[str, object], program: dace.SDFG) -> Operation:
-    """``raw`` as an operation on arrays ``program`` makes itself."""
-    return checked_operation(raw, LOCAL_ACTIONS, " on an internal array")
+def local_operation(op: Operation) -> Operation:
+    """``op``, which lays out arrays a program makes itself."""
+    return checked_operation(op, LOCAL_ACTIONS, " on an internal array")
 
 
 def arguments(program: dace.SDFG) -> dict[str, data.Array]:
@@ -137,11 +131,9 @@ def arguments(program: dace.SDFG) -> dict[str, data.Array]:
     return arrays(program, False)
 
 
-def layout_operation(
-    raw: Mapping[str, object], program: dace.SDFG, distributed: frozenset[str] = frozenset()
-) -> Operation:
-    """``raw`` as a ``relayout`` operation on an argument of ``program`` (:func:`argument_operation`)."""
-    return argument_operation(checked_operation(raw, LAYOUT_ACTIONS, ""), program, distributed)
+def layout_operation(op: Operation, program: dace.SDFG, distributed: frozenset[str] = frozenset()) -> Operation:
+    """``op``, which lays out an argument of ``program`` (:func:`argument_operation`)."""
+    return argument_operation(checked_operation(op, LAYOUT_ACTIONS, ""), program, distributed)
 
 
 def argument_operation(op: Operation, program: dace.SDFG, distributed: frozenset[str] = frozenset()) -> Operation:

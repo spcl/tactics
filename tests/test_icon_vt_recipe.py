@@ -21,7 +21,8 @@ from dace.transformation.passes.config_propagation import specialize_variant
 from dace.transformation.passes.finalize.finalize import finalize_for_target, offload_to_gpu
 from test_storage_moves import transient_in_a_doall_body
 
-from tactics import IconTarget, IconVtConfig, Session, apply_icon_vt_recipe
+from tactics import IconVtConfig, Session, apply_icon_vt_recipe
+from tactics.answer_models import Device
 from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.recipes.icon_vt import ICON_VT_FIXED_CONFIG, run_perfect_nests, run_storage_moves
 from tactics.server import Setup, bench_draw, started_session
@@ -62,7 +63,7 @@ def icon_vt_mini(
 def test_apply_icon_vt_recipe_drives_session_moves_and_compresses_no_index() -> None:
     sdfg = icon_vt_mini.to_sdfg(simplify=True)
     session = Session(sdfg, sizes={"NLEV": 8, "NPROMA": 64})
-    cfg = IconVtConfig(target=IconTarget.CPU, config_values={"lvn_only": 0}, tile_sizes=(16,))
+    cfg = IconVtConfig(target=Device.CPU, config_values={"lvn_only": 0}, tile_sizes=(16,))
 
     report = apply_icon_vt_recipe(session, cfg)
 
@@ -306,7 +307,7 @@ def test_the_recipe_keeps_every_fill_of_the_bench_vt_before_the_reduction_into_i
     assert fills_not_before_their_reduction(session.sdfg) == []
 
     apply_icon_vt_recipe(
-        session, IconVtConfig(target=IconTarget.GPU, config_values={**ICON_VT_FIXED_CONFIG, "istep": 1, "lvn_only": 0})
+        session, IconVtConfig(target=Device.GPU, config_values={**ICON_VT_FIXED_CONFIG, "istep": 1, "lvn_only": 0})
     )
 
     assert any(e.data.wcr is not None for state in session.sdfg.states() for e in state.edges())

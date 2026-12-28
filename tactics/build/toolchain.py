@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import enum
 import functools
 import hashlib
 import logging
@@ -133,12 +134,21 @@ def tool_path(name: str) -> str:
     return found
 
 
+class Family(enum.StrEnum):
+    """A compiler family: which flags its compilers take. Intel's take LLVM's, but for the FP modes."""
+
+    GNU = "gnu"
+    LLVM = "llvm"
+    INTEL = "intel"
+
+
 @functools.lru_cache(maxsize=None, typed=True)
-def compiler_family(compiler: str) -> str:
+def compiler_family(compiler: str) -> Family:
     """``llvm`` (clang, flang, icx, icpx, ifx, and ROCm's clang-based hipcc, amdclang) or ``gnu`` (gcc, g++, gfortran,
     default)."""
     base = Path(compiler).name.lower()
-    return "llvm" if "clang" in base or "flang" in base or base.startswith(("icx", "icpx", "ifx", "hipcc")) else "gnu"
+    llvm = "clang" in base or "flang" in base or base.startswith(("icx", "icpx", "ifx", "hipcc"))
+    return Family.LLVM if llvm else Family.GNU
 
 
 def tool_stdout(cmd: list[str], timeout: float = PROBE_TIMEOUT_S) -> str | None:
@@ -232,13 +242,13 @@ def library_flags(soname: str, compiler: str) -> list[str]:
 
 def openmp_compile_flags(compiler: str) -> list[str]:
     """Compile with OpenMP against libomp: an LLVM compiler selects it by name, gcc fixes it at link time."""
-    return ["-fopenmp=libomp"] if compiler_family(compiler) == "llvm" else ["-fopenmp"]
+    return ["-fopenmp=libomp"] if compiler_family(compiler) is Family.LLVM else ["-fopenmp"]
 
 
 def openmp_link_flags(compiler: str) -> list[str]:
     """Link libomp and no other runtime. A bare ``-fopenmp`` would pull in gcc's libgomp."""
     flags = library_flags(LIBOMP, compiler)
-    if compiler_family(compiler) == "llvm":
+    if compiler_family(compiler) is Family.LLVM:
         return ["-fopenmp=libomp", *[f for f in flags if not f.startswith("-l")]]
     return flags
 
@@ -400,9 +410,9 @@ class Toolchain:
     cxx: str
 
     @property
-    def fp_family(self) -> str:
+    def fp_family(self) -> Family:
         """Flag-matrix FP family: Intel is its own (defaults to -fp-model=fast) despite being clang-based."""
-        return "intel" if self.name == "intel" else compiler_family(self.cxx)
+        return Family.INTEL if self.name == "intel" else compiler_family(self.cxx)
 
 
 #: family name -> its C++ compiler.

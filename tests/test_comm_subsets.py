@@ -8,7 +8,7 @@ from comm_rank_programs import halo_in_place, halo_stencil
 from dace.libraries.comm.nodes import Waitall
 from dace.sdfg import nodes
 
-from tactics.ir.comm import CommClass, comm_class
+from tactics.ir.comm import CommClass, Place, comm_class
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.lib_motion import accessed, plan_lib_motion
@@ -47,12 +47,12 @@ def test_the_wait_crosses_the_interior_update_but_not_the_boundary_one_and_names
     sdfg, wait = canonical_halo()
     interior, _ = neighbors(sdfg, wait)
     assert interior, "the interior update runs between the starts and the wait"
-    plan = plan_lib_motion(wait, (interior[0], None), "before")
+    plan = plan_lib_motion(wait, (interior[0], None), Place.BEFORE)
     assert not isinstance(plan, str), plan
 
     _, boundary = neighbors(sdfg, wait)
     assert boundary, "the boundary update reads the ghost cells after the wait"
-    refused = plan_lib_motion(wait, (boundary[-1], None), "after")
+    refused = plan_lib_motion(wait, (boundary[-1], None), Place.AFTER)
     assert isinstance(refused, str) and "reads ap[" in refused and "(the call: ap[" in refused, refused
 
 

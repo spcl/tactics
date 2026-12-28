@@ -18,7 +18,7 @@ from tactics.run_settings import RunSettings
 from tactics.server import answer, applied, request_named_transformation
 from tactics.session import REQUESTS_QUESTION, Session
 from tactics.stages.finalize import BenchTarget
-from tactics.stages.requests import Example
+from tactics.stages.requests import Example, RequestStatus
 from tactics.wire import MIN_EXAMPLES
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -51,7 +51,7 @@ def test_a_request_whose_examples_pass_is_recorded_and_the_program_stays(tmp_pat
 
     result = sut.request_transformation("reciprocal-division", "x / c -> x * (1/c)", [row], division_by_reciprocal())
 
-    assert (result.status, result.reason) == ("recorded", "")
+    assert (result.status, result.reason) == (RequestStatus.RECORDED, "")
     assert [request.name for request in sut.requests] == ["reciprocal-division"]
     assert sut.describe() == tree
 
@@ -63,8 +63,8 @@ def test_too_few_examples_or_an_unknown_row_are_refused_with_their_class(tmp_pat
     few = sut.request_transformation("r", "d", [row], division_by_reciprocal()[: MIN_EXAMPLES - 1])
     unknown = sut.request_transformation("r", "d", ["doall99"], division_by_reciprocal())
 
-    assert (few.status, few.refusal) == ("refused", Refusal.ARGUMENT)
-    assert (unknown.status, unknown.refusal) == ("refused", Refusal.UNKNOWN_LABEL)
+    assert (few.status, few.refusal) == (RequestStatus.REFUSED, Refusal.ARGUMENT)
+    assert (unknown.status, unknown.refusal) == (RequestStatus.REFUSED, Refusal.UNKNOWN_LABEL)
     assert sut.requests == []
 
 
@@ -74,7 +74,7 @@ def test_a_pair_that_computes_something_else_is_refused(tmp_path: Path) -> None:
 
     result = sut.request_transformation("r", "d", [a_row(sut)], wrong)
 
-    assert result.status == "refused" and "different values in b" in result.reason
+    assert result.status == RequestStatus.REFUSED and "different values in b" in result.reason
 
 
 def test_a_pair_that_is_one_program_after_canonicalization_asks_for_nothing(tmp_path: Path) -> None:
@@ -83,7 +83,7 @@ def test_a_pair_that_is_one_program_after_canonicalization_asks_for_nothing(tmp_
 
     result = sut.request_transformation("r", "d", [a_row(sut)], same)
 
-    assert result.status == "refused" and "asks for nothing" in result.reason
+    assert result.status == RequestStatus.REFUSED and "asks for nothing" in result.reason
 
 
 def test_an_example_that_copies_the_reference_source_is_refused(tmp_path: Path) -> None:
@@ -93,7 +93,7 @@ def test_an_example_that_copies_the_reference_source_is_refused(tmp_path: Path) 
 
     result = sut.request_transformation("r", "d", [a_row(sut)], examples, reference=reference)
 
-    assert result.status == "refused" and "copies the task's reference" in result.reason
+    assert result.status == RequestStatus.REFUSED and "copies the task's reference" in result.reason
 
 
 # Reproducer (never remove): an example copied from the tree's printed bodies or from the staged C reference passed
@@ -104,7 +104,7 @@ def test_an_example_copied_from_the_printed_tree_is_refused(tmp_path: Path) -> N
 
     result = request_named_transformation(sut, "r", "d", [a_row(sut)], examples)
 
-    assert result.status == "refused" and "copies the task's reference" in result.reason
+    assert result.status == RequestStatus.REFUSED and "copies the task's reference" in result.reason
     assert sut.requests == []
 
 
@@ -116,7 +116,7 @@ def test_an_example_copied_from_the_staged_c_reference_is_refused(tmp_path: Path
 
     result = request_named_transformation(sut, "r", "d", [a_row(sut)], examples)
 
-    assert result.status == "refused" and "copies the task's reference" in result.reason
+    assert result.status == RequestStatus.REFUSED and "copies the task's reference" in result.reason
 
 
 def c_loop(body: str) -> str:
@@ -134,7 +134,7 @@ def test_a_request_may_give_its_pairs_in_c(tmp_path: Path) -> None:
         "reciprocal-division", "x / c -> x * (1/c)", [a_row(sut)], c_division_by_reciprocal()
     )
 
-    assert (result.status, result.reason) == ("recorded", "")
+    assert (result.status, result.reason) == (RequestStatus.RECORDED, "")
     assert all(example.language == "c" for example in sut.requests[0].examples)
 
 
@@ -149,8 +149,8 @@ def test_a_c_pair_that_does_not_compile_or_does_not_change_is_refused(tmp_path: 
     not_c = sut.request_transformation("r", "d", [a_row(sut)], broken)
     unchanged = sut.request_transformation("r", "d", [a_row(sut)], same)
 
-    assert not_c.status == "refused" and "does not compile as C" in not_c.reason
-    assert unchanged.status == "refused" and "asks for nothing" in unchanged.reason
+    assert not_c.status == RequestStatus.REFUSED and "does not compile as C" in not_c.reason
+    assert unchanged.status == RequestStatus.REFUSED and "asks for nothing" in unchanged.reason
     assert sut.requests == []
 
 
@@ -203,7 +203,7 @@ def test_advance_to_kernels_after_a_request_passes(tmp_path: Path) -> None:
 
     moved = answer(sut, "advance_phase", {}, None)
 
-    assert asked.status == "recorded", asked.reason
+    assert asked.status == RequestStatus.RECORDED, asked.reason
     assert (moved.error, sut.phase) == ("", "kernels")
 
 
@@ -222,8 +222,8 @@ def test_request_needs_three_example_pairs(tmp_path: Path) -> None:
     two = sut.request_transformation("r", "d", [row], division_by_reciprocal()[:2])
     three = sut.request_transformation("r", "d", [row], division_by_reciprocal()[:3])
 
-    assert (two.status, two.refusal) == ("refused", Refusal.ARGUMENT)
-    assert (three.status, three.reason) == ("recorded", "")
+    assert (two.status, two.refusal) == (RequestStatus.REFUSED, Refusal.ARGUMENT)
+    assert (three.status, three.reason) == (RequestStatus.RECORDED, "")
 
 
 def test_a_session_rebuilt_from_a_journaled_request_holds_it_and_passes_the_gate(tmp_path: Path) -> None:

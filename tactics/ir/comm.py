@@ -47,7 +47,7 @@ from dace.transformation.helpers import state_fission
 from dace.transformation.passes.analysis import loop_analysis
 
 from tactics.ir.names import in_order, tree_label
-from tactics.records import Refusal, Refused
+from tactics.records import Name, Refusal, Refused
 
 #: The connector through which an operation writes, and a wait reads, its request.
 REQUEST = "_request"
@@ -608,8 +608,16 @@ def starting_rows(block: ControlFlowBlock) -> list[str]:
     return [n.label for n, parent in block.all_nodes_recursive() if comm_class(n) in STARTING]
 
 
-def motion_refusal(node: nodes.Node, state: SDFGState, target: ControlFlowBlock, place: str) -> Refused | None:
-    """Why moving the communication row ``node`` next to ``target`` (``before``, ``after``, ``into``) changes what the
+class Place(Name):
+    """Where a library move puts a call: in a state of its own before or after a block, or in a state that is there."""
+
+    BEFORE = "before"
+    AFTER = "after"
+    INTO = "into"
+
+
+def motion_refusal(node: nodes.Node, state: SDFGState, target: ControlFlowBlock, place: Place) -> Refused | None:
+    """Why moving the communication row ``node`` to ``place`` at ``target`` changes what the
     program communicates, before the crossed blocks are known: R4 (a fixed row stays), R2 (a row keeps its region) and
     ``lib-into`` (a row keeps a state of its own). ``None`` for a ``QUERY``, which moves like any call."""
     kind = comm_class(node)
@@ -620,7 +628,7 @@ def motion_refusal(node: nodes.Node, state: SDFGState, target: ControlFlowBlock,
             f"{node.label} ({type(node).__name__}) synchronizes every rank or changes the communicator; it stays.",
             Refusal.EFFECTS,
         )
-    if place == "into":
+    if place is Place.INTO:
         return Refused(f"{node.label} communicates: a communication row keeps a state of its own.", Refusal.EFFECTS)
     if target.parent_graph is not state.parent_graph:
         return Refused(

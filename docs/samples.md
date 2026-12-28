@@ -56,7 +56,7 @@ print(session.describe(bodies=True))
 
 ```text
 tile-doall ('doall2',)
-MoveStatus.APPLIED MapTiling
+applied MapTiling
 SDFG 'scale_shift'
 `- state1  reads=['A'] writes=['B']
    `- doall3  [tile_i=0:N:64]  reads=['A'] writes=['B']

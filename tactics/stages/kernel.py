@@ -33,6 +33,7 @@ from dace.transformation.passes.finalize.finalize import finalize_for_target, of
 from dace.transformation.passes.megakernel.megakernel import MegakernelLoops, MegaKernelOptimization
 from ordered_set import OrderedSet
 
+from tactics.answer_models import Device
 from tactics.build.arena import (
     DeviceCall,
     DeviceResult,
@@ -45,7 +46,7 @@ from tactics.build.arena import (
     read_output,
     run_oracle,
 )
-from tactics.build.flags import cuda_base_flags, hip_base_flags
+from tactics.build.flags import FpMode, cuda_base_flags, hip_base_flags
 from tactics.build.grading import Expected, grade_kernel
 from tactics.build.isolation import Failure, Result, error_result, run_isolated, run_spawned
 from tactics.build.sdfg import (
@@ -97,7 +98,7 @@ class KernelSource:
     unit: Path
     abi_order: list[str]
     boundary: Boundary
-    device: str
+    device: Device
     device_unit: Path | None = None
     link: list[str] = dataclasses.field(default_factory=list)  # the vendor libraries the units call
     #: The ``-I`` of those libraries' headers when they sit off the default search path (a module OpenBLAS).
@@ -120,29 +121,27 @@ class KernelVerdict:
     the bench's max relative error. ``unchecked`` says why the kernel cannot run standalone (a symbol only the program
     computes), so it was neither compared nor timed."""
 
-    fp_mode: str
+    fp_mode: FpMode
     md_rel: float
     within: bool
     time_us: float
     error: str = ""
     unchecked: str = ""
+    #: The seconds the measuring child had, when it ran past them (:attr:`~tactics.build.isolation.Failure.timeout_s`).
+    timeout_s: float | None = None
 
     @property
     def ok(self) -> bool:
         return not self.error and not self.unchecked and self.within
 
 
-def failed_verdict(fp_mode: str, error: str) -> KernelVerdict:
-    return KernelVerdict(fp_mode, float("inf"), False, float("inf"), error)
+def failed_verdict(fp_mode: FpMode, error: str, timeout_s: float | None = None) -> KernelVerdict:
+    return KernelVerdict(fp_mode, float("inf"), False, float("inf"), error, timeout_s=timeout_s)
 
 
-def unchecked_verdict(fp_mode: str, reason: str) -> KernelVerdict:
+def unchecked_verdict(fp_mode: FpMode, reason: str) -> KernelVerdict:
     return KernelVerdict(fp_mode, float("inf"), False, float("inf"), unchecked=reason)
 
-
-#: How a measuring child killed by SIGKILL fails: a forked child (``run_isolated``) and a spawned one (``run_spawned``).
-#: A runaway child is killed too, but fails as a timeout.
-KILLED_ERRORS = (f"crashed (signal {int(signal.SIGKILL)})", f"crashed (exit code -{int(signal.SIGKILL)})")
 
 #: Why a kernel whose measuring child was killed goes unchecked (issue #126): the kernel's OOM killer takes a child
 #: whose memory, bound to its slot's NUMA node, no longer fits beside what else that node holds. The kernel itself
@@ -152,9 +151,10 @@ KILLED_REASON = (
 )
 
 
-def killed_verdict(fp_mode: str, failure: Failure) -> KernelVerdict | None:
-    """The unchecked verdict of a measurement whose child was killed by SIGKILL. ``None`` for any other failure."""
-    return unchecked_verdict(fp_mode, KILLED_REASON) if failure.error in KILLED_ERRORS else None
+def killed_verdict(fp_mode: FpMode, failure: Failure) -> KernelVerdict | None:
+    """The unchecked verdict of a measurement whose child was killed by SIGKILL. ``None`` for any other failure:
+    a runaway child is killed too, but fails as a timeout."""
+    return unchecked_verdict(fp_mode, KILLED_REASON) if failure.signal == signal.SIGKILL else None
 
 
 def computed_symbols_reason(symbols: list[str]) -> str:
@@ -360,18 +360,18 @@ GPU_FORMS: dict[Backend, KernelForm] = {
 }
 
 
-def kernel_form(device: str) -> KernelForm:
-    """How a kernel on ``device`` (``cpu`` or ``gpu``) is scheduled, rendered, built and called. A GPU kernel in
+def kernel_form(device: Device) -> KernelForm:
+    """How a kernel on ``device`` is scheduled, rendered, built and called. A GPU kernel in
     the dialect of this machine's GPU backend."""
-    return CPU_FORM if device == "cpu" else GPU_FORMS[gpu_backend()]
+    return CPU_FORM if device is Device.CPU else GPU_FORMS[gpu_backend()]
 
 
-def persistent_loops(sdfg: dace.SDFG, device: str, loops: AbstractSet[str]) -> int:
+def persistent_loops(sdfg: dace.SDFG, device: Device, loops: AbstractSet[str]) -> int:
     """Run the sequential loops of kernels labeled ``loops`` in the scheduled kernel ``sdfg`` as one persistent kernel
     each (DaCe's ``MegakernelLoops``: on the GPU behind a runtime test that every kernel's work fits the resident
     threads, with the per-launch loop as the fallback. On the CPU as one OpenMP team). The number of loops it fused, 0
     for none."""
-    device_type = dtypes.DeviceType.GPU if device == "gpu" else dtypes.DeviceType.CPU
+    device_type = dtypes.DeviceType.GPU if device is Device.GPU else dtypes.DeviceType.CPU
     return MegakernelLoops(device_type, set(loops)).apply_pass(sdfg, {}) or 0
 
 
@@ -471,7 +471,7 @@ def scheduled_kernel(
     ``persistent`` run as one persistent kernel each (:func:`persistent_loops`), then the ``edits`` of the schedule
     phase applied in order."""
     device = kernel_device(ext)
-    if persistent and device == "gpu":
+    if persistent and device is Device.GPU:
         boundary = with_megakernel_blocks(boundary, persistent)
     sdfg = kernel_form(device).schedule(boundary)
     if persistent:
@@ -481,13 +481,13 @@ def scheduled_kernel(
                 f"the blocks {sorted(persistent)} of kernel {ext.name} run as no persistent kernel any more; its body "
                 f"has {sorted(blocks)}"
             )
-    elif device == "gpu" and launches(sdfg) > 1 and not thread_block_maps(sdfg):
+    elif device is Device.GPU and launches(sdfg) > 1 and not thread_block_maps(sdfg):
         # one scope is one kernel: its doalls (a branch of each, a run of them) launch as one persistent kernel.
         # shortcut: DaCe's megakernel takes flat kernels only, so a body with thread-block maps (a block reduction)
         # launches per doall; upgrade when MegaKernelOptimization keeps an inner block's size
         MegaKernelOptimization().apply_pass(sdfg, {})
     apply_edits(sdfg, edits)
-    if device == "gpu":
+    if device is Device.GPU:
         with_default_blocks(sdfg)
     return sdfg
 
@@ -702,7 +702,7 @@ def bounded_probe(
     return checked_probe(boundary, timed, checked, outputs)
 
 
-def measure_kernel(archive: Path, src: KernelSource, probe: Probe, reps: int, fp_mode: str) -> KernelVerdict:
+def measure_kernel(archive: Path, src: KernelSource, probe: Probe, reps: int, fp_mode: FpMode) -> KernelVerdict:
     """Call the twin's C entry in an isolated child (forked for a CPU kernel, spawned for a GPU kernel): one run
     compared to the oracle, then ``reps`` timed runs. A crash or timeout comes back as a verdict with ``error`` set."""
     if probe.unchecked:
@@ -710,7 +710,7 @@ def measure_kernel(archive: Path, src: KernelSource, probe: Probe, reps: int, fp
     measure, shared = kernel_form(src.device).measure, archive.with_suffix(".so")
     checked = measure(shared, src, probe.checked.inputs, probe.expected, probe.checked.sizes, reps)
     if isinstance(checked, Failure):
-        return killed_verdict(fp_mode, checked) or failed_verdict(fp_mode, checked.error)
+        return killed_verdict(fp_mode, checked) or failed_verdict(fp_mode, checked.error, checked.timeout_s)
     if checked.ungradeable:
         return unchecked_verdict(
             fp_mode, f"the bench cannot grade it ({checked.ungradeable}); the whole program checks it"
@@ -724,5 +724,5 @@ def measure_kernel(archive: Path, src: KernelSource, probe: Probe, reps: int, fp
         killed = killed_verdict(fp_mode, timed)
         if killed is not None:
             return dataclasses.replace(verdict, time_us=float("inf"), unchecked=killed.unchecked)
-        return dataclasses.replace(verdict, time_us=float("inf"), error=timed.error)
+        return dataclasses.replace(verdict, time_us=float("inf"), error=timed.error, timeout_s=timed.timeout_s)
     return dataclasses.replace(verdict, time_us=timed.time_us)

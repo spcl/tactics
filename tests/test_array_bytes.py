@@ -5,6 +5,7 @@ then neither has the total."""
 
 import dace
 
+from tactics.answer_models import Device
 from tactics.stages.performance import array_bytes, offload_report
 from tactics.stages.placement import Transfer
 
@@ -24,7 +25,7 @@ def test_the_total_has_no_bytes_when_one_transfer_has_none() -> None:
     sdfg.add_array("h", ["m*(m + 1)"], dace.float64)
     sdfg.add_array("x", ["n"], dace.float64)
     to_gpu = Transfer("to_gpu", "x", "input", "extcall_0")
-    devices = {"extcall_0": "gpu"}
+    devices = {"extcall_0": Device.GPU}
 
     known = offload_report(sdfg, devices, (to_gpu,), {"n": 4})
     unknown = offload_report(sdfg, devices, (to_gpu, Transfer("to_gpu", "h", "input", "extcall_0")), {"n": 4})

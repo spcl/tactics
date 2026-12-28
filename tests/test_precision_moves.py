@@ -15,6 +15,7 @@ import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
 from helpers import canonicalize_unfused
 
+from tactics.answer_models import Device
 from tactics.records import MoveStatus, Refusal
 from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
@@ -57,7 +58,7 @@ def test_set_fp_mode_builds_one_kernel_in_that_mode_until_rollback(tmp_path: Pat
 
     assert offered == ["strict-ieee", "contract-fma", "fast-math"]
     assert done.status is MoveStatus.APPLIED and done.warning
-    assert sut.first_variant("cpu", first).fp_mode == "fast-math"
+    assert sut.first_variant(Device.CPU, first).fp_mode == "fast-math"
     assert sut.mode_of(second) is None, "the other kernel's sweep still picks its mode"
     assert [move.fp_mode for move in sut.list_moves("set-fp-mode", scope=first)] == ["strict-ieee", "contract-fma"]
     sut.apply_move("rollback", [])

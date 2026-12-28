@@ -11,6 +11,7 @@ from pathlib import Path
 import dace
 from helpers import canonicalize_unfused
 
+from tactics.answer_models import BatchStatus
 from tactics.records import MoveStatus
 from tactics.session import Session
 
@@ -64,6 +65,6 @@ def test_rollback_after_a_batch_in_a_block_takes_back_its_last_move(tmp_path: Pa
                 {"kind": "tile-doall", "labels": [second], "tile_sizes": [4, 4]},
             ]
         )
-    assert batch.status == "applied", batch
+    assert batch.status == BatchStatus.APPLIED, batch
     sut.undo()
     assert sut.sdfg.hash_sdfg() == only_first.sdfg.hash_sdfg(), "rollback did not take back exactly the last move"

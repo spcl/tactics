@@ -22,10 +22,12 @@ from hpcagent_agent.plugins import Plugin
 from tactics import server
 from tactics.answer_models import (
     BatchResult,
+    BatchStatus,
     Move,
     MoveResult,
     PhaseStep,
     Restored,
+    StepStatus,
     TunedValue,
     TunedValueStatus,
     TuneResult,
@@ -68,6 +70,7 @@ from tactics.server import (
     wants_check,
 )
 from tactics.session import Codegen, KernelFocus, KernelOutcome, PlaceResult, Session
+from tactics.stages.finalize import Final
 from tactics.stages.moves import ROLLBACK
 from tactics.stages.phases import PhaseName
 from tactics.stages.schedule import SyncMode
@@ -85,14 +88,14 @@ def test_applied_ignores_results_that_changed_nothing() -> None:
     assert may_have_changed(PlaceResult(status=MoveStatus.APPLIED))
     assert may_have_changed(KernelOutcome(kernel="k0", status=KernelStatus.OK))
     assert may_have_changed(KernelOutcome(kernel="k0", status=KernelStatus.UNCHECKED))
-    assert may_have_changed(PhaseStep(status="moved", phase="structured"))
-    assert may_have_changed(BatchResult(status="applied", results=()))
+    assert may_have_changed(PhaseStep(status=StepStatus.MOVED, phase="structured"))
+    assert may_have_changed(BatchResult(status=BatchStatus.APPLIED, results=()))
     assert not may_have_changed(
         MoveResult(status=MoveStatus.ILLEGAL, kind="fuse", labels=(), reason="no", refusal=Refusal.DEPENDENCE)
     )
     assert not may_have_changed(KernelOutcome(kernel="k0", status=KernelStatus.REFUSED, reason="no"))
-    assert not may_have_changed(PhaseStep(status="refused", phase="structured", reason="no"))
-    assert not may_have_changed(BatchResult(status="refused", reason="no"))
+    assert not may_have_changed(PhaseStep(status=StepStatus.REFUSED, phase="structured", reason="no"))
+    assert not may_have_changed(BatchResult(status=BatchStatus.REFUSED, reason="no"))
     assert not may_have_changed("a tree")
     assert not may_have_changed(None)
     assert not may_have_changed([applied_move()])
@@ -178,7 +181,7 @@ def test_stale_check_rebuilds_when_only_the_parameters_changed() -> None:
 # next measurement read the timeout instead of re-measuring (tactics/session.py forget/restore).
 def test_forget_clears_timeout_verdicts_in_checkpoints_too() -> None:
     def timed_out() -> Any:
-        return SimpleNamespace(verdict=SimpleNamespace(error="timeout after 10s (runaway kernel)"))
+        return SimpleNamespace(verdict=SimpleNamespace(error="timeout after 10s (runaway kernel)", timeout_s=10.0))
 
     live = {"k": timed_out()}
     kept = {"k": timed_out()}
@@ -483,7 +486,8 @@ def test_unwritable_calls_and_records_are_reported(
     monkeypatch.setattr(routes, "journal_file", broken)
     routes.log_call("episode-full", "k0", routes.CallEntry(tool="view_tree", status="ok", forced_moves=0))
     assert "view_tree not logged: disk full" in capsys.readouterr().err
-    routes.keep_episode_record("episode-full", "k0", {"kernels": {}}, RunSettings())
+    final = Final(library=Path("lib.so"), workspace_bytes="0", source="", link=(), kernels={})
+    routes.keep_episode_record("episode-full", "k0", final, RunSettings())
     assert "the plugin record of episode-full was not written: disk full" in capsys.readouterr().err
 
 

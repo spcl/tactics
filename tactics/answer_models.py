@@ -10,25 +10,14 @@ from typing import Any, Literal
 
 import pydantic
 
-from .records import (
-    MoveOutcome,
-    MoveStatus,
-    Name,
-    Record,
-    Refusal,
-    RefusalOutcome,
-    UnclassedRefusal,
-    refusal_of,
-    spelled,
-)
+from .records import MoveStatus, Name, Record, Refusal, UnclassedRefusal, refusal_of
 
 
 class Device(Name):
-    """The kind of hardware a move acts on. A session without a GPU target lists no ``gpu`` move."""
+    """Where a kernel runs."""
 
     CPU = "cpu"
     GPU = "gpu"
-    BOTH = "both"
 
 
 class Reach(Name):
@@ -69,7 +58,8 @@ class MoveKind(Record):
     rows: tuple[str, ...]
     runs: str
     does: str
-    device: Device
+    #: A session without a GPU target lists no ``gpu`` move.
+    device: Device | Literal["both"]
     reach: Reach
     args: tuple[str, ...] = ()
     category: str | None = None
@@ -156,14 +146,14 @@ class Move(Record):
 class MoveResult(Record):
     """What a labeled call did. ``reason`` names what ran once ``applied``, else why nothing changed."""
 
-    status: MoveOutcome
+    status: MoveStatus
     kind: str
     labels: tuple[str, ...]
     reason: str
     #: The kernel whose body the move rewrote. ``None`` for the program.
     scope: str | None = None
     #: Why nothing changed, as a class (:class:`~tactics.records.Refusal`). ``None`` once ``applied``.
-    refusal: RefusalOutcome | None = None
+    refusal: Refusal | None = None
     #: Whether the move was applied with ``force``, past a check that refused it.
     forced: bool = False
     #: Who answers for an applied move: ``checked`` or ``assumed``, never ``either``. ``None`` once refused.
@@ -179,11 +169,7 @@ class MoveResult(Record):
     @classmethod
     def classed(cls, data: Any) -> Any:
         """A refused result takes the class its reason carries, unless one is given."""
-        if (
-            not isinstance(data, dict)
-            or data.get("status") in (MoveStatus.APPLIED, spelled(MoveStatus.APPLIED))
-            or data.get("refusal") is not None
-        ):
+        if not isinstance(data, dict) or data.get("status") == MoveStatus.APPLIED or data.get("refusal") is not None:
             return data
         refusal = refusal_of(data.get("reason", ""))
         if refusal is Refusal.OTHER:
@@ -228,6 +214,20 @@ class TuneResult(Record):
     tree: str = ""
 
 
+class BatchStatus(Name):
+    """What a batch of moves did: all of them applied, or none."""
+
+    APPLIED = "applied"
+    REFUSED = "refused"
+
+
+class BatchSubstep(Name):
+    """The step of a batch that failed: applying a move, or checking the program it left."""
+
+    APPLY = "apply"
+    CHECK = "check"
+
+
 class BatchResult(Record):
     """What ``apply_moves`` did: every move ``applied``, checked as ``verify`` asked, or ``refused``, the program as
     before the batch. A refusal names the move (``failed_at``, from 0), the substep that failed (``apply``: the move
@@ -236,19 +236,26 @@ class BatchResult(Record):
     move or check are refused. Any other exception rolls the batch back and propagates to the caller.
     ``unchecked`` says why no numerical check ran (verify none or no reference)."""
 
-    status: Literal["applied", "refused"]
+    status: BatchStatus
     results: tuple[MoveResult, ...] = ()
     failed_at: int | None = None
-    substep: Literal["apply", "check"] | None = None
+    substep: BatchSubstep | None = None
     reason: str = ""
     unchecked: str = ""
     #: Why the batch changed nothing, as the refused move's class (:class:`~tactics.records.Refusal`). ``None`` once
     #: ``applied``, and for a program found wrong by the check, which no class names.
-    refusal: RefusalOutcome | None = None
+    refusal: Refusal | None = None
     #: Whether a move of the batch was applied with ``force``, past a check that refused it.
     forced: bool = False
     #: After an applied batch, the subtree it rewrote (or the whole tree), as :attr:`MoveResult.tree`.
     tree: str = ""
+
+
+class StepStatus(Name):
+    """Whether a phase tool moved the agent to another phase."""
+
+    MOVED = "moved"
+    REFUSED = "refused"
 
 
 class PhaseStep(Record):
@@ -256,7 +263,7 @@ class PhaseStep(Record):
     names the defaults of the phases passed on the way (each with what it reported). ``undone``, the phases taken
     back."""
 
-    status: Literal["moved", "refused"]
+    status: StepStatus
     phase: str
     reason: str = ""
     ran: tuple[str, ...] = ()
@@ -287,6 +294,8 @@ class ProgramReport(Record):
     error: str = ""
     unchecked: str = ""
     mismatch_detail: str = ""
+    #: The seconds the run had, when it ran past them. No answer has it.
+    timeout_s: float | None = pydantic.Field(default=None, exclude=True, repr=False)
 
 
 class TransferReport(Record):
@@ -299,8 +308,7 @@ class TransferReport(Record):
 
 
 class OffloadReport(Record):
-    #: Kernel -> ``cpu`` or ``gpu``.
-    devices: dict[str, str]
+    devices: dict[str, Device]
     #: ``None`` when the dependency analysis refuses the program.
     transfers: list[TransferReport] | None
     #: ``None`` when a transfer has no byte count: a total that counted it as 0 would under-report the traffic.
@@ -311,7 +319,7 @@ class KernelReport(Record):
     """One kernel against its oracle. ``correct`` is ``None`` when it cannot run alone (``error`` says why)."""
 
     name: str
-    device: str
+    device: Device
     correct: bool | None
     time_us: float | None
     share: float | None

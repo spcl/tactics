@@ -92,12 +92,13 @@ from dace.transformation.transformation import PatternTransformation
 from networkx.utils import UnionFind
 from ordered_set import OrderedSet
 
-from tactics.answer_models import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL, Legality, MoveKind
-from tactics.ir.comm import comm_class
+from tactics.answer_models import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL, Device, Legality, MoveKind
+from tactics.build.flags import FpMode
+from tactics.ir.comm import Place, comm_class
 from tactics.ir.extract import detached_twin, find_state_of_node, state_twin
 from tactics.ir.introspect import Row
 from tactics.ir.names import in_order, inside_map, is_call, top_level_map_entries, tree_label
-from tactics.records import CRASHES, Refusal, Refused
+from tactics.records import CRASHES, Name, Refusal, Refused
 from tactics.stages.categories import INVERSE, MOVES, MoveName, category_of
 from tactics.stages.convergence import ExitOnConvergence
 from tactics.stages.early_exit import Unreadable, add_exit, has_exit, loop_exit_refusal, parse_condition
@@ -194,16 +195,34 @@ CPU_SCHEDULES = {
     "dynamic": dtypes.OMPScheduleType.Dynamic,
     "guided": dtypes.OMPScheduleType.Guided,
 }
-#: The schedules ``set-schedule-gpu`` takes on a doall inside a kernel, as DaCe schedules. ``guided`` is the dynamic
-#: queue with batches that halve (the map's ``omp_schedule``).
+
+
+class GpuSchedule(Name):
+    """The schedules ``set-schedule-gpu`` takes on a doall inside a kernel."""
+
+    SEQUENTIAL = "sequential"
+    STATIC = "static"
+    DYNAMIC = "dynamic"
+    GUIDED = "guided"
+
+
+class GpuRole(Name):
+    """What a doall of a GPU kernel's body is: the kernel doall, or one directly inside it."""
+
+    KERNEL = "kernel"
+    INNER = "inner"
+
+
+#: The schedules of a doall inside a kernel as DaCe schedules. ``guided`` is the dynamic queue with batches that halve
+#: (the map's ``omp_schedule``).
 GPU_INNER_SCHEDULES = {
-    "sequential": dtypes.ScheduleType.Sequential,
-    "static": dtypes.ScheduleType.GPU_ThreadBlock,
-    "dynamic": dtypes.ScheduleType.GPU_ThreadBlock_Dynamic,
-    "guided": dtypes.ScheduleType.GPU_ThreadBlock_Dynamic,
+    GpuSchedule.SEQUENTIAL: dtypes.ScheduleType.Sequential,
+    GpuSchedule.STATIC: dtypes.ScheduleType.GPU_ThreadBlock,
+    GpuSchedule.DYNAMIC: dtypes.ScheduleType.GPU_ThreadBlock_Dynamic,
+    GpuSchedule.GUIDED: dtypes.ScheduleType.GPU_ThreadBlock_Dynamic,
 }
 #: The schedules of ``set-schedule-gpu`` that run a shared queue and take a ``chunk``.
-GPU_QUEUE_SCHEDULES = ("dynamic", "guided")
+GPU_QUEUE_SCHEDULES = (GpuSchedule.DYNAMIC, GpuSchedule.GUIDED)
 #: The most threads a block has on every GPU Tactics targets.
 MAX_BLOCK_THREADS = 1024
 #: Dimensions of a GPU thread block: a shorter block reads as CUDA reads dim3, the missing sizes 1.
@@ -1921,7 +1940,7 @@ def plan_map_if(row: Row) -> Rewrite | str:
     return region_rewrite("hoist_map_invariant_guards", state.sdfg, hoist)
 
 
-def plan_lib_move(row: Row, target: Row, place: str) -> Rewrite | str:
+def plan_lib_move(row: Row, target: Row, place: Place) -> Rewrite | str:
     if isinstance(target[0], nodes.MapEntry):
         return plan_lib_move_at_doall(row, target, place)
     plan = plan_lib_motion(row, target, place)
@@ -1938,11 +1957,11 @@ def resolve_call(root: dace.SDFG, call: nodes.Node) -> Row | None:
 
 
 def apply_lib_move_at_doall(
-    home: SDFGState, entry: nodes.MapEntry, call_row: Row, after: bool, place: str
+    home: SDFGState, entry: nodes.MapEntry, call_row: Row, place: Place
 ) -> Callable[[], object] | str:
     """Split ``home`` at ``entry`` and move ``call_row`` next to the split: the move's commit, or why it is refused.
     Probe and commit share it: both split first, since the move is only legal on the split state."""
-    block = split_at(home, entry, after)
+    block = split_at(home, entry, place is Place.AFTER)
     relink(home.sdfg)
     call, state = call_row[0], node_state(call_row)
     if state is home and call not in home.nodes():  # the split took the call along into the first part
@@ -1955,15 +1974,14 @@ def stale_row(label: str) -> Refused:
     return Refused(f"{label} is gone; the program changed since the move was listed.", Refusal.UNKNOWN_LABEL)
 
 
-def plan_lib_move_at_doall(row: Row, target: Row, place: str) -> Rewrite | str:
+def plan_lib_move_at_doall(row: Row, target: Row, place: Place) -> Rewrite | str:
     """The call ``row`` into a state of its own just before or after (``place``) the doall ``target``: the doall's
     state splits there first (``lib_motion.split_at``), then the call moves as to a block. Tried on a copy, so a
     refused move leaves the state whole."""
     entry, home = cast(nodes.MapEntry, target[0]), node_state(target)
     if home.entry_node(entry) is not None:
         return Refused(f"{entry.map.label} is nested in a doall; name a top-level doall.", Refusal.WRONG_ROW_KIND)
-    after = place == "after"
-    why = split_refusal(home, entry, after)
+    why = split_refusal(home, entry, place is Place.AFTER)
     if why is not None:
         return why
     call = row[0]
@@ -1972,7 +1990,7 @@ def plan_lib_move_at_doall(row: Row, target: Row, place: str) -> Rewrite | str:
     trial_row = resolve_call(trial, call)
     if trial_row is None:
         return stale_row(call.label)
-    problem = apply_lib_move_at_doall(trial_home, trial_entry, trial_row, after, place)
+    problem = apply_lib_move_at_doall(trial_home, trial_entry, trial_row, place)
     if isinstance(problem, str):
         return problem
 
@@ -1987,10 +2005,10 @@ def plan_lib_move_at_doall(row: Row, target: Row, place: str) -> Rewrite | str:
         verify_row = resolve_call(verify, call)
         if verify_row is None:
             return stale_row(call.label)
-        problem = apply_lib_move_at_doall(verify_home, verify_entry, verify_row, after, place)
+        problem = apply_lib_move_at_doall(verify_home, verify_entry, verify_row, place)
         if isinstance(problem, str):
             return problem
-        done = apply_lib_move_at_doall(home, entry, row, after, place)
+        done = apply_lib_move_at_doall(home, entry, row, place)
         if isinstance(done, str):
             return done
         done()
@@ -2015,7 +2033,7 @@ def blocking_rows(sdfg: dace.SDFG) -> Iterator[tuple[Row]]:
                 yield ((node, state),)
 
 
-def plan_skew_wavefront(row: Row, tile_sizes: Sequence[int] = (), target: str = "cpu") -> Rewrite | str:
+def plan_skew_wavefront(row: Row, tile_sizes: Sequence[int] = (), target: Device = Device.CPU) -> Rewrite | str:
     """Skew the nest of loop ``row`` so each diagonal runs as a doall (DaCe's :class:`WavefrontSkew`, which derives
     the skew from the dependences), tiled along the diagonal where it can. ``tile_sizes``, two extents, replace the
     tiling's defaults."""
@@ -2028,7 +2046,7 @@ def plan_skew_wavefront(row: Row, tile_sizes: Sequence[int] = (), target: str = 
         )
     skew = WavefrontSkew(target=target)
     if tile_sizes:
-        if target == "gpu":
+        if target is Device.GPU:
             skew.gpu_tile_i, skew.gpu_tile_j = tile_sizes
         else:
             skew.tile_i, skew.tile_j = tile_sizes
@@ -2080,14 +2098,15 @@ def plan_for_to_doall(row: Row, force: bool = False) -> Rewrite | str:
 
 
 def schedule_text(entry: nodes.MapEntry) -> str:
-    """The OpenMP schedule of ``entry`` as ``set-schedule-cpu`` takes it: ``dynamic,16 threads=8``."""
+    """The OpenMP schedule of ``entry`` as ``set-schedule-cpu`` takes it: ``dynamic,16 threads=8``.
+
+    :raises ValueError: DaCe holds a schedule ``set-schedule-cpu`` has no name for."""
     found = entry.map.omp_schedule
     text = next((name for name, value in CPU_SCHEDULES.items() if value == found), None)
     if text is None:
-        return Refused(
+        raise ValueError(
             f"{entry.map.label} has schedule {found}, which set-schedule-cpu does not take; "
-            f"it takes {list(CPU_SCHEDULES)}.",
-            Refusal.ARGUMENT,
+            f"it takes {list(CPU_SCHEDULES)}."
         )
     if str(entry.map.omp_chunk_size) != "0":
         text += f",{entry.map.omp_chunk_size}"
@@ -2141,7 +2160,7 @@ class GpuChoice:
     inside one. The session keeps it per kernel and sets it after every placement, which resets both."""
 
     block: tuple[int, ...] = ()
-    schedule: str = "sequential"
+    schedule: GpuSchedule = GpuSchedule.SEQUENTIAL
     #: For a queue schedule, how many round widths a block or warp takes from a range at once. 0 takes all of it.
     chunk: int = 0
 
@@ -2151,15 +2170,15 @@ class GpuChoice:
         return f"{self.schedule}, chunk={self.chunk}" if self.chunk else self.schedule
 
 
-def gpu_role(state: SDFGState, entry: nodes.MapEntry) -> str | None:
+def gpu_role(state: SDFGState, entry: nodes.MapEntry) -> GpuRole | None:
     """``kernel`` for an outermost doall of a GPU kernel's body, ``inner`` for a doall directly inside one, else
     ``None``: deeper doalls run in order on each thread."""
     if in_doall(entry, state):
         outer = state.entry_node(entry)
         if isinstance(outer, nodes.MapEntry) and not in_doall(outer, state):
-            return "inner"
+            return GpuRole.INNER
         return None
-    return "kernel"
+    return GpuRole.KERNEL
 
 
 def plan_set_schedule_gpu(
@@ -2178,7 +2197,7 @@ def plan_set_schedule_gpu(
             "doall or a doall directly inside it.",
             Refusal.WRONG_ROW_KIND,
         )
-    if role == "kernel":
+    if role is GpuRole.KERNEL:
         if chunk is not None:
             return Refused(
                 f"{entry.map.label} is the kernel doall: chunk goes with a queue schedule.", Refusal.ARGUMENT
@@ -2199,7 +2218,8 @@ def kernel_doall_choice(
     inner = [
         other.map.label
         for other in state.scope_children()[entry]
-        if isinstance(other, nodes.MapEntry) and chosen.get(other.map.label, GpuChoice()).schedule != "sequential"
+        if isinstance(other, nodes.MapEntry)
+        and chosen.get(other.map.label, GpuChoice()).schedule is not GpuSchedule.SEQUENTIAL
     ]
     if schedule is not None:
         return Refused(
@@ -2236,7 +2256,7 @@ def kernel_doall_choice(
 
 
 def sibling_clash(
-    entry: nodes.MapEntry, state: SDFGState, schedule: str, chosen: Mapping[str, GpuChoice]
+    entry: nodes.MapEntry, state: SDFGState, schedule: GpuSchedule, chosen: Mapping[str, GpuChoice]
 ) -> str | None:
     """Why ``schedule`` on ``entry`` clashes with a sibling doall in the same kernel doall: static and dynamic doalls
     cannot share a kernel. ``None`` when every sibling shares it the same way."""
@@ -2247,7 +2267,11 @@ def sibling_clash(
         if isinstance(other, nodes.MapEntry) and other is not entry
     }
     kind = GPU_INNER_SCHEDULES[schedule]
-    clash = [name for name, held in siblings.items() if held != "sequential" and GPU_INNER_SCHEDULES[held] is not kind]
+    clash = [
+        name
+        for name, held in siblings.items()
+        if held is not GpuSchedule.SEQUENTIAL and GPU_INNER_SCHEDULES[held] is not kind
+    ]
     if not clash:
         return None
     return (
@@ -2286,13 +2310,14 @@ def inner_doall_choice(
             f"set-schedule-gpu takes schedule, one of {list(GPU_INNER_SCHEDULES)}, on {label}; not {schedule!r}.",
             Refusal.ARGUMENT,
         )
-    if chunk is not None and (schedule not in GPU_QUEUE_SCHEDULES or chunk < MIN_QUEUE_CHUNK):
+    shared = GpuSchedule(schedule)
+    if chunk is not None and (shared not in GPU_QUEUE_SCHEDULES or chunk < MIN_QUEUE_CHUNK):
         return Refused(
             f"chunk is a number of round widths, at least 0, and goes with {' or '.join(GPU_QUEUE_SCHEDULES)}; not "
-            f"chunk={chunk} with {schedule}.",
+            f"chunk={chunk} with {shared}.",
             Refusal.ARGUMENT,
         )
-    if schedule == "sequential":
+    if shared is GpuSchedule.SEQUENTIAL:
         return GpuChoice()
     if chosen.get(kernel.map.label, GpuChoice()).block:
         return Refused(
@@ -2300,16 +2325,16 @@ def inner_doall_choice(
             "place only. Roll that move back first.",
             Refusal.ARGUMENT,
         )
-    clash = sibling_clash(entry, state, schedule, chosen)
+    clash = sibling_clash(entry, state, shared, chosen)
     if clash is not None:
         return Refused(clash, Refusal.ARGUMENT)
-    if schedule in GPU_QUEUE_SCHEDULES and len(entry.map.params) != 1:
-        return Refused(f"a {schedule} doall has one dimension; {label} has {len(entry.map.params)}.", Refusal.ARGUMENT)
-    if schedule == "static":
+    if shared in GPU_QUEUE_SCHEDULES and len(entry.map.params) != 1:
+        return Refused(f"a {shared} doall has one dimension; {label} has {len(entry.map.params)}.", Refusal.ARGUMENT)
+    if shared is GpuSchedule.STATIC:
         refused = static_extent_refusal(entry)
         if refused is not None:
             return Refused(refused, Refusal.ARGUMENT)
-    return GpuChoice(schedule=schedule, chunk=chunk or 0)
+    return GpuChoice(schedule=shared, chunk=chunk or 0)
 
 
 def set_gpu_choices(sdfg: dace.SDFG, choices: Mapping[str, Mapping[str, GpuChoice]]) -> None:
@@ -2324,10 +2349,10 @@ def set_gpu_choices(sdfg: dace.SDFG, choices: Mapping[str, Mapping[str, GpuChoic
                 choice = held[node.map.label]
                 if choice.block:
                     node.map.gpu_block_size = list(choice.block)
-                elif choice.schedule != "sequential":
+                elif choice.schedule is not GpuSchedule.SEQUENTIAL:
                     node.map.schedule = GPU_INNER_SCHEDULES[choice.schedule]
                     if choice.schedule in GPU_QUEUE_SCHEDULES:
-                        guided = choice.schedule == "guided"
+                        guided = choice.schedule is GpuSchedule.GUIDED
                         node.map.omp_schedule = (
                             dtypes.OMPScheduleType.Guided if guided else dtypes.OMPScheduleType.Default
                         )
@@ -2439,9 +2464,9 @@ PLANNERS: dict[str, Callable[..., Rewrite | str]] = {
     MoveName.HOIST_INVARIANT_GUARD: plan_hoist_invariant_guard,
     MoveName.DROP_IMPLIED_GUARD: plan_drop_implied_guard,
     MoveName.SINK_INVARIANT_GUARD: plan_sink_invariant_guard,
-    LIB_BEFORE: lambda row, target: plan_lib_move(row, target, "before"),
-    LIB_AFTER: lambda row, target: plan_lib_move(row, target, "after"),
-    LIB_INTO: lambda row, target: plan_lib_move(row, target, "into"),
+    LIB_BEFORE: lambda row, target: plan_lib_move(row, target, Place.BEFORE),
+    LIB_AFTER: lambda row, target: plan_lib_move(row, target, Place.AFTER),
+    LIB_INTO: lambda row, target: plan_lib_move(row, target, Place.INTO),
     SPLIT_BLOCKING: lambda row: plan_split_blocking_move(row),
     MoveName.STAGE_LOADS_SHARED: plan_stage_loads_shared,
     MoveName.COPY_TO_TMA: plan_copy_to_tma,
@@ -2661,7 +2686,7 @@ MOVE_TEXT: dict[str, tuple[str, str]] = {
         "the innermost doalls run as vector code of the given lanes, for the given isa.",
     ),
     MoveName.SET_FP_MODE: (
-        "the compiler's floating-point flags of one kernel (scope; fp_mode: strict-ieee, contract-fma, fast-math)",
+        f"the compiler's floating-point flags of one kernel (scope; fp_mode: {', '.join(FpMode)})",
         "the kernel is built in that mode only.",
     ),
     MoveName.PERSISTENT_KERNEL: (
@@ -2733,7 +2758,7 @@ def move_kinds() -> list[MoveKind]:
             does=MOVE_TEXT[kind][1],
             args=MOVE_ARGS[kind],
             category=category_of(kind),
-            device=MOVES[kind].device,
+            device=MOVES[kind].device or "both",
             reach=MOVES[kind].reach,
             legality=MOVES[kind].legality,
             inverse=INVERSE.get(kind),
@@ -2763,7 +2788,7 @@ def plan_move(
     program: dace.SDFG | None = None,
     output_dir: Path | None = None,
     isa: str = DEFAULT_ISA,
-    target: str = "cpu",
+    target: Device = Device.CPU,
     force: bool = False,
     schedule: str | None = None,
     chunk: int | None = None,
@@ -3112,7 +3137,9 @@ CANDIDATES: dict[str, Callable[[dace.SDFG], Iterator[tuple[Row, ...]]]] = {
 }
 
 
-def legal_moves(sdfg: dace.SDFG, kind: str | None = None, target: str = "cpu") -> list[tuple[str, tuple[str, ...]]]:
+def legal_moves(
+    sdfg: dace.SDFG, kind: str | None = None, target: Device = Device.CPU
+) -> list[tuple[str, tuple[str, ...]]]:
     """``(kind, labels)`` of every legal move right now, of ``kind`` or of every kind.
 
     :raises ValueError: ``kind`` is not a move kind.

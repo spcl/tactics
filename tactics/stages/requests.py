@@ -23,7 +23,7 @@ from networkx.utils import UnionFind
 
 from tactics.build.isolation import Failure, Result, run_spawned
 from tactics.build.toolchain import captured
-from tactics.records import Record, Refusal, RefusalOutcome
+from tactics.records import Name, Record, Refusal
 from tactics.stages.canonicalize import Targets, canonicalize
 from tactics.wire import MIN_EXAMPLES
 
@@ -48,15 +48,22 @@ class Example(Record):
     language: Literal["python", "c"] = "python"
 
 
+class RequestStatus(Name):
+    """Whether a transformation request was kept."""
+
+    RECORDED = "recorded"
+    REFUSED = "refused"
+
+
 class RequestResult(Record):
     """What :meth:`~tactics.session.Session.request_transformation` did: ``recorded``, or ``refused`` with the reason
     and its class. Either way the program is unchanged."""
 
-    status: Literal["recorded", "refused"]
+    status: RequestStatus
     name: str
     rows: tuple[str, ...]
     reason: str = ""
-    refusal: RefusalOutcome | None = None
+    refusal: Refusal | None = None
 
 
 class Request(Record):
@@ -382,4 +389,4 @@ def examples_reason(examples: Sequence[Example], targets: Targets) -> str:
 
 
 def refused(name: str, rows: Sequence[str], reason: str, refusal: Refusal) -> RequestResult:
-    return RequestResult(status="refused", name=name, rows=tuple(rows), reason=reason, refusal=refusal)
+    return RequestResult(status=RequestStatus.REFUSED, name=name, rows=tuple(rows), reason=reason, refusal=refusal)

@@ -13,6 +13,7 @@ from helpers import canonicalize_unfused, two_time_loops
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import packets
 
+from tactics.answer_models import StepStatus
 from tactics.records import MoveStatus
 from tactics.run_settings import RunSettings
 from tactics.session import Session
@@ -97,7 +98,7 @@ def cpu_offload_session(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> t
         ),
     )
     canonicalize_unfused(sut)  # fusion would run both time loops inside one doall
-    assert sut.next_phase().status == "moved"
+    assert sut.next_phase().status == StepStatus.MOVED
     sut.describe()
     loops = [label for label in sut.row_index() if label.startswith("for")]
     return sut, [str(sut.set_scope([loop]).reason) for loop in loops if sut.row_index().get(loop)]
@@ -110,7 +111,7 @@ def test_cpu_offload_packet_refuses_gpu_moves(tactics_plugin: tuple[Plugin, ...]
 
     assert done.status is MoveStatus.ILLEGAL and "no GPU target" in str(done.reason)
     assert not [move for move in sut.list_scope_moves() if "gpu" in move.kind]
-    assert sut.next_phase().status == "refused", "scopes is the packet's last phase: no moves inside kernels"
+    assert sut.next_phase().status == StepStatus.REFUSED, "scopes is the packet's last phase: no moves inside kernels"
 
 
 def test_cpu_offload_offers_run_on_cpu_persistent(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> None:

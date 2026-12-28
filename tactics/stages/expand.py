@@ -22,18 +22,13 @@ from dace.transformation.passes.finalize.finalize import (
     choose_fast_implementation,
 )
 
+from tactics.answer_models import Device
 from tactics.stages.canonicalize import Targets, canonicalize
 from tactics.stages.categories import Backend
 
 #: The expansions free of a vendor call, in the order tried: maps and tasklets, else a specialization into other
 #: library nodes (a matmul into a gemm), which are expanded in turn.
 EXPANSIONS = ("pure", "specialize")
-
-
-#: Where :func:`implementation_target` says a device library call runs.
-DEVICE_TARGET = "device"
-#: Where :func:`implementation_target` says a host library call runs.
-HOST_TARGET = "host"
 
 
 def gpu_backend() -> Backend:
@@ -82,7 +77,7 @@ def implementations(node: nodes.LibraryNode, gpu: bool, inside_doall: bool = Fal
             if i in node.implementations
             and i != node.implementation
             and installed(node.implementations[i])
-            and not (inside_doall and implementation_target(i) == DEVICE_TARGET)
+            and not (inside_doall and implementation_target(i) is Device.GPU)
         )
     )
 
@@ -110,13 +105,13 @@ def device_implementations(name: str) -> tuple[str, ...]:
     return (*cpf.VENDOR_IMPLEMENTATIONS_DEVICE[dialect], *cpf.RENDERABLE_BY_NODE_DEVICE.get(name, ()))
 
 
-def implementation_target(implementation: str) -> str | None:
+def implementation_target(implementation: str) -> Device | None:
     """Where a library call pinned to ``implementation`` runs: a device library call on the GPU, a host library
     call on the CPU, ``None`` for any other implementation (``pure``, ``MPI``, ...)."""
     if any(implementation in names for names in cpf.VENDOR_IMPLEMENTATIONS_DEVICE.values()):
-        return DEVICE_TARGET
+        return Device.GPU
     if implementation in cpf.VENDOR_IMPLEMENTATIONS_HOST:
-        return HOST_TARGET
+        return Device.CPU
     return None
 
 

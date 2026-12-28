@@ -298,7 +298,7 @@ def test_a_gpu_sweep_reports_its_device_compiler_configuration_without_a_cost_mo
         compiler, fp_modes, arch = "nvcc-", flags.CUDA_FP, "-arch=native"
     else:
         compiler, fp_modes, arch = "hipcc-", flags.HIP_FP, f"--offload-arch={bench_flags.detect_gfx()}"
-    assert config.compiler.startswith(compiler) and config.cost_model == flags.NO_COST_MODEL
+    assert config.compiler.startswith(compiler) and config.cost_model == flags.CostModel.NONE
     assert config.fp_mode in fp_modes and arch in config.flags
     ext = session.kernel(name)
     assert ext.implementation == "ExternCall" and ext.lib_path.endswith(".a")

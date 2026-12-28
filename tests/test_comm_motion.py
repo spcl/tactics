@@ -11,7 +11,7 @@ from comm_rank_programs import halo_overlap
 from dace.libraries.comm.nodes import Barrier, Irecv, Isend, Waitall
 from dace.sdfg import nodes
 
-from tactics.ir.comm import CommClass, comm_class, in_flight
+from tactics.ir.comm import CommClass, Place, comm_class, in_flight
 from tactics.session import Session
 from tactics.stages.lib_motion import accessed, plan_lib_motion
 
@@ -82,7 +82,7 @@ def test_every_row_of_the_halo_has_its_class() -> None:
 def test_a_barrier_stays() -> None:
     _, rows, states = halo()
 
-    refused = plan_lib_motion(rows["barrier"], (states["use"], None), "before")
+    refused = plan_lib_motion(rows["barrier"], (states["use"], None), Place.BEFORE)
 
     assert isinstance(refused, str) and "it stays" in refused
 
@@ -90,7 +90,7 @@ def test_a_barrier_stays() -> None:
 def test_a_receive_does_not_overtake_the_send_that_starts_before_it() -> None:
     _, rows, states = halo()
 
-    refused = plan_lib_motion(rows["recv"], (states["send"], None), "before")
+    refused = plan_lib_motion(rows["recv"], (states["send"], None), Place.BEFORE)
 
     assert isinstance(refused, str) and "would overtake send_A" in refused
 
@@ -98,7 +98,7 @@ def test_a_receive_does_not_overtake_the_send_that_starts_before_it() -> None:
 def test_a_wait_moves_earlier_past_compute_that_touches_nothing_in_flight() -> None:
     _, rows, states = halo()
 
-    move = plan_lib_motion(rows["wait"], (states["compute"], None), "before")
+    move = plan_lib_motion(rows["wait"], (states["compute"], None), Place.BEFORE)
 
     assert callable(move), move
 
@@ -106,7 +106,7 @@ def test_a_wait_moves_earlier_past_compute_that_touches_nothing_in_flight() -> N
 def test_a_wait_does_not_move_past_a_reader_of_what_it_receives() -> None:
     _, rows, states = halo()
 
-    refused = plan_lib_motion(rows["wait"], (states["use"], None), "after")
+    refused = plan_lib_motion(rows["wait"], (states["use"], None), Place.AFTER)
 
     assert isinstance(refused, str) and "ghost" in refused
 
@@ -114,7 +114,7 @@ def test_a_wait_does_not_move_past_a_reader_of_what_it_receives() -> None:
 def test_a_communication_row_keeps_a_state_of_its_own() -> None:
     _, rows, states = halo()
 
-    refused = plan_lib_motion(rows["wait"], (states["compute"], None), "into")
+    refused = plan_lib_motion(rows["wait"], (states["compute"], None), Place.INTO)
 
     assert isinstance(refused, str) and "a state of its own" in refused
 
@@ -137,7 +137,7 @@ def test_a_communication_row_in_a_loop_stays_in_the_loop() -> None:
     scalar_input(body, send, "_tag", "tag")
     body.add_edge(send, "_request", body.add_write("req"), None, dace.Memlet("req[0]"))
 
-    refused = plan_lib_motion((send, body), (before, None), "after")
+    refused = plan_lib_motion((send, body), (before, None), Place.AFTER)
 
     assert isinstance(refused, str) and "how often it communicates" in refused
 
@@ -165,7 +165,7 @@ def test_a_wait_does_not_move_past_a_reader_of_a_ghost_cell_received_through_a_v
     _, wait, readers = frontend_halo()
     assert readers, "a state after the wait reads ghost"
 
-    refused = plan_lib_motion(wait, (readers[0], None), "after")
+    refused = plan_lib_motion(wait, (readers[0], None), Place.AFTER)
 
     assert isinstance(refused, str) and "ghost" in refused
 

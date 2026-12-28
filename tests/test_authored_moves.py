@@ -11,6 +11,7 @@ import dace
 import numpy as np
 import pytest
 
+from tactics.answer_models import BatchStatus
 from tactics.records import MoveStatus, Refusal
 from tactics.run_settings import RunSettings
 from tactics.server import CALLS
@@ -123,7 +124,9 @@ def test_user_move_applies_and_checks(tmp_path: Path) -> None:
 
     done = sut.apply_moves([{"kind": "expand-doall", "labels": list(move.labels)}], check=grid_check())
 
-    assert (done.status, done.reason, done.unchecked) == ("applied", "", ""), "applied and checked against the oracle"
+    assert (done.status, done.reason, done.unchecked) == (BatchStatus.APPLIED, "", ""), (
+        "applied and checked against the oracle"
+    )
     assert doalls(sut) == doalls(session(tmp_path / "fresh")) + 1
 
 

@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from tactics.answer_models import MoveResult
 from tactics.records import KernelStatus, MoveStatus
 from tactics.server import MEASURING, Reply, Setup
 from tactics.session import KernelFocus, KernelOutcome, PlaceResult
+from tactics.stages.finalize import Final
 
 #: Each tool's predefined answer, shaped as the session's own.
 REPLIES: dict[str, Reply] = {
@@ -41,7 +43,11 @@ REPLIES: dict[str, Reply] = {
     "write_kernel": Reply(result=KernelOutcome(kernel="kernel_0", status=KernelStatus.OK)),
     "get_performance": Reply(result=None),
     "applied_moves": Reply(result=[]),
-    "finalize": Reply(result={"library": "/shared/tactics/libfuse_diamond.so", "workspace_bytes": "0"}),
+    "finalize": Reply(
+        result=Final(
+            library=Path("/shared/tactics/libfuse_diamond.so"), workspace_bytes="0", source="", link=(), kernels={}
+        )
+    ),
 }
 
 #: Seconds a stub start and a stub call take, so concurrent requests overlap unless the route serializes them.

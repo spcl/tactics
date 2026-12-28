@@ -11,6 +11,7 @@ import dace
 
 from tactics.answer_models import ProgramReport, Restored
 from tactics.session import GUARD_MARGIN, Session
+from tactics.wire import Measure
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -56,7 +57,7 @@ def test_a_faster_program_becomes_the_fastest_version_and_stays(tmp_path: Path) 
     after = sut.describe()
 
     assert sut.keep_fastest(measured(10.0)) is None
-    assert sut.describe() == after and sut.fastest is not None and sut.fastest[0] == 10.0
+    assert sut.describe() == after and sut.fastest[Measure.FULL].time_us == 10.0
 
 
 def test_a_tie_within_the_margin_or_a_wrong_result_changes_nothing(tmp_path: Path) -> None:

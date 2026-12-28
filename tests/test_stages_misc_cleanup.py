@@ -19,7 +19,10 @@ from dace.sdfg import InterstateEdge, nodes
 from dace.sdfg.state import LoopRegion, SDFGState
 from dace.transformation.dataflow import MapExpansion
 from relayout.ops import Precision
+from relayout.requests import parse_operation
 
+from tactics.answer_models import Device
+from tactics.build.flags import FpMode
 from tactics.build.grading import Expected
 from tactics.build.isolation import Failure
 from tactics.corpus.translate import Prepared
@@ -34,8 +37,6 @@ from tactics.stages.authored import AuthoredMove, apply_authored, load_move, mat
 from tactics.stages.canonicalize import Targets, after_fusion
 from tactics.stages.categories import GROUPS, Group
 from tactics.stages.expand import (
-    DEVICE_TARGET,
-    HOST_TARGET,
     device_implementations,
     implementation_target,
 )
@@ -161,10 +162,10 @@ def test_set_default_implementations_gives_each_call_the_choice_made_for_it(monk
 
 # Reproducer: device and host implementations were told apart by two hand-rolled rules (stages review, expand.py).
 def test_implementation_target_is_the_single_rule_for_devices_and_hosts() -> None:
-    assert implementation_target("OpenBLAS") == HOST_TARGET
+    assert implementation_target("OpenBLAS") is Device.CPU
     assert implementation_target("pure") is None
     assert implementation_target("MPI") is None
-    assert all(implementation_target(name) == DEVICE_TARGET for name in device_implementations("Gemm"))
+    assert all(implementation_target(name) is Device.GPU for name in device_implementations("Gemm"))
 
 
 # Reproducer: host_touched counted empty (ordering-only) memlets (stages review, finalize.py).
@@ -191,7 +192,7 @@ def test_kernel_label_strips_every_split_suffix() -> None:
 # Reproducer: failure attribution was string surgery on the hint (stages review, feedback.py).
 def test_failed_hints_name_the_row_and_last_change() -> None:
     origin = Origin("lib_blas0", "opaque library call (Gemv)", ("inline-library",))
-    verdict = KernelVerdict("strict-ieee", float("inf"), False, float("inf"), "KeyError: '_out_gemv'")
+    verdict = KernelVerdict(FpMode.STRICT_IEEE, float("inf"), False, float("inf"), "KeyError: '_out_gemv'")
     (ranked,) = hints(Evidence("extcall_lib_blas0", verdict, ""), 0.0, origin, "inline-library on lib_blas0")
 
     assert ranked[0] == 0
@@ -406,7 +407,7 @@ def test_a_check_size_oracle_failure_is_not_repaid(monkeypatch: pytest.MonkeyPat
 
     assert len(calls) == 1, "the retry spends no oracle budget on an oracle that already failed at check sizes"
     assert first.unchecked and second.unchecked == first.unchecked and second.oracle == {}
-    verdict = measure_kernel(Path("never-built.a"), cast("KernelSource", None), second, 1, "strict-ieee")
+    verdict = measure_kernel(Path("never-built.a"), cast("KernelSource", None), second, 1, FpMode.STRICT_IEEE)
     assert verdict.unchecked == first.unchecked and not verdict.ok, "the kernel stays unchecked, never correct"
 
 
@@ -437,7 +438,7 @@ def counting_form(calls: list[dict[str, int]]) -> KernelForm:
 def kernel_probe_source() -> tuple[KernelSource, Probe]:
     sdfg = dace.SDFG("k")
     boundary = Boundary(inputs=[], outputs=[], symbols=[], nsdfg_node=None, state=None, standalone_sdfg=sdfg)
-    src = KernelSource(name="k", unit=Path("k.cpp"), abi_order=[], boundary=boundary, device="cpu")
+    src = KernelSource(name="k", unit=Path("k.cpp"), abi_order=[], boundary=boundary, device=Device.CPU)
     workload = Workload(inputs={}, sizes={"n": 4})
     return src, Probe(timed=workload, checked=workload, oracle={})
 
@@ -450,7 +451,7 @@ def test_measure_kernel_skips_the_timed_run_at_the_checked_sizes(
     monkeypatch.setattr(kernel_module, "kernel_form", lambda device: counting_form(calls))
     src, same = kernel_probe_source()
 
-    verdict = measure_kernel(tmp_path / "libk.a", src, same, 1, "strict-ieee")
+    verdict = measure_kernel(tmp_path / "libk.a", src, same, 1, FpMode.STRICT_IEEE)
 
     assert verdict.ok and len(calls) == 1
 
@@ -458,11 +459,13 @@ def test_measure_kernel_skips_the_timed_run_at_the_checked_sizes(
 # Reproducer: layout twins and operation checks were duplicated (stages review, layout.py).
 def test_layout_operations_refuse_what_their_actions_exclude() -> None:
     program = dace.SDFG("p")
+    zipped = parse_operation({"action": "zip", "arrays": ["a", "b"], "into": "z"}, "operation")
+    cast_t = parse_operation({"action": "cast", "array": "t", "to": "fp32"}, "operation")
 
     with pytest.raises(ValueError, match="takes one of"):
-        layout_operation({"action": "zip", "arrays": ["a", "b"], "into": "z"}, program)
+        layout_operation(zipped, program)
     with pytest.raises(ValueError, match="on an internal array"):
-        local_operation({"action": "cast", "array": "t", "to": "fp32"}, program)
+        local_operation(cast_t)
 
 
 # Reproducer: cross-space copies were detected twice (stages review, placement.py).
@@ -597,8 +600,8 @@ def test_plan_map_sinks_statements_and_plan_loop_refuses_no_container() -> None:
 
 # Reproducer: error verdicts reported correct=False against the docstring (stages review, performance.py).
 def test_an_error_verdict_is_not_reported_as_an_incorrect_kernel() -> None:
-    verdict = KernelVerdict("strict-ieee", float("inf"), False, float("inf"), "boom")
-    (reported,) = kernel_reports([Evidence("extcall_0", verdict, "")], {"extcall_0": "cpu"})
+    verdict = KernelVerdict(FpMode.STRICT_IEEE, float("inf"), False, float("inf"), "boom")
+    (reported,) = kernel_reports([Evidence("extcall_0", verdict, "")], {"extcall_0": Device.CPU})
 
     assert reported.correct is None and reported.time_us is None
 
@@ -607,7 +610,7 @@ def test_an_error_verdict_is_not_reported_as_an_incorrect_kernel() -> None:
 def test_refused_transfers_leave_the_total_unknown_not_zero() -> None:
     sdfg = dace.SDFG("x")
 
-    reported = offload_report(sdfg, {"extcall_0": "cpu"}, None, {})
+    reported = offload_report(sdfg, {"extcall_0": Device.CPU}, None, {})
 
     assert reported.transfers is None and reported.transfer_bytes is None
 

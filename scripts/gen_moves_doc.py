@@ -91,7 +91,7 @@ def row(kind: MoveKind) -> str:
         ", ".join(kind.rows),
         ", ".join(f"`{name}`" for name in kind.args),
         kind.category or "",
-        kind.device.value,
+        kind.device,
         kind.reach.value,
         kind.legality.value,
         f"`{kind.inverse}`" if kind.inverse else "",

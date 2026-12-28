@@ -11,6 +11,7 @@ from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg import nodes
 from helpers import canonicalize_unfused
 
+from tactics.answer_models import StepStatus
 from tactics.run_settings import RunSettings
 from tactics.server import answer
 from tactics.session import Session
@@ -53,7 +54,7 @@ def test_prev_phase_takes_back_the_scopes_and_the_placement_the_way_in_ran() -> 
     unplaced_as_left = sut.unplaced is None
     back_to_structured = sut.prev_phase()
 
-    assert (into_scoped.status, into_scoped.phase) == ("moved", "scoped")
+    assert (into_scoped.status, into_scoped.phase) == (StepStatus.MOVED, "scoped")
     assert any(ran.startswith("placement") for ran in into_scoped.ran), "leaving scopes places every kernel"
     assert (back_to_scopes.phase, back_to_scopes.undone) == ("scopes", ("scoped",))
     assert kernels_as_left == scoped_kernels and unplaced_as_left, "the scopes as the agent left them, not placed"
@@ -71,9 +72,9 @@ def test_goto_phase_returns_to_an_earlier_phase_and_refuses_a_later_one() -> Non
     later = sut.goto_phase("kernels")
     back = sut.goto_phase("structured")
 
-    assert (last.status, last.phase) == ("refused", "kernels")
-    assert later.status == "refused"
-    assert (back.status, back.undone) == ("moved", ("kernels", "scoped", "scopes"))
+    assert (last.status, last.phase) == (StepStatus.REFUSED, "kernels")
+    assert later.status == StepStatus.REFUSED
+    assert (back.status, back.undone) == (StepStatus.MOVED, ("kernels", "scoped", "scopes"))
     assert sut.describe() == tree
 
 
@@ -83,7 +84,7 @@ def test_a_packet_without_the_structured_phase_starts_in_scopes_after_the_defaul
     first = sut.prev_phase()
     step = sut.next_phase()
 
-    assert (first.status, first.phase) == ("refused", "scopes"), "the agent's first phase has no way back"
+    assert (first.status, first.phase) == (StepStatus.REFUSED, "scopes"), "the agent's first phase has no way back"
     assert (step.phase, step.ran) == (
         "kernels",
         ("placement: every kernel placed", "scoped: no move inside the kernels"),

@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from tactics import session as session_module
+from tactics.build.flags import FpMode
 from tactics.records import KernelStatus
 from tactics.server import answer, applied
 from tactics.session import REPEATED, Session
@@ -42,7 +43,7 @@ def test_a_journaled_kernel_source_is_linked_again_even_where_its_check_would_no
 ) -> None:
     sut, name = one_kernel_session(tmp_path)
     source = "// edited by hand\n" + sut.kernel_source(name)
-    monkeypatch.setattr(session_module, "measure_kernel", lambda *args: failed_verdict("strict", "flaky"))
+    monkeypatch.setattr(session_module, "measure_kernel", lambda *args: failed_verdict(FpMode.STRICT_IEEE, "flaky"))
     repeat = {"files": {f"{name}.cpp": source}, "checked": False}
 
     reply = answer(sut, "write_kernel", repeat, NO_DATA, timed=False)

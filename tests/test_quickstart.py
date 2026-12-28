@@ -73,7 +73,7 @@ def test_cpu_quickstart_prints_one_line_per_stage_and_saves_every_artifact(quick
     config = json.loads((out / "6-variants.json").read_text())
     assert list(config) == ["extcall_doall0"]
     assert list(config["extcall_doall0"]) == ["compiler", "fp_mode", "cost_model", "flags", "time_us"]
-    assert config["extcall_doall0"]["fp_mode"] in flags.FP_LEVELS
+    assert config["extcall_doall0"]["fp_mode"] in list(flags.FpMode)
     assert config["extcall_doall0"]["cost_model"] in flags.COST_MODELS
     assert "-O3" in config["extcall_doall0"]["flags"]
     linking_frames = [p for p in (out / "program").glob("*.cpp") if 'extern "C" void extcall_doall0(' in p.read_text()]

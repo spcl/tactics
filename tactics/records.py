@@ -3,9 +3,9 @@
 """The record every Tactics answer is: a frozen pydantic model, and the outcome enums its ``status`` takes."""
 
 import enum
-from typing import Annotated, Self
+from typing import Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, PlainSerializer
+from pydantic import BaseModel, ConfigDict
 
 
 class Record(BaseModel):
@@ -19,48 +19,44 @@ class Name(enum.StrEnum):
         return repr(self.value)
 
 
-def spelled(member: enum.Enum) -> str:
-    return member.name.lower().replace("_", "-")
-
-
-class MoveStatus(enum.Enum):
+class MoveStatus(Name):
     """What a labeled call did. Only ``APPLIED`` changed the program."""
 
-    APPLIED = enum.auto()
-    ILLEGAL = enum.auto()
-    NOT_FOUND = enum.auto()
+    APPLIED = "applied"
+    ILLEGAL = "illegal"
+    NOT_FOUND = "not-found"
 
 
-class KernelStatus(enum.Enum):
+class KernelStatus(Name):
     """What a kernel source did. ``OK`` matched the oracle and ``UNCHECKED`` had no oracle to match: only these two
     changed the kernel's library."""
 
-    OK = enum.auto()
-    UNCHECKED = enum.auto()
-    REFUSED = enum.auto()
-    BUILD_FAILED = enum.auto()
-    WRONG = enum.auto()
+    OK = "ok"
+    UNCHECKED = "unchecked"
+    REFUSED = "refused"
+    BUILD_FAILED = "build-failed"
+    WRONG = "wrong"
 
 
-class Refusal(enum.Enum):
+class Refusal(Name):
     """Why a labeled call changed nothing, as a class the plugin record counts. The text says the rest."""
 
     #: No row holds the label, or a change retired it.
-    UNKNOWN_LABEL = enum.auto()
+    UNKNOWN_LABEL = "unknown-label"
     #: The rows are not of the kinds, or not in the places, the move takes.
-    WRONG_ROW_KIND = enum.auto()
+    WRONG_ROW_KIND = "wrong-row-kind"
     #: The run switched the move or its category off.
-    CATEGORY_OFF = enum.auto()
+    CATEGORY_OFF = "category-off"
     #: DaCe's legality check, or its dependence analysis, said no.
-    DEPENDENCE = enum.auto()
+    DEPENDENCE = "dependence"
     #: A crossed block touches what the row reads or writes.
-    EFFECTS = enum.auto()
+    EFFECTS = "effects"
     #: A rule or an invariant of communicating programs.
-    COMMUNICATION = enum.auto()
+    COMMUNICATION = "communication"
     #: A bad tile size, cap, implementation, value, layout or scope.
-    ARGUMENT = enum.auto()
+    ARGUMENT = "argument"
     #: Not classified. The test suite refuses none of these.
-    OTHER = enum.auto()
+    OTHER = "other"
 
 
 class Refused(str):
@@ -85,16 +81,6 @@ class UnclassedRefusal(UserWarning):
 def refusal_of(reason: str) -> Refusal:
     """The class of ``reason``: its own for a :class:`Refused`, else :attr:`Refusal.OTHER`."""
     return reason.refusal if isinstance(reason, Refused) else Refusal.OTHER
-
-
-def parsed_from(kind: type[enum.Enum]) -> BeforeValidator:
-    """Reads a member of ``kind`` back from its JSON spelling (:func:`spelled`)."""
-    return BeforeValidator(lambda sent: next((member for member in kind if spelled(member) == sent), sent))
-
-
-MoveOutcome = Annotated[MoveStatus, parsed_from(MoveStatus), PlainSerializer(spelled, return_type=str)]
-KernelOutcomeStatus = Annotated[KernelStatus, PlainSerializer(spelled, return_type=str)]
-RefusalOutcome = Annotated[Refusal, parsed_from(Refusal), PlainSerializer(spelled, return_type=str)]
 
 
 #: What a failing transformation, build or run may raise without ending the session: a library's ``sys.exit`` too.

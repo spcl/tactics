@@ -3,6 +3,7 @@
 """Cleanup regressions for tactics/stages/: a timed failure keeps the checked comparison's evidence, a GPU timing
 without a comparison downloads nothing, and an empty report says there is nothing to time."""
 
+import signal
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -10,7 +11,9 @@ import dace
 import numpy as np
 import pytest
 
+from tactics.answer_models import Device
 from tactics.build.arena import DeviceCall, DeviceResult
+from tactics.build.flags import FpMode
 from tactics.build.grading import Expected
 from tactics.build.isolation import Failure
 from tactics.build.toolchain import SymbolValue
@@ -18,7 +21,6 @@ from tactics.ir.extract import Boundary
 from tactics.stages import kernel as kernel_stage
 from tactics.stages.feedback import report
 from tactics.stages.kernel import (
-    KILLED_ERRORS,
     KILLED_REASON,
     KernelForm,
     KernelNumbers,
@@ -42,7 +44,7 @@ def make_source(tmp_path: Path) -> KernelSource:
         state=None,
         standalone_sdfg=dace.SDFG("cleanup_probe"),
     )
-    return KernelSource(name="k", unit=unit, abi_order=["a"], boundary=boundary, device="cpu")
+    return KernelSource(name="k", unit=unit, abi_order=["a"], boundary=boundary, device=Device.CPU)
 
 
 def make_probe() -> Probe:
@@ -85,7 +87,7 @@ def test_timed_failure_keeps_checked_evidence(tmp_path: Path, monkeypatch: pytes
         return Failure(error="timeout after 900s (runaway kernel)")
 
     monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: stub_form(fake_measure))
-    verdict = measure_kernel(tmp_path / "libk.a", make_source(tmp_path), make_probe(), 1, "strict-ieee")
+    verdict = measure_kernel(tmp_path / "libk.a", make_source(tmp_path), make_probe(), 1, FpMode.STRICT_IEEE)
     assert verdict.error == "timeout after 900s (runaway kernel)"
     assert verdict.md_rel == 0.125
     assert verdict.within
@@ -107,10 +109,10 @@ def test_timed_kill_keeps_checked_evidence(tmp_path: Path, monkeypatch: pytest.M
         seen.append(expected)
         if len(seen) == 1:
             return KernelNumbers(md_rel=0.125, within=True, time_us=5.0)
-        return Failure(error=KILLED_ERRORS[0])
+        return Failure(error="crashed (signal 9)", signal=signal.SIGKILL)
 
     monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: stub_form(fake_measure))
-    verdict = measure_kernel(tmp_path / "libk.a", make_source(tmp_path), make_probe(), 1, "strict-ieee")
+    verdict = measure_kernel(tmp_path / "libk.a", make_source(tmp_path), make_probe(), 1, FpMode.STRICT_IEEE)
     assert verdict.unchecked == KILLED_REASON
     assert not verdict.error
     assert verdict.md_rel == 0.125

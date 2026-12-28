@@ -63,7 +63,7 @@ from stub_session import Stub, install
 
 import tactics_bench
 from tactics import plugin_record
-from tactics.answer_models import Move, MoveResult, Restored, TunedValue, TunedValueStatus, TuneResult
+from tactics.answer_models import Move, MoveResult, Restored, StepStatus, TunedValue, TunedValueStatus, TuneResult
 from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal, Refused
 from tactics.run_settings import RunSettings
@@ -1899,7 +1899,7 @@ def test_a_finalized_gpu_program_is_a_two_unit_library_the_judge_grades_correct(
 def test_no_requests_reason_is_journaled(stub: Stub) -> None:
     from tactics.answer_models import PhaseStep
 
-    stub.replies["advance_phase"] = Reply(result=PhaseStep(status="moved", phase="kernels"))
+    stub.replies["advance_phase"] = Reply(result=PhaseStep(status=StepStatus.MOVED, phase="kernels"))
     route = sys.modules[ROUTES["tactics"].handler.__module__]
     reason = "every transformation the kernels needed was a move"
 

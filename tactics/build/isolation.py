@@ -11,13 +11,14 @@ import ctypes
 import faulthandler
 import multiprocessing
 import os
-import re
 import select
 import signal
 import time
 import warnings
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from multiprocessing.connection import Connection
+from multiprocessing.context import SpawnProcess
 from pathlib import Path
 from typing import Any
 
@@ -48,9 +49,6 @@ RUN_LIMIT: contextvars.ContextVar[float] = contextvars.ContextVar("run_limit", d
 #: The monotonic deadline of the innermost active :func:`run_limit`. A child started later gets only the time left.
 RUN_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar("run_deadline", default=None)
 
-#: The rounded seconds an isolation timeout names (see :func:`timeout_failure`).
-TIMEOUT_ERROR = re.compile(r"timeout after ([0-9]+)s \(runaway kernel\)")
-
 #: The shared-memory file LLVM libomp registers per process and removes only at a normal exit. A child that
 #: leaves through ``os._exit``, a signal or a kill leaves it behind.
 OPENMP_REGISTRATION = "/dev/shm/__KMP_REGISTERED_LIB_{pid}_{uid}"
@@ -67,12 +65,15 @@ SEAL_KEEP_ENV = "TACTICS_SEAL_KEEP"
 
 
 @dataclass(slots=True)
-class ChildCpus:
-    """The CPUs an isolated child runs on, taken from the process's mask at import. The current mask can be narrower:
-    with ``OMP_PROC_BIND`` set, libomp binds the thread that starts it to the first place, often one CPU, and a child
-    given that mask runs its whole team there."""
+class ChildPlacement:
+    """Where isolated children run. The process's current CPU mask can be narrower than ``cpus``: with
+    ``OMP_PROC_BIND`` set, libomp binds the thread that starts it to the first place, often one CPU, and a child given
+    that mask runs its whole team there."""
 
     cpus: set[int]
+    #: The NUMA nodes their memory is bound to (empty: unbound). Only children are bound, so the long-lived session
+    #: process is not OOM-killed when one node fills up.
+    nodes: set[int]
 
 
 #: Whether the OS lets a process set its CPU mask (Linux does, macOS has no such call).
@@ -92,31 +93,20 @@ def pin_cpus(cpus: set[int]) -> None:
         os.sched_setaffinity(0, cpus)
 
 
-#: The process's mask at import, before any OpenMP runtime ran. Only :func:`restrict_cpus` narrows it.
-CHILD_CPUS = ChildCpus(process_cpus())
+#: The process's mask at import, before any OpenMP runtime ran, which only :func:`restrict_cpus` narrows, and no node.
+CHILD_PLACEMENT = ChildPlacement(process_cpus(), set())
 
 
 def restrict_cpus(cpus: set[int]) -> None:
     """Narrow this process to ``cpus``, and every child :func:`run_isolated` forks from here on."""
     pin_cpus(cpus)
-    CHILD_CPUS.cpus = set(cpus)
-
-
-@dataclass
-class ChildMemory:
-    """NUMA nodes that isolated children bind memory to (empty for unbound). Only children are bound so the long-lived
-    session process is not OOM-killed when one NUMA node fills up."""
-
-    nodes: set[int]
-
-
-CHILD_MEMORY = ChildMemory(set())
+    CHILD_PLACEMENT.cpus = set(cpus)
 
 
 def bind_children_memory(nodes: set[int]) -> None:
     """Bind the memory of every child :func:`run_isolated` or :func:`run_spawned` starts from here on to ``nodes``.
     An empty set for none."""
-    CHILD_MEMORY.nodes = set(nodes)
+    CHILD_PLACEMENT.nodes = set(nodes)
 
 
 def bind_memory(nodes: set[int]) -> None:
@@ -220,6 +210,10 @@ class Failure(Result):
     """A child that raised, crashed, hung or sent nothing usable."""
 
     error: str
+    #: The signal that ended it. ``None`` when none did.
+    signal: int | None = None
+    #: The seconds it had, when it ran past them. ``None`` when it did not.
+    timeout_s: float | None = None
 
 
 def error_result(e: BaseException) -> Failure:
@@ -274,16 +268,12 @@ def child_timeout(timeout: float | None) -> float:
 
 def timeout_failure(timeout: float) -> Failure:
     """A child that runs past ``timeout`` becomes this. The spawn and fork awaits share the wording."""
-    return Failure(error=f"timeout after {timeout:.0f}s (runaway kernel)")
+    return Failure(error=f"timeout after {timeout:.0f}s (runaway kernel)", timeout_s=timeout)
 
 
-def timeout_reached(error: str, limit: float) -> bool:
-    """Whether ``error`` is a timeout no longer than ``limit``. Both round to whole seconds."""
-    match = TIMEOUT_ERROR.match(error)
-    if match is None:
-        return False
-    seconds = float(match[1])
-    return seconds <= limit or seconds == round(limit)
+def timeout_reached(timeout_s: float | None, limit: float) -> bool:
+    """Whether a run was cut (:attr:`Failure.timeout_s`) by a timeout no longer than ``limit``, in whole seconds."""
+    return timeout_s is not None and round(timeout_s) <= round(limit)
 
 
 def run_spawned[T: Result](
@@ -304,16 +294,23 @@ def run_spawned[T: Result](
         child.stop()
 
 
+@dataclass(frozen=True, slots=True)
+class RunningChild:
+    """A spawned interpreter, the pipe ends its calls go through, and whether it has the offload environment."""
+
+    process: SpawnProcess
+    requests: Connection
+    answers: Connection
+    gpu: bool
+
+
 class SpawnedChild:
     """One spawned interpreter that makes the calls of :func:`run_spawned` in turn, started at the first call: a
     spawn imports DaCe and makes a device context, seconds a call. A call that fails ends the child, as a device
     context may not survive it. The next call starts a new one."""
 
     def __init__(self) -> None:
-        self.child: Any = None
-        self.requests: Any = None
-        self.answers: Any = None
-        self.gpu = False
+        self.running: RunningChild | None = None
 
     def call[T: Result](
         self, target: Callable[[Any], T], payload: Any, timeout: float, result: type[T], gpu: bool
@@ -321,17 +318,18 @@ class SpawnedChild:
         """``target(payload)`` in the child, or a :class:`Failure` on an exception, crash, timeout or bad result. A
         child starts for the ``gpu`` of its first call. A running child refuses a call of the other ``gpu``, as its
         offload environment is set once, before the device runtime loads."""
-        if self.child is None:
-            self.start(gpu)
-        elif gpu != self.gpu:
-            raise ValueError(f"this spawned child runs with gpu={self.gpu}; a call with gpu={gpu} needs its own child")
+        running = self.start(gpu) if self.running is None else self.running
+        if gpu != running.gpu:
+            raise ValueError(
+                f"this spawned child runs with gpu={running.gpu}; a call with gpu={gpu} needs its own child"
+            )
         try:
             try:
-                self.requests.send((target, payload, result))
+                running.requests.send((target, payload, result))
             except BrokenPipeError:  # it died before it took the call
-                answer: T | Failure = crashed(self.child)
+                answer: T | Failure = crashed(running.process)
             else:
-                answer = next_answer(self.answers, self.child, timeout, result)
+                answer = next_answer(running.answers, running.process, timeout, result)
         except BaseException:  # the caller was stopped: its child must not stay on the device
             self.stop()
             raise
@@ -339,33 +337,36 @@ class SpawnedChild:
             self.stop()
         return answer
 
-    def start(self, gpu: bool) -> None:
-        self.gpu = gpu
+    def start(self, gpu: bool) -> RunningChild:
         context = multiprocessing.get_context("spawn")
-        request_end, self.requests = context.Pipe(duplex=False)
-        self.answers, answer_end = context.Pipe(duplex=False)
+        request_end, requests = context.Pipe(duplex=False)
+        answers, answer_end = context.Pipe(duplex=False)
         # a spawned interpreter starts from this process's mask, which an initialized libomp may have narrowed
-        self.child = context.Process(
+        process = context.Process(
             target=spawned_calls_entry,
-            args=(request_end, answer_end, set(CHILD_CPUS.cpus), set(CHILD_MEMORY.nodes), gpu),
+            args=(request_end, answer_end, set(CHILD_PLACEMENT.cpus), set(CHILD_PLACEMENT.nodes), gpu),
         )
-        self.child.start()
-        assert self.child.pid is not None, "a started process has a pid"
+        # held before it starts, so a stop during the start ends it too
+        running = self.running = RunningChild(process, requests, answers, gpu)
+        process.start()
         request_end.close()
         answer_end.close()
+        return running
 
     def stop(self) -> None:
         """End the child: it leaves when its request pipe closes, and is killed if it does not."""
-        if self.child is None:
+        if self.running is None:
             return
-        self.requests.close()
-        self.child.join(STOP_GRACE_S)
-        if self.child.is_alive():
-            self.child.kill()
-            self.child.join()
-        self.answers.close()
-        drop_openmp_registration(self.child.pid)
-        self.child = self.requests = self.answers = None
+        process = self.running.process
+        self.running.requests.close()
+        process.join(STOP_GRACE_S)
+        if process.is_alive():
+            process.kill()
+            process.join()
+        self.running.answers.close()
+        assert process.pid is not None, "a started process has a pid"
+        drop_openmp_registration(process.pid)
+        self.running = None
 
 
 #: How long a :class:`SpawnedChild` may take to leave once its request pipe closes before it is killed.
@@ -405,7 +406,10 @@ def next_answer[T: Result](receiver: Any, child: Any, timeout: float, result: ty
 def crashed(child: Any) -> Failure:
     """A spawned child that ended without an answer."""
     child.join()
-    return Failure(error=f"crashed (exit code {child.exitcode})")
+    # multiprocessing reports a death by signal as the negated signal
+    return Failure(
+        error=f"crashed (exit code {child.exitcode})", signal=-child.exitcode if child.exitcode < 0 else None
+    )
 
 
 def typed_answer(answer: object, result: type[Result]) -> Result:
@@ -460,7 +464,7 @@ def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: 
     ``timeout`` defaults to the :func:`run_limit` in force."""
     timeout = child_timeout(timeout)
     pause_openmp_pools()
-    cpus, nodes = CHILD_CPUS.cpus, CHILD_MEMORY.nodes
+    cpus, nodes = CHILD_PLACEMENT.cpus, CHILD_PLACEMENT.nodes
     r, w = os.pipe()
     with warnings.catch_warnings():
         # the fork is the point: the child runs only work_fn, and the OpenMP pools were paused above
@@ -479,7 +483,7 @@ def run_isolated[T: Result](work_fn: Callable[[], T], result: type[T], timeout: 
                 os.close(r)
                 faulthandler.disable()  # a child's segfault must not dump the parent's stack
                 # an initialized libomp's fork handler widens the child to its own first mask, and its binding of the
-                # caller narrows the caller's: the child takes the mask Tactics chose (CHILD_CPUS), whatever OpenMP did
+                # caller narrows the caller's: the child takes the mask Tactics chose (CHILD_PLACEMENT), whatever OpenMP did
                 pin_cpus(cpus)
                 bind_memory(nodes)
                 enter_seal()
@@ -549,7 +553,7 @@ def forked_result(pid: int, r: int, timeout: float) -> bytes | Failure:
     else:
         _, status = os.waitpid(pid, 0)  # the child is exiting, so this returns
     if os.WIFSIGNALED(status):
-        return Failure(error=f"crashed (signal {os.WTERMSIG(status)})")
+        return Failure(error=f"crashed (signal {os.WTERMSIG(status)})", signal=os.WTERMSIG(status))
     if not os.WIFEXITED(status):
         return Failure(error=f"crashed (no exit status {status:#x})")
     if os.WEXITSTATUS(status) != 0:

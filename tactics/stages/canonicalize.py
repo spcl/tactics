@@ -31,6 +31,7 @@ from dace.transformation.passes.insert_explicit_copies import InsertExplicitCopi
 from dace.transformation.passes.parallelization.wavefront.skew import WavefrontSkew
 from dace.transformation.passes.symbol_propagation import SymbolPropagation
 
+from tactics.answer_models import Device
 from tactics.ir.comm import isolate_communication
 from tactics.ir.names import inline_top_level_nsdfgs, is_copy
 
@@ -52,8 +53,8 @@ class Targets:
     wavefront: bool = False
 
     @property
-    def canon_target(self) -> str:
-        return "gpu" if self.gpu else "cpu"
+    def canon_target(self) -> Device:
+        return Device.GPU if self.gpu else Device.CPU
 
 
 def stage_labels_checked(target: str) -> list[str]:

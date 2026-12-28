@@ -14,7 +14,7 @@ import pytest
 from bench_run import SetConfig
 from helpers import canonical_session
 from relayout.ops import Permute, Requests, UnzipComplex, ZipComplex
-from relayout.requests import requests_json
+from relayout.requests import parse_operation, requests_json
 
 from tactics.answer_models import MoveResult
 from tactics.records import MoveStatus, Refusal
@@ -325,7 +325,7 @@ def test_the_judge_s_own_check_reads_the_request_by_the_bench_s_names(
     run_config({"requests.allow": ["layout"]})
     sdfg = dace.SDFG("arguments")
     sdfg.add_array(array, [N, M], dace.float64)
-    operation = layout_operation({**PERMUTE_A, "array": array}, sdfg)
+    operation = layout_operation(parse_operation({**PERMUTE_A, "array": array}, "operation"), sdfg)
 
     found = judge_refusal(BenchTarget(kernel, "float64", gpu=False, names=names), (operation,))
 

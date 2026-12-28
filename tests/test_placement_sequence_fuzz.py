@@ -32,13 +32,13 @@ from dace.sdfg import nodes
 from helpers import random_block_run, state_of
 from test_fusion_fuzz import load_program
 
-from tactics.answer_models import MoveResult
+from tactics.answer_models import Device, MoveResult
 from tactics.records import MoveStatus
 from tactics.server import answer
 from tactics.session import PlaceResult, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.moves import RUN_ON_KINDS
-from tactics.stages.placement import DEVICES, has_device_memory, kernel_device
+from tactics.stages.placement import has_device_memory, kernel_device
 
 NCASES = 6
 #: Calls per seed: long enough to place, take back and place again a few times.
@@ -152,7 +152,7 @@ def gpu_kernels_on_host_memory(sdfg: dace.SDFG) -> list[str]:
         for ext, state in sdfg.all_nodes_recursive()
         if isinstance(ext, ExternalCall)
         and isinstance(state, dace.SDFGState)
-        and kernel_device(ext) == "gpu"
+        and kernel_device(ext) is Device.GPU
         and takes_host_memory(ext, state)
     ]
 
@@ -163,7 +163,7 @@ def check_program(session: Session, call: Call) -> None:
     for ext in external_calls(program(session)):
         assert ext.standalone_sdfg is not None, (call, ext.name)
     devices = session.devices()
-    assert set(devices.values()) <= set(DEVICES if session.targets.gpu else ("cpu",)), (call, devices)
+    assert set(devices.values()) <= set(Device if session.targets.gpu else (Device.CPU,)), (call, devices)
     if has_device_memory(program(session)):
         assert gpu_kernels_on_host_memory(program(session)) == [], call
 

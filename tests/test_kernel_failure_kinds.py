@@ -9,6 +9,8 @@ from typing import cast
 
 import pytest
 
+from tactics.answer_models import Device
+from tactics.build.flags import FpMode
 from tactics.build.isolation import Failure
 from tactics.stages import kernel as kernel_stage
 from tactics.stages.kernel import KernelNumbers, KernelSource, Probe, Workload, measure_kernel
@@ -40,9 +42,9 @@ def test_a_non_kill_failure_in_the_measurement_still_asks_for_a_fix(
     monkeypatch: pytest.MonkeyPatch, error: str
 ) -> None:
     probe = Probe(Workload({}, {}), Workload({}, {}), {})
-    src = cast(KernelSource, SimpleNamespace(device="cpu"))
+    src = cast(KernelSource, SimpleNamespace(device=Device.CPU))
     monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: FailingForm(error))
 
-    verdict = measure_kernel(Path("k.a"), src, probe, 1, "strict-ieee")
+    verdict = measure_kernel(Path("k.a"), src, probe, 1, FpMode.STRICT_IEEE)
 
     assert verdict.error == error and not verdict.unchecked

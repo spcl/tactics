@@ -9,6 +9,7 @@ are relayout's to pack (``pack_mpi_buffers``, ``tests/test_comm_ranks.py``)."""
 
 import dace
 import pytest
+from relayout.requests import parse_operation
 
 from tactics.server import distributed_arguments
 from tactics.stages.layout import layout_operation, transposes
@@ -22,7 +23,7 @@ def two_arrays(a: dace.float64[N, N], b: dace.float64[N, N]) -> None:
         b[i, j] = a[j, i]
 
 
-TRANSPOSE = {"action": "permute", "array": "a", "order": ["i1", "i0"]}
+TRANSPOSE = parse_operation({"action": "permute", "array": "a", "order": ["i1", "i0"]}, "operation")
 
 
 def test_a_distributed_argument_is_refused_and_not_listed() -> None:

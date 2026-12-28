@@ -17,9 +17,10 @@ import dace
 import numpy as np
 from dace.libraries.standard.nodes.external_call import external_calls
 
-from tactics.answer_models import MoveResult
+from tactics.answer_models import Device, MoveResult
 from tactics.records import MoveStatus, Record, Refusal, Refused
 from tactics.session import CheckData, Codegen, Session, unknown_kernel
+from tactics.stages.categories import MoveName
 from tactics.stages.kernel import scheduled_kernel
 from tactics.stages.moves import ROLLBACK
 from tactics.stages.performance import Reference
@@ -30,6 +31,7 @@ from tactics.stages.schedule import (
     INSERT_SYNC,
     REMOVE_SYNC,
     SCHEDULE_KINDS,
+    SYNC_SCOPES,
     Doall,
     Item,
     ScheduleEdit,
@@ -41,6 +43,7 @@ from tactics.stages.schedule import (
     item_text,
     schedule_items,
     stream_of,
+    unknown_sync,
     violations_text,
 )
 from tactics.stages.scopes import node_boundary
@@ -68,7 +71,7 @@ class ScheduleMove(Record):
 
 def lock_refusal(session: Session, name: str) -> Refused | None:
     """Why kernel ``name`` has no schedule moves: the phase is open to GPU kernels and persistent CPU kernels only."""
-    if kernel_device(session.kernel(name)) == "gpu" or session.persistent_of(name):
+    if kernel_device(session.kernel(name)) is Device.GPU or session.persistent_of(name):
         return None
     return Refused(
         f"{name} runs on the CPU without a persistent run: the schedule phase orders GPU streams and the stages of "
@@ -175,7 +178,10 @@ def apply_schedule_move(
             f"{scope} has no schedule item {names[0]}; list_schedule_moves names them.", Refusal.UNKNOWN_LABEL
         )
         return refused(kind, names, scope, why, MoveStatus.NOT_FOUND)
-    edit = ScheduleEdit(scope, kind, names[0], item_text(item), stream, sync)
+    if sync is not None and sync not in SYNC_SCOPES:
+        return refused(kind, names, scope, unknown_sync(sync))
+    order = SYNC_SCOPES[sync] if sync is not None else None
+    edit = ScheduleEdit(scope, MoveName(kind), names[0], item_text(item), stream, order)
     if (broken := apply_edit(body, edit, items)) is not None:
         return refused(kind, names, scope, broken)
     if found := check_happens_before(body):
@@ -229,7 +235,7 @@ def program_runs(
     try:
         devices, _, inputs, reference = trial.whole_program_run(check.inputs, check.reference)
         trial.default_builds(ext.name for ext in external_calls(trial.sdfg))
-        gpu = "gpu" in devices.values()
+        gpu = Device.GPU in devices.values()
         out_dir = trial.work_dir / "program"
         kept = out_dir / "runs" if keep else None
         if kept is not None:

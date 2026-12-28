@@ -15,7 +15,7 @@ from dace.frontend.python.parser import DaceProgram
 from dace.sdfg import nodes
 
 from tactics import server
-from tactics.answer_models import Move
+from tactics.answer_models import BatchStatus, Move
 from tactics.ir.introspect import enclosing_rows
 from tactics.ir.subtree import ancestors, changed_lines, changed_view, rewritten_root, spans, subtree
 from tactics.records import MoveStatus
@@ -226,7 +226,10 @@ def test_a_move_inside_a_loop_answers_with_that_subtree_never_the_whole_tree(pro
             if first == second:
                 continue
             held = session.cpf()
-            if session.apply_moves([arguments(session, first), arguments(session, second)]).status != "applied":
+            if (
+                session.apply_moves([arguments(session, first), arguments(session, second)]).status
+                != BatchStatus.APPLIED
+            ):
                 continue
             check_answer(held, session.changed_tree(), session.describe(), (first, second))
             session.apply_move(ROLLBACK, [])
@@ -368,7 +371,7 @@ def test_a_session_rebuilt_from_its_journal_is_the_program_the_agent_left_labels
     assert change({"kind": ROLLBACK, "labels": []})
     assert any(change(given) for given in moves if given != first)
     refused = live.apply_moves([first, {"kind": "no-such-move", "labels": []}])
-    assert refused.status == "refused", refused  # not journaled, and it changes no label
+    assert refused.status == BatchStatus.REFUSED, refused  # not journaled, and it changes no label
     change(first)  # the first move again on the program the second left; journaled only when it applies
 
     rebuilt = time_session()

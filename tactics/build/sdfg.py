@@ -32,6 +32,7 @@ from tactics.build.toolchain import (
     DEFAULT_FLAGS,
     LIBOMP,
     NO_LOST_WRITES_FLAG,
+    Family,
     Param,
     SymbolValue,
     archive_commands,
@@ -250,7 +251,7 @@ def build_commands(folder: Path | None, opts: BuildOptions) -> BuildCommands:
     # without OpenMP every multicore map's pragma is ignored
     if not lib_linkable(LIBOMP, compiler):
         raise RuntimeError(f"{Path(compiler).name} cannot link libomp: install it (scripts/setup_apt.sh)")
-    family_flags = LLVM_QUIET_FLAGS if compiler_family(compiler) == "llvm" else (NO_LOST_WRITES_FLAG,)
+    family_flags = LLVM_QUIET_FLAGS if compiler_family(compiler) is Family.LLVM else (NO_LOST_WRITES_FLAG,)
     includes = [f"-I{folder / 'include'}", f"-I{dace_runtime_include()}"] if folder is not None else []
     return BuildCommands(
         compiler=compiler,

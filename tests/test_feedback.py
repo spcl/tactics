@@ -12,6 +12,8 @@ import dace
 import numpy as np
 import pytest
 
+from tactics.answer_models import Device
+from tactics.build.flags import FpMode
 from tactics.session import Session
 from tactics.stages.feedback import Evidence, Origin, report, spills, vectorizer_reasons
 from tactics.stages.kernel import KernelVerdict, computed_symbols_reason, unchecked_verdict
@@ -44,7 +46,7 @@ remark: k.hip:4:1:     Occupancy [waves/SIMD]: 5 [-Rpass-analysis=kernel-resourc
 
 
 def verdict(time_us: float = 10.0, md_rel: float = 0.0, error: str = "") -> KernelVerdict:
-    return KernelVerdict("strict-ieee", md_rel, md_rel == 0.0, time_us, error)
+    return KernelVerdict(FpMode.STRICT_IEEE, md_rel, md_rel == 0.0, time_us, error)
 
 
 def evidence(kernel: str = "extcall_0", remarks: str = "", **kw: Any) -> Evidence:
@@ -89,7 +91,7 @@ def test_a_kernel_with_most_of_the_time_is_named_hot_and_the_head_lists_every_ti
 
 def test_the_head_names_the_untimed_kernels_the_shares_leave_out() -> None:
     """spcl/tactics#136: shares are of the timed kernels' time, so the head says which kernels it leaves out."""
-    unchecked = Evidence("extcall_1", unchecked_verdict("strict-ieee", "its oracle did not finish"), "")
+    unchecked = Evidence("extcall_1", unchecked_verdict(FpMode.STRICT_IEEE, "its oracle did not finish"), "")
     text = report([evidence("extcall_0", time_us=80.0), unchecked])
 
     assert text.splitlines()[0] == (
@@ -135,9 +137,9 @@ def test_a_report_keeps_at_most_eight_hints_ranked_by_importance() -> None:
 
 def test_a_kernel_needing_a_value_the_program_computes_is_unchecked_not_wrong() -> None:
     """CloudSC's ``jmelt`` is read from an array the program fills, so no standalone run of its kernel exists."""
-    ev = Evidence("extcall_7", unchecked_verdict("strict-ieee", computed_symbols_reason(["jmelt"])), "")
+    ev = Evidence("extcall_7", unchecked_verdict(FpMode.STRICT_IEEE, computed_symbols_reason(["jmelt"])), "")
 
-    (kernel,) = kernel_reports([ev], {"extcall_7": "cpu"})
+    (kernel,) = kernel_reports([ev], {"extcall_7": Device.CPU})
 
     assert (kernel.correct, kernel.time_us) == (None, None) and "jmelt" in kernel.error
     assert "not checked alone" in report([ev]) and "wrong" not in report([ev]) and "failed" not in report([ev])
@@ -147,7 +149,7 @@ def test_a_kernel_needing_a_value_the_program_computes_is_unchecked_not_wrong() 
 def test_a_report_says_no_kernel_ran_correctly_only_when_one_failed() -> None:
     """Kernels that only cannot run alone are no failure (the whole program checks them): the head says so; one
     failed kernel among them still heads the report as a failure."""
-    unchecked = Evidence("extcall_1", unchecked_verdict("strict-ieee", "the kernel has no NumPy oracle"), "")
+    unchecked = Evidence("extcall_1", unchecked_verdict(FpMode.STRICT_IEEE, "the kernel has no NumPy oracle"), "")
     failed = evidence("extcall_2", error="build failed")
 
     assert report([unchecked]).splitlines()[0] == (

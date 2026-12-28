@@ -17,14 +17,10 @@ from hpcagent_bench.harness import results_db
 from hpcagent_bench.stats import plugin_records
 
 from tactics.plugin_record import PLUGIN, SCHEMA, EpisodeRecord, LoggedCall
-from tactics.records import Refusal, spelled
+from tactics.records import KernelStatus, MoveStatus, Refusal
 
-#: Every refusal class, spelled as the record stores it.
-REFUSALS = tuple(map(spelled, Refusal))
-#: Call outcomes that refused a change, and kernel outcomes that wasted an attempt.
-REFUSED = frozenset({"illegal", "not-found", "refused"})
-BUILD_FAILED = "build-failed"
-WRONG = "wrong"
+#: Call outcomes that refused a change.
+REFUSED = frozenset({MoveStatus.ILLEGAL, MoveStatus.NOT_FOUND, KernelStatus.REFUSED})
 #: The episodes table's token columns, reported as the bench splits them.
 TOKEN_COLUMNS = ("fresh_input_tokens", "cached_input_tokens", "output_tokens")
 
@@ -52,7 +48,7 @@ def row_of(record: EpisodeRecord) -> dict[str, Any]:
     calls = record.calls
     statuses = Counter(call.status for call in calls)
     refused = sum(statuses[status] for status in REFUSED)
-    applied = statuses["applied"]
+    applied = statuses[MoveStatus.APPLIED]
     classes = Counter(call.refusal for call in calls if call.status in REFUSED)
     tokens = [call.tokens for call in calls if call.tokens is not None]
     first = record.first_write_kernel
@@ -63,13 +59,13 @@ def row_of(record: EpisodeRecord) -> dict[str, Any]:
         "calls": len(calls),
         "applied": applied,
         "refused": refused,
-        **{f"refused_{name.replace('-', '_')}": classes[name] for name in REFUSALS},
+        **{f"refused_{name.replace('-', '_')}": classes[name] for name in Refusal},
         "refusal_rate": refused / (applied + refused) if applied + refused else 0.0,
-        "build_failures": statuses[BUILD_FAILED],
-        "wrong_results": statuses[WRONG],
+        "build_failures": statuses[KernelStatus.BUILD_FAILED],
+        "wrong_results": statuses[KernelStatus.WRONG],
         "forced": next((call.forced_moves for call in reversed(calls) if call.forced_moves is not None), 0),
         "wrong_after_forced": sum(
-            1 for call in calls if since is not None and call.index > since and call.status == WRONG
+            1 for call in calls if since is not None and call.index > since and call.status == KernelStatus.WRONG
         ),
         "tokens_at_last_call": last,
         "tokens_before_write": before,

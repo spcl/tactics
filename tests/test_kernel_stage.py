@@ -34,8 +34,10 @@ from hpcagent_bench.harness.timer_audit import refused_imports
 
 import tactics.build.sdfg as build_sdfg
 import tactics.stages.kernel as kernel_stage
+from tactics.answer_models import Device
 from tactics.build import toolchain
 from tactics.build.arena import make_inputs
+from tactics.build.flags import FpMode
 from tactics.build.isolation import Result, run_isolated, run_spawned
 from tactics.build.toolchain import COMPILE_TIMEOUT_S, SymbolValue, needed_libraries, raw_signature, split_params
 from tactics.corpus.translate import prepare
@@ -387,7 +389,7 @@ def test_an_oracle_that_raises_on_seeded_inputs_leaves_the_kernel_unchecked(monk
 
 def verdict_of_unchecked(probe: Probe) -> KernelVerdict:
     """:func:`measure_kernel` on a probe that names why it is unchecked: it never builds or runs the kernel."""
-    return measure_kernel(Path("never-built.a"), cast("KernelSource", None), probe, reps=1, fp_mode="strict-ieee")
+    return measure_kernel(Path("never-built.a"), cast("KernelSource", None), probe, reps=1, fp_mode=FpMode.STRICT_IEEE)
 
 
 #: The kernels without a reduction: the strict rung evaluates them in the oracle's order.
@@ -435,7 +437,7 @@ def test_a_built_gpu_kernel_matches_its_numpy_oracle_bit_for_bit(
     built by nvcc or hipcc at the strict rung."""
     _, ext, boundary = gpu_lowered_kernel(program, on_device)
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
-    strict = next(v for v in device_variants("gpu") if v.fp_mode == "strict-ieee")
+    strict = next(v for v in device_variants(Device.GPU) if v.fp_mode == "strict-ieee")
     archive = build_kernel_library(src, strict.compiler, list(strict.flags), tmp_path / "lib")
     prep = prepare(boundary, ext.name)
 
@@ -462,7 +464,7 @@ def test_a_cpu_kernel_library_links_libomp_as_its_only_openmp_runtime(tmp_path: 
 def test_a_gpu_kernel_library_links_its_device_runtime_and_no_foreign_openmp_runtime(tmp_path: Path) -> None:
     _, ext, boundary = gpu_lowered_kernel(vadd)
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
-    strict = next(v for v in device_variants("gpu") if v.fp_mode == "strict-ieee")
+    strict = next(v for v in device_variants(Device.GPU) if v.fp_mode == "strict-ieee")
 
     archive = build_kernel_library(src, strict.compiler, list(strict.flags), tmp_path / "lib")
 
@@ -478,7 +480,7 @@ def test_a_gpu_kernel_library_links_its_device_runtime_and_no_foreign_openmp_run
 def test_a_gpu_kernel_library_imports_nothing_the_judges_timer_audit_refuses(tmp_path: Path) -> None:
     _, ext, boundary = gpu_lowered_kernel(vadd)
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
-    strict = next(v for v in device_variants("gpu") if v.fp_mode == "strict-ieee")
+    strict = next(v for v in device_variants(Device.GPU) if v.fp_mode == "strict-ieee")
 
     archive = build_kernel_library(src, strict.compiler, list(strict.flags), tmp_path / "lib")
 
@@ -497,7 +499,7 @@ def run_scaled_by_cell_on_device(folder: str) -> ScaledRun:
     tmp_path = Path(folder)
     sdfg, ext, boundary = gpu_lowered_kernel(scaled_by_cell, on_device=("alpha",))
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
-    strict = next(v for v in device_variants("gpu") if v.fp_mode == "strict-ieee")
+    strict = next(v for v in device_variants(Device.GPU) if v.fp_mode == "strict-ieee")
     archive = build_kernel_library(src, strict.compiler, list(strict.flags), tmp_path / "lib")
     use_kernel_library(ext, archive, src, kernel_runtime_libraries(src, strict.compiler))
     sdfg.expand_library_nodes()
@@ -562,7 +564,7 @@ def test_the_gpu_kernel_link_passes_as_needed_before_its_device_runtime(
 ) -> None:
     _, ext, boundary = gpu_lowered_kernel(vadd)
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
-    strict = next(v for v in device_variants("gpu") if v.fp_mode == "strict-ieee")
+    strict = next(v for v in device_variants(Device.GPU) if v.fp_mode == "strict-ieee")
     commands = recorded_links(monkeypatch)
 
     archive = build_kernel_library(src, strict.compiler, list(strict.flags), tmp_path / "lib")
@@ -588,6 +590,7 @@ from helpers import extern_declaration_and_call
 from dace.codegen.common import get_gpu_backend
 from tactics.build.toolchain import discover_cuda_toolchains, discover_hip_toolchains
 from tactics.corpus.translate import prepare
+from tactics.answer_models import Device
 from tactics.stages.kernel import (build_kernel_library, schedule_kernel)
 from helpers import validate_kernel
 from tactics.stages.canonicalize import Targets, canonicalize
@@ -618,7 +621,7 @@ if __name__ == "__main__":
     fuse_and_finish(sdfg, Targets(gpu=True))
     ((ext, boundary),) = lower_nests_to_external_call(sdfg)
     insert_copies(sdfg, default_devices(sdfg, Targets(gpu=True)))
-    strict = next(v for v in device_variants("gpu") if v.fp_mode == "strict-ieee")
+    strict = next(v for v in device_variants(Device.GPU) if v.fp_mode == "strict-ieee")
     src = schedule_kernel(ext, boundary, out / "gen")
     archive = build_kernel_library(src, strict.compiler, list(strict.flags), out / "lib")
     verdict = validate_kernel(archive, src, prepare(boundary, ext.name), {"N": 1037}, reps=2)

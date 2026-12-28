@@ -21,12 +21,13 @@ from dace.memlet import Memlet
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion, SDFGState
 
+from tactics.answer_models import Device
 from tactics.records import MoveStatus, Refused
 from tactics.session import Session
 from tactics.stages import feedback, performance, snapshot
 from tactics.stages.kernel import KernelSource
 from tactics.stages.moves import Rewrite, plan_move
-from tactics.stages.performance import ProgramCall, run_program
+from tactics.stages.performance import BuiltProgram, ProgramCall, run_program
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 21
@@ -149,7 +150,7 @@ def test_every_timed_call_of_the_program_starts_from_the_inputs_the_checked_call
     DoublingProgram.seen = []
     inputs = np.arange(4, dtype=np.float64)
 
-    timed = run_program(ProgramCall("x.so", "", "p", {"A": inputs.copy()}, {}, 3, None))
+    timed = run_program(ProgramCall(BuiltProgram("x.so", "", "p", {"A": inputs.copy()}, {}), 3, None))
 
     assert timed.time_us > 0 and len(DoublingProgram.seen) == 4
     for start in DoublingProgram.seen:
@@ -165,7 +166,7 @@ def test_a_remark_compile_that_times_out_is_its_remark(monkeypatch: pytest.Monke
     monkeypatch.setattr(feedback, "captured", hang)
     with tempfile.TemporaryDirectory() as scratch:
         unit = Path(scratch) / "k.cpp"
-        src = KernelSource("k", unit, [], None, "cpu")  # type: ignore[arg-type]
+        src = KernelSource("k", unit, [], None, Device.CPU)  # type: ignore[arg-type]
         remarks = feedback.compiler_remarks(src, "g++", ["-O3"])
 
     assert "timed out" in remarks and "k.cpp" in remarks
