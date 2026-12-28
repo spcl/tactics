@@ -685,3 +685,15 @@ def test_a_stale_lib_after_is_refused_and_changes_nothing() -> None:
     assert isinstance(result, Refused)
     assert result.refusal is Refusal.UNKNOWN_LABEL
     assert structure(sdfg) == before
+
+
+# Reproducer (never remove): a refused set_scope or place turned the lib_copy rows back into copy edges and retired
+# their labels, without a journal entry (review of 2026-12-28).
+def test_a_refused_set_scope_keeps_the_lib_copy_rows(tmp_path: Path) -> None:
+    sut = unfused(copied_chain, tmp_path)
+    before = structure(sut.sdfg), copy_rows(sut)
+
+    result = sut.set_scope(["map9"])
+
+    assert result.status is MoveStatus.NOT_FOUND
+    assert (structure(sut.sdfg), copy_rows(sut)) == before
