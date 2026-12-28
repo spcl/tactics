@@ -4,34 +4,31 @@
 Python oracle
 =============
 
-Each outlined kernel carries a generated Python function matching its SDFG semantics and ``extern "C"`` ABI parameter
-order (``tactics/corpus/translate.py``, ``tactics/ir/lower.py``, ``tactics/ir/emit_python.py``). Stages 5
-and 6 verify compiled kernel variants against this oracle.
+Each kernel carries a Python function with the meaning of its SDFG and the argument order of its ``extern "C"``
+entry. Stages 5 and 6 check every compiled kernel against it (``tactics/corpus/translate.py``,
+``tactics/ir/lower.py``, ``tactics/ir/emit_python.py``).
 
 Emission
 --------
 
-Before emitting Python from a copy of the kernel SDFG:
+Tactics writes the Python from a copy of the kernel SDFG.
 
-1. **Library calls**: nodes with fast NumPy equivalents (``Cholesky``, ``MatMul``, ``Gemm``, ``Transpose``, ``Reduce``,
-   ``Fill``, ``Copy``, ``FFT``, ``IFFT``, ``ScatterConflictCheck``) emit direct NumPy calls; simple nodes without one
-   (``Scan``, ``FindFirst``, ``ArgReduce``) expand to ``pure`` loops in the oracle copy only.
-2. **Inlining**: nested SDFGs are inlined, tasklet connectors are rewritten to direct array accesses
-   (``InlineTaskletConnectors``), and remaining connectors are uniquified (``unique_connectors``).
-3. **Code generation**: maps emit ``for`` loops, loops emit ``while``, conditionals emit ``if``/``elif``, WCRs combine
-   updates, and copies emit slice assignments.
+1. **Library calls.** A node with a NumPy equivalent becomes a NumPy call. ``Scan``, ``FindFirst`` and ``ArgReduce``
+   become loops.
+2. **Inlining.** Nested SDFGs are inlined and tasklets access arrays directly.
+3. **Code.** Maps become ``for`` loops, loops become ``while``, conditionals become ``if``.
 
 Cost and timeout
 ----------------
 
-The oracle executes in a forked child under ``ORACLE_TIMEOUT_S``, first at preset ``S`` and then at graded sizes if fast
-enough. Slow or unrunnable oracles fall back to checking at ``S`` (or ``unchecked``) while whole-program grading still
-checks graded sizes against the benchmark reference.
+The oracle runs in a forked child under ``ORACLE_TIMEOUT_S``. It runs at preset ``S``, then at the graded sizes if it
+is fast enough. A slow oracle checks at ``S`` only. A kernel without a usable oracle is ``unchecked``. The whole
+program is still graded at the graded sizes.
 
 Contract
 --------
 
-- **Caller allocates**: all input, output, and scratch arrays are passed in-place; only scalars are local. Kernels with
-  runtime-sized scratch (``KernelScope.runtime_sized``) have no oracle, stay on CPU, and rely on whole-program checks.
-- **Python tasklets only**: non-Python tasklets (e.g., C++ SIMD or expanded ``dft``) are refused and never translated.
-- **Fail loudly**: unsupported constructs raise ``UnsupportedNest``.
+- **The caller allocates** all arrays. Only scalars are local. A kernel with scratch of runtime size has no oracle and
+  stays on the CPU.
+- **Python tasklets only.** The oracle refuses C++ tasklets.
+- **Failures are loud.** An unsupported construct raises ``UnsupportedNest``.

@@ -3,13 +3,16 @@
 
 # Tactics
 
-Tactics lets an agent optimize whole DaCe programs on CPU and GPU through legal, checked moves. A **tactic** is a
-transformation rule (`tile-for`, `doall-fusion`, `interchange-for-doall`, ...), a **move** applies a tactic to labeled
-rows of the program, and the ordered moves of an episode form a replayable recipe. Install with
-`pip install "dace-tactics[dace-extended]"` and import as `tactics`.
+Tactics lets an agent optimize whole DaCe programs on CPU and GPU. Every change is a checked move.
 
-Every stage has a deterministic default, so the same `Session` API works unattended, with an agent, or interactively.
-Every kernel is verified against its Python oracle and the whole program against the benchmark reference.
+- A **tactic** is a transformation rule, such as `tile-for` or `doall-fusion`.
+- A **move** applies a tactic to labeled rows of the program.
+- The moves of an episode form a recipe that replays.
+
+Install it with `pip install "dace-tactics[dace-extended]"`. Import it as `tactics`.
+
+Every stage has a deterministic default. One `Session` API therefore serves scripts, agents and interactive use.
+Tactics checks each kernel against its Python oracle. It checks the whole program against the benchmark reference.
 
 ## Core samples
 
@@ -29,15 +32,15 @@ for kernel in session.list_kernels():
 print(session.feedback())  # 7: what to optimize next
 ```
 
-Hand the same calls to an agent, through the HPCAgent-Bench plugin or any MCP client:
+An agent makes the same calls as tools. Use the HPCAgent-Bench plugin or any MCP client:
 
 ```bash
 export HPCAGENT_BENCH_USER_PLUGIN_DIRS="$PWD/plugin/tactics"   # bench plugin
 tactics-mcp jacobi_1d --preset S                              # standalone MCP server over stdio
 ```
 
-The [samples page](docs/samples.md) runs these end to end with their output, plus a bench kernel to submission and a
-reference solution replay.
+The [samples page](docs/samples.md) shows these with their output. It also builds a bench submission and replays a
+reference solution.
 
 ## The seven stages
 
@@ -53,8 +56,8 @@ reference solution replay.
 
 ## The program as a tree
 
-Agents inspect the program as a tree of labeled rows (`for`, `while`, `if`, `state`, `doall`, `lib_*`) instead of raw
-SDFGs. A row keeps its label while it lives, and a move retires the labels it consumed.
+Agents read the program as a tree of labeled rows, such as `for`, `if`, `state`, `doall` and `lib_*`. They do not
+read raw SDFGs. A row keeps its label while it lives. A move retires the labels it consumes.
 
 ```text
 SDFG 'blur_steps'
@@ -69,15 +72,20 @@ SDFG 'blur_steps'
 
 ## Agent plugin and MCP server
 
-- **HPCAgent-Bench plugin** ([plugin/tactics](plugin/tactics)): packets select the phases and tools an agent
-  receives: `tactics` for structured moves, `tactics-full` for moves through kernel editing, `tactics-subagents` for
-  per-kernel subagents, `tactics-requests` for logging missing moves, and `tactics-llvm`, `tactics-mlir`, and
-  `tactics-passes` for compiler-pass baselines.
-- **Standalone MCP server**: `tactics-mcp KERNEL [--preset S] [--datatype float64] [--gpu]` serves the same tools
-  (defined once in `tactics/wire.py`) over stdio. Inside HPCAgent-Bench, the judge serves them at `POST /tactics/mcp`.
-- **Execution model**: measuring tools (`get_performance`, `write_kernel`, `time_kernel`, `finalize`, `tune_move`,
-  `apply_moves`, `apply_schedule_move`) hold a device slot and run unreached stages with their defaults on a copy.
-  Read calls never change the program. Every state-changing call is journaled, so a crashed session rebuilds cleanly.
+- **HPCAgent-Bench plugin** ([plugin/tactics](plugin/tactics)). A packet selects the phases and tools of an agent.
+  - `tactics`: structured moves.
+  - `tactics-full`: moves and kernel editing.
+  - `tactics-subagents`: one subagent per kernel.
+  - `tactics-requests`: also records missing moves.
+  - `tactics-llvm`, `tactics-mlir`, `tactics-passes`: compiler-pass baselines.
+- **Standalone MCP server.** `tactics-mcp KERNEL [--preset S] [--datatype float64] [--gpu]` serves the same tools
+  over stdio. `tactics/wire.py` defines them once. Inside HPCAgent-Bench, the judge serves them at
+  `POST /tactics/mcp`.
+- **Execution model.**
+  - Measuring and building tools hold a device slot.
+  - A measuring tool runs the missing stages with their defaults on a copy.
+  - Read calls never change the program.
+  - The server journals every change, so it can rebuild a crashed session.
 
 ## Install and test
 
@@ -97,8 +105,8 @@ pytest -m integration                                                  # compile
 pytest -m cloudsc                                                      # end-to-end CloudSC check
 ```
 
-Keep `HPTT_ROOT` set when building CPU programs with top-level tensor transposes. For ML kernels that need
-KernelBench's PyTorch reference, set the bench config key `ml.kernelbench_dir` in the run file.
+Building CPU programs with top-level tensor transposes needs `HPTT_ROOT`. Some ML kernels need the PyTorch reference
+of KernelBench. Set the bench config key `ml.kernelbench_dir` in the run file for them.
 
 Build the documentation with `uv sync --group docs` and `sphinx-build -W -b html docs docs/_build`.
 

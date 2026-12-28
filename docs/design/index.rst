@@ -4,8 +4,7 @@
 Designs
 =======
 
-Design specifications for features that are partially implemented or awaiting upstream support. Once a feature is
-complete, its documentation moves into ``docs/`` and leaves this folder.
+These pages design features that are not complete. A finished feature moves its text to ``docs/``.
 
 .. list-table::
    :header-rows: 1
@@ -30,8 +29,8 @@ complete, its documentation moves into ``docs/`` and leaves this folder.
 Conventions
 -----------
 
-- Keep design docs concise and focused on architecture, invariants, and open decisions.
-- Track upstream HPCAgent-Bench needs in :doc:`bench-requests` and leave local patches out.
+- Keep a design short. State the architecture, the invariants and the open decisions.
+- Record what HPCAgent-Bench must change in :doc:`bench-requests`. Do not patch it here.
 
 .. toctree::
    :hidden:

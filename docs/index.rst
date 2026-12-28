@@ -4,9 +4,10 @@
 Tactics
 =======
 
-Tactics lets an agent optimize whole DaCe programs on CPU and GPU through legal, checked moves. A *tactic* is a
-transformation rule (``tile-for``, ``doall-fusion``, ...), a *move* applies a tactic to labeled rows of the
-program, and the ordered moves of an episode form a replayable recipe.
+Tactics lets an agent optimize whole DaCe programs on CPU and GPU. Every change is a checked move.
+
+A *tactic* is a transformation rule, such as ``tile-for`` or ``doall-fusion``. A *move* applies a tactic to labeled
+rows of the program. The moves of an episode form a recipe that replays.
 
 .. toctree::
    :maxdepth: 1
