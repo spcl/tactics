@@ -14,9 +14,10 @@ import numpy as np
 import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
 
+from tactics.bench_data import Setup
 from tactics.ir.introspect import tree_rows
 from tactics.records import MoveStatus, Refusal
-from tactics.server import Setup, started_session
+from tactics.server import started_session
 from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.kernel import scheduled_kernel

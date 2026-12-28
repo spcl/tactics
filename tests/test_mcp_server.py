@@ -15,8 +15,9 @@ from mcp import types
 from mcp.client.session import ClientSession
 from mcp.shared.memory import create_client_server_memory_streams
 
+from tactics.bench_data import Setup
 from tactics.mcp_server import checked_call, listed_tools, server
-from tactics.server import CALLS, SessionProcess, Setup
+from tactics.server import CALLS, SessionProcess
 from tactics.wire import TOOLS
 
 

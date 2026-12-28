@@ -42,9 +42,9 @@ def session(program: dace.frontend.python.parser.DaceProgram, tmp_path: Path) ->
 def doalls(sut: Session) -> dict[str, nodes.MapEntry]:
     """The top-level doall rows, by label."""
     return {
-        label: row[0]
+        label: row.obj
         for label, row in sut.row_index().items()
-        if isinstance(row[0], nodes.MapEntry) and row[1] is not None and row[1].entry_node(row[0]) is None
+        if isinstance(row.obj, nodes.MapEntry) and row.state is not None and row.state.entry_node(row.obj) is None
     }
 
 

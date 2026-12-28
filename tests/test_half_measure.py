@@ -16,10 +16,11 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from tactics import server
+from tactics import bench_data, server
 from tactics.answer_models import OffloadReport, Performance, ProgramReport
+from tactics.bench_data import HALF_REPS, Setup
 from tactics.corpus.bench import corpus_kernel
-from tactics.server import FEEDBACK_CODEGEN, HALF_REPS, Setup, timed_call
+from tactics.server import FEEDBACK_CODEGEN, timed_call
 from tactics.session import (
     CheckData,
     Codegen,
@@ -281,9 +282,9 @@ def test_half_sizes_are_the_benchs_scaled_sizes_and_keep_a_trip_count_at_its_val
 
     kernel = corpus_kernel(JACOBI)
     assert kernel is not None
-    half = server.half_sizes(Setup(kernel=JACOBI, preset="L", datatype="float64", gpu=False))
+    half = bench_data.half_sizes(Setup(kernel=JACOBI, preset="L", datatype="float64", gpu=False))
 
-    assert half == scaled_sizes(kernel.spec, "L", server.HALF_FACTOR).sizes
+    assert half == scaled_sizes(kernel.spec, "L", bench_data.HALF_FACTOR).sizes
     assert "TSTEPS" not in half, "a declared trip count stays at the rung's value, which the bench guarantees"
     assert half and all(size < kernel.spec.parameters["L"][name] for name, size in half.items())
 
@@ -291,16 +292,16 @@ def test_half_sizes_are_the_benchs_scaled_sizes_and_keep_a_trip_count_at_its_val
 # Reproducer: halving scaled a kernel the bench never scales (tactics/server.py halving_refusal, spcl/tactics#131).
 def test_half_sizes_refuse_with_the_benchs_reason_not_a_fallback() -> None:
     with pytest.raises(ValueError, match=r"seissol_batched_gemm is in NO_SCALE.*measure correctness only"):
-        server.half_sizes(Setup(kernel=NO_SCALE_KERNEL, preset="L", datatype="float64", gpu=False))
+        bench_data.half_sizes(Setup(kernel=NO_SCALE_KERNEL, preset="L", datatype="float64", gpu=False))
 
 
 # Reproducer: the prompts open with measure=half, which 47 kernels refuse, and nothing said so before the call
-# (tactics/server.py half_availability, spcl/tactics#135 review).
+# (tactics/bench_data.py half_availability, spcl/tactics#135 review).
 def test_half_availability_says_available_or_why_refused() -> None:
-    assert server.half_availability(Setup(kernel=JACOBI, preset="L", datatype="float64", gpu=False)) == (
+    assert bench_data.half_availability(Setup(kernel=JACOBI, preset="L", datatype="float64", gpu=False)) == (
         "measure=half: available for this kernel, at half this run's sizes"
     )
-    assert server.half_availability(
+    assert bench_data.half_availability(
         Setup(kernel=NO_SCALE_KERNEL, preset="L", datatype="float64", gpu=False)
     ).startswith("measure=half: refused for this kernel (seissol_batched_gemm is in NO_SCALE")
 
@@ -350,17 +351,17 @@ def test_a_half_rollback_restores_the_program_a_full_measure_then_measures(tmp_p
 
 
 def stubbed_half_data(monkeypatch: pytest.MonkeyPatch, check_sizes: dict[str, int] | None) -> tuple[Any, list[Any]]:
-    """A session stand-in and the draws :func:`server.half_data` makes on it, with the bench stubbed out."""
+    """A session stand-in and the draws :func:`bench_data.half_data` makes on it, with the bench stubbed out."""
     draws: list[Any] = []
 
     def draw(setup: Setup, sizes: dict[str, int] | None = None) -> tuple[dict[str, np.ndarray], None]:
         draws.append(sizes)
         return {}, None
 
-    monkeypatch.setattr(server, "half_sizes", lambda setup: {"N": 50})
-    monkeypatch.setattr(server, "bench_data", draw)
-    monkeypatch.setattr(server, "with_closure", lambda setup, session, drawn: drawn)
-    monkeypatch.setattr(server, "keep_check_rung", lambda setup, session: setattr(session, "check_sizes", {"N": 4}))
+    monkeypatch.setattr(bench_data, "half_sizes", lambda setup: {"N": 50})
+    monkeypatch.setattr(bench_data, "bench_data", draw)
+    monkeypatch.setattr(bench_data, "with_closure", lambda setup, session, drawn: drawn)
+    monkeypatch.setattr(bench_data, "keep_check_rung", lambda setup, session: setattr(session, "check_sizes", {"N": 4}))
     session = SimpleNamespace(
         sizes={"N": 100}, sdfg=SimpleNamespace(free_symbols=set()), check_sizes=check_sizes, half_draw=None
     )
@@ -368,11 +369,11 @@ def stubbed_half_data(monkeypatch: pytest.MonkeyPatch, check_sizes: dict[str, in
 
 
 # Reproducer: a first half measure left the session without check sizes, so its kernels were probed uncapped on seeded
-# inputs and minife's oracle failed the whole call (tactics/server.py half_data, T50-44).
+# inputs and minife's oracle failed the whole call (tactics/bench_data.py half_data, T50-44).
 def test_a_half_bundle_gives_a_session_without_its_data_its_check_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
     session, _ = stubbed_half_data(monkeypatch, None)
 
-    _, _, sizes = server.half_data(
+    _, _, sizes = bench_data.half_data(
         Setup(kernel="k", preset="L", datatype="float64", gpu=False), cast("Session", session)
     )
 
@@ -382,21 +383,21 @@ def test_a_half_bundle_gives_a_session_without_its_data_its_check_sizes(monkeypa
 
 def test_a_half_bundle_keeps_check_sizes_the_session_data_set(monkeypatch: pytest.MonkeyPatch) -> None:
     session, _ = stubbed_half_data(monkeypatch, {"N": 4})
-    monkeypatch.setattr(server, "keep_check_rung", lambda setup, session: setattr(session, "check_sizes", {"N": 1}))
+    monkeypatch.setattr(bench_data, "keep_check_rung", lambda setup, session: setattr(session, "check_sizes", {"N": 1}))
 
-    server.half_data(Setup(kernel="k", preset="L", datatype="float64", gpu=False), cast("Session", session))
+    bench_data.half_data(Setup(kernel="k", preset="L", datatype="float64", gpu=False), cast("Session", session))
 
     assert session.check_sizes == {"N": 4}
 
 
 # Reproducer: every program change redrew the half data and ran the bench's reference again, where the check bundle
-# draws once per session (tactics/server.py half_data, roadmap W1).
+# draws once per session (tactics/bench_data.py half_data, roadmap W1).
 def test_a_half_bundle_draws_the_bench_data_once_per_session(monkeypatch: pytest.MonkeyPatch) -> None:
     session, draws = stubbed_half_data(monkeypatch, {"N": 4})
     setup = Setup(kernel="k", preset="L", datatype="float64", gpu=False)
 
-    server.half_data(setup, cast("Session", session))
-    server.half_data(setup, cast("Session", session))
+    bench_data.half_data(setup, cast("Session", session))
+    bench_data.half_data(setup, cast("Session", session))
 
     assert draws == [{"N": 50}], "one draw at the half sizes, reused for the next program"
 

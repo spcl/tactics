@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""Reproducers for the review fixes in ``tactics/stages/moves.py`` and ``tactics/stages/lib_motion.py``. Each test
-pins one defect the review found; none runs its program, each only plans and inspects structure."""
+"""Reproducers for the review fixes in the move planners of ``tactics/stages/``. Each test pins
+one defect the review found; none runs its program, each only plans and inspects structure."""
 
 import dace
 import pytest
@@ -17,23 +17,12 @@ from dace.transformation.passes.canonicalize.untile_loops import UntileLoops
 from tactics.ir.comm import Place
 from tactics.ir.introspect import Row
 from tactics.records import Refusal, Refused
-from tactics.stages.lib_motion import split_at, split_part, started
-from tactics.stages.moves import (
-    GpuChoice,
-    Rewrite,
-    constant,
-    flatten_map_body,
-    kernel_doall_choice,
-    map_body,
-    plan_lib_move_at_doall,
-    plan_map_fission,
-    plan_split_doall,
-    plan_tile_doall,
-    plan_tile_for,
-    plan_untile_for,
-    region_rewrite,
-    schedule_text,
-)
+from tactics.stages.fusion import plan_map_fission, plan_split_doall
+from tactics.stages.gpu_schedule import GpuChoice, kernel_doall_choice
+from tactics.stages.interchange import flatten_map_body
+from tactics.stages.lib_motion import plan_lib_move_at_doall, split_at, split_part, started
+from tactics.stages.moves import constant, plan_tile_doall, plan_tile_for, plan_untile_for, schedule_text
+from tactics.stages.rewrite import Rewrite, map_body, region_rewrite
 
 N = 8
 

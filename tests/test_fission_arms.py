@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""The stage 2 fission moves (:mod:`tactics.stages.moves`): ``for-fission`` and ``doall-fission`` applied until
+"""The stage 2 fission moves (:mod:`tactics.stages.fusion`): ``for-fission`` and ``doall-fission`` applied until
 nothing splits, and the agent's flow of fission then fusion. Value-preservation (bit-exact vs the un-fissioned
 reference) is the invariant on every case.
 """

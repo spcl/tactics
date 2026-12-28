@@ -5,8 +5,8 @@ Python oracle
 =============
 
 Each outlined kernel carries a generated Python function matching its SDFG semantics and ``extern "C"`` ABI parameter
-order (``tactics/corpus/translate.py``, ``tactics/ir/emit_python.py``). Stages 5 and 6 verify compiled kernel variants
-against this oracle.
+order (``tactics/corpus/translate.py``, ``tactics/ir/lower.py``, ``tactics/ir/emit_python.py``). Stages 5
+and 6 verify compiled kernel variants against this oracle.
 
 Emission
 --------

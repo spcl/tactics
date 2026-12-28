@@ -14,8 +14,9 @@ import pytest
 from hpcagent_bench.harness.routes import ROUTES
 
 from tactics.answer_models import MoveResult
+from tactics.bench_data import Setup
 from tactics.records import KernelStatus, MoveStatus
-from tactics.server import MEASURING, Reply, Setup
+from tactics.server import MEASURING, Reply
 from tactics.session import KernelFocus, KernelOutcome, PlaceResult
 from tactics.stages.finalize import Final
 

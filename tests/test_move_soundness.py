@@ -14,7 +14,7 @@ import pytest
 from dace.sdfg.performance_evaluation import work_depth
 
 from tactics.corpus.bench import corpus_kernel, preset_sizes
-from tactics.ir.introspect import guarded_work_depth
+from tactics.ir.costs import guarded_work_depth
 from tactics.ir.names import top_level_nsdfgs
 from tactics.records import MoveStatus
 from tactics.session import Codegen, Session

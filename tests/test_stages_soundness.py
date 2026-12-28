@@ -21,7 +21,8 @@ from tactics.ir.introspect import Row
 from tactics.records import Refusal, Refused
 from tactics.stages.canonicalize import Targets, canonicalize
 from tactics.stages.compress_indices import compress_index_arrays, compression_refusal, narrow_index_arrays
-from tactics.stages.moves import Rewrite, legal_moves, plan_move
+from tactics.stages.moves import legal_moves, plan_move
+from tactics.stages.rewrite import Rewrite
 from tactics.stages.schedule import check_happens_before
 from tactics.stages.sinking import sink_into_loop, sink_into_map
 

@@ -10,8 +10,8 @@ from helpers import corpus_kernel
 from hpcagent_bench.harness.grading import grade_outputs
 from hpcagent_bench.plugin_api import grade_eps
 
+from tactics.bench_data import Setup, bench_data
 from tactics.build.grading import ProgramRule
-from tactics.server import Setup, bench_data
 from tactics.stages.performance import Reference
 
 #: Representative large accumulation length (lulesh XL ``dxx``).

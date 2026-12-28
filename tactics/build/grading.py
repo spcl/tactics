@@ -123,7 +123,7 @@ def grade_program(
     """The program outputs the bench's ``grade_outputs`` fails, with the error it measured for each. Each output is
     graded alone.
 
-    :param rule: The kernel's grading rule (:func:`tactics.server.bench_data` builds it).
+    :param rule: The kernel's grading rule (:func:`tactics.bench_data.bench_data` builds it).
     :param expected: The reference outputs, by program name.
     :param actual: The program's outputs in their logical shape, by program name.
     :param rtol: The kernel's relative tolerance (``frameworks.test.kernel_tolerances``).

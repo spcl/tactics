@@ -6,15 +6,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from tactics.ir.emit_python import (
-    RuntimeSizedScratch,
-    UnsupportedNest,
-    kernel_args,
-    kernel_arrays,
-    oracle_sdfg,
-    render,
-)
+from tactics.ir.emit_python import kernel_args, kernel_arrays, render
 from tactics.ir.extract import Boundary
+from tactics.ir.lower import RuntimeSizedScratch, oracle_sdfg
+from tactics.ir.python_text import UnsupportedNest
 
 
 @dataclass(frozen=True, slots=True)

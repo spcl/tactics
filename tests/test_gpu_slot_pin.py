@@ -8,7 +8,8 @@ from bench_run import SetConfig
 from hpcagent_bench.harness.judge_scheduler import DeviceSlot
 from test_session_process import report_pin
 
-from tactics.server import SessionProcess, Setup
+from tactics.bench_data import Setup
+from tactics.server import SessionProcess
 
 SETUP = Setup(kernel="none", preset="S", datatype="float64", gpu=True)
 

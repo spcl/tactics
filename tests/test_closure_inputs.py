@@ -12,7 +12,7 @@ import dace
 import numpy as np
 from helpers import build_sdfg, run_built
 
-from tactics.server import closure_inputs
+from tactics.bench_data import closure_inputs
 from tactics.stages.performance import program_buffers
 
 #: Rows and columns of the result; the closure is ``np.arange(3)``.

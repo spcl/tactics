@@ -19,9 +19,7 @@ import functools
 import re
 import shutil
 import tempfile
-import time
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
-from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import wraps
@@ -34,9 +32,8 @@ import numpy as np
 from dace.libraries.standard.nodes.external_call import ExternalCall, data_name, external_calls
 from dace.sdfg import nodes
 from dace.sdfg.performance_evaluation.helpers import get_uuid
-from dace.sdfg.state import BreakBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
+from dace.sdfg.state import BreakBlock, ControlFlowBlock, LoopRegion, SDFGState
 from dace.sdfg.validation import InvalidSDFGError
-from dace.transformation.passes.megakernel.discovery import holds_jump, linear_chain
 from dace.transformation.passes.privatize_transients import privatize_transient
 from ordered_set import OrderedSet
 from relayout.ops import Cast, Operation, Unzip
@@ -60,54 +57,21 @@ from tactics.answer_models import (
     Reach,
     Restored,
     StepStatus,
-    TunedValue,
-    TunedValueStatus,
-    TuneResult,
 )
-from tactics.build.arena import TIMED_BUDGET_S, TIMED_REPS, US_PER_S
+from tactics.build.arena import TIMED_REPS
 from tactics.build.flags import FpMode
-from tactics.build.isolation import child_limit, one_spawned_child, run_limit, timeout_reached
-from tactics.build.pass_moves import (
-    KINDS,
-    PassProgram,
-    Pipeline,
-    build_pass_moves,
-    ir_text,
-    llvm_after,
-    llvm_outline,
-    made_move,
-    mlir_after,
-    mlir_outline,
-    outline_text,
-    registered,
-)
-from tactics.build.pipelines import (
-    PipelineError,
-    PipelineIr,
-    build_llvm_pipeline,
-    build_mlir_pipeline,
-    pipeline_syntax_error,
-    sibling,
-)
+from tactics.build.isolation import one_spawned_child
+from tactics.build.pass_moves import Pipeline, build_pass_moves
+from tactics.build.pipelines import PipelineIr, build_llvm_pipeline, build_mlir_pipeline, pipeline_compiler
 from tactics.build.sdfg import force_register_arrays
 from tactics.build.toolchain import SymbolValue, parse_params, raw_signature
 from tactics.corpus.translate import Prepared, prepare, runtime_sized_scratch
 from tactics.ir.comm import Skeleton, comm_class, isolation_refusal, skeleton, skeleton_difference
+from tactics.ir.costs import WorkDepth, cost_text, guarded_work_depth
 from tactics.ir.dace_types import strings
 from tactics.ir.depends import KernelGraph, UnsupportedProgram, kernel_dependencies
 from tactics.ir.extract import find_state_of_node
-from tactics.ir.introspect import (
-    PYTHON,
-    C,
-    Language,
-    Row,
-    WorkDepth,
-    cost_text,
-    describe_graph,
-    enclosing_rows,
-    guarded_work_depth,
-    tree_rows,
-)
+from tactics.ir.introspect import PYTHON, C, Language, Row, describe_graph, enclosing_rows, tree_rows
 from tactics.ir.loops import loop_symbol_values
 from tactics.ir.names import ROW_NAME, Namer, inline_top_level_nsdfgs, normalize_labels, tree_label
 from tactics.ir.subtree import changed_view, subtree
@@ -151,6 +115,15 @@ from tactics.stages.compress_indices import (
 from tactics.stages.expand import gpu_backend, implementations, in_doall, set_default_implementations, settle
 from tactics.stages.feedback import Evidence, Origin
 from tactics.stages.finalize import BenchTarget, Final, assemble
+from tactics.stages.gpu_schedule import (
+    GPU_QUEUE_SCHEDULES,
+    GpuChoice,
+    GpuRole,
+    GpuSchedule,
+    gpu_role,
+    plan_set_schedule_gpu,
+    set_gpu_choices,
+)
 from tactics.stages.kernel import (
     DEVICE_UNIT_MARKER,
     DEVICE_UNIT_SUFFIX,
@@ -165,7 +138,6 @@ from tactics.stages.kernel import (
     kernel_form,
     kernel_runtime_libraries,
     measure_kernel,
-    persistent_loops,
     schedule_kernel,
     scheduled_kernel,
     split_kernel_text,
@@ -197,7 +169,6 @@ from tactics.stages.moves import (
     DEVICE_KINDS,
     EARLY_EXIT,
     FORCED_LOOP_TO_MAP,
-    GPU_QUEUE_SCHEDULES,
     INLINE_LIBRARY,
     PERSISTENT_KERNEL,
     PROPAGATE_CONFIG,
@@ -218,26 +189,28 @@ from tactics.stages.moves import (
     SPECIALIZE_SYMBOL,
     SPECS,
     SPLIT_DOALL,
-    GpuChoice,
-    GpuRole,
-    GpuSchedule,
     PlanContext,
-    Rewrite,
     check_kind,
     chosen_sizes,
-    gpu_role,
     legal_moves,
     plan_move,
-    plan_set_schedule_gpu,
     probe_sizes,
     schedule_text,
-    set_gpu_choices,
     sinkable_containers,
     size_argument,
-    size_arguments,
     split_points,
 )
 from tactics.stages.performance import Reference, kernel_reports, offload_report, time_program
+from tactics.stages.persistent import (
+    block_chain,
+    consecutive_refusal,
+    external_calls_in,
+    holds_doall,
+    lies_in,
+    megakernel_refusal,
+    persistent_runs,
+    run_blocks,
+)
 from tactics.stages.phases import PhaseName, checked_phases, phase_order
 from tactics.stages.placement import (
     Placement,
@@ -262,6 +235,7 @@ from tactics.stages.precision import (
 )
 from tactics.stages.requests import Example, Request, RequestResult, RequestStatus, example_refusal
 from tactics.stages.requests import refused as request_refused
+from tactics.stages.rewrite import Rewrite
 from tactics.stages.schedule import (
     ASSUMED_KINDS,
     SCHEDULE_KINDS,
@@ -291,7 +265,7 @@ from tactics.stages.storage import (
 from tactics.stages.stress import SerialRuns
 from tactics.stages.variants import Variant, VariantCell, build_workers, device_variants, select_variant
 from tactics.stages.vectorize import VECTORIZE_DOALL
-from tactics.wire import MAX_TUNED_VALUES, MIN_TUNED_VALUES, ROLLBACK_SLOWDOWN, UNDO_DEPTH, Measure, Stage, VerifyMode
+from tactics.wire import ROLLBACK_SLOWDOWN, UNDO_DEPTH, Measure, Stage, VerifyMode
 
 #: Characters of a failed build's error text a caller gets back.
 ERROR_TAIL = 1500
@@ -338,133 +312,9 @@ class Stopper:
             self.armed_now = before and not self.asked
 
 
-def copied_unit(unit: Path, folder: Path) -> Path:
-    """``unit`` copied into ``folder``, which is made."""
-    folder.mkdir(parents=True, exist_ok=True)
-    return Path(shutil.copy(unit, folder))
-
-
 def computed_symbols(src: KernelSource, sizes: Mapping[str, SymbolValue]) -> list[str]:
     """The symbols kernel ``src`` takes that ``sizes`` has no value for: ones only the running program computes."""
     return [s for s in src.boundary.symbols if s not in sizes]
-
-
-def holds_doall(block: ControlFlowBlock) -> bool:
-    return any(isinstance(n, nodes.MapEntry) for n, _ in block.all_nodes_recursive())
-
-
-def block_chain(region: ControlFlowRegion) -> list[ControlFlowBlock] | None:
-    """Ordered blocks of ``region`` if they form a single unconditional chain, else ``None`` (conditionals have no
-    start block)."""
-    if region.start_block is None:
-        return None
-    chain: list[ControlFlowBlock] | None = linear_chain(region)
-    return chain
-
-
-def persistent_runs(body: dace.SDFG) -> list[tuple[str, ...]]:
-    """What ``persistent-kernel`` is offered on in a kernel's ``body``: each for loop holding doalls, and each longest
-    run of two or more blocks holding doalls in a region whose blocks follow one another. Blocks without doalls between
-    them are glue MegakernelLoops runs inside the persistent kernel."""
-    runs: list[tuple[str, ...]] = []
-    for region in body.all_control_flow_regions(recursive=True):
-        blocks = [b for b in region.nodes() if not holds_jump(b)]  # MegakernelLoops runs no block with a jump
-        runs += [(b.label,) for b in blocks if isinstance(b, LoopRegion) and b.loop_variable and holds_doall(b)]
-        with_doalls = [b.label for b in block_chain(region) or [] if b in blocks and holds_doall(b)]
-        if len(with_doalls) > 1:
-            runs.append(tuple(with_doalls))
-    return runs
-
-
-def external_calls_in(block: ControlFlowBlock) -> list[ExternalCall]:
-    """The kernels ``block`` holds, at any depth."""
-    return [n for n, _ in block.all_nodes_recursive() if isinstance(n, ExternalCall)]
-
-
-def lies_in(state: ControlFlowBlock | None, blocks: AbstractSet[str], body: dace.SDFG) -> bool:
-    """Whether ``state`` of ``body`` is one of ``blocks`` or lies in one, at any depth."""
-    block = state
-    while block is not None and block is not body:
-        if block.label in blocks:
-            return True
-        block = block.parent_graph
-    return False
-
-
-def megakernel_refusal(ext: ExternalCall, device: Device, blocks: Sequence[str]) -> Refused | None:
-    """Why MegakernelLoops runs none of ``blocks`` of kernel ``ext`` as one persistent kernel on ``device``, or
-    ``None``: tried on the kernel's scheduled body."""
-    trial = kernel_form(device).schedule(node_boundary(ext))
-    if persistent_loops(trial, device, set(blocks)) > 0:
-        return None
-    return Refused(
-        f"blocked by MegakernelLoops: {', '.join(blocks)} are not consecutive blocks of one region whose doalls run "
-        "together (control flow reading only grid-uniform values), or, on the GPU, no bound of their doalls' work is "
-        "known.",
-        Refusal.WRONG_ROW_KIND,
-    )
-
-
-def run_block(row: Row) -> ControlFlowBlock | Refused:
-    """The block a ``persistent-kernel`` row stands for: a for loop or a state itself, a doall its state."""
-    obj, state = row
-    if isinstance(obj, nodes.MapEntry) and state is not None:
-        return state
-    if isinstance(obj, LoopRegion) and holds_jump(obj):
-        return Refused(
-            f"persistent-kernel runs no loop that leaves early: {tree_label(obj)!r} breaks, continues or returns.",
-            Refusal.WRONG_ROW_KIND,
-        )
-    if isinstance(obj, SDFGState) or (isinstance(obj, LoopRegion) and obj.loop_variable):
-        return obj
-    return Refused(
-        f"persistent-kernel takes for loops, states and doalls; {tree_label(obj)!r} is a {type(obj).__name__}.",
-        Refusal.WRONG_ROW_KIND,
-    )
-
-
-def run_blocks(rows: Sequence[Row]) -> list[str] | Refused:
-    """The labels of the blocks ``rows`` name, in program order without repeats: a for loop or a state itself, a doall
-    its state, or why they are no persistent run: a row of another kind, blocks of two regions, or a block between
-    them that holds doalls."""
-    found: list[ControlFlowBlock] = []
-    for row in rows:
-        block = run_block(row)
-        if isinstance(block, Refused):
-            return block
-        if block not in found:
-            found.append(block)
-    region = found[0].parent_graph
-    order = block_chain(region) or [found[0]]
-    if any(b.parent_graph is not region or b not in order for b in found):
-        return Refused(
-            f"persistent-kernel takes rows of one region that follow one another; {[b.label for b in found]} are not.",
-            Refusal.WRONG_ROW_KIND,
-        )
-    held = sorted(order.index(b) for b in found)
-    if any(holds_doall(b) for b in order[held[0] : held[-1] + 1] if b not in found):
-        return Refused(
-            f"persistent-kernel takes consecutive rows; a block between {[b.label for b in found]} holds doalls.",
-            Refusal.WRONG_ROW_KIND,
-        )
-    return [b.label for b in sorted(found, key=order.index)]
-
-
-def consecutive_refusal(names: Sequence[str], homes: Sequence[SDFGState]) -> Refused | None:
-    """Why the kernels ``names``, in the states ``homes``, are no consecutive kernels: they sit in different regions,
-    a block between them holds a doall or another kernel, or their states hold work besides them."""
-    region = homes[0].parent_graph
-    order = block_chain(region) if all(home.parent_graph is region for home in homes) else None
-    if order is None or not all(home in order for home in homes):
-        return Refused(f"{', '.join(names)} are not kernels of one straight run of blocks.", Refusal.WRONG_ROW_KIND)
-    span = order[min(map(order.index, homes)) : max(map(order.index, homes)) + 1]
-    busy = [block.label for block in span if holds_doall(block) or len(external_calls_in(block)) != (block in homes)]
-    if not busy:
-        return None
-    return Refused(
-        f"{', '.join(busy)} hold work besides the kernels {', '.join(names)}: they are no consecutive kernels.",
-        Refusal.WRONG_ROW_KIND,
-    )
 
 
 def marked_persistent(tree: str, tuning: Mapping[str, KernelTuning]) -> str:
@@ -489,8 +339,6 @@ PIPELINES: dict[PipelineIr, Callable[..., None]] = {
     PipelineIr.MLIR: build_mlir_pipeline,
     PipelineIr.MOVES: build_pass_moves,
 }
-#: The compiler of a pipeline build: its IR is LLVM's, so it is clang.
-PIPELINE_COMPILER = "clang++"
 #: The FP mode a pipeline build is checked at: its passes decide the rounding, so the gate is the strict one.
 PIPELINE_FP_MODE = FpMode.STRICT_IEEE
 
@@ -502,58 +350,6 @@ FORCED_WARNING = (
 )
 #: The kind a default stage records in ``Session.applied``, before the stage's name.
 DEFAULTS_PREFIX = "defaults-"
-
-
-#: The moves :meth:`~tactics.session.Session.tune_move` tries at several sizes, each in the sizes argument it takes
-#: (:func:`~tactics.stages.moves.size_argument`): tile sizes or vector lanes.
-TUNABLE = frozenset({MoveName.TILE_DOALL, MoveName.TILE_FOR, MoveName.VECTORIZE_DOALL})
-
-#: Early-stop slowdown factor for :meth:`~tactics.session.Session.tune_move` trials to abort runaway configurations.
-TUNE_SLOWER_STOP = 5.0
-
-#: Seconds over its run a measured child gets for its init, its checked call and process start.
-TUNE_START_MARGIN_S = 30.0
-
-#: Seconds the sizes of one :meth:`~tactics.session.Session.tune_move` call may take together. A size that would start later is skipped
-#: and named, so the call answers with what it measured instead of running into the tool's own timeout.
-TUNE_BUDGET_S = 600.0
-
-
-def size_limit(now: TunedValue) -> float | None:
-    """Seconds one measured child of a tuned size may run: its first call at :data:`TUNE_SLOWER_STOP` times the program
-    as it stands, then the timed calls (at most :data:`~tactics.build.arena.TIMED_BUDGET_S`) and a margin. ``None``
-    (no limit of its own) when the program as it stands has no time to compare with."""
-    if now.time_us is None or now.correct is not True:
-        return None
-    return TUNE_SLOWER_STOP * now.time_us / US_PER_S + TIMED_BUDGET_S + TUNE_START_MARGIN_S
-
-
-def stopped_reason(limit: float, now: TunedValue, budget_bound: bool) -> str:
-    """Why a tuned size was stopped, in the words of its two limits."""
-    if budget_bound:
-        return f"stopped after {limit:.0f} s: tune_move's {TUNE_BUDGET_S:.0f} s for its sizes ran out"
-    if now.time_us is None:
-        return f"stopped after {limit:.0f} s: no baseline time for the program as it stands"
-    seconds = now.time_us / US_PER_S
-    return f"stopped after {limit:.0f} s: over {TUNE_SLOWER_STOP:g}x the {seconds:.3g} s of the program as it stands"
-
-
-def fastest_beating(tried: Sequence[TunedValue]) -> int | None:
-    """The index of the fastest correct measured value that is faster than the program as it stands (``tried[0]``) by
-    more than :data:`GUARD_MARGIN`, or ``None``: an incorrect or failed program never wins, and neither does a win
-    within the timing noise."""
-    now = tried[0]
-    if now.time_us is None or now.correct is not True:
-        return None
-    timed = [
-        (value.time_us, index)
-        for index, value in enumerate(tried)
-        if value.status is TunedValueStatus.MEASURED and value.correct is True and value.time_us is not None
-    ]
-    if not timed:
-        return None
-    time_us, index = min(timed)
-    return index if time_us * GUARD_MARGIN < now.time_us else None
 
 
 #: An MPI, NCCL or RCCL call or header in a kernel source: communication stays in the program's own rows.
@@ -2994,120 +2790,6 @@ class Session:
             return refusal
         return self.staging_refusal(kind, scope)
 
-    def tune_move(
-        self,
-        kind: str,
-        labels: Sequence[str],
-        values: Sequence[Sequence[int]],
-        inputs: dict[str, np.ndarray],
-        reference: Reference | None,
-        codegen: Codegen = Codegen.FIRST,
-        scope: str | None = None,
-    ) -> TuneResult:
-        """Measure the program with the move ``kind`` on ``labels`` (in kernel ``scope``, as :meth:`apply_move`) at
-        each of ``values`` (the sizes argument the kind takes: tile sizes, lanes, or a block), and as it
-        stands: each value is applied, measured at the full size (as ``get_performance`` with measure full), and taken
-        back. A value the move refuses, or whose program fails validation, is reported and the others still run. The
-        fastest correct value that beats the program as it stands by more than :data:`GUARD_MARGIN` is then applied
-        again and marked ``kept``. With none, the program ends as it was. Either way the labels are those a session
-        that applies only the kept value hands out, and the rollback history is the agent's own.
-
-        :raises RuntimeError: The kept value, which applied and was taken back, does not apply again."""
-        names = tuple(labels)
-        if kind not in TUNABLE or not MIN_TUNED_VALUES <= len(values) <= MAX_TUNED_VALUES:
-            reason = f"tune_move takes one of {sorted(TUNABLE)} and {MIN_TUNED_VALUES} to {MAX_TUNED_VALUES} values of its sizes"
-            return TuneResult(
-                kind=kind, labels=names, values=[TunedValue(status=TunedValueStatus.ILLEGAL, reason=reason)]
-            )
-        now = self.performance(inputs, reference, codegen=codegen).structured
-        tried = [TunedValue(status=TunedValueStatus.NOW, time_us=now.time_us, correct=now.correct, reason=now.error)]
-        own_limit = size_limit(tried[0])
-        # a trial is no change of the agent's: it neither takes a rollback away nor moves a label counter on
-        history = list(self.history)
-        started = time.monotonic()
-        with run_limit(TUNE_BUDGET_S):
-            for sizes in values:
-                left = TUNE_BUDGET_S - (time.monotonic() - started)
-                if left <= 0:
-                    reason = (
-                        f"not measured: tune_move's {TUNE_BUDGET_S:.0f} s for its sizes ran out; call it with this size"
-                    )
-                    tried.append(TunedValue(sizes=tuple(sizes), status=TunedValueStatus.SKIPPED, reason=reason))
-                    continue
-                before = self.saved()
-                try:
-                    result = self.apply_move(kind, names, scope=scope, **size_arguments(kind, sizes))
-                except dace.sdfg.InvalidSDFGError as err:
-                    self.restore(before)
-                    self.history[:] = history
-                    reason = f"the program fails validation: {err}"
-                    tried.append(TunedValue(sizes=tuple(sizes), status=TunedValueStatus.ILLEGAL, reason=reason))
-                    continue
-                if result.status is not MoveStatus.APPLIED:
-                    tried.append(
-                        TunedValue(
-                            sizes=tuple(sizes),
-                            status=TunedValueStatus[result.status.name],
-                            reason=result.reason,
-                        )
-                    )
-                    continue
-                limit = left if own_limit is None else min(own_limit, left)
-                try:
-                    with child_limit(limit):
-                        report = self.performance(inputs, reference, codegen=codegen).structured
-                finally:
-                    self.restore(before)
-                    self.history[:] = history
-                    self.forget_stopped_verdicts(limit)
-                # a child the call's own deadline cut names less time than the size's limit
-                cut = report.timeout_s
-                own_cut = own_limit is not None and cut is not None and round(cut) == round(own_limit)
-                tried.append(self.tuned_value(sizes, report, limit, tried[0], budget_bound=not own_cut))
-        best = fastest_beating(tried)
-        if best is not None:
-            result = self.apply_move(kind, names, scope=scope, **size_arguments(kind, tried[best].sizes))
-            if result.status is not MoveStatus.APPLIED:
-                raise RuntimeError(
-                    f"tune_move: {kind} at {list(tried[best].sizes)} applied and was taken back, but does not apply "
-                    f"again: {result.reason}"
-                )
-            tried[best] = tried[best].model_copy(update={"status": TunedValueStatus.KEPT})
-        return TuneResult(kind=kind, labels=names, values=tried)
-
-    def tuned_value(
-        self, sizes: Sequence[int], report: ProgramReport, limit: float, now: TunedValue, *, budget_bound: bool
-    ) -> TunedValue:
-        """What one tuned size measured. A run its :func:`run_limit` cut is ``stopped`` and never ``failed``."""
-        stopped = timeout_reached(report.timeout_s, limit)
-        status = (
-            TunedValueStatus.STOPPED
-            if stopped
-            else TunedValueStatus.MEASURED
-            if not report.error
-            else TunedValueStatus.FAILED
-        )
-        return TunedValue(
-            sizes=tuple(sizes),
-            status=status,
-            time_us=report.time_us,
-            correct=report.correct,
-            reason=stopped_reason(limit, now, budget_bound) if stopped else report.error,
-        )
-
-    def forget_stopped_verdicts(self, limit: float) -> None:
-        """Drop the kernel verdicts the :func:`run_limit` of ``limit`` seconds cut short: the builds are shared with
-        every trial, and a later measurement under the full limit must check those kernels again and never read the
-        timeout. Checkpoints hold their own copies of the builds, so their stale timeouts go too: a later ``undo`` must
-        not resurrect a verdict this call dropped."""
-        for build in [*self.builds.values(), *self.first_builds.values()]:
-            if build.verdict is not None and timeout_reached(build.verdict.timeout_s, limit):
-                build.verdict = None
-        for checkpoint in self.history:
-            for build in checkpoint.builds.values():
-                if build.verdict is not None and timeout_reached(build.verdict.timeout_s, limit):
-                    build.verdict = None
-
     def labels_in(self, scope: str | None, target: dace.SDFG) -> frozenset[str]:
         """The row labels of the program, or of the kernel body ``target`` a scope move rewrites."""
         return frozenset(self.row_index()) if scope is None else frozenset(tree_rows(target))
@@ -3544,7 +3226,7 @@ class Session:
         :raises PipelineError: A step of the pipeline failed, with its output."""
         assert self.pipeline is not None, "a pipeline is set"
         pipeline, ir = self.pipeline, self.pipeline.ir
-        compiler = shutil.which(PIPELINE_COMPILER) or PIPELINE_COMPILER
+        compiler = pipeline_compiler()
         out = self.work_dir / name / f"{ir}{len(list((self.work_dir / name).glob(f'{ir}*')))}"
         out.mkdir(parents=True)
         unit = out / src.unit.name
@@ -3786,133 +3468,6 @@ class Session:
             self.bind(name, build)
             self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=MoveName.WRITE_KERNEL, labels=(name,), reason=""))
         return outcome
-
-    def set_pipeline(self, ir: PipelineIr, pipeline: str) -> MoveResult:
-        """Build every kernel through the agent's own pass ``pipeline`` from now on (``ir``: ``llvm`` for ``opt
-        -passes``, ``mlir`` for ``polygeist-opt --pass-pipeline``): the LLVM and MLIR agents' one setting, undone by
-        ``rollback``. The pipeline's syntax is checked now. Each build is checked by the reference at ``performance``
-        and never proven."""
-        kind = f"{ir}-pipeline"
-        compiler = shutil.which(PIPELINE_COMPILER)
-        reason = (
-            f"no {PIPELINE_COMPILER} on this machine"
-            if compiler is None
-            else pipeline_syntax_error(ir, compiler, pipeline)
-        )
-        if reason:
-            refused = Refused(reason, Refusal.ARGUMENT)
-            return illegal(kind, (), refused)
-
-        def change() -> None:
-            self.pipeline = Pipeline(ir, pipeline)
-
-        return self.program_change(kind, f"every kernel builds through {pipeline}", change)
-
-    # The MLIR and LLVM agent (docs/design/mlir-llvm-agent.rst): passes as moves
-
-    def pass_program(self) -> PassProgram:
-        """The MLIR and LLVM moves applied so far and the agent's phase."""
-        if self.pipeline is not None and isinstance(self.pipeline.spec, PassProgram):
-            return self.pipeline.spec
-        return PassProgram()
-
-    def pass_units(self, folder: Path) -> dict[str, Path]:
-        """A copy in ``folder`` of each CPU kernel's CPF unit, as the moves start from it: made on a trial when the
-        program has no kernels yet."""
-        session = self
-        if not self.kernels():
-            session = self.trial()
-            session.default_scopes()
-        try:
-            return {
-                name: copied_unit(session.default_kernel(name).unit, folder / name)
-                for name, ext in session.kernels().items()
-                if kernel_device(ext) is Device.CPU
-            }
-        finally:
-            if session is not self:
-                shutil.rmtree(session.work_dir, ignore_errors=True)
-
-    def pass_ir(self, program: PassProgram, folder: Path) -> dict[str, str]:
-        """Each CPU kernel's IR after ``program``'s moves, MLIR in the MLIR phase, LLVM after: built in ``folder``.
-
-        :raises PipelineError: A step failed, with its output."""
-        compiler = shutil.which(PIPELINE_COMPILER) or PIPELINE_COMPILER
-        out: dict[str, str] = {}
-        for name, copy_of in self.pass_units(folder).items():
-            if program.phase is PipelineIr.MLIR:
-                out[name] = mlir_after(copy_of, compiler, program.of(PipelineIr.MLIR)).read_text()
-            else:
-                out[name] = ir_text(llvm_after(copy_of, compiler, program))
-        return out
-
-    def list_pass_moves(self) -> str:
-        """The moves of the agent's phase this machine's tools run, with their arguments and the pass each runs."""
-        compiler = shutil.which(PIPELINE_COMPILER) or PIPELINE_COMPILER
-        phase = self.pass_program().phase
-        lines = [f"phase {phase}"]
-        for kind, spec in KINDS[phase].items():
-            if not registered(compiler, phase, spec.passes):
-                continue
-            takes = [name for name, _ in spec.options] + [name for name, _ in spec.knobs if name]
-            arguments = f" ({', '.join(takes)})" if takes else ""
-            lines.append(f"{kind}{arguments}: {spec.passes}{'; ' + spec.help if spec.help else ''}")
-        return "\n".join(lines)
-
-    def apply_pass_move(self, kind: str, arguments: Mapping[str, object] | None = None) -> MoveResult:
-        """Append the move ``kind`` of the agent's phase: refused when it changes no kernel's IR or a tool fails on
-        it, with the tool's output. ``rollback`` takes the last move or phase switch back."""
-        if kind == ROLLBACK:
-            return self.undo()
-        program = self.pass_program()
-        move = made_move(program.phase, kind, dict(arguments or {}))
-        if isinstance(move, str):
-            return illegal(kind, (), Refused(move, Refusal.ARGUMENT))
-        after = PassProgram(program.phase, (*program.moves, move))
-        with tempfile.TemporaryDirectory(dir=self.work_dir) as scratch:
-            try:
-                before_ir = self.pass_ir(program, Path(scratch) / "before")
-                after_ir = self.pass_ir(after, Path(scratch) / "after")
-            except PipelineError as err:
-                return illegal(kind, (), Refused(f"failed: {err}", Refusal.ARGUMENT))
-        if before_ir == after_ir:
-            return illegal(kind, (), Refused(f"no change: {move.text()} left every kernel as it was", Refusal.ARGUMENT))
-
-        def change() -> None:
-            self.pipeline = Pipeline(PipelineIr.MOVES, after)
-
-        return self.program_change(f"{program.phase}-{kind}", f"{move.text()} {' '.join(move.knobs())}".strip(), change)
-
-    def advance_pass_phase(self) -> MoveResult:
-        """From the MLIR moves to the LLVM moves. The MLIR moves are closed after it."""
-        program = self.pass_program()
-        if program.phase is PipelineIr.LLVM:
-            return illegal("advance-pass-phase", (), Refused("the LLVM phase is the last one", Refusal.ARGUMENT))
-
-        def change() -> None:
-            self.pipeline = Pipeline(PipelineIr.MOVES, PassProgram(PipelineIr.LLVM, program.moves))
-
-        return self.program_change("advance-pass-phase", "LLVM moves from now on", change)
-
-    def view_ir(self, loops: Sequence[str] = ()) -> str:
-        """One row per loop of every CPU kernel after the moves so far: ``for``/``sfor``/``par`` rows of the MLIR
-        phase with their bounds, ``loop`` rows of the LLVM phase with their header block and vector width. ``loops``
-        names rows whose IR is printed too (the whole function in the LLVM phase)."""
-        program = self.pass_program()
-        compiler = shutil.which(PIPELINE_COMPILER) or PIPELINE_COMPILER
-        parts = []
-        with tempfile.TemporaryDirectory(dir=self.work_dir) as scratch:
-            for name, ir in self.pass_ir(program, Path(scratch)).items():
-                if program.phase is PipelineIr.MLIR:
-                    rows = mlir_outline(ir)
-                else:
-                    path = Path(scratch) / name / "view.ll"
-                    path.write_text(ir)
-                    rows = llvm_outline(path, sibling(compiler, "opt") or "opt")
-                parts.append(f"{name} ({program.phase}):\n{outline_text(rows)}")
-                if any(label in loops for label, _, _ in rows):
-                    parts.append(ir)
-        return "\n\n".join(parts)
 
     def kernel_verdict(self, name: str, src: KernelSource, archive: Path, reps: int, fp_mode: FpMode) -> KernelVerdict:
         """``archive`` against the kernel's oracle, unchecked when the oracle has no value for a symbol it takes."""

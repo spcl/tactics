@@ -17,9 +17,10 @@ from tactics.answer_models import BatchStatus, BatchSubstep, MoveResult, Perform
 from tactics.build.flags import FpMode
 from tactics.ir.introspect import C
 from tactics.records import MoveStatus, Refusal
-from tactics.session import VERIFY_MODES, Session, arrays_equal, references_equal, stopped_reason
+from tactics.session import VERIFY_MODES, Session, arrays_equal, references_equal
 from tactics.stages.kernel import failed_verdict
 from tactics.stages.performance import Reference
+from tactics.tune import forget_stopped_verdicts, stopped_reason
 from tactics.wire import VerifyMode
 
 #: Why the assumed precision moves of these tests keep results correct.
@@ -306,7 +307,7 @@ def test_forget_matches_the_full_limit_stamp(tmp_path: Path) -> None:
     other = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 100s (runaway kernel)", 100.0))
     sut.builds.update({"proper": proper, "bare": bare, "other": other})  # type: ignore[dict-item]
 
-    sut.forget_stopped_verdicts(10.0)
+    forget_stopped_verdicts(sut, 10.0)
 
     assert proper.verdict is None
     assert bare.verdict is not None and other.verdict is not None

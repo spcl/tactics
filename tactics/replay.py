@@ -25,11 +25,12 @@ from dace.sdfg.state import ControlFlowBlock
 from pydantic import BaseModel, ConfigDict
 
 from tactics.answer_models import Move
+from tactics.bench_data import Setup
 from tactics.corpus.bench import CORPUS_DATATYPE
 from tactics.ir.introspect import Row, nest_reads_writes
 from tactics.paths import REPO_ROOT, module_from_file
 from tactics.records import MoveStatus, Record
-from tactics.server import Setup, start
+from tactics.server import start
 from tactics.session import Codegen, Session
 from tactics.settings import TacticsSettings
 from tactics.stages.performance import Reference

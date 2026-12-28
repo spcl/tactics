@@ -24,7 +24,7 @@ Architecture
   ``canonicalize,cse`` after each move), lowers via ``MLIR_LOWERING`` (``lower-affine``, ``convert-scf-to-openmp``,
   ``convert-polygeist-to-llvm``, ``mlir-translate``), and runs each LLVM move in its own ``opt`` invocation (so per-move
   ``cl::opt`` knobs like vector width or unroll count do not collide) before final backend compilation.
-- **Tools**:
+- **Tools** (``tactics/pass_phase.py``):
 
   - ``view_ir``: prints loop hierarchy (``for``, ``sfor``, ``par`` in MLIR; header blocks and vector width ``vec=W`` in
     LLVM) with optional IR slices.

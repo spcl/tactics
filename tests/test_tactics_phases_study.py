@@ -34,9 +34,9 @@ GUIDES_DIR = REPO_ROOT / "plugin" / "tactics" / "guides"
 
 @pytest.fixture(scope="module")
 def plugin_answers(tactics_plugin: tuple[Plugin, ...]) -> ModuleType:
-    from hpcagent_bench_plugins.tactics import answers
+    from hpcagent_bench_plugins.tactics import judge_answers
 
-    return answers
+    return judge_answers
 
 
 def test_the_cpu_structured_packet_runs_structured_moves_only(
@@ -143,7 +143,7 @@ def test_a_missing_study_folder_raises(
 
 
 # Reproducer (never remove): a study folder without a phase's guide showed the shipped guide in its place
-# (plugin/tactics/answers.py guide_text).
+# (plugin/tactics/judge_answers.py guide_text).
 def test_a_study_without_a_phase_guide_raises(
     plugin_answers: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -237,7 +237,7 @@ def test_the_judge_reads_no_tool_texts_from_outside_the_plugin(
 
 # Reproducer (never remove): a call could name any folder of the judge, which returned its <phase>.md to the agent.
 def test_phase_guides_outside_the_plugin_are_refused(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> None:
-    from hpcagent_bench_plugins.tactics.answers import guide_text
+    from hpcagent_bench_plugins.tactics.judge_answers import guide_text
 
     (tmp_path / "scopes.md").write_text("held out", encoding="utf-8")
 
@@ -268,7 +268,7 @@ def test_both_transports_carry_the_same_packet_settings(tactics_plugin: tuple[Pl
 
 
 def test_study_guides_reach_advance_phase(tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch) -> None:
-    from hpcagent_bench_plugins.tactics.answers import PHASE_GUIDES_ENV
+    from hpcagent_bench_plugins.tactics.judge_answers import PHASE_GUIDES_ENV
     from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
 
     monkeypatch.delenv(wire.TOOL_TEXTS_ENV, raising=False)

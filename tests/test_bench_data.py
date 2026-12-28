@@ -9,15 +9,8 @@ import pytest
 from helpers import corpus_kernel
 from hpcagent_bench.plugin_api import ReferenceUnavailable
 
-from tactics.server import (
-    KERNELBENCH_DIR_KEY,
-    Setup,
-    bench_data,
-    check_data,
-    session_preset,
-    size_rung,
-    started_session,
-)
+from tactics.bench_data import KERNELBENCH_DIR_KEY, Setup, bench_data, check_data, session_preset, size_rung
+from tactics.server import started_session
 from tactics.session import Codegen
 
 

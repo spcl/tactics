@@ -59,6 +59,7 @@ from tactics.ir.introspect import Row
 from tactics.ir.names import is_call, reaching
 from tactics.records import Refusal, Refused
 from tactics.stages.categories import MoveName
+from tactics.stages.rewrite import Rewrite, region_rewrite, relink, state_of_map
 
 LIB_BEFORE = MoveName.LIB_BEFORE
 LIB_AFTER = MoveName.LIB_AFTER
@@ -893,3 +894,96 @@ def in_flight_refusal(sdfg: dace.SDFG) -> str | None:
                     detail = str(refused).rstrip(".").replace("the call", start.label)
                     return f"let {block.label} run while {start.label} is in flight (until {wait.label}): {detail}"
     return None
+
+
+def plan_lib_move(row: Row, target: Row, place: Place) -> Rewrite | Refused:
+    if isinstance(target.obj, nodes.MapEntry):
+        return plan_lib_move_at_doall(row, target, place)
+    plan = plan_lib_motion(row, target, place)
+    if isinstance(plan, Refused):
+        return plan
+    return region_rewrite(f"lib-{place}", row.call()[1].sdfg, plan)
+
+
+def resolve_call(root: dace.SDFG, call: nodes.Node) -> Row | None:
+    """The row of ``root`` holding what ``call`` holds: its label under its own type. ``None`` when it is gone or
+    ambiguous."""
+    found = [(n, s) for n, s in root.all_nodes_recursive() if n.label == call.label and isinstance(n, type(call))]
+    return Row(*found[0]) if len(found) == 1 else None
+
+
+def apply_lib_move_at_doall(
+    home: SDFGState, entry: nodes.MapEntry, call_row: Row, place: Place
+) -> Callable[[], object] | Refused:
+    """Split ``home`` at ``entry`` and move ``call_row`` next to the split: the move's commit, or why it is refused.
+    Probe and commit share it: both split first, since the move is only legal on the split state."""
+    block = split_at(home, entry, place is Place.AFTER)
+    relink(home.sdfg)
+    call, state = call_row.call()
+    if state is home and call not in home.nodes():  # the split took the call along into the first part
+        (state,) = home.parent_graph.predecessors(home)
+    return plan_lib_motion(Row(call, state), Row(block), place)
+
+
+def stale_row(label: str) -> Refused:
+    """The row ``label`` is gone or ambiguous: the program changed since the move was listed."""
+    return Refused(f"{label} is gone; the program changed since the move was listed.", Refusal.UNKNOWN_LABEL)
+
+
+def plan_lib_move_at_doall(row: Row, target: Row, place: Place) -> Rewrite | Refused:
+    """The call ``row`` into a state of its own just before or after (``place``) the doall ``target``: the doall's
+    state splits there first (:func:`split_at`), then the call moves as to a block. Tried on a copy, so a
+    refused move leaves the state whole."""
+    entry, home = target.doall()
+    if home.entry_node(entry) is not None:
+        return Refused(f"{entry.map.label} is nested in a doall; name a top-level doall.", Refusal.WRONG_ROW_KIND)
+    why = split_refusal(home, entry, place is Place.AFTER)
+    if why is not None:
+        return why
+    call = row.obj
+    trial = copy.deepcopy(home.sdfg.root_sdfg)
+    trial_home, trial_entry = state_of_map(trial, entry.map.label)
+    trial_row = resolve_call(trial, call)
+    if trial_row is None:
+        return stale_row(call.label)
+    problem = apply_lib_move_at_doall(trial_home, trial_entry, trial_row, place)
+    if isinstance(problem, Refused):
+        return problem
+
+    def commit() -> object:
+        # the program may have changed since the probe, so the trial is redone on the program as it is now: a
+        # refusal is returned and leaves the program as it was
+        verify = copy.deepcopy(home.sdfg.root_sdfg)
+        try:
+            verify_home, verify_entry = state_of_map(verify, entry.map.label)
+        except KeyError:
+            return stale_row(entry.map.label)
+        verify_row = resolve_call(verify, call)
+        if verify_row is None:
+            return stale_row(call.label)
+        problem = apply_lib_move_at_doall(verify_home, verify_entry, verify_row, place)
+        if isinstance(problem, Refused):
+            return problem
+        done = apply_lib_move_at_doall(home, entry, row, place)
+        if isinstance(done, Refused):
+            return done
+        done()
+        relink(home.sdfg)
+        return None
+
+    return Rewrite(f"lib-{place}", commit)
+
+
+def plan_split_blocking_move(row: Row) -> Rewrite | Refused:
+    plan = plan_split_blocking(row)
+    if isinstance(plan, Refused):
+        return plan
+    return region_rewrite(SPLIT_BLOCKING, row.call()[1].sdfg, plan)
+
+
+def blocking_rows(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
+    """Every top-level blocking communication row that has a start-and-wait form."""
+    for state in sdfg.states():
+        for node in state.nodes():
+            if is_call(state, node) and split_blocking_refusal(state, node) is None:
+                yield (Row(node, state),)

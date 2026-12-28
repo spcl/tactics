@@ -69,7 +69,7 @@ from tactics.ir.accumulation import accumulation_lengths
 from tactics.ir.extract import INT64, Boundary
 from tactics.records import CRASHES
 from tactics.stages.expand import gpu_backend, pin_pure_without_library
-from tactics.stages.moves import MAX_BLOCK_DIMS  # the one definition lives in moves
+from tactics.stages.gpu_schedule import MAX_BLOCK_DIMS
 from tactics.stages.placement import kernel_device
 from tactics.stages.schedule import ASSIGN_STREAM, ScheduleEdit, apply_edits, check_happens_before, violations_text
 from tactics.wire import SCHEDULE_STREAMS

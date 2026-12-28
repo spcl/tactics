@@ -15,10 +15,11 @@ from typing import Any
 
 import pydantic
 
+from tactics.bench_data import Setup
 from tactics.corpus.bench import CORPUS_DATATYPE
 from tactics.plugin_record import JOURNAL_LINE, SCHEMA, EpisodeRecord, JournalCall
 from tactics.run_settings import RunSettings
-from tactics.server import FEEDBACK_CODEGEN, Setup, answer, applied, start
+from tactics.server import FEEDBACK_CODEGEN, answer, applied, start
 from tactics.session import Codegen, Session
 from tactics.stages.categories import category_of
 from tactics.stages.performance import Reference

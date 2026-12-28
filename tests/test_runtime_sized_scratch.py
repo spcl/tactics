@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from tactics.corpus.translate import prepare, runtime_sized_scratch
-from tactics.ir.emit_python import RuntimeSizedScratch, oracle_sdfg
+from tactics.ir.lower import RuntimeSizedScratch, oracle_sdfg
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets

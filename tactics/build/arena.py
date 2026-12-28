@@ -32,8 +32,9 @@ from tactics.build.toolchain import (
     parse_params,
 )
 from tactics.corpus.translate import Prepared
-from tactics.ir.emit_python import factored_inputs, load_emitted, oracle_sdfg, scratch_arrays
+from tactics.ir.emit_python import load_emitted, scratch_arrays
 from tactics.ir.extract import Boundary
+from tactics.ir.lower import factored_inputs, oracle_sdfg
 
 
 def resolve_shape(shape: Sequence[Any], sizes: Mapping[str, SymbolValue]) -> tuple[int, ...]:

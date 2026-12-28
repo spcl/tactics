@@ -22,6 +22,7 @@ from tactics.answer_models import Move
 from tactics.build.grading import Expected
 from tactics.build.toolchain import entry
 from tactics.ir.introspect import Row
+from tactics.pass_phase import pass_units
 from tactics.server import TOOL_PHASES, kind_phases
 from tactics.session import Session
 from tactics.stages import variants
@@ -29,8 +30,9 @@ from tactics.stages.compress_indices import narrow_index_arrays
 from tactics.stages.finalize import device_arguments, host_touched
 from tactics.stages.kernel import kernel_numbers
 from tactics.stages.lib_motion import block_extents, started
-from tactics.stages.moves import Rewrite, plan_move
+from tactics.stages.moves import plan_move
 from tactics.stages.requests import LEAK_LINES, copied_lines
+from tactics.stages.rewrite import Rewrite
 from tactics.wire import TuneMove
 
 
@@ -91,7 +93,7 @@ def test_the_units_of_a_program_without_kernels_leave_no_trial_behind(
 
     monkeypatch.setattr(Session, "trial", kept)
 
-    units = session.pass_units(tmp_path / "units")
+    units = pass_units(session, tmp_path / "units")
 
     assert units and all(unit.is_file() for unit in units.values())
     assert made, "the program has no kernels, so its units come from a trial"

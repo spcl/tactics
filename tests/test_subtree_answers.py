@@ -173,8 +173,8 @@ def arguments(session: Session, move: Move) -> dict[str, Any]:
     if move.scope is not None:
         given["scope"] = move.scope
     if move.kind == "tile-doall":
-        row = session.row_index().get(move.labels[0], (None, None))[0]
-        dims = len(row.map.params) if isinstance(row, nodes.MapEntry) else 1
+        row = session.row_index().get(move.labels[0])
+        dims = len(row.obj.map.params) if row is not None and isinstance(row.obj, nodes.MapEntry) else 1
         given["tile_sizes"] = list(move.tile_sizes) or [TILE] * dims
     elif move.kind == "tile-for":
         given["tile_sizes"] = list(move.tile_sizes) or [TILE]

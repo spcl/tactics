@@ -19,9 +19,10 @@ from typing import Literal
 import pydantic
 from hpcagent_bench.plugin_api import ReferenceUnavailable
 
+from tactics.bench_data import Setup
 from tactics.corpus.bench import CORPUS_DATATYPE, iter_dace_kernels
 from tactics.paths import REPO_ROOT
-from tactics.server import Setup, start
+from tactics.server import start
 from tactics.stages.authored import CATALOGUE_ENV, load_move
 from tactics.stages.gate import GateReport, example_failures, site_failures
 from tactics.stages.requests import Example

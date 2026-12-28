@@ -129,7 +129,7 @@ exclude = ["*.ipynb"]
 python_version = "3.12"
 strict = true
 # tests run on their own (`mypy tests`): they hold a second conftest module
-files = ["tactics", "tactics_bench", "scripts", "examples", "conftest.py"]
+files = ["tactics", "tactics_bench", "reference_solutions", "scripts", "examples", "conftest.py"]
 # tests import their shared helpers as top-level modules, as pytest's rootdir insertion does; typings holds the
 # DaCe stub (typings/dace) and the Any stubs of the plugin modules and CuPy the tests import
 mypy_path = ["tests", "typings"]
@@ -153,7 +153,7 @@ disable_error_code = ["call-arg"]
 [tool.pyright]
 typeCheckingMode = "standard"
 pythonVersion = "3.12"
-include = ["tactics", "tactics_bench", "scripts", "examples", "conftest.py", "tests"]
+include = ["tactics", "tactics_bench", "reference_solutions", "scripts", "examples", "conftest.py", "tests"]
 # tests import their shared helpers as top-level modules (as mypy_path does); stubPath holds the DaCe stub and the
 # Any stubs of the plugin modules and CuPy
 extraPaths = ["tests"]

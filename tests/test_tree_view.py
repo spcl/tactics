@@ -22,9 +22,9 @@ from dace.sdfg.state import LoopRegion, SDFGState
 from helpers import kernel_body
 
 from tactics.ir import introspect
-from tactics.ir.emit_python import UnsupportedNest
 from tactics.ir.introspect import describe_graph, interstate_definitions, resolve_scalars
 from tactics.ir.names import normalize_labels, top_level_nsdfgs
+from tactics.ir.python_text import UnsupportedNest
 from tactics.session import Session
 
 

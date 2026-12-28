@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import re
 
+import dace
 from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg.state import ControlFlowBlock
 
 from tactics.ir.names import in_order
 from tactics.recipes.icon_vt import apply_icon_vt_recipe
+from tactics.records import KernelStatus, MoveStatus
 from tactics.replay import AppliedMove, Context, ReplayError, Script
 from tactics.wire import Stage
 
@@ -24,16 +26,16 @@ KERNEL = "icon_velocity_tendencies"
 CI_SKIP = "a full application: its replay takes 7 to 17 minutes on a CI runner; the replay job covers the moves on smaller kernels"
 CONFIGS = (Context("cpu", 72, "M"),)
 
-_TILE = 64
-_EDGE = re.compile(r"(?:^|_)(?:vt|vn_ie|z_kin_hor_e|z_vt_ie|z_w_concorr_me|z_v_grad_w)(?:_|$)")
-_POWERS = (16, 32, 64, 128, 256, 512, 1024, 2048, 4096)
+TILE = 64
+EDGE = re.compile(r"(?:^|_)(?:vt|vn_ie|z_kin_hor_e|z_vt_ie|z_w_concorr_me|z_v_grad_w)(?:_|$)")
+POWERS = (16, 32, 64, 128, 256, 512, 1024, 2048, 4096)
 
 
 class FuseError(Exception):
     """The outlined source is not a sequence of ``__dace_tile`` loops this rewrite understands."""
 
 
-def _brace_end(text: str, open_at: int) -> int:
+def brace_end(text: str, open_at: int) -> int:
     """Index of the ``}`` matching the ``{`` at ``open_at``."""
     depth = 0
     i = open_at
@@ -56,7 +58,7 @@ def _brace_end(text: str, open_at: int) -> int:
     raise FuseError("a tile loop's brace is not closed")
 
 
-def _tile_regions(text: str) -> list[tuple[int, int, int]]:
+def tile_regions(text: str) -> list[tuple[int, int, int]]:
     """``(pragma start, brace index, closing brace)`` of each outermost ``__dace_tile`` parallel loop."""
     regions: list[tuple[int, int, int]] = []
     start = 0
@@ -75,29 +77,29 @@ def _tile_regions(text: str) -> list[tuple[int, int, int]]:
         brace = text.find("{", line_end)
         if brace < 0:
             raise FuseError("a tile for has no brace")
-        end = _brace_end(text, brace)
+        end = brace_end(text, brace)
         regions.append((at, brace, end))
         start = end + 1
 
 
-def _tile_size(body: str, header: str) -> int:
+def tile_size(body: str, header: str) -> int:
     """The column stride this tile loop was generated with."""
     ceil = re.search(r"int_ceil\s*\([^,]+,\s*(\d+)\s*\)", header)
-    if ceil and int(ceil.group(1)) in _POWERS:
+    if ceil and int(ceil.group(1)) in POWERS:
         return int(ceil.group(1))
     products = [int(a) * int(b) for a, b in re.findall(r"\(\s*(\d+)\s*\*\s*__dace_tile\s*\)\s*\*\s*(\d+)", body)]
-    if products and len(set(products)) == 1 and products[0] in _POWERS:
+    if products and len(set(products)) == 1 and products[0] in POWERS:
         return products[0]
     direct = [int(n) for n in re.findall(r"__dace_tile\s*\*\s*(\d+)", body)]
     direct += [int(n) for n in re.findall(r"(?<![\w.])(\d+)\s*\*\s*__dace_tile", body)]
-    direct = [n for n in direct if n in _POWERS]
+    direct = [n for n in direct if n in POWERS]
     if direct and len(set(direct)) == 1:
         return direct[0]
     shown = header.strip().splitlines()
     raise FuseError(f"tile stride is not one power of two; header: {shown[0] if shown else header!r}")
 
 
-def _retile(text: str, old: int, new: int = _TILE) -> str:
+def retile(text: str, old: int, new: int = TILE) -> str:
     """Rewrite tile stride ``old`` to ``new`` in bounds that name ``__dace_tile``."""
     if old == new:
         return text
@@ -120,12 +122,12 @@ def _retile(text: str, old: int, new: int = _TILE) -> str:
     return text
 
 
-def _scope_gap(gap: str) -> bool:
+def scope_gap(gap: str) -> bool:
     """A gap of only state-scope braces, with as many opens as closes."""
     return all(char in "{}\n\t " for char in gap) and gap.count("{") == gap.count("}")
 
 
-def _paren_end(text: str, open_at: int) -> int:
+def paren_end(text: str, open_at: int) -> int:
     depth = 0
     for i in range(open_at, len(text)):
         if text[i] == "(":
@@ -137,11 +139,11 @@ def _paren_end(text: str, open_at: int) -> int:
     raise FuseError("a call's parenthesis is not closed")
 
 
-def _static_functions(text: str) -> list[str]:
+def static_functions(text: str) -> list[str]:
     return re.findall(r"static inline void (\w+)\(", text)
 
 
-def _pass_columns(text: str, names: list[str]) -> str:
+def pass_columns(text: str, names: list[str]) -> str:
     """Give each helper that walks a tile the tile's column bounds, and pass them at every call."""
     needing: set[str] = set()
     changed = True
@@ -150,7 +152,7 @@ def _pass_columns(text: str, names: list[str]) -> str:
         for name in names:
             if name in needing:
                 continue
-            body = _function_body(text, name)
+            body = function_body(text, name)
             calls = any(re.search(rf"\b{re.escape(other)}\s*\(", body) for other in needing)
             if "__col_lo" in body or calls:
                 needing.add(name)
@@ -163,19 +165,19 @@ def _pass_columns(text: str, names: list[str]) -> str:
             count=1,
         )
     for name in needing:
-        text = _append_call_args(text, name)
+        text = append_call_args(text, name)
     return text
 
 
-def _function_body(text: str, name: str) -> str:
+def function_body(text: str, name: str) -> str:
     match = re.search(rf"static inline void {name}\([^;]*\) \{{", text)
     if match is None:
         return ""
-    end = _brace_end(text, match.end() - 1)
+    end = brace_end(text, match.end() - 1)
     return text[match.end() : end]
 
 
-def _append_call_args(text: str, name: str) -> str:
+def append_call_args(text: str, name: str) -> str:
     out: list[str] = []
     token = name + "("
     cursor = 0
@@ -188,13 +190,13 @@ def _append_call_args(text: str, name: str) -> str:
             out.append(text[cursor : at + len(token)])
             cursor = at + len(token)
             continue
-        close = _paren_end(text, at + len(name))
+        close = paren_end(text, at + len(name))
         out.append(text[cursor:close])
         out.append(", __col_lo, __col_hi")
         cursor = close
 
 
-def _narrow_columns(text: str) -> str:
+def narrow_columns(text: str) -> str:
     """A full ``0 .. nproma`` sweep becomes the surrounding tile's columns."""
     text = re.sub(
         r"for \(int64_t (\w+) = 0; \1 < nproma; \1 \+= 1\)",
@@ -208,7 +210,7 @@ def _narrow_columns(text: str) -> str:
     )
 
 
-def _strip_teams(text: str) -> str:
+def strip_teams(text: str) -> str:
     """Drop team and worksharing pragmas. ``simd`` stays: the tile loop is the one parallel region."""
     return re.sub(r"[ \t]*#pragma omp (?:parallel for|parallel|for)\n", "", text)
 
@@ -226,17 +228,17 @@ def tile_columns(source: str) -> str:
     if sweeps < 2:
         raise FuseError(f"the kernel walks nproma {sweeps} times; a phase tile needs at least two")
     body_open = entry.end() - 1
-    body_close = _brace_end(source, body_open)
+    body_close = brace_end(source, body_open)
     signature = source[entry.start() : body_open + 1]
-    narrowed = _narrow_columns(source)
+    narrowed = narrow_columns(source)
     if "__col_lo" not in narrowed:
         raise FuseError("no full nproma loop was narrowed to a tile")
-    narrowed = _strip_teams(narrowed)
-    narrowed = _pass_columns(narrowed, _static_functions(narrowed))
+    narrowed = strip_teams(narrowed)
+    narrowed = pass_columns(narrowed, static_functions(narrowed))
     body_open = narrowed.find(signature) + len(signature) - 1
     if body_open < len(signature) - 1:
         raise FuseError("the entry signature moved while the helpers were rewritten")
-    body_close = _brace_end(narrowed, body_open)
+    body_close = brace_end(narrowed, body_open)
     tiled = (
         "\n#pragma omp parallel for\n"
         "for (int64_t __tile = 0; __tile < ((nproma + 63) / 64); __tile += 1) {\n"
@@ -265,20 +267,20 @@ def rewrite_kernel(source: str) -> str:
 
 def fuse_tiles(source: str) -> str:
     """One ``#pragma omp parallel for`` over tiles of 64, containing every tile loop's body."""
-    regions = _tile_regions(source)
+    regions = tile_regions(source)
     if len(regions) < 2:
         raise FuseError(f"the kernel has {len(regions)} __dace_tile loops; the phase needs at least two")
     pieces: list[tuple[int, int, int, str, str]] = []
     for pragma, brace, end in regions:
         header, body = source[pragma:brace], source[brace + 1 : end]
-        old = _tile_size(body, header)
-        retiled = _retile(header, old), _retile(body, old)
-        if old != _TILE and re.search(rf"(?<![\w.]){old}(?![\w.])", retiled[0]):
+        old = tile_size(body, header)
+        retiled = retile(header, old), retile(body, old)
+        if old != TILE and re.search(rf"(?<![\w.]){old}(?![\w.])", retiled[0]):
             raise FuseError(f"tile bound still uses {old} after rewriting the header: {retiled[0]!r}")
         pieces.append((pragma, brace, end, retiled[0], retiled[1]))
     for earlier, later in zip(pieces, pieces[1:]):
         gap = source[earlier[2] + 1 : later[0]]
-        if gap.strip() and not _scope_gap(gap):
+        if gap.strip() and not scope_gap(gap):
             raise FuseError("code between tile loops is not a state scope:\n" + gap[:500])
     first = pieces[0]
     out = [source[: first[0]], first[3], "{", first[4]]
@@ -294,16 +296,16 @@ def fuse_tiles(source: str) -> str:
     return fused
 
 
-def _remember(script: Script, labels: tuple[str, ...], reason: str) -> None:
+def remember(script: Script, labels: tuple[str, ...], reason: str) -> None:
     script.applied.append(AppliedMove(kind="define-scope", labels=labels, reason=reason))
 
 
-def _edge(block: ControlFlowBlock) -> bool:
-    _reads, writes = block.read_and_write_sets()
-    return any(_EDGE.search(str(name)) for name in writes)
+def writes_edge_field(block: ControlFlowBlock) -> bool:
+    _, writes = block.read_and_write_sets()
+    return any(EDGE.search(str(name)) for name in writes)
 
 
-def _straight(blocks: list[ControlFlowBlock]) -> bool:
+def is_straight(blocks: list[ControlFlowBlock]) -> bool:
     """The same test ``block_group`` uses: each block falls into the next with one unconditional edge."""
     if len(blocks) < 2:
         return bool(blocks)
@@ -316,18 +318,18 @@ def _straight(blocks: list[ControlFlowBlock]) -> bool:
     return True
 
 
-def _runs(session: Script) -> list[list[ControlFlowBlock]]:
+def edge_runs(session: Script) -> list[list[ControlFlowBlock]]:
     sdfg = session.session.sdfg
     found: list[list[ControlFlowBlock]] = []
     for region in sdfg.all_control_flow_regions(recursive=True):
         blocks = [
             block
             for block in in_order(region)
-            if isinstance(block, ControlFlowBlock) and block.sdfg is sdfg and _edge(block)
+            if isinstance(block, ControlFlowBlock) and block.sdfg is sdfg and writes_edge_field(block)
         ]
         run: list[ControlFlowBlock] = []
         for block in blocks:
-            if run and not _straight([run[-1], block]):
+            if run and not is_straight([run[-1], block]):
                 found.append(run)
                 run = []
             run.append(block)
@@ -337,7 +339,7 @@ def _runs(session: Script) -> list[list[ControlFlowBlock]]:
     return found
 
 
-def _subruns(runs: list[list[ControlFlowBlock]]) -> list[list[ControlFlowBlock]]:
+def subruns(runs: list[list[ControlFlowBlock]]) -> list[list[ControlFlowBlock]]:
     """Longest contiguous piece first, so a guard that splits a run still leaves its longest legal part."""
     ordered: list[list[ControlFlowBlock]] = []
     seen: set[tuple[str, ...]] = set()
@@ -352,7 +354,7 @@ def _subruns(runs: list[list[ControlFlowBlock]]) -> list[list[ControlFlowBlock]]
     return ordered
 
 
-def _drop_unused_boundary_copies(sdfg: object) -> None:
+def drop_unused_boundary_copies(sdfg: dace.SDFG) -> None:
     """An outlined nest copies its connector names onto the parent as transients no edge reads.
 
     Expanding the call turns the library node into a tasklet with those connector names, and validation
@@ -372,9 +374,9 @@ def _drop_unused_boundary_copies(sdfg: object) -> None:
                 continue
 
 
-def _bind(session: Script, name: str, source: str) -> None:
+def bind_source(session: Script, name: str, source: str) -> None:
     outcome = session.session.set_kernel_source(name, source, "cpp")
-    if outcome.status.name != "OK":
+    if outcome.status is not KernelStatus.OK:
         raise ReplayError(f"{name}: {outcome.status.name.lower()}: {outcome.reason}")
 
 
@@ -390,14 +392,14 @@ def solve(script: Script, ctx: Context) -> None:
     refusals: list[str] = []
     tried = 0
     # an unset kernel comes back under new labels, so the pieces are read again after each refusal, in the same order
-    while (pieces := _subruns(_runs(script)))[tried:]:
+    while (pieces := subruns(edge_runs(script)))[tried:]:
         labels = tuple(block.label for block in pieces[tried])
         tried += 1
         try:
             result = session.set_scope(labels)
         except (KeyError, RuntimeError, ValueError) as err:
             raise ReplayError(f"define-scope {list(labels)} raised {type(err).__name__}: {err}") from err
-        if result.status.name != "APPLIED":
+        if result.status is not MoveStatus.APPLIED:
             refusals.append(f"{list(labels)}: {result.reason}")
             continue
         name = str(result.reason)
@@ -410,9 +412,9 @@ def solve(script: Script, ctx: Context) -> None:
             session.unset_scope(name)
             continue
         session.default_scopes()
-        _drop_unused_boundary_copies(session.sdfg)
+        drop_unused_boundary_copies(session.sdfg)
         placed = session.place()
-        if placed.status.name != "APPLIED":
+        if placed.status is not MoveStatus.APPLIED:
             raise ReplayError(f"place: {placed.reason}")
         if name not in {ext.name for ext in external_calls(session.sdfg)}:
             raise ReplayError(f"{name} is gone after placement")
@@ -421,8 +423,8 @@ def solve(script: Script, ctx: Context) -> None:
             rewritten = rewrite_kernel(source)
         except FuseError as err:
             raise ReplayError(f"{name}: rewrite after placement failed: {err}") from err
-        _bind(script, name, rewritten)
-        _remember(script, labels, name)
+        bind_source(script, name, rewritten)
+        remember(script, labels, name)
         script.finished = True
         return
     raise ReplayError("no edge-phase run became one 64-wide tile. " + " | ".join(refusals[:8]))

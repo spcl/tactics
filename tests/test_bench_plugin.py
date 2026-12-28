@@ -64,10 +64,11 @@ from stub_session import Stub, install
 import tactics_bench
 from tactics import plugin_record
 from tactics.answer_models import Move, MoveResult, Restored, StepStatus, TunedValue, TunedValueStatus, TuneResult
+from tactics.bench_data import Setup, size_rung
 from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal, Refused
 from tactics.run_settings import RunSettings
-from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply, Setup, size_rung
+from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply
 from tactics.session import DEFAULTS_PREFIX, Codegen, KernelOutcome, Session
 from tactics.stages.categories import GROUPS
 from tactics.stages.phases import AUTO_PHASE_ORDER, PhaseName
@@ -303,7 +304,7 @@ def test_plugin_modules_imported_sees_lazy_and_package_imports() -> None:
 
 
 def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: None) -> None:
-    from hpcagent_bench_plugins.tactics.answers import PHASE_TOOLS
+    from hpcagent_bench_plugins.tactics.judge_answers import PHASE_TOOLS
 
     from tactics.wire import TOOLS
 
@@ -574,7 +575,7 @@ def test_the_mcp_endpoint_lists_every_served_tool_with_the_schema_of_its_model(l
 
 
 def test_a_tool_called_over_mcp_shows_what_the_agent_side_tool_shows(stub: Stub) -> None:
-    from hpcagent_bench_plugins.tactics.answers import agent_answer
+    from hpcagent_bench_plugins.tactics.judge_answers import agent_answer
 
     from tactics.wire import MOVE_DEFAULTS
 

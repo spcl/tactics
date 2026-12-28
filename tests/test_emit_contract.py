@@ -13,8 +13,9 @@ from dace.sdfg.state import LoopRegion
 from dace.transformation.interstate import LoopToMap
 from helpers import nest_to_python, sdfg_to_python
 
-from tactics.ir.emit_python import load_emitted, oracle_sdfg
+from tactics.ir.emit_python import load_emitted
 from tactics.ir.extract import Boundary
+from tactics.ir.lower import oracle_sdfg
 
 N = dace.symbol("N")
 

@@ -37,7 +37,8 @@ from tactics.answer_models import MoveResult
 from tactics.ir.names import normalize_labels, top_level_map_entries
 from tactics.records import MoveStatus, Refusal
 from tactics.session import Session
-from tactics.stages.moves import guarded_doalls, state_of_map
+from tactics.stages.moves import guarded_doalls
+from tactics.stages.rewrite import state_of_map
 
 N = dace.symbol("N", dtype=dace.int64)
 T = dace.symbol("T", dtype=dace.int64)
@@ -975,7 +976,7 @@ def counted_program_copies(monkeypatch: pytest.MonkeyPatch, program: dace.SDFG) 
             copies.append(1)
         return original(value, memo)
 
-    monkeypatch.setattr("tactics.stages.moves.copy.deepcopy", counted)
+    monkeypatch.setattr("tactics.stages.rewrite.copy.deepcopy", counted)
     return copies
 
 

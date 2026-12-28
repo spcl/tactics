@@ -3,6 +3,8 @@
 """Conv2D + GroupNorm + scale + max-pool + clamp: run default moves, then ``inline-library`` on the per-tap
 ``TensorDot`` nodes to replace TTGT calls with in-place parallel loop nests."""
 
+from collections.abc import Sequence
+
 from dace.libraries.linalg.nodes.tensordot import TensorDot
 
 from tactics.ir.introspect import Row
@@ -13,7 +15,7 @@ KERNEL = "conv2d_gn_scale_maxpool_clamp"
 CONFIGS = (Context("cpu", 72, "M"),)
 
 
-def is_tensordot(rows: list[Row]) -> bool:
+def is_tensordot(rows: Sequence[Row]) -> bool:
     return isinstance(rows[0][0], TensorDot)
 
 

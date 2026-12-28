@@ -11,7 +11,7 @@ from typing import Any
 import pydantic
 from hpcagent_agent.tools import http_json, profile_tool, score, submit
 from hpcagent_agent.tools.registry import Hints, Setup, Spec, tool
-from hpcagent_bench_plugins.tactics.answers import agent_answer, profile_answer, score_answer, submit_answer
+from hpcagent_bench_plugins.tactics.answers import profile_answer, score_answer, submit_answer
 
 # The agent image has no tactics package, so this side names the few wire constants it needs itself
 # (tactics/wire.py holds the judge's tool table).
@@ -65,12 +65,11 @@ def csv_env(var: str) -> list[str]:
 
 
 def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, Any]]:
-    """The tool ``name``: its call posted to the judge (``query`` appended to its route), and the answer as the
-    agent reads it (:mod:`answers`)."""
+    """The tool ``name``: its call posted to the judge (``query`` appended to its route)."""
 
     def run(payload: dict[str, Any]) -> dict[str, Any]:
         kernel = http_json.assigned_kernel(payload)
-        answer = http_json.post_judge(
+        return http_json.post_judge(
             f"/{ROUTE}/{name}{query}",
             {
                 **payload,
@@ -79,8 +78,6 @@ def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, A
                 **{field: csv_env(variable) for field, variable in PACKET_SETTINGS.items()},
             },
         )
-        # only finalize posts here, and its answer takes no move defaults
-        return agent_answer(name, answer, {})
 
     return run
 

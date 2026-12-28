@@ -42,7 +42,8 @@ from tactics.ir.introspect import Row
 from tactics.ir.names import in_order, is_call, top_level_doalls, top_level_map_entries, tree_label
 from tactics.records import Refusal, Refused
 from tactics.stages.canonicalize import Targets
-from tactics.stages.moves import map_body, plan_subgraph_fission
+from tactics.stages.fusion import plan_subgraph_fission
+from tactics.stages.rewrite import map_body
 
 
 def is_parallel_nest(node: nodes.Node) -> bool:

@@ -17,7 +17,7 @@ from dace.sdfg.performance_evaluation import work_depth
 from helpers import live_and_transient
 from helpers import vertical_pair_int32 as vertical_pair
 
-from tactics.ir import introspect
+from tactics.ir import costs, introspect
 from tactics.ir.names import top_level_map_entries
 from tactics.records import MoveStatus
 from tactics.session import Session
@@ -155,7 +155,7 @@ def test_describe_prints_the_tree_without_costs_when_work_depth_fails(monkeypatc
 
 
 def test_describe_skips_costs_when_work_depth_outlasts_its_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(introspect, "WORK_DEPTH_BUDGET_S", 1)
+    monkeypatch.setattr(costs, "WORK_DEPTH_BUDGET_S", 1)
     monkeypatch.setattr(work_depth, "analyze_sdfg", lambda *args, **kwargs: time.sleep(5))
     s = make_session()
     assert "work-depth analysis took over 1 s" in s.describe(costs=True).splitlines()[1]

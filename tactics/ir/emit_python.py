@@ -2,17 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Emit an SDFG or an extracted nest as one plain Python function, the kernel's correctness oracle.
 
-Tasklets and interstate code are already Python. A library call stays a library call: NumPy's, which runs the BLAS and
-LAPACK the reference runs (:data:`LIBRARY_CALLS`). Only a node with no such spelling expands. :func:`lower` prepares a
-copy: those nodes expand, nested SDFGs bind their connectors to the outer arrays, DaCe's ``InlineTaskletConnectors``
-turns connectors into direct array accesses, and :func:`unique_connectors` names the rest uniquely, since a Python
-function has one flat scope. Every array is a caller-allocated buffer. A transient scalar is a local variable."""
+Tasklets and interstate code are already Python (:mod:`tactics.ir.python_text`). A library call stays a library call:
+NumPy's, which runs the BLAS and LAPACK the reference runs (:data:`LIBRARY_CALLS`). The SDFG is a copy
+:func:`tactics.ir.lower.lower` prepared. Every array is a caller-allocated buffer. A transient scalar is a local
+variable."""
 
 from __future__ import annotations
 
 import ast
 import atexit
-import copy
 import functools
 import hashlib
 import re
@@ -20,7 +18,7 @@ import shutil
 import tempfile
 from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -31,10 +29,8 @@ import sympy
 from dace import data as dt
 from dace import dtypes, subsets, symbolic
 from dace.frontend.operations import detect_reduction_type
-from dace.properties import CodeBlock
 from dace.sdfg import nodes
 from dace.sdfg.graph import MultiConnectorEdge
-from dace.sdfg.replace import replace_dict
 from dace.sdfg.state import (
     BreakBlock,
     ConditionalBlock,
@@ -45,67 +41,14 @@ from dace.sdfg.state import (
     ReturnBlock,
     SDFGState,
 )
-from dace.sdfg.type_inference import condition_types, infer_expr_type, infer_types
-from dace.sdfg.utils import dfs_topological_sort, get_view_edge, inline_sdfgs, map_view_to_array
-from dace.transformation.interstate.expand_nested_sdfg_inputs import ExpandNestedSDFGInputs
-from dace.transformation.passes.analysis import loop_analysis
+from dace.sdfg.utils import dfs_topological_sort
 from dace.transformation.passes.analysis.loop_analysis import innermost_loop
-from dace.transformation.passes.inline_tasklet_connectors import InlineTaskletConnectors
-from dace.transformation.passes.remove_views import RemoveViews
-from dace.utils import find_new_name
-from ordered_set import OrderedSet
 
 from tactics.ir.dace_types import strings
 from tactics.ir.extract import Boundary
-from tactics.ir.names import passes_through, rename_connectors
+from tactics.ir.names import passes_through
+from tactics.ir.python_text import INT_FLOOR_SOURCE, ROUND, Names, UnsupportedNest, expr, names_of, python
 from tactics.paths import module_from_file
-
-
-class UnsupportedNest(Exception):
-    """The program uses a construct the Python emitter does not handle."""
-
-    __slots__ = ()
-
-
-class RuntimeSizedScratch(UnsupportedNest):
-    """A kernel temporary is sized by a value the kernel reads or computes while it runs (``lavamd``'s
-    ``neighbor_counts[l]``), so no caller can allocate it: the kernel has no NumPy oracle and allocates it itself."""
-
-    __slots__ = ("arrays",)
-    arrays: tuple[str, ...]
-
-    def __init__(self, message: str, arrays: tuple[str, ...]) -> None:
-        super().__init__(message)
-        self.arrays = arrays
-
-
-#: Math intrinsic in tasklet code -> its NumPy spelling.
-NP_FUNCTIONS = {
-    **{fn: fn for fn in ("sqrt", "cbrt", "exp", "exp2", "expm1", "log", "log2", "log10", "log1p", "sin", "cos")},
-    **{fn: fn for fn in ("tan", "sinh", "cosh", "tanh", "floor", "ceil", "sign", "power", "abs", "arctan2")},
-    **{fn: fn for fn in ("copysign", "fmin", "fmax", "hypot", "trunc", "conj", "real", "imag")},
-    **{"asin": "arcsin", "acos": "arccos", "atan": "arctan", "atan2": "arctan2", "fabs": "abs", "pow": "power"},
-    **{"re": "real", "im": "imag"},  # the frontend spells z.real and z.imag as SymPy's re and im
-    **{"CMod": "fmod", "FtnMod": "fmod", "bitwise_invert": "invert"},  # C's truncating modulo is fmod
-}
-#: Constant names tasklet code may use bare (a max reduction starts at ``-inf``) -> their NumPy spelling.
-NP_CONSTANTS = {"inf": "inf", "nan": "nan"}
-NP_DTYPES = {name: name for name in ("int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64")}
-NP_DTYPES |= {"float16": "float16", "float32": "float32", "float64": "float64", "bool": "bool_"}
-NP_DTYPES |= {"complex64": "complex64", "complex128": "complex128", "double": "float64", "float": "float32"}
-NP_DTYPES |= {f"{name}_t": name for name in ("int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64")}
-
-#: SymPy function heads DaCe prints in symbolic expressions -> a Python operator.
-#: ``int_floor_ni`` is DaCe's runtime ``int_floor_ni`` (dace/math.h), which rounds toward minus infinity: Python's ``//``.
-BINARY_OPS = {"int_floor_ni": ast.FloorDiv, "ipow": ast.Pow}
-BINARY_OPS |= {"py_floor": ast.FloorDiv, "PyFloor": ast.FloorDiv, "FtnModulo": ast.Mod}  # Fortran's MODULO floors
-BINARY_OPS |= {"Mod": ast.Mod, "PyMod": ast.Mod, "py_mod": ast.Mod, "left_shift": ast.LShift, "right_shift": ast.RShift}
-BINARY_OPS |= {"bitwise_and": ast.BitAnd, "bitwise_or": ast.BitOr, "bitwise_xor": ast.BitXor}
-#: DaCe's ``int_floor`` is C's ``/``, which truncates toward zero (``__int_floor`` is its operator-derived variant).
-TRUNCATING_DIVISIONS = frozenset({"int_floor", "__int_floor"})
-#: The module's ``int_floor``: exact on integer scalars and arrays, where Python's ``//`` would floor.
-INT_FLOOR_SOURCE = "def int_floor(a, b):\n    return np.sign(a) * np.sign(b) * (np.abs(a) // np.abs(b))\n"
-BUILTINS = {"Min": "min", "Max": "max", "Abs": "abs"}
 
 #: Reduction -> how a write-conflict resolution combines accumulator and value.
 COMBINE = {
@@ -126,271 +69,10 @@ REDUCTION_UFUNCS = {
 
 #: Marks the loop of a map, whose iterations are independent. A sequential loop carries no mark.
 PARALLEL = "# parallel"
-#: How often library nodes are expanded again: an expansion may produce further library nodes.
-EXPANSION_ROUNDS = 16
 #: Hex digits of the source hash that name an emitted module's file.
 HASH_DIGITS = 16
 #: The one-trip loop a nested SDFG's early return breaks out of.
 ONCE = "nested_once"
-#: The emitted helper that rounds as ``std::round``: a half away from zero, where NumPy rounds it to even.
-ROUND = "round_half_away"
-
-
-def numpy_attr(name: str) -> ast.Attribute:
-    return ast.Attribute(value=ast.Name(id="np", ctx=ast.Load()), attr=name, ctx=ast.Load())
-
-
-@dataclass(frozen=True, slots=True)
-class Names:
-    """How data names of one SDFG are spelled: a transient scalar is a local, a scalar argument a 1-element buffer."""
-
-    locals: frozenset[str]
-    scalars: frozenset[str]
-    #: The containers, for their offsets and dtypes.
-    arrays: Mapping[str, dt.Data] = field(default_factory=dict)
-    #: The dtypes of the names an expression may read, computed on demand: only a division needs them.
-    types: Callable[[], Mapping[str, dtypes.typeclass]] = dict
-
-
-def operand_types(sdfg: dace.SDFG) -> dict[str, dtypes.typeclass]:
-    """The dtype of every container, symbol, loop variable and map parameter of ``sdfg``, as the compiled program
-    declares them."""
-    types: dict[str, dtypes.typeclass] = condition_types(sdfg)
-    for state in sdfg.states():
-        for node in dfs_topological_sort(state):  # an inner map's bounds may name an outer parameter
-            if isinstance(node, nodes.MapEntry):
-                types |= node.new_symbols(sdfg, state, types)
-    return types
-
-
-def names_of(sdfg: dace.SDFG) -> Names:
-    single = {name for name, desc in sdfg.arrays.items() if isinstance(desc, dt.Scalar) or desc.total_size == 1}
-    local = frozenset(name for name in single if sdfg.arrays[name].transient)
-    scalars = frozenset(n for n in single - local if isinstance(sdfg.arrays[n], dt.Scalar))
-    return Names(local, scalars, sdfg.arrays, functools.partial(operand_types, sdfg))
-
-
-def plus(value: ast.expr, offset: object) -> ast.expr:
-    return ast.BinOp(value, ast.Add(), ast.parse(symbolic.symstr(offset, cpp_mode=False), mode="eval").body)
-
-
-def shifted(index: ast.expr, desc: dt.Data | None) -> ast.expr:
-    """``index`` into ``desc`` moved by its offset, which DaCe adds to every index."""
-    if desc is None or not isinstance(desc, dt.Array) or all(o == 0 for o in desc.offset):
-        return index
-    parts = index.elts if isinstance(index, ast.Tuple) else [index]
-    moved: list[ast.expr] = []
-    for part, offset in zip(parts, desc.offset):
-        if isinstance(part, ast.Slice):
-            lower, upper = (None if b is None else plus(b, offset) for b in (part.lower, part.upper))
-            moved.append(ast.Slice(lower, upper, part.step))
-        else:
-            moved.append(plus(part, offset))
-    return ast.Tuple(moved, ast.Load()) if isinstance(index, ast.Tuple) else moved[0]
-
-
-#: What DaCe's type inference raises on an expression it cannot walk.
-INFERENCE_FAILURES = (TypeError, SyntaxError, ValueError, KeyError, AttributeError)
-
-#: Dtypes a Python float or complex already holds exactly, so a local of one needs no cast.
-PYTHON_EXACT = frozenset({"float64", "complex128"})
-
-
-def binary_call(node: ast.Call) -> ast.AST | None:
-    """``node`` as a binary operator: the SymPy function heads DaCe prints in symbolic expressions."""
-    name = node.func.id if isinstance(node.func, ast.Name) else ""
-    if name in TRUNCATING_DIVISIONS and len(node.args) == 2:
-        return ast.copy_location(
-            ast.Call(func=ast.Name(id="int_floor", ctx=ast.Load()), args=node.args, keywords=[]), node
-        )
-    if name in BINARY_OPS and len(node.args) == 2:
-        return ast.copy_location(ast.BinOp(node.args[0], BINARY_OPS[name](), node.args[1]), node)
-    return None
-
-
-def ceiling_call(node: ast.Call) -> ast.AST | None:
-    """``node`` as a ceiling: SymPy's ``ceiling`` in a size printed into a loop bound, or ``int_ceil(a / b)``."""
-    name = node.func.id if isinstance(node.func, ast.Name) else ""
-    if name == "ceiling" and len(node.args) == 1:
-        rounded = ast.Call(func=numpy_attr("ceil"), args=node.args, keywords=[])
-        return ast.copy_location(ast.Call(func=ast.Name(id="int", ctx=ast.Load()), args=[rounded], keywords=[]), node)
-    if name == "int_ceil" and len(node.args) == 2:  # ceil(a / b) == -((-a) // b)
-        neg = ast.BinOp(ast.UnaryOp(ast.USub(), node.args[0]), ast.FloorDiv(), node.args[1])
-        return ast.copy_location(ast.UnaryOp(ast.USub(), neg), node)
-    return None
-
-
-def choice_call(node: ast.Call) -> ast.AST | None:
-    """``node`` as a conditional expression: ``ITE``, SymPy's name for a choice in an index or a size."""
-    if not isinstance(node.func, ast.Name) or node.func.id != "ITE" or len(node.args) != 3:
-        return None
-    return ast.copy_location(ast.IfExp(*node.args), node)
-
-
-def round_call(node: ast.Call) -> ast.AST | None:
-    """``node`` as a rounding: ``round`` and ``iround`` round half away from zero, as ``std::round`` does."""
-    name = node.func.id if isinstance(node.func, ast.Name) else ""
-    if name in ("round", "iround") and len(node.args) == 1:
-        rounded = ast.Call(func=ast.Name(id=ROUND, ctx=ast.Load()), args=node.args, keywords=[])
-        whole = ast.Call(func=ast.Name(id="int", ctx=ast.Load()), args=[rounded], keywords=[])
-        return ast.copy_location(whole if name == "iround" else rounded, node)
-    return None
-
-
-class Normalize(ast.NodeTransformer):
-    """Rewrite DaCe spellings to NumPy and Python, and data names to how the emitted function holds them. With the
-    dtypes of the names the code reads (``types``), it divides and takes remainders as C does. ``doubles``: a literal
-    is a double as in C, where NumPy would keep ``float32 + 1.0`` a ``float32``."""
-
-    __slots__ = ("doubles", "names", "types")
-    names: Names
-    types: Mapping[str, dtypes.typeclass] | None
-    doubles: bool
-
-    def __init__(
-        self, names: Names, types: Mapping[str, dtypes.typeclass] | None = None, doubles: bool = False
-    ) -> None:
-        self.names, self.types, self.doubles = names, types, doubles
-
-    def visit_Constant(self, node: ast.Constant) -> ast.AST:
-        if not self.doubles or not isinstance(node.value, float):
-            return node
-        return ast.copy_location(ast.Call(func=numpy_attr("float64"), args=[node], keywords=[]), node)
-
-    def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
-        base = node.value
-        if isinstance(base, ast.Name) and base.id in self.names.locals:
-            return ast.copy_location(ast.Name(id=base.id, ctx=node.ctx), node)
-        if isinstance(base, ast.Name):  # the base is a buffer, never a scalar to index
-            node.slice = shifted(self.visit(node.slice), self.names.arrays.get(base.id))
-            return node
-        return self.generic_visit(node)
-
-    def integral(self, operand: ast.expr) -> bool:
-        try:
-            dtype = infer_expr_type(ast.unparse(operand), self.types)
-        except INFERENCE_FAILURES:  # an untypeable operand is not integral
-            return False
-        return isinstance(dtype, dtypes.typeclass) and np.issubdtype(dtype.as_numpy_dtype(), np.integer)
-
-    def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
-        if self.types is None or not isinstance(node.op, (ast.Div, ast.Mod)):
-            return self.generic_visit(node)
-        integral = isinstance(node.op, ast.Div) and self.integral(node.left) and self.integral(node.right)
-        self.generic_visit(node)
-        fmod = ast.Call(func=numpy_attr("fmod"), args=[node.left, node.right], keywords=[])
-        if isinstance(node.op, ast.Mod):  # C's % truncates
-            return ast.copy_location(fmod, node)
-        if integral:  # C's integer / truncates; a - fmod(a, b) is a multiple of b
-            return ast.copy_location(ast.BinOp(ast.BinOp(node.left, ast.Sub(), fmod), ast.FloorDiv(), node.right), node)
-        return node
-
-    def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST:
-        base = node.target.value if isinstance(node.target, ast.Subscript) else node.target
-        local = isinstance(base, ast.Name) and base.id in self.names.locals
-        if not local and (self.types is None or not isinstance(node.op, (ast.Div, ast.Mod))):
-            return self.generic_visit(node)
-        value = ast.BinOp(copy.deepcopy(node.target), node.op, node.value)
-        for each in ast.walk(value.left):
-            if isinstance(each, (ast.Name, ast.Subscript)):
-                each.ctx = ast.Load()
-        assigned: ast.AST = self.visit(ast.copy_location(ast.Assign(targets=[node.target], value=value), node))
-        return assigned
-
-    def visit_Assign(self, node: ast.Assign) -> ast.AST:
-        literal = isinstance(node.value, ast.Constant)  # stored as it is: nothing is computed with it
-        value = node.value
-        self.generic_visit(node)
-        if literal:
-            node.value = value
-        target = node.targets[0]
-        name = target.id if isinstance(target, ast.Name) and len(node.targets) == 1 else ""
-        if name in self.names.locals and name in self.names.arrays:  # a local is a C variable of its dtype
-            dtype = np.dtype(self.names.arrays[name].dtype.as_numpy_dtype()).name
-            if dtype not in PYTHON_EXACT:
-                node.value = ast.Call(func=numpy_attr(dtype), args=[node.value], keywords=[])
-        return node
-
-    def visit_Name(self, node: ast.Name) -> ast.AST:
-        if node.id in self.names.scalars and isinstance(node.ctx, ast.Load):
-            return ast.copy_location(ast.Subscript(value=node, slice=ast.Constant(0), ctx=node.ctx), node)
-        if node.id in NP_CONSTANTS and node.id not in self.names.locals and isinstance(node.ctx, ast.Load):
-            return ast.copy_location(numpy_attr(NP_CONSTANTS[node.id]), node)
-        return node
-
-    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
-        owner = ast.unparse(node.value)
-        if owner in ("math", "dace.math") and node.attr in NP_FUNCTIONS:
-            return ast.copy_location(numpy_attr(NP_FUNCTIONS[node.attr]), node)
-        if owner == "dace" and node.attr in NP_DTYPES:
-            return ast.copy_location(numpy_attr(NP_DTYPES[node.attr]), node)
-        return self.generic_visit(node)
-
-    def visit_Call(self, node: ast.Call) -> ast.AST:
-        cast = ast.unparse(node.func).removeprefix("dace.") in NP_DTYPES
-        if not (cast and all(isinstance(arg, ast.Constant) for arg in node.args)):
-            self.generic_visit(node)
-        elif isinstance(node.func, ast.Attribute):
-            named = self.visit_Attribute(node.func)
-            assert isinstance(named, ast.expr)
-            node.func = named
-        for spelling in (binary_call(node), ceiling_call(node), choice_call(node), round_call(node)):
-            if spelling is not None:
-                return spelling
-        name = node.func.id if isinstance(node.func, ast.Name) else ""
-        if name == "round_to_half" and len(node.args) == 1:  # NumPy rounds a double to a half once by itself
-            return node.args[0]
-        if name in BUILTINS:
-            node.func = ast.Name(id=BUILTINS[name], ctx=ast.Load())
-        elif name in NP_FUNCTIONS:
-            node.func = numpy_attr(NP_FUNCTIONS[name])
-        elif name in NP_DTYPES:
-            node.func = numpy_attr(NP_DTYPES[name])
-        return node
-
-
-def c_types(
-    tree: ast.AST, names: Names, connectors: Mapping[str, dtypes.typeclass] | None
-) -> Mapping[str, dtypes.typeclass]:
-    """The dtypes C arithmetic in ``tree`` depends on, its own locals included. Empty without a division."""
-    if not any(isinstance(node, (ast.Div, ast.Mod)) for node in ast.walk(tree)):
-        return {}
-    types = {**names.types(), **(connectors or {})}
-    try:
-        return {**infer_types(tree, types), **types}
-    except INFERENCE_FAILURES:  # the locals stay untyped
-        return types
-
-
-def python(
-    code: str, names: Names, compiled: bool = False, connectors: Mapping[str, dtypes.typeclass] | None = None
-) -> list[str]:
-    """``code`` (statements or an expression) as emitted Python lines. ``compiled`` code (a tasklet's, an interstate
-    edge's, a condition's) has C arithmetic. ``connectors`` types the connectors a tasklet still has."""
-    try:
-        tree = ast.parse(code.strip())
-    except SyntaxError as exc:
-        raise UnsupportedNest(f"not Python: {code!r}") from exc
-    types = c_types(tree, names, connectors) if compiled else None
-    read = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-    known = [desc.dtype for name, desc in names.arrays.items() if name in read]
-    known += [dtype for name, dtype in (connectors or {}).items() if name in read]
-    doubles = compiled and any(dtype in (dtypes.float16, dtypes.float32) for dtype in known)
-    return ast.unparse(ast.fix_missing_locations(Normalize(names, types, doubles).visit(tree))).splitlines()
-
-
-def expr(value: object, names: Names, compiled: bool = False) -> str:
-    """A symbolic value or a code string as one Python expression."""
-    text = value if isinstance(value, str) else symbolic.symstr(value, cpp_mode=False)
-    return " ".join(python(text, names, compiled))
-
-
-# lowering, on a copy
-
-
-def placed[N: nodes.Node](sdfg: dace.SDFG, kind: type[N]) -> list[tuple[N, SDFGState]]:
-    """Every ``kind`` node of ``sdfg`` and its nested SDFGs, with its state."""
-    return [(n, s) for n, s in sdfg.all_nodes_recursive() if isinstance(n, kind) and isinstance(s, SDFGState)]
 
 
 def memlet_parts(memlet: dace.Memlet) -> tuple[str, subsets.Subset | None, subsets.Subset | None]:
@@ -401,299 +83,11 @@ def memlet_parts(memlet: dace.Memlet) -> tuple[str, subsets.Subset | None, subse
     return data, subset, other
 
 
-def expand_unspelled(sdfg: dace.SDFG) -> None:
-    """Expand every library node with no :func:`spelling`, choosing its ``pure`` implementation where it has one. Every
-    other node stays the library call it is."""
-    for round_number in range(EXPANSION_ROUNDS):
-        libraries = [(node, state) for node, state in placed(sdfg, nodes.LibraryNode) if spelling(node) is None]
-        if not libraries:
-            return
-        for node, state in libraries:
-            # dace.library.node erases the class type, hiding its implementations from pyright
-            if "pure" in node.implementations:  # pyright: ignore[reportAttributeAccessIssue]
-                node.implementation = "pure"
-            node.expand(state, *([node.implementation] if node.implementation else []))
-    raise UnsupportedNest(f"library nodes of {sdfg.name} still expand to library nodes after {EXPANSION_ROUNDS} rounds")
-
-
-def view_nest_edge(
-    view: nodes.AccessNode, state: SDFGState
-) -> tuple[dace.sdfg.graph.MultiConnectorEdge[dace.Memlet], nodes.NestedSDFG, bool] | None:
-    """The nest a slice View alone feeds or drains, with its edge and whether the View feeds the nest."""
-    desc = state.sdfg.arrays[view.data]
-    if not isinstance(desc, dt.ArrayView):
-        return None
-    view_edge = get_view_edge(state, view)
-    if view_edge is None or view_edge.data.data == view.data:
-        return None
-    others = [e for e in state.all_edges(view) if e is not view_edge]
-    if len(others) != 1:
-        return None
-    (edge,) = others
-    reads = view_edge.dst is view
-    nest = edge.dst if reads else edge.src
-    if not isinstance(nest, nodes.NestedSDFG):
-        return None
-    array, window, other_subset = memlet_parts(view_edge.data)
-    if not isinstance(window, subsets.Range) or edge.data.subset != subsets.Range.from_array(desc):
-        return None
-    mapping = map_view_to_array(desc, state.sdfg.arrays[array], window)
-    if mapping is None or mapping[1]:  # a View that adds axes is no slice of the array
-        return None
-    return view_edge, nest, reads
-
-
-def rewire_view_nest(
-    view: nodes.AccessNode,
-    state: SDFGState,
-    view_edge: dace.sdfg.graph.MultiConnectorEdge[dace.Memlet],
-    nest: nodes.NestedSDFG,
-    edge: dace.sdfg.graph.MultiConnectorEdge[dace.Memlet],
-    reads: bool,
-) -> None:
-    """Bind ``nest`` straight to the window ``view`` views, removing ``view`` when nothing else uses it."""
-    array, window, other_subset = memlet_parts(view_edge.data)
-    assert isinstance(window, subsets.Range), "a bound view shows a range window"
-    bound = dace.Memlet(data=array, subset=copy.deepcopy(window))
-    if reads:
-        state.add_edge(view_edge.src, view_edge.src_conn, nest, edge.dst_conn, bound)
-    else:
-        state.add_edge(nest, edge.src_conn, view_edge.dst, view_edge.dst_conn, bound)
-    state.remove_node(view)
-    if not any(n.data == view.data for s in state.sdfg.states() for n in s.data_nodes()):
-        state.sdfg.remove_data(view.data, validate=False)
-
-
-def bind_nests_through_views(sdfg: dace.SDFG) -> None:
-    """Bind each nested SDFG that a slice View alone feeds or drains straight to the viewed window. A multi-state
-    nest inside a map (an expansion's init then update) does not inline, RemoveViews keeps a View that binds a
-    nest, and a transient View left behind would be scratch the caller allocates. ``ExpandNestedSDFGInputs`` then
-    widens the connector to the whole array."""
-    for view, state in placed(sdfg, nodes.AccessNode):
-        found = view_nest_edge(view, state)
-        if found is None:
-            continue
-        view_edge, nest, reads = found
-        others = [e for e in state.all_edges(view) if e is not get_view_edge(state, view)]
-        (edge,) = others
-        rewire_view_nest(view, state, view_edge, nest, edge, reads)
-
-
-def check_binding(inner: dace.SDFG, outer: dace.SDFG, conn: str, data: str, bound: Mapping[str, str]) -> None:
-    """Refuse binding the nest ``inner``'s connector ``conn`` to ``outer``'s ``data`` (``bound``: every binding of the
-    nest): the shapes differ, or the nest has a private ``data`` of its own."""
-    inner_desc, outer_desc = inner.arrays[conn], outer.arrays[data]
-    same = [str(d) for d in inner_desc.shape] == [str(d) for d in outer_desc.shape]
-    if not same and not (inner_desc.total_size == 1 and outer_desc.total_size == 1):
-        raise UnsupportedNest(f"nested connector {conn!r} is {inner_desc.shape}, but {data!r} is {outer_desc.shape}")
-    if data in inner.arrays and data not in bound:
-        raise UnsupportedNest(f"nested SDFG {inner.name} has a private {data!r} that shadows the outer array")
-
-
-def bind_nested_data(sdfg: dace.SDFG) -> None:
-    """Rename each nested SDFG's connector arrays to the outer arrays they bind, with the outer descriptors. The
-    connectors cover whole arrays after ``ExpandNestedSDFGInputs``."""
-    for node, state in placed(sdfg, nodes.NestedSDFG):
-        outer, inner = state.sdfg, node.sdfg
-        bound = {e.dst_conn: memlet_parts(e.data)[0] for e in state.in_edges(node) if e.dst_conn and e.data.data}
-        bound |= {e.src_conn: memlet_parts(e.data)[0] for e in state.out_edges(node) if e.src_conn and e.data.data}
-        for conn, data in bound.items():
-            check_binding(inner, outer, conn, data, bound)
-        named: OrderedSet[str] = OrderedSet([])
-        for conn, data in bound.items():
-            if data in named:  # an array read and written through two connectors is one array inside
-                inner.remove_data(conn, validate=False)
-            named.add(data)
-        inner.replace_dict({conn: data for conn, data in bound.items() if conn != data})
-        for data in bound.values():
-            inner.arrays[data] = copy.deepcopy(outer.arrays[data])
-
-
-def program_names(sdfg: dace.SDFG) -> OrderedSet[str]:
-    """Every data, symbol, map parameter and loop variable name of ``sdfg`` and its nested SDFGs."""
-    taken: OrderedSet[str] = OrderedSet([])
-    for sd in sdfg.all_sdfgs_recursive():
-        taken.update([*sd.arrays, *sd.symbols])
-    for entry, state in placed(sdfg, nodes.MapEntry):
-        taken.update(strings(entry.map.params))
-    for region in sdfg.all_control_flow_regions(recursive=True):
-        if isinstance(region, LoopRegion) and region.loop_variable:
-            taken.add(region.loop_variable)
-    return taken
-
-
-def own_bindings(sdfg: dace.SDFG) -> OrderedSet[str]:
-    """The symbols ``sdfg`` itself binds, nested SDFGs excluded: interstate assignment targets and loop variables."""
-    bound = OrderedSet(k for e in sdfg.all_interstate_edges() for k in e.data.assignments)
-    for region in sdfg.all_control_flow_regions():
-        if isinstance(region, LoopRegion) and region.loop_variable:
-            bound.add(region.loop_variable)
-    return bound
-
-
-def fresh_name(base: str, taken: OrderedSet[str]) -> str:
-    """``base_<k>`` for the first ``k`` not in ``taken``, which it then joins."""
-    name = next(f"{base}_{k}" for k in range(len(taken) + 1) if f"{base}_{k}" not in taken)
-    taken.add(name)
-    return name
-
-
-def own_names(sdfg: dace.SDFG) -> OrderedSet[str]:
-    """The data, symbols, bindings and map parameters of ``sdfg`` itself, nested SDFGs excluded."""
-    names = OrderedSet([*sdfg.arrays, *sdfg.symbols, *own_bindings(sdfg)])
-    names.update([p for e, s in placed(sdfg, nodes.MapEntry) if s.sdfg is sdfg for p in strings(e.map.params)])
-    return names
-
-
-def enclosing_names(sdfg: dace.SDFG) -> OrderedSet[str]:
-    """The :func:`own_names` of every SDFG enclosing ``sdfg``."""
-    enclosing: OrderedSet[str] = OrderedSet([])
-    parent = sdfg.parent_sdfg
-    while parent is not None:
-        enclosing.update(own_names(parent))
-        parent = parent.parent_sdfg
-    return enclosing
-
-
-def unique_nested_bindings(sdfg: dace.SDFG) -> None:
-    """Rename a symbol a nested SDFG binds itself when an enclosing SDFG uses the name: in one flat Python
-    function the nested binding would overwrite the outer value."""
-    taken = program_names(sdfg)
-    for sd in list(sdfg.all_sdfgs_recursive()):  # parents first, so a renamed parent is what a child sees
-        node = sd.parent_nsdfg_node
-        if node is None:
-            continue
-        enclosing = enclosing_names(sd)
-        clashes = [n for n in own_bindings(sd) if n in enclosing and n not in node.symbol_mapping]
-        if clashes:
-            sd.replace_dict({name: fresh_name(name, taken) for name in clashes})
-
-
-def unique_nested_map_params(sdfg: dace.SDFG) -> None:
-    """Rename a nested SDFG's map parameter when an enclosing SDFG uses the name, inside that map's scope only. A
-    map parameter is scoped in the SDFG, but in one flat Python function the inner ``for`` would overwrite the outer
-    iterator (a CloudSC nest inside a map over ``__i0`` maps over ``__i0`` again)."""
-    taken = program_names(sdfg)
-    for sd in list(sdfg.all_sdfgs_recursive()):
-        if sd.parent_nsdfg_node is None:
-            continue
-        enclosing = enclosing_names(sd)
-        for entry, state in placed(sd, nodes.MapEntry):
-            if state.sdfg is not sd:  # a deeper nest's map: its own turn checks it
-                continue
-            renames = {p: fresh_name(p, taken) for p in strings(entry.map.params) if p in enclosing}
-            if not renames:
-                continue
-            replace_dict(state.scope_subgraph(entry), renames)
-            entry.map.params = [renames.get(p, p) for p in strings(entry.map.params)]
-
-
-def unique_connectors(sdfg: dace.SDFG) -> None:
-    """Rename every connector a tasklet body still reads or writes to a name unique across the program."""
-    taken = program_names(sdfg)
-    for node, state in placed(sdfg, nodes.Tasklet):
-        if node.code.language != dtypes.Language.Python:
-            continue
-        tree = ast.parse(node.code.as_string)
-        used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-        renames: dict[str, str] = {}
-        for conn in dict.fromkeys([*node.in_connectors, *node.out_connectors]):
-            if conn in used:
-                renames[conn] = fresh_name(conn.strip("_") or "c", taken)
-        if not renames:
-            continue
-        for name_node in ast.walk(tree):
-            if isinstance(name_node, ast.Name) and name_node.id in renames:
-                name_node.id = renames[name_node.id]
-        node.code = CodeBlock(ast.unparse(tree), node.code.language)
-        rename_connectors(state, node, renames)
-
-
-def lower(sdfg: dace.SDFG, expand: bool = True) -> None:
-    """Prepare ``sdfg`` for emission, in place. ``expand=False`` leaves every library node, and emission refuses one
-    with no spelling."""
-    if expand:
-        expand_unspelled(sdfg)
-    if placed(sdfg, nodes.LibraryNode) and not placed(sdfg, nodes.NestedSDFG):
-        for nested in list(sdfg.all_sdfgs_recursive()):
-            RemoveViews().apply_pass(nested, {})  # a call reads the window itself, not a transient view of it
-    if placed(sdfg, nodes.NestedSDFG):
-        inline_sdfgs(sdfg)
-        bind_nests_through_views(sdfg)
-        # an expansion over a window binds a View of it; folded into the viewed array, a strided window with a
-        # symbolic step becomes index arithmetic rather than a NumPy slice whose step sign is unknown. A nest that
-        # stays nested (its outputs share an access node) views its whole-array connectors the same way.
-        for nested in list(sdfg.all_sdfgs_recursive()):
-            RemoveViews().apply_pass(nested, {})
-    # before nested data takes outer names, which a nested tasklet's connector may carry
-    unique_connectors(sdfg)
-    unique_nested_bindings(sdfg)
-    unique_nested_map_params(sdfg)
-    if placed(sdfg, nodes.NestedSDFG):
-        sdfg.apply_transformations_repeated(ExpandNestedSDFGInputs, validate=False)
-        bind_nested_data(sdfg)
-    InlineTaskletConnectors().apply_pass(sdfg, {})
-
-
-def simplify_as_sizes(extent: sympy.Expr) -> sympy.Expr:
-    """``extent`` simplified with every symbol a positive integer, as sizes are. Drops a ``Max`` against zero."""
-    sizes = {s: sympy.Symbol(str(s), integer=True, positive=True) for s in extent.free_symbols}
-    simple = sympy.simplify(extent.xreplace(sizes))
-    return simple.xreplace({size: s for s, size in sizes.items()})
-
-
 def positive_as_sizes(expr: sympy.Expr) -> bool:
     """Whether ``expr`` is positive with every symbol a positive integer, as sizes are. A bare symbol such as a
     kernel size has no sign in sympy, and ``N - M`` stays unproven."""
     sizes = {s: sympy.Symbol(str(s), integer=True, positive=True) for s in expr.free_symbols}
     return expr.xreplace(sizes).is_positive is True
-
-
-def loop_ranges(sdfg: dace.SDFG) -> dict[str, tuple[Any, Any]]:
-    """``(start, end)`` of every loop variable of ``sdfg`` whose bounds loop analysis finds."""
-    ranges: dict[str, tuple[Any, Any]] = {}
-    for region in sdfg.all_control_flow_regions():
-        if isinstance(region, LoopRegion) and region.loop_variable:
-            start, end = loop_analysis.get_init_assignment(region), loop_analysis.get_loop_end(region)
-            if start is not None and end is not None:
-                ranges[region.loop_variable] = (start, end)
-    return ranges
-
-
-def widest(dim: Any, ranges: dict[str, tuple[Any, Any]]) -> sympy.Expr:
-    """``dim`` with each loop variable at its extreme value."""
-    extent = sympy.sympify(dim)
-    for iteration in range(len(ranges) + 1):  # a bound may itself name an outer loop's variable
-        loop_vars = [s for s in extent.free_symbols if str(s) in ranges]
-        if not loop_vars:
-            break
-        for var in loop_vars:
-            lo, hi = ranges[str(var)]
-            extent = sympy.Max(extent.subs(var, lo), extent.subs(var, hi))  # monotone in var
-    return simplify_as_sizes(extent)
-
-
-def widen_scratch(sdfg: dace.SDFG, symbols: Iterable[str]) -> None:
-    """Size each transient shaped by a loop variable at that variable's extreme value, so the caller can allocate it.
-    Refuse, naming every one, the transients whose extent the caller cannot evaluate (:class:`RuntimeSizedScratch`)."""
-    known, ranges = set(symbols), loop_ranges(sdfg)
-    refused: dict[str, str] = {}
-    for name in scratch_arrays(sdfg):
-        desc = sdfg.arrays[name]
-        shape = []
-        for dim in desc.shape:
-            extent = widest(dim, ranges)
-            unknown = sorted(str(s) for s in extent.free_symbols if str(s) not in known)
-            if unknown:
-                refused.setdefault(name, f"scratch buffer {name!r} has extent {dim}, which depends on {unknown}")
-            shape.append(extent)
-        if name not in refused and shape != list(desc.shape):
-            sdfg.arrays[name] = dt.Array(desc.dtype, shape, transient=True, storage=desc.storage)
-    if refused:
-        raise RuntimeSizedScratch("; ".join(refused.values()), tuple(refused))
-
-
-# emission of a lowered SDFG
 
 
 def scratch_arrays(sdfg: dace.SDFG) -> list[str]:
@@ -920,8 +314,8 @@ def map_lines(scope: Scope, state: SDFGState, entry: nodes.MapEntry, order: list
 
 
 def kernel_scratch(name: str, desc: dt.Data, sdfg: dace.SDFG) -> bool:
-    """Whether the transient ``name`` of a nest inside ``sdfg`` is the scratch :func:`hoist_nested_scratch` made of
-    it at the top: a transient of the outermost SDFG with the same name, shape and type."""
+    """Whether the transient ``name`` of a nest inside ``sdfg`` is the scratch
+    :func:`~tactics.ir.lower.hoist_nested_scratch` made of it at the top: a transient of the outermost SDFG with the same name, shape and type."""
     top = sdfg
     while top.parent_sdfg is not None:
         top = top.parent_sdfg
@@ -1024,7 +418,7 @@ def kept_axes(subset: subsets.Subset, axes: Iterable[int]) -> tuple[int, ...]:
 
 def identity_text(identity: object) -> str:
     """A reduction's identity as Python: an integer stays one, so an integer reduction stays exact. An infinity is
-    ``inf``, which :class:`Normalize` spells as NumPy's."""
+    ``inf``, which :class:`~tactics.ir.python_text.Normalize` spells as NumPy's."""
     text = str(identity)
     return text if text.lstrip("-").isdigit() else repr(float(text))
 
@@ -1260,74 +654,9 @@ def map_python(state: SDFGState, entry: nodes.MapEntry, body_only: bool = False)
 # extracted nests
 
 
-def factored_inputs(sdfg: dace.SDFG) -> list[str]:
-    """The containers a Cholesky of the lowered ``sdfg`` factors, which must be positive definite."""
-    return [
-        memlet_parts(edge.data)[0]
-        for node, state in placed(sdfg, nodes.LibraryNode)
-        if type(node).__name__ == "Cholesky"
-        for edge in state.in_edges_by_connector(node, "_a")
-    ]
-
-
-def oracle_sdfg(boundary: Boundary) -> dace.SDFG:
-    """The lowered copy of a nest the oracle is emitted from. Its scratch is sized for the caller to allocate."""
-    if any(isinstance(b, ReturnBlock) for b in boundary.standalone_sdfg.all_control_flow_blocks()):
-        raise UnsupportedNest("the nest returns early, out of its enclosing SDFG; it cannot stand alone")
-    sdfg = copy.deepcopy(boundary.standalone_sdfg)
-    lower(sdfg)
-    hoist_nested_scratch(sdfg)
-    widen_scratch(sdfg, boundary.symbols)
-    return sdfg
-
-
-def rename_bound(sdfg: dace.SDFG, name: str, fresh: str) -> None:
-    """Rename the array ``name`` of ``sdfg`` and of every nest below it is bound to, where :func:`bind_nested_data`
-    gave it the same name."""
-    sdfg.replace(name, fresh)
-    for state in sdfg.states():
-        for node in state.nodes():
-            if isinstance(node, nodes.NestedSDFG) and any(e.data.data == fresh for e in state.all_edges(node)):
-                rename_bound(node.sdfg, name, fresh)
-
-
-def hoist_nested_scratch(sdfg: dace.SDFG) -> None:
-    """Make the transient arrays of every nest :func:`lower` left nested (a multi-state body of a map) scratch of
-    the kernel, which the caller allocates: the emitted body writes them, and a kernel allocates nothing. The oracle
-    runs serially, so one buffer serves every iteration of the enclosing map. DaCe numbers each SDFG's temporaries
-    (``__tmp3``) on its own, so a nest's scratch can share a name with an unrelated array of the kernel. That one is
-    renamed in its nest and hoisted under the new name."""
-    taken = {name for each in sdfg.all_sdfgs_recursive() for name in each.arrays}
-    hoisted: set[str] = set()  # nests share scratch with each other only, never with a kernel array
-    for nested in list(sdfg.all_sdfgs_recursive()):
-        if nested is sdfg:
-            continue
-        local = names_of(nested).locals
-        # Skip connector-bound parent arrays; only hoist scratch arrays local to the nested SDFG.
-        node, state = nested.parent_nsdfg_node, nested.parent
-        bound = {e.data.data for e in state.all_edges(node) if e.data.data} if node is not None else set()
-        for name, desc in list(nested.arrays.items()):
-            if not desc.transient or name in local or name in bound:
-                continue
-            outer = sdfg.arrays.get(name)
-            if outer is None:
-                sdfg.arrays[name] = copy.deepcopy(desc)
-                hoisted.add(name)
-            elif (
-                name not in hoisted
-                or outer.dtype != desc.dtype
-                or [str(d) for d in outer.shape] != [str(d) for d in desc.shape]
-            ):
-                fresh = find_new_name(name, taken)
-                taken.add(fresh)
-                hoisted.add(fresh)
-                rename_bound(nested, name, fresh)
-                sdfg.arrays[fresh] = copy.deepcopy(nested.arrays[fresh])
-
-
 def kernel_arrays(boundary: Boundary, sdfg: dace.SDFG, scratch: bool = True) -> list[str]:
     """Array arguments in signature order: inputs, further outputs, then scratch, since a kernel allocates nothing.
-    Without ``scratch`` for a kernel that allocates its own (:class:`RuntimeSizedScratch`)."""
+    Without ``scratch`` for a kernel that allocates its own (:class:`~tactics.ir.lower.RuntimeSizedScratch`)."""
     names = list(boundary.inputs) + [o for o in boundary.outputs if o not in boundary.inputs]
     return names + [s for s in scratch_arrays(sdfg) if s not in names] if scratch else names
 

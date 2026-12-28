@@ -8,7 +8,7 @@ import dace
 import pytest
 from dace.sdfg.state import ConditionalBlock, ControlFlowRegion, LoopRegion
 
-from tactics.ir import comm, depends, emit_python
+from tactics.ir import comm, depends, emit_python, python_text
 from tactics.ir.accumulation import corners
 from tactics.ir.emit_c import conditional_c, copy_c, edge_assignment_lines, loop_c, tasklet_c
 from tactics.ir.extract import export_outside_reads
@@ -211,9 +211,9 @@ def test_export_outside_reads_ignores_a_container_nothing_reads_outside() -> Non
     assert "dead" not in parent.arrays and "dead" not in nest.out_connectors
 
 
-# Reproducer: Normalize.visit_Call grew a branch per call family (tactics/ir/emit_python.py)
+# Reproducer: Normalize.visit_Call grew a branch per call family (tactics/ir/python_text.py)
 def test_normalize_still_spells_every_call_family() -> None:
-    names = emit_python.names_of(dace.SDFG("calls"))
+    names = python_text.names_of(dace.SDFG("calls"))
     cases = [
         "x = int_floor(a, b)",
         "x = ceiling(a)",
@@ -223,6 +223,6 @@ def test_normalize_still_spells_every_call_family() -> None:
         "x = iround(a)",
     ]
     for code in cases:
-        assert emit_python.python(code, names)
-    assert emit_python.python("x = Max(a, b)", names) == ["x = max(a, b)"]
-    assert emit_python.python("x = iround(a)", names) == ["x = int(round_half_away(a))"]
+        assert python_text.python(code, names)
+    assert python_text.python("x = Max(a, b)", names) == ["x = max(a, b)"]
+    assert python_text.python("x = iround(a)", names) == ["x = int(round_half_away(a))"]

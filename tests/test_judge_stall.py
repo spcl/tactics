@@ -33,8 +33,8 @@ from tactics.build.flags import FpMode
 from tactics.build.isolation import Failure, Result, run_isolated
 from tactics.build.toolchain import SymbolValue
 from tactics.corpus.translate import Prepared, prepare
-from tactics.ir.emit_python import oracle_sdfg
 from tactics.ir.extract import Boundary
+from tactics.ir.lower import oracle_sdfg
 from tactics.records import KernelStatus, MoveStatus
 from tactics.session import Codegen, Session, Stopped, Stopper
 from tactics.stages import kernel, variants

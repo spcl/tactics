@@ -27,8 +27,9 @@ from tactics.records import MoveStatus, Refused
 from tactics.session import Session
 from tactics.stages import feedback, performance, snapshot
 from tactics.stages.kernel import KernelSource
-from tactics.stages.moves import Rewrite, plan_move
+from tactics.stages.moves import plan_move
 from tactics.stages.performance import BuiltProgram, ProgramCall, run_program
+from tactics.stages.rewrite import Rewrite
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 21

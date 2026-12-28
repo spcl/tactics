@@ -15,8 +15,9 @@ from dace.sdfg.state import LoopRegion
 from helpers import three_stages
 
 from tactics.answer_models import MoveResult
+from tactics.bench_data import Setup
 from tactics.records import MoveStatus
-from tactics.server import CALLS, Setup, answer, start
+from tactics.server import CALLS, answer, start
 from tactics.session import Codegen, KernelOutcome, Session
 from tactics.wire import Stage
 

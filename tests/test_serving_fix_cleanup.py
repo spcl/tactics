@@ -32,6 +32,8 @@ from tactics.answer_models import (
     TunedValueStatus,
     TuneResult,
 )
+from tactics.bench_data import Setup, keep_check_rung
+from tactics.pass_phase import apply_pass_move, view_ir
 from tactics.paths import REPO_ROOT
 from tactics.plugin_record import LoggedCall, episode_record, keep_capped
 from tactics.records import KernelStatus, MoveStatus, Refusal
@@ -55,10 +57,8 @@ from tactics.server import (
     TOOL_DATA,
     TOOL_PHASES,
     Reply,
-    Setup,
     applied,
     apply_moves_refusal,
-    keep_check_rung,
     may_have_changed,
     needs_data,
     phase_refusal,
@@ -74,6 +74,7 @@ from tactics.stages.finalize import Final
 from tactics.stages.moves import ROLLBACK
 from tactics.stages.phases import PhaseName
 from tactics.stages.schedule import SyncMode
+from tactics.tune import forget_stopped_verdicts
 from tactics.wire import TOOLS as wire_tools
 from tactics.wire import GotoPhase, VerifyMode, WriteKernel
 
@@ -109,8 +110,8 @@ def test_applied_ignores_results_that_changed_nothing() -> None:
 
 # Reproducer: a dozen one-line CALLS forwarders hid the session calls they wrap (tactics/server.py CALLS).
 def test_calls_point_at_the_session_calls() -> None:
-    assert CALLS["view_ir"] is Session.view_ir
-    assert CALLS["apply_pass_move"] is Session.apply_pass_move
+    assert CALLS["view_ir"] is view_ir
+    assert CALLS["apply_pass_move"] is apply_pass_move
 
 
 # Reproducer: the verify gate was spelled out twice and drifted (tactics/server.py needs_data/serve).
@@ -178,7 +179,7 @@ def test_stale_check_rebuilds_when_only_the_parameters_changed() -> None:
 
 
 # Reproducer: a checkpoint restored a timeout verdict forget_stopped_verdicts had dropped, so the
-# next measurement read the timeout instead of re-measuring (tactics/session.py forget/restore).
+# next measurement read the timeout instead of re-measuring (tactics/tune.py forget_stopped_verdicts).
 def test_forget_clears_timeout_verdicts_in_checkpoints_too() -> None:
     def timed_out() -> Any:
         return SimpleNamespace(verdict=SimpleNamespace(error="timeout after 10s (runaway kernel)", timeout_s=10.0))
@@ -186,7 +187,7 @@ def test_forget_clears_timeout_verdicts_in_checkpoints_too() -> None:
     live = {"k": timed_out()}
     kept = {"k": timed_out()}
     session = cast("Session", SimpleNamespace(builds=live, first_builds={}, history=[SimpleNamespace(builds=kept)]))
-    Session.forget_stopped_verdicts(session, 10)
+    forget_stopped_verdicts(session, 10)
 
     assert live["k"].verdict is None
     assert kept["k"].verdict is None
@@ -649,16 +650,16 @@ def test_submit_answers_the_verdict_alone_from_a_judge_that_sends_the_whole_grad
     assert answers.submit_answer(refused) is refused
 
 
-# Reproducer: every phase guide read hit the disk (plugin/tactics/answers.py guide_text).
+# Reproducer: every phase guide read hit the disk (plugin/tactics/judge_answers.py guide_text).
 def test_guides_are_read_once_and_as_utf8(tactics_plugin: tuple[Plugin, ...]) -> None:
-    from hpcagent_bench_plugins.tactics import answers
+    from hpcagent_bench_plugins.tactics import judge_answers
 
-    answers.guide_text.cache_clear()
-    first = answers.guide_text("structured")
+    judge_answers.guide_text.cache_clear()
+    first = judge_answers.guide_text("structured")
     assert isinstance(first, str) and first
-    assert answers.guide_text("structured") == first
-    assert answers.guide_text.cache_info().hits >= 1
-    assert answers.guide_text("no-such-phase") is None
+    assert judge_answers.guide_text("structured") == first
+    assert judge_answers.guide_text.cache_info().hits >= 1
+    assert judge_answers.guide_text("no-such-phase") is None
 
 
 # Reproducer (never remove): check_settings checked requests_at in the automatic mode, so a manual-sync packet with

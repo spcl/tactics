@@ -48,24 +48,17 @@ from tactics.build.toolchain import CType, SymbolValue, parse_params, raw_signat
 from tactics.corpus import bench
 from tactics.corpus.bench import CorpusKernel, preset_sizes
 from tactics.corpus.translate import Prepared, prepare
-from tactics.ir.emit_python import (
-    kernel_args,
-    kernel_arrays,
-    load_emitted,
-    lower,
-    oracle_sdfg,
-    render,
-    scratch_arrays,
-    widen_scratch,
-)
+from tactics.ir.emit_python import kernel_args, kernel_arrays, load_emitted, render, scratch_arrays
 from tactics.ir.extract import Boundary, CfgNest, extract_blocks, extract_map_nest
 from tactics.ir.introspect import body_lines, lowered_twin, tree_rows
+from tactics.ir.lower import lower, oracle_sdfg, widen_scratch
 from tactics.ir.names import ScopeChildren, in_order, normalize_labels, top_level_map_entries
 from tactics.session import Session
 from tactics.stages.canonicalize import FUSE_STAGE, Targets, canonicalize_stages, stage_labels_checked
 from tactics.stages.kernel import KernelSource, KernelVerdict, full_probe, measure_kernel
-from tactics.stages.moves import Rewrite, legal_moves, plan_move
+from tactics.stages.moves import legal_moves, plan_move
 from tactics.stages.performance import Reference, time_program
+from tactics.stages.rewrite import Rewrite
 from tactics.stages.scopes import is_parallel_nest, kernel_names, replace_nsdfg_with_external
 
 #: NumPy dtype name -> ctypes scalar; DaCe lowers a comparison transient to C bool.

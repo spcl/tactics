@@ -20,7 +20,8 @@ from helpers import vertical_pair_int32 as vertical_pair
 from tactics.answer_models import Move
 from tactics.ir.introspect import Row, describe_graph, nest_reads_writes
 from tactics.ir.names import top_level_map_entries
-from tactics.stages.moves import Rewrite, plan_move
+from tactics.stages.moves import plan_move
+from tactics.stages.rewrite import Rewrite
 
 N = dace.symbol("N")
 

@@ -10,7 +10,7 @@ from importlib.metadata import version
 from typing import Any
 
 from hpcagent_bench.plugin_api import Judge, JudgeAnswer, RouteRequest
-from hpcagent_bench_plugins.tactics.answers import PLUGIN_ROOT, agent_answer
+from hpcagent_bench_plugins.tactics.judge_answers import PLUGIN_ROOT, agent_answer
 
 from tactics.server import CALLS
 from tactics.wire import IDENTITY, MOVE_DEFAULTS, TOOL_TEXTS_ENV, mcp_tools

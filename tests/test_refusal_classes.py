@@ -11,14 +11,8 @@ from tactics.answer_models import Move
 from tactics.ir.names import tree_label
 from tactics.records import CRASHES, MoveStatus, Refusal, refusal_of
 from tactics.session import Session
-from tactics.stages.moves import (
-    PROPAGATE_CONFIG,
-    SPECS,
-    Rewrite,
-    plan_move,
-    probe_implementation,
-    probe_sizes,
-)
+from tactics.stages.moves import PROPAGATE_CONFIG, SPECS, plan_move, probe_implementation, probe_sizes
+from tactics.stages.rewrite import Rewrite
 from tactics.stages.vectorize import VECTORIZE_DOALL
 
 #: Corpus programs whose canonical forms offer loops, doalls, guards, and library calls to every kind.

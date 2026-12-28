@@ -13,6 +13,7 @@ import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
 
 from tactics.build.pipelines import PipelineIr, pipeline_syntax_error
+from tactics.pass_phase import set_pipeline
 from tactics.records import MoveStatus, Refusal
 from tactics.session import Session
 from tactics.stages.performance import Reference
@@ -50,7 +51,7 @@ def built(sut: Session) -> list[str]:
 def test_every_kernel_builds_through_the_llvm_pipeline_and_the_program_stays_correct(tmp_path: Path) -> None:
     sut = session(tmp_path)
 
-    done = sut.set_pipeline(PipelineIr.LLVM, "default<O2>")
+    done = set_pipeline(sut, PipelineIr.LLVM, "default<O2>")
 
     assert done.status is MoveStatus.APPLIED
     assert built(sut) == ["llvm-pipeline"]
@@ -61,7 +62,7 @@ def test_every_kernel_builds_through_the_llvm_pipeline_and_the_program_stays_cor
 # Reproducer (never remove): the remarks compile got the pass pipeline as a flag, and its error stood as the remarks.
 def test_a_kernel_built_through_a_pipeline_has_no_compiler_remarks(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    sut.set_pipeline(PipelineIr.LLVM, "default<O2>")
+    set_pipeline(sut, PipelineIr.LLVM, "default<O2>")
     (toolchain,) = built(sut)
 
     assert toolchain == "llvm-pipeline"
@@ -71,7 +72,7 @@ def test_a_kernel_built_through_a_pipeline_has_no_compiler_remarks(tmp_path: Pat
 def test_a_pipeline_opt_cannot_parse_is_refused_with_opts_message(tmp_path: Path) -> None:
     sut = session(tmp_path)
 
-    refused = sut.set_pipeline(PipelineIr.LLVM, "loop-unroll,no-such-pass")
+    refused = set_pipeline(sut, PipelineIr.LLVM, "loop-unroll,no-such-pass")
 
     assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
     assert "no-such-pass" in refused.reason
@@ -80,7 +81,7 @@ def test_a_pipeline_opt_cannot_parse_is_refused_with_opts_message(tmp_path: Path
 
 def test_rollback_takes_the_pipeline_back_to_tacticss_build(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    sut.set_pipeline(PipelineIr.LLVM, "default<O1>")
+    set_pipeline(sut, PipelineIr.LLVM, "default<O1>")
 
     sut.apply_move("rollback", [])
 
@@ -93,7 +94,7 @@ def test_the_mlir_pipeline_builds_a_correct_kernel_through_polygeist(tmp_path: P
     sut = session(tmp_path)
     assert pipeline_syntax_error(PipelineIr.MLIR, "clang++", "builtin.module(canonicalize)") == ""
 
-    done = sut.set_pipeline(PipelineIr.MLIR, "builtin.module(func.func(affine-loop-tile{tile-size=8}),canonicalize)")
+    done = set_pipeline(sut, PipelineIr.MLIR, "builtin.module(func.func(affine-loop-tile{tile-size=8}),canonicalize)")
 
     assert done.status is MoveStatus.APPLIED
     assert built(sut) == ["mlir-pipeline"]

@@ -26,16 +26,21 @@ the judge route do.
      - ``plugin/tactics/routes/tactics.py``
      - Manages one isolated session process per episode and kernel, serialized per session.
    * - Session process
-     - ``tactics/server.py``
-     - Runs ``Session`` in a worker process; maps tools to calls and enforces phase/state gates.
+     - ``tactics/server.py``, ``tactics/bench_data.py``
+     - Runs ``Session`` in a worker process; maps tools to calls and enforces phase/state gates. ``bench_data`` draws its
+       inputs and references from the bench.
    * - Session API
      - ``tactics/session.py``
      - Unified stateful API over all stages; owns the SDFG, checkpoints, and ``trial()`` copies.
+   * - Tools on a session
+     - ``tactics/tune.py``, ``tactics/pass_phase.py``, ``tactics/schedule_phase.py``
+     - Functions taking a ``Session``: ``tune_move``, the MLIR and LLVM passes, the ``schedule`` phase.
    * - Stages
      - ``tactics/stages/``
      - Stage modules (``canonicalize``, ``moves``, ``scopes``, ``placement``, ``kernel``, ``variants``, ``feedback``,
-       ``finalize``, ``performance``) plus move helpers (``expand``, ``layout``, ``lib_motion``, ``precision``,
-       ``sinking``, ``snapshot``, ``storage``, ``vectorize``, ``authored``, ``categories``, ``phases``).
+       ``finalize``, ``performance``) plus move helpers (``rewrite``, ``fusion``, ``interchange``, ``gpu_schedule``,
+       ``persistent``, ``expand``, ``layout``, ``lib_motion``, ``precision``, ``sinking``, ``snapshot``, ``storage``,
+       ``vectorize``, ``authored``, ``categories``, ``phases``).
    * - IR helpers
      - ``tactics/ir/``
      - Tree rendering (``introspect``, ``names``), Python/C body emitters, kernel extraction, dependency DAG, subtree

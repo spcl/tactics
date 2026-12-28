@@ -247,7 +247,7 @@ def child_limit(seconds: float) -> Iterator[None]:
 @contextlib.contextmanager
 def run_limit(seconds: float) -> Iterator[None]:
     """Every child started inside runs at most ``seconds``, never longer than an enclosing limit allows: a caller that
-    knows how long a run should take (``Session.tune_move``) stops a runaway one early. The children together get
+    knows how long a run should take (``tactics.tune.tune_move``) stops a runaway one early. The children together get
     ``seconds`` too: one started later gets only what remains of the one deadline."""
     deadline = time.monotonic() + seconds
     enclosing = RUN_DEADLINE.get()

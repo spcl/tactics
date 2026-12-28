@@ -29,8 +29,9 @@ from helpers import (
 )
 from test_fusion_fuzz import load_program
 
+from tactics.bench_data import Setup
 from tactics.records import MoveStatus
-from tactics.server import Setup, started_session
+from tactics.server import started_session
 from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.scopes import kernel_arguments

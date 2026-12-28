@@ -34,10 +34,11 @@ from tactics.plugin_record import SCHEMA, JournalCall, episode_record, journal_e
 from tactics.replay import Context, Script, Solution, baseline, load_solution
 from tactics.records import KernelStatus, MoveStatus
 from tactics.run_settings import RunSettings
-from tactics.server import Setup, session_preset, start
+from tactics.server import start
 from tactics.stages.categories import Group, MoveName
 from tactics.session import DEFAULTS_PREFIX, KernelFocus, KernelInfo, KernelOutcome, Session
 from tactics.answer_models import Move, MoveResult, PhaseStep, StepStatus
+from tactics.bench_data import Setup, session_preset
 
 __all__ = [
     "DefaultOptimizer",

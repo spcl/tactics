@@ -23,9 +23,10 @@ from test_storage_moves import transient_in_a_doall_body
 
 from tactics import IconVtConfig, Session, apply_icon_vt_recipe
 from tactics.answer_models import Device
+from tactics.bench_data import Setup, bench_draw
 from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.recipes.icon_vt import ICON_VT_FIXED_CONFIG, run_perfect_nests, run_storage_moves
-from tactics.server import Setup, bench_draw, started_session
+from tactics.server import started_session
 from tactics.session import Codegen
 from tactics.stages.compress_indices import compress_index_arrays
 from tactics.stages.moves import COMPRESS_INDICES, PROPAGATE_CONFIG, config_names

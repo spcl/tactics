@@ -43,6 +43,7 @@ from tactics.answer_models import (
     TunedValueStatus,
     TuneResult,
 )
+from tactics.bench_data import Setup, session_preset
 from tactics.plugin_record import (
     JOURNAL_LINE,
     PLUGIN,
@@ -55,18 +56,7 @@ from tactics.plugin_record import (
     keep_capped,
 )
 from tactics.run_settings import RunSettings
-from tactics.server import (
-    CALLS,
-    CHANGING,
-    MEASURING,
-    POLL_S,
-    Reply,
-    SessionProcess,
-    Setup,
-    applied,
-    move_text,
-    session_preset,
-)
+from tactics.server import CALLS, CHANGING, MEASURING, POLL_S, Reply, SessionProcess, applied, move_text
 from tactics.session import KernelOutcome, PlaceResult
 from tactics.settings import TacticsSettings
 from tactics.stages.authored import load_catalogue

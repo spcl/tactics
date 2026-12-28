@@ -21,8 +21,9 @@ from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
+from tactics.bench_data import Setup
 from tactics.corpus.bench import CORPUS_DATATYPE
-from tactics.server import CALLS, Reply, SessionProcess, Setup
+from tactics.server import CALLS, Reply, SessionProcess
 from tactics.wire import TOOLS, mcp_tools
 
 #: The bench's variable naming the folder the judge and an agent share.

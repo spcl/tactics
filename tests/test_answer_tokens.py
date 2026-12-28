@@ -24,10 +24,10 @@ def script() -> ModuleType:
 
 
 @pytest.fixture(scope="module")
-def answers(tactics_plugin: tuple[Plugin, ...]) -> Iterator[ModuleType]:
-    from hpcagent_bench_plugins.tactics import answers  # importable once the bench loaded the plugin
+def judge_answers(tactics_plugin: tuple[Plugin, ...]) -> Iterator[ModuleType]:
+    from hpcagent_bench_plugins.tactics import judge_answers  # importable once the bench loaded the plugin
 
-    yield answers
+    yield judge_answers
 
 
 def assistant(*blocks: dict[str, Any]) -> str:
@@ -74,7 +74,7 @@ def test_the_v1_answer_is_the_bench_mcp_text_of_the_route_answer() -> None:
 
 
 def test_the_current_answer_is_the_plugins_rendering_and_shorter_than_v1(
-    tactics_plugin: tuple[Plugin, ...], answers: ModuleType
+    tactics_plugin: tuple[Plugin, ...], judge_answers: ModuleType
 ) -> None:
     """``current`` is what the agent reads since #102: the plugin's own rendering of the route answer, so the
     measurement follows the plugin, not a copy of it."""
@@ -86,7 +86,7 @@ def test_the_current_answer_is_the_plugins_rendering_and_shorter_than_v1(
 
     current = sut.rendered_current("list_moves", reply)
 
-    assert json.loads(current) == json.loads(json.dumps(answers.moves_answer(route, MOVE_DEFAULTS)))
+    assert json.loads(current) == json.loads(json.dumps(judge_answers.moves_answer(route, MOVE_DEFAULTS)))
     assert len(current) < len(sut.rendered_v1("list_moves", reply))
     assert sut.rendered_current("apply_move", Reply(error="no row for9")) == sut.rendered_v1(
         "apply_move", Reply(error="no row for9")

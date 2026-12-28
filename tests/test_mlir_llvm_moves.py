@@ -13,7 +13,8 @@ import numpy as np
 import pytest
 
 from tactics.build.pass_moves import PassMove, ir_text, made_move, mlir_outline
-from tactics.build.pipelines import PipelineIr
+from tactics.build.pipelines import PipelineError, PipelineIr
+from tactics.pass_phase import advance_pass_phase, apply_pass_move, list_pass_moves, view_ir
 from tactics.records import MoveStatus, Refusal
 from tactics.session import Session
 from tactics.stages.performance import Reference
@@ -112,25 +113,35 @@ def test_a_list_argument_fills_its_pass_option_and_a_knob_its_opt_flag() -> None
     assert isinstance(distribute, PassMove) and distribute.knobs() == ["-enable-loop-distribute"]
 
 
+# Reproducer (never remove): without clang the list was "phase mlir" alone, as if the phase had no move
+# (tactics/pass_phase.py list_pass_moves, 0.3.0 review).
+def test_listing_the_pass_moves_without_clang_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = Session(smooth.to_sdfg(simplify=True), work_dir=str(tmp_path / "work"), sizes={"N": SIZE})
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    with pytest.raises(PipelineError, match=r"no clang\+\+ on this machine"):
+        list_pass_moves(sut)
+
+
 @pytest.mark.vendor  # Polygeist (cgeist, polygeist-opt) is in the AMD judge image, not on CI
 def test_a_tiling_gives_four_loops_and_the_program_stays_correct(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    assert rows(sut.view_ir()) == ["for0", "for1"]
+    assert rows(view_ir(sut)) == ["for0", "for1"]
 
-    done = sut.apply_pass_move("tile", {"tile_sizes": [8, 8]})
+    done = apply_pass_move(sut, "tile", {"tile_sizes": [8, 8]})
 
     assert done.status is MoveStatus.APPLIED
-    assert rows(sut.view_ir()) == ["for0", "for1", "for2", "for3"]
+    assert rows(view_ir(sut)) == ["for0", "for1", "for2", "for3"]
     assert sut.performance(*data()).structured.correct is True
 
 
 @pytest.mark.vendor  # Polygeist (cgeist, polygeist-opt) is in the AMD judge image, not on CI
 def test_a_move_that_changes_no_kernel_is_refused_and_records_nothing(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    sut.apply_pass_move("tile", {"tile_sizes": [8, 8]})
+    apply_pass_move(sut, "tile", {"tile_sizes": [8, 8]})
     before = sut.pipeline
 
-    refused = sut.apply_pass_move("peel")  # peels scf.for loops; cgeist raised every loop to affine.for
+    refused = apply_pass_move(sut, "peel")  # peels scf.for loops; cgeist raised every loop to affine.for
 
     assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
     assert refused.reason.startswith("no change")
@@ -142,11 +153,11 @@ def test_an_llvm_move_that_changes_no_kernel_is_refused_and_records_nothing(tmp_
     # Reproducer (never remove): opt names the file it read in a ModuleID line, the before and after builds read
     # files of different folders, so every LLVM move came out changed and a no-op was recorded as applied.
     sut = session(tmp_path)
-    sut.advance_pass_phase()
-    sut.apply_pass_move("hoist-invariant")
+    advance_pass_phase(sut)
+    apply_pass_move(sut, "hoist-invariant")
     before = sut.pipeline
 
-    refused = sut.apply_pass_move("hoist-invariant")  # a second licm finds nothing the first left
+    refused = apply_pass_move(sut, "hoist-invariant")  # a second licm finds nothing the first left
 
     assert refused.status is MoveStatus.ILLEGAL and refused.reason.startswith("no change")
     assert sut.pipeline == before
@@ -158,26 +169,26 @@ def test_rollback_after_two_moves_gives_back_the_loops_after_the_first(tmp_path:
     # both moves change the kernel; parallelize, unroll-jam and most others change nothing on it: cgeist linearizes
     # the accesses with the runtime row length (i * symbol(N)), which MLIR's analyses cannot see through, and after
     # a tiling the tile loops' min upper bounds also stop a partial unroll (ault20, judge-amd image, 11-25)
-    sut.apply_pass_move("unroll", {"factor": 2})
-    after_first = sut.view_ir()
-    second = sut.apply_pass_move("tile", {"tile_sizes": [8, 8]})
+    apply_pass_move(sut, "unroll", {"factor": 2})
+    after_first = view_ir(sut)
+    second = apply_pass_move(sut, "tile", {"tile_sizes": [8, 8]})
 
-    sut.apply_pass_move("rollback")
+    apply_pass_move(sut, "rollback")
 
     assert second.status is MoveStatus.APPLIED, second.reason
-    assert sut.view_ir() == after_first
+    assert view_ir(sut) == after_first
 
 
 @pytest.mark.vendor  # Polygeist (cgeist, polygeist-opt) is in the AMD judge image, not on CI
 def test_an_llvm_vectorization_of_width_4_shows_in_the_outline_and_the_program_stays_correct(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    assert sut.advance_pass_phase().status is MoveStatus.APPLIED
-    sut.apply_pass_move("cleanup")
+    assert advance_pass_phase(sut).status is MoveStatus.APPLIED
+    apply_pass_move(sut, "cleanup")
 
-    done = sut.apply_pass_move("vectorize", {"width": 4, "interleave": 1})
+    done = apply_pass_move(sut, "vectorize", {"width": 4, "interleave": 1})
 
     assert done.status is MoveStatus.APPLIED
-    assert "vec=4" in sut.view_ir()
+    assert "vec=4" in view_ir(sut)
     assert sut.performance(*data()).structured.correct is True
 
 
@@ -185,7 +196,7 @@ def test_an_llvm_vectorization_of_width_4_shows_in_the_outline_and_the_program_s
 def test_a_pass_its_tool_rejects_is_refused_with_the_tools_message_and_changes_nothing(tmp_path: Path) -> None:
     sut = session(tmp_path)
 
-    failed = sut.apply_pass_move("tile", {"tile_sizes": "x"})
+    failed = apply_pass_move(sut, "tile", {"tile_sizes": "x"})
 
     assert failed.status is MoveStatus.ILLEGAL and failed.reason.startswith("failed:")
     assert "tile-sizes" in failed.reason
@@ -195,10 +206,10 @@ def test_a_pass_its_tool_rejects_is_refused_with_the_tools_message_and_changes_n
 @pytest.mark.vendor  # Polygeist (cgeist, polygeist-opt) is in the AMD judge image, not on CI
 def test_the_mlir_moves_close_once_the_agent_advances_to_llvm(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    sut.advance_pass_phase()
+    advance_pass_phase(sut)
 
-    refused = sut.apply_pass_move("tile", {"tile_sizes": [8, 8]})
+    refused = apply_pass_move(sut, "tile", {"tile_sizes": [8, 8]})
 
     assert refused.status is MoveStatus.ILLEGAL
     assert "tile is no llvm move" in refused.reason
-    assert "fuse" in sut.list_pass_moves()
+    assert "fuse" in list_pass_moves(sut)

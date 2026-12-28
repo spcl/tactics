@@ -30,10 +30,11 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from tokenizers import Tokenizer
 
 from tactics.answer_models import Performance
+from tactics.bench_data import Setup, session_data
 from tactics.corpus.bench import CORPUS_DATATYPE
 from tactics.paths import REPO_ROOT
 from tactics.plugin_record import JOURNAL_LINE
-from tactics.server import CALLS, TIMED, Reply, Setup, answer, session_data, started_session
+from tactics.server import CALLS, TIMED, Reply, answer, started_session
 from tactics.session import Codegen
 from tactics.wire import MOVE_DEFAULTS, TOOLS
 
@@ -71,7 +72,7 @@ PLUGIN = REPO_ROOT / "plugin" / "tactics"
 
 
 def plugin_module(name: str) -> Any:
-    """The plugin's module ``name`` (``answers``), importable once the bench loaded Tactics' plugin."""
+    """The plugin's module ``name`` (``judge_answers``), importable once the bench loaded Tactics' plugin."""
     os.environ["HPCAGENT_BENCH_USER_PLUGIN_DIRS"] = str(PLUGIN)
     plugins.load()
     agent_plugins.import_tools()
@@ -88,15 +89,15 @@ def checked_arguments(tool: str, arguments: dict[str, Any]) -> dict[str, Any] | 
 
 
 def rendered_current(tool: str, reply: Reply) -> str:
-    """The answer as the route's JSON through the plugin's renderer for ``tool`` (``answers.agent_answer``, with the
-    move defaults the judge passes), indented and key-sorted by the MCP server.
+    """The answer as the route's JSON through the plugin's renderer for ``tool`` (``judge_answers.agent_answer``, with
+    the move defaults the judge passes), indented and key-sorted by the MCP server.
     A phase tool's guide is not added: it is the same text in every format."""
     if reply.error:
         return rendered_v1(tool, reply)
     response = ToolAnswer(tool=tool, result=reply.result, performance=reply.performance).to_json()
-    answers = plugin_module("answers")
-    if tool not in answers.PHASE_TOOLS:
-        response = answers.agent_answer(tool, response, MOVE_DEFAULTS)
+    judge_answers = plugin_module("judge_answers")
+    if tool not in judge_answers.PHASE_TOOLS:
+        response = judge_answers.agent_answer(tool, response, MOVE_DEFAULTS)
     return json.dumps(response, indent=2, sort_keys=True)
 
 

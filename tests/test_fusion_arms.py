@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""The stage 2 fusion moves (:mod:`tactics.stages.moves`): list legal fusion moves and apply them, with the correctness net that any sequence of applied moves preserves the program's value bit-for-bit
+"""The stage 2 fusion moves (:mod:`tactics.stages.fusion`): list legal fusion moves and apply them, with the correctness net that any sequence of applied moves preserves the program's value bit-for-bit
 against the un-fused reference. Exercises all three arms -- loop, vertical map, horizontal map -- and the
 agent's real pattern of applying a random legal sequence.
 """
@@ -28,7 +28,8 @@ from helpers import (
 from tactics.answer_models import Move
 from tactics.ir.introspect import tree_rows
 from tactics.ir.names import top_level_map_entries, tree_label
-from tactics.stages.moves import Rewrite, plan_move
+from tactics.stages.moves import plan_move
+from tactics.stages.rewrite import Rewrite
 
 N = dace.symbol("N")
 

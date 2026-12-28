@@ -417,7 +417,7 @@ def paths_between(
     steps: nx.DiGraph[PathKey] = nx.DiGraph()
     steps.add_node(first)
     arrivals: set[PathKey] = set()
-    pending = [first]
+    pending: list[PathKey] = [first]
     while pending:
         key = pending.pop()
         origin, stepped, stored = key

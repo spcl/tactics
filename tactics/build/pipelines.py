@@ -71,6 +71,20 @@ class PipelineError(RuntimeError):
     """A step of the pipeline failed. The message names the step and ends with the tool's output."""
 
 
+#: The compiler of a pipeline build: its IR is LLVM's, so it is clang.
+PIPELINE_COMPILER = "clang++"
+
+
+def pipeline_compiler() -> str:
+    """The path of :data:`PIPELINE_COMPILER`.
+
+    :raises PipelineError: This machine has none."""
+    found = shutil.which(PIPELINE_COMPILER)
+    if found is None:
+        raise PipelineError(f"no {PIPELINE_COMPILER} on this machine")
+    return found
+
+
 def run_step(step: str, command: Sequence[str], timeout: float | None = COMPILE_TIMEOUT_S) -> None:
     """Run a compiler step under the seal and the timeout of :func:`tactics.build.toolchain.run`, else a
     ``PipelineError``."""

@@ -5,7 +5,7 @@ Subtree answers
 ===============
 
 Code: ``tactics/ir/subtree.py``, ``Session.changed_tree``, ``Session.view(root=...)``, ``server.with_tree``,
-``answers.move_answer``.
+``judge_answers.move_answer``.
 
 Behavior
 --------

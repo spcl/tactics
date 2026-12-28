@@ -28,22 +28,10 @@ from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowRegion, LoopRegion, ReturnBlock
 from helpers import nest_to_python, run_emitted, sdfg_to_python
 
-from tactics.ir.emit_python import (
-    INT_FLOOR_SOURCE,
-    Names,
-    UnsupportedNest,
-    expr,
-    hoist_nested_scratch,
-    index,
-    indexed_shape,
-    load_emitted,
-    lower,
-    module,
-    render,
-    scratch_arrays,
-    simplify_as_sizes,
-)
+from tactics.ir.emit_python import index, indexed_shape, load_emitted, module, render, scratch_arrays
 from tactics.ir.extract import Boundary
+from tactics.ir.lower import hoist_nested_scratch, lower, simplify_as_sizes
+from tactics.ir.python_text import INT_FLOOR_SOURCE, Names, UnsupportedNest, expr
 from tactics.session import Session
 
 N = dace.symbol("N", dtype=dace.int64)

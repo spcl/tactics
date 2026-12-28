@@ -1,8 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The records of the answers an agent reads. The session builds them and the plugin's ``answers.py`` parses them back
-from the judge's JSON. The agent image has no Tactics and no DaCe, so this module and :mod:`.records` import only
-pydantic and the standard library, and the plugin folder holds a link to each."""
+"""The records of the answers an agent reads. The session builds them and the plugin's ``judge_answers.py`` parses them
+back from the judge's JSON."""
 
 import enum
 import warnings
@@ -10,7 +9,7 @@ from typing import Any, Literal
 
 import pydantic
 
-from .records import MoveStatus, Name, Record, Refusal, UnclassedRefusal, refusal_of
+from tactics.records import MoveStatus, Name, Record, Refusal, UnclassedRefusal, refusal_of
 
 
 class Device(Name):
@@ -178,7 +177,7 @@ class MoveResult(Record):
 
 
 class TunedValueStatus(enum.StrEnum):
-    """What a tried size of :meth:`~tactics.session.Session.tune_move` came to, as words of the answer."""
+    """What a tried size of :func:`~tactics.tune.tune_move` came to, as words of the answer."""
 
     NOW = "now"
     MEASURED = "measured"
@@ -192,7 +191,7 @@ class TunedValueStatus(enum.StrEnum):
 
 
 class TunedValue(Record):
-    """One value :meth:`~tactics.session.Session.tune_move` tried: the program's time with the move at it, or why it did
+    """One value :func:`~tactics.tune.tune_move` tried: the program's time with the move at it, or why it did
     not apply. ``sizes`` are the move's sizes argument (tile sizes, lanes or a block). Empty: the program as it
     stands."""
 
@@ -204,7 +203,7 @@ class TunedValue(Record):
 
 
 class TuneResult(Record):
-    """What :meth:`~tactics.session.Session.tune_move` measured. The value marked ``kept`` is applied. With none, the
+    """What :func:`~tactics.tune.tune_move` measured. The value marked ``kept`` is applied. With none, the
     program is as it was before the call."""
 
     kind: str

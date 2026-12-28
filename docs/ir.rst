@@ -9,7 +9,7 @@ labeled row per control-flow block, parallel map (``doall``), and library call. 
 moves by row label.
 
 Code: ``tactics/ir/introspect.py`` (``describe_graph``), ``tactics/ir/names.py`` (``Namer``),
-``tactics/ir/emit_python.py``, ``tactics/ir/emit_c.py``, ``Session.describe`` / ``Session.view``.
+``tactics/ir/lower.py``, ``tactics/ir/emit_python.py``, ``tactics/ir/emit_c.py``, ``Session.describe`` / ``Session.view``.
 
 Example
 -------

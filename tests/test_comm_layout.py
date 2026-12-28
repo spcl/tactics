@@ -11,7 +11,7 @@ import dace
 import pytest
 from relayout.requests import parse_operation
 
-from tactics.server import distributed_arguments
+from tactics.bench_data import distributed_arguments
 from tactics.stages.layout import layout_operation, transposes
 
 N = dace.symbol("N")

@@ -22,9 +22,9 @@ from test_bench_plugin import (  # noqa: F401 -- the route tests' fixtures
     stub,
 )
 
+from tactics.bench_data import Setup, bench_data
 from tactics.corpus.bench import CorpusKernel
 from tactics.replay import Context, run_variant
-from tactics.server import Setup, bench_data
 from tactics.session import Codegen, Session
 from tactics.stages.performance import Reference
 
@@ -124,6 +124,17 @@ def test_a_module_that_fails_to_import_is_not_cached(tmp_path: Path) -> None:
         with pytest.raises(RuntimeError, match="half-run"):
             kernel.module()
     assert kernel.module_path not in sys.modules
+
+
+# Reproducer (never remove): without a program named for the kernel, the loader took the last one of the module, a
+# helper as well as the entry (tactics/corpus/bench.py program, 0.3.0 review).
+def test_a_kernel_without_its_entry_program_raises_and_names_what_there_is(tmp_path: Path) -> None:
+    helper = tmp_path / "helper_dace.py"
+    helper.write_text("import dace\n\n\n@dace.program\ndef helper(a: dace.float64[4]):\n    a[0] = 1.0\n")
+    kernel = CorpusKernel("helper", "tactics_test_helper_dace", helper, corpus_kernel("tsvc_2_s000").spec)
+
+    with pytest.raises(LookupError, match=r"no @dace.program \w+ in .*helper_dace.py, which defines \['helper'\]"):
+        kernel.program()
 
 
 def test_a_variant_that_raises_is_recorded_and_the_replay_goes_on(tmp_path: Path) -> None:

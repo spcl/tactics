@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Stage 2: fusion, fission and interchange moves on the tree rows labels name, judged and applied by DaCe's own
-transformations."""
+"""Stage 2: the table of move kinds (:data:`SPECS`) on the tree rows labels name, judged and applied by DaCe's own
+transformations. The planners of fusion and fission, interchange, and library calls have modules of their own."""
 
 from __future__ import annotations
 
@@ -10,20 +10,18 @@ import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import chain
-from math import prod
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
 import dace
 import sympy
-from dace import dtypes, subsets, symbolic_facts
+from dace import dtypes, subsets
 from dace.data import Scalar
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.libraries.standard.nodes.copy.common import memory_engine_bulk_reason
 from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg import nodes
-from dace.sdfg.graph import MultiConnectorEdge, SubgraphView
-from dace.sdfg.propagation import propagate_memlets_sdfg, propagate_memlets_state
+from dace.sdfg.propagation import propagate_memlets_sdfg
 from dace.sdfg.scope import is_devicelevel_gpu
 from dace.sdfg.state import (
     BreakBlock,
@@ -34,48 +32,24 @@ from dace.sdfg.state import (
     ReturnBlock,
     SDFGState,
 )
-from dace.sdfg.utils import prune_stale_symbol_mappings, set_nested_sdfg_parent_references, weakly_connected_component
+from dace.sdfg.utils import prune_stale_symbol_mappings, weakly_connected_component
 from dace.subsets import Range
 from dace.transformation.dataflow import PruneConnectors
-from dace.transformation.dataflow.map_collapse import MapCollapse
-from dace.transformation.dataflow.map_expansion import MapExpansion
-from dace.transformation.dataflow.map_fission import MapFission
 from dace.transformation.dataflow.map_for_loop import MapToForLoop
-from dace.transformation.dataflow.map_fusion_horizontal import MapFusionHorizontal
-from dace.transformation.dataflow.map_fusion_vertical import MapFusionVertical
-from dace.transformation.dataflow.map_interchange import MapInterchange
 from dace.transformation.dataflow.map_unroll import MapUnroll
-from dace.transformation.dataflow.otf_map_fusion import OTFMapFusion
 from dace.transformation.dataflow.tiling import MapTiling
-from dace.transformation.dataflow.trivial_map_elimination import TrivialMapElimination
-from dace.transformation.helpers import nest_state_subgraph, replicate_scope
-from dace.transformation.interstate import InlineSDFG, MapLoopInterchange, SubgraphFission
-from dace.transformation.interstate.loop_fusion import LoopFusion
 from dace.transformation.interstate.loop_tiling import LoopTiling
-from dace.transformation.interstate.loop_to_map import LoopToMap, build_lift_context, live_after_loop
+from dace.transformation.interstate.loop_to_map import LoopToMap
 from dace.transformation.interstate.loop_unroll import LoopUnroll
-from dace.transformation.interstate.move_loop_into_map import MoveLoopIntoMap, analyze_lanes, single_map_body
 from dace.transformation.interstate.move_loop_invariant_if_up import MoveLoopInvariantIfUp, match_loop
-from dace.transformation.interstate.state_fusion import StateFusion
-from dace.transformation.pass_pipeline import Pipeline
 from dace.transformation.passes.analysis import loop_analysis
 from dace.transformation.passes.canonicalize.guards import hoist_candidates, hoist_map_invariant_guards
-from dace.transformation.passes.canonicalize.untile_loops import (
-    MapTilePair,
-    UntileLoops,
-    eliminate_pinned_maps,
-    enclosing_loop_variables,
-    exact_bounds,
-    map_tile_pairs,
-    untile_map_pair,
-)
+from dace.transformation.passes.canonicalize.untile_loops import UntileLoops, exact_bounds, map_tile_pairs
 from dace.transformation.passes.config_propagation import ConfigPropagation, check_specializable, specialize_variant
 from dace.transformation.passes.cpu_specialization.interchange_loops_into_lane_maps import lane_axis_of
-from dace.transformation.passes.dead_dataflow_elimination import DeadDataflowElimination
 from dace.transformation.passes.drop_implied_guards import ImpliedGuard, drop_implied_guard, implied_guards
 from dace.transformation.passes.gpu_specialization.block_tile_kernels import is_kernel
 from dace.transformation.passes.gpu_specialization.stage_thread_block_data import StageLoadsThroughSharedMemory
-from dace.transformation.passes.loop_fission import LoopFission
 from dace.transformation.passes.loop_invariant_code_motion import (
     LoopInvariantCodeMotion,
     hoist_loop_region,
@@ -88,37 +62,62 @@ from dace.transformation.passes.multiple_buffering.staging_analysis import find_
 from dace.transformation.passes.parallelization.wavefront.skew import WavefrontSkew
 from dace.transformation.passes.parallelization.wavefront.statements import occurrence_index
 from dace.transformation.passes.vectorization.vectorize_multi_dim import VectorizeMap
-from dace.transformation.transformation import PatternTransformation
-from networkx.utils import UnionFind
 from ordered_set import OrderedSet
 
 from tactics.answer_models import PROBE_PIPELINE_DEPTH, PROBE_UNROLL, Device, Legality, Move, MoveKind
 from tactics.build.flags import FpMode
 from tactics.ir.comm import Place, comm_class
-from tactics.ir.extract import detached_twin, find_state_of_node, state_twin
+from tactics.ir.extract import find_state_of_node
 from tactics.ir.introspect import Row
-from tactics.ir.names import in_order, inside_map, is_call, top_level_map_entries, tree_label
-from tactics.records import CRASHES, Name, Refusal, Refused
+from tactics.ir.names import in_order, inside_map, top_level_map_entries, tree_label
+from tactics.records import CRASHES, Refusal, Refused
 from tactics.stages.categories import INVERSE, MOVES, MoveName, category_of
 from tactics.stages.convergence import ExitOnConvergence
 from tactics.stages.early_exit import Unreadable, add_exit, has_exit, loop_exit_refusal, parse_condition
 from tactics.stages.expand import expand_library, expansion, in_doall, set_implementation
+from tactics.stages.fusion import (
+    plan_loop_fission,
+    plan_loop_fusion,
+    plan_map_fission,
+    plan_map_fusion,
+    plan_split_doall,
+    plan_subgraph_fission,
+)
+from tactics.stages.gpu_schedule import MAX_BLOCK_DIMS, gpu_role
+from tactics.stages.interchange import (
+    iterator_refusal,
+    loop_maps,
+    plan_flatten_doalls,
+    plan_loop_loop,
+    plan_loop_map,
+    plan_map_loop,
+    plan_map_map,
+    plan_unflatten_doall,
+    plan_untile_doall,
+)
 from tactics.stages.layout import COMPLEX_TO_REAL, RELAYOUT
 from tactics.stages.lib_motion import (
     LIB_AFTER,
     LIB_BEFORE,
     LIB_INTO,
     SPLIT_BLOCKING,
+    blocking_rows,
     effect_of,
     library_call_row,
     movable_rows,
-    plan_lib_motion,
-    plan_split_blocking,
-    split_at,
-    split_blocking_refusal,
-    split_refusal,
+    plan_lib_move,
+    plan_split_blocking_move,
 )
-from tactics.stages.loop_interchange import interchange_refusal, swap
+from tactics.stages.rewrite import (
+    MIN_TILE_SIZE,
+    MIN_TILING_SIZE,
+    Rewrite,
+    map_body,
+    map_if_trial,
+    pattern,
+    region_rewrite,
+    relink,
+)
 from tactics.stages.sinking import (
     SinkPlan,
     match_if_over_maps,
@@ -150,18 +149,6 @@ from tactics.stages.vectorize import (
     vectorize_config,
     vectorize_refusal,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class Rewrite:
-    """A legal move. ``commit`` applies it and ``name`` is the transformation that runs. For a kind that is checked or
-    assumed by its arguments, ``legality`` is what this one is, and ``unproven`` says why it is assumed."""
-
-    name: str
-    commit: Callable[[], object]
-    legality: Legality | None = None
-    unproven: str = ""
-
 
 INLINE_LIBRARY = MoveName.INLINE_LIBRARY
 SET_IMPLEMENTATION = MoveName.SET_LIBRARY_IMPLEMENTATION
@@ -197,36 +184,6 @@ CPU_SCHEDULES = {
 }
 
 
-class GpuSchedule(Name):
-    """The schedules ``set-schedule-gpu`` takes on a doall inside a kernel."""
-
-    SEQUENTIAL = "sequential"
-    STATIC = "static"
-    DYNAMIC = "dynamic"
-    GUIDED = "guided"
-
-
-class GpuRole(Name):
-    """What a doall of a GPU kernel's body is: the kernel doall, or one directly inside it."""
-
-    KERNEL = "kernel"
-    INNER = "inner"
-
-
-#: The schedules of a doall inside a kernel as DaCe schedules. ``guided`` is the dynamic queue with batches that halve
-#: (the map's ``omp_schedule``).
-GPU_INNER_SCHEDULES = {
-    GpuSchedule.SEQUENTIAL: dtypes.ScheduleType.Sequential,
-    GpuSchedule.STATIC: dtypes.ScheduleType.GPU_ThreadBlock,
-    GpuSchedule.DYNAMIC: dtypes.ScheduleType.GPU_ThreadBlock_Dynamic,
-    GpuSchedule.GUIDED: dtypes.ScheduleType.GPU_ThreadBlock_Dynamic,
-}
-#: The schedules of ``set-schedule-gpu`` that run a shared queue and take a ``chunk``.
-GPU_QUEUE_SCHEDULES = (GpuSchedule.DYNAMIC, GpuSchedule.GUIDED)
-#: The most threads a block has on every GPU Tactics targets.
-MAX_BLOCK_THREADS = 1024
-#: Dimensions of a GPU thread block: a shorter block reads as CUDA reads dim3, the missing sizes 1.
-MAX_BLOCK_DIMS = 3
 #: The move kinds that work only inside a kernel (a scope): a schedule belongs to the device it is placed on.
 SCOPE_KINDS = frozenset({MoveName.SET_SCHEDULE_CPU, MoveName.SET_SCHEDULE_GPU})
 
@@ -246,16 +203,10 @@ DEVICE_KINDS = frozenset({MoveName.STAGE_LOADS_SHARED, MoveName.COPY_TO_TMA, Mov
 SIZED = frozenset({MoveName.TILE_DOALL, MoveName.TILE_FOR, MoveName.STAGE_LOADS_SHARED})
 #: The size a sized move is checked at when it is listed. The agent passes its own to apply it.
 PROBE_TILE = 32
-#: The smallest tile size: 1 leaves a dimension untiled.
-MIN_TILE_SIZE = 1
-#: The smallest size that tiles a dimension, stages a pipeline, or expands a doall: below it nothing is tiled.
-MIN_TILING_SIZE = 2
 #: The smallest OpenMP chunk: one iteration a round.
 MIN_CHUNK_SIZE = 1
 #: The smallest OpenMP team: one thread.
 MIN_TEAM_SIZE = 1
-#: The smallest chunk a queued GPU schedule takes in one round: 0 takes a whole range.
-MIN_QUEUE_CHUNK = 0
 #: How many tile extents ``skew-wavefront`` takes: along the skewed loop, and along the diagonal.
 SKEW_TILE_DIMS = 2
 
@@ -316,27 +267,6 @@ def probe_implementation(kind: str, rows: Sequence[Row]) -> str | None:
     return next(iter(rows[0].obj.implementations), None)
 
 
-STATE_BARRIER = Refused(
-    "nests are in different states, a control-flow dependency map fusion never crosses; fuse the loops around "
-    "them, or define one scope over their blocks.",
-    Refusal.WRONG_ROW_KIND,
-)
-LOOP_FISSION_REFUSED = Refused(
-    "blocked by LoopFission: the loop body has no two independent statement groups.", Refusal.DEPENDENCE
-)
-MAP_FISSION_REFUSED = Refused(
-    "blocked by MapFission: the map body is not one nested SDFG with independent output groups.", Refusal.DEPENDENCE
-)
-MAP_INTERCHANGE_REFUSED = Refused(
-    "blocked by MapInterchange: the inner range reads the outer parameter, or the outer map holds more than the "
-    "inner map.",
-    Refusal.DEPENDENCE,
-)
-LOOP_INTO_MAP_REFUSED = Refused(
-    "blocked by MoveLoopIntoMap: the loop bounds are not analyzable, the body is more than one state around the map, "
-    "or a dependence would cross map iterations once the map is outer.",
-    Refusal.DEPENDENCE,
-)
 IF_INTO_LOOP_REFUSED = Refused(
     "blocked: the branch is not a single no-else guard whose body ends in one for loop (MoveIfIntoLoop) or is one "
     "state of doalls (push_if_into_maps), or the condition or its prep reads what the loop or doalls write.",
@@ -347,12 +277,6 @@ IF_OUT_OF_LOOP_REFUSED = Refused(
     "variable or data the loop writes.",
     Refusal.DEPENDENCE,
 )
-SUBGRAPH_FISSION_REFUSED = Refused(
-    "blocked by SubgraphFission: the body branches, the edge after the cut assigns or branches, or MapFission "
-    "refuses (a half holds a conditional, or an interstate assignment reads a map parameter).",
-    Refusal.DEPENDENCE,
-)
-
 MAP_IF_REFUSED = "blocked by hoist_map_invariant_guards: {map} holds no if that reads neither its parameters nor what its body writes."
 
 
@@ -361,727 +285,6 @@ def check_kind(kind: str) -> str:
         # not the whole table: it names kinds this run may not offer (GPU moves on a CPU run); list_move_kinds does
         raise ValueError(f"unknown move kind {kind!r}; list_move_kinds names the kinds this run offers")
     return kind
-
-
-def pattern(
-    xform: type[PatternTransformation], sdfg: dace.SDFG, where: dict[str, Any], **options: Any
-) -> Rewrite | None:
-    """The move ``xform`` makes at ``where`` when its own check accepts it."""
-    if not xform.can_be_applied_to(sdfg, **options, **where):
-        return None
-    return Rewrite(xform.__name__, lambda: xform.apply_to(sdfg, annotate=False, save=False, **options, **where))
-
-
-def relink(sdfg: dace.SDFG) -> None:
-    """Restore the parent links and region ids a rewrite of ``sdfg`` leaves stale, from its root down."""
-    root = sdfg.root_sdfg
-    set_nested_sdfg_parent_references(root)
-    root.reset_cfg_list()
-
-
-def region_rewrite(name: str, sdfg: dace.SDFG, rewrite: Callable[[], object]) -> Rewrite:
-    """A control-flow rewrite, followed by restoring the parent links and region ids it leaves stale. A ``Refused`` it
-    returns is the answer. ``False`` or a plain reason is a rewrite that did not do what planning showed it does. A DaCe
-    pass may return ``None`` or 0 for a change it made."""
-
-    def commit() -> Refused | None:
-        done = rewrite()
-        if isinstance(done, Refused):
-            return done
-        if done is False or isinstance(done, str):
-            raise RuntimeError(f"{name} changed nothing, though planning accepted it: {done}")
-        relink(sdfg)
-        return None
-
-    return Rewrite(name, commit)
-
-
-def map_body(state: SDFGState, entry: nodes.MapEntry) -> nodes.NestedSDFG | None:
-    """The nested SDFG that is the whole body of the map at ``entry``, if it is one."""
-    targets = OrderedSet(edge.dst for edge in state.out_edges(entry))
-    body = next(iter(targets))
-    return body if len(targets) == 1 and isinstance(body, nodes.NestedSDFG) else None
-
-
-def loop_maps(loop: LoopRegion) -> list[nodes.MapEntry]:
-    """The outermost maps of the states directly inside ``loop``."""
-    return [n for block in loop.nodes() if isinstance(block, SDFGState) for n in top_level_map_entries(block)]
-
-
-def intermediates(state: SDFGState, producer: nodes.MapEntry, consumer: nodes.MapEntry) -> list[nodes.AccessNode]:
-    """The access nodes the ``producer`` map writes and the ``consumer`` map reads. An edge with an empty memlet only
-    orders the two maps and reads nothing."""
-    written = OrderedSet(e.dst for e in state.out_edges(state.exit_node(producer)) if not e.data.is_empty())
-    return [
-        a
-        for a in written
-        if isinstance(a, nodes.AccessNode)
-        and any(e.dst is consumer and not e.data.is_empty() for e in state.out_edges(a))
-    ]
-
-
-#: LoopFusion without its guard against serializing a parallel loop, for loops whose parallelism is in maps inside.
-UNGUARDED_LOOP_FUSION = {"defer_doall": False}
-
-
-def body_states(loop: LoopRegion) -> list[SDFGState]:
-    return [block for block in loop.all_control_flow_blocks() if isinstance(block, SDFGState)]
-
-
-def keeps_a_doall(loop: LoopRegion) -> bool:
-    """Whether a map runs inside ``loop``'s body: fused and sequential, the loop keeps that map's parallelism."""
-    return any(top_level_map_entries(state) for state in body_states(loop))
-
-
-def fuse_body_states(loop: LoopRegion) -> int:
-    """Merge consecutive states directly in ``loop`` while ``StateFusion`` allows, so the maps the two bodies brought
-    meet in one state, where ``doall-fusion`` takes them. How many merges."""
-    merged = 0
-    while True:
-        pair = next(
-            (
-                (edge.src, edge.dst)
-                for edge in loop.edges()
-                if isinstance(edge.src, SDFGState)
-                and isinstance(edge.dst, SDFGState)
-                and StateFusion.can_be_applied_to(loop.sdfg, first_state=edge.src, second_state=edge.dst)
-            ),
-            None,
-        )
-        if pair is None:
-            return merged
-        StateFusion.apply_to(loop.sdfg, first_state=pair[0], second_state=pair[1], verify=False)
-        merged += 1
-
-
-def plan_loop_fusion(first: Row, second: Row) -> Rewrite | Refused:
-    """The two loops become one, then the states of the merged body become one where ``StateFusion`` allows. Loops
-    that each hold a map fuse even when LoopFusion would rather leave one to ``LoopToMap``: sequential, the loop keeps
-    the maps' parallelism (``doall-to-for`` makes such loops on purpose)."""
-    loop_a, loop_b = first.loop(), second.loop()
-    if loop_a.parent_graph is not loop_b.parent_graph:
-        return Refused(
-            "loops are in different control-flow regions; fuse the enclosing loops first.", Refusal.WRONG_ROW_KIND
-        )
-    out = loop_a.parent_graph.out_edges(loop_a)
-    if len(out) != 1 or out[0].dst is not loop_b:
-        return Refused(
-            "loops are not adjacent: exactly one sequencing edge must lead from the first to the second.",
-            Refusal.WRONG_ROW_KIND,
-        )
-    sdfg, where = loop_a.sdfg, {"first": loop_a, "second": loop_b}
-    move = pattern(LoopFusion, sdfg, where)
-    if move is None and keeps_a_doall(loop_a) and keeps_a_doall(loop_b):
-        move = pattern(LoopFusion, sdfg, where, options=UNGUARDED_LOOP_FUSION)
-    if move is None:
-        return Refused(
-            "blocked by LoopFusion: different iteration ranges, or a loop-carried dependency between the two.",
-            Refusal.DEPENDENCE,
-        )
-    fused = move
-    return region_rewrite(fused.name, sdfg, lambda: (fused.commit(), fuse_body_states(loop_a)))
-
-
-def vertical_refusal(state: SDFGState, producer: nodes.MapEntry, arr: nodes.AccessNode) -> str:
-    """Why ``MapFusionVertical`` likely refused to fuse through ``arr``, from the shape DaCe's checks reject."""
-    if any(isinstance(e.src, nodes.AccessNode) and e.src.data == arr.data for e in state.in_edges(producer)):
-        return (
-            f"the first map also reads '{arr.data}' (a recurrence); DaCe fuses through a container only when the "
-            "first map reads and writes the same elements of it"
-        )
-    if not state.sdfg.arrays[arr.data].transient:
-        return f"'{arr.data}' is also a program output, which the fused map would have to write as well"
-    return (
-        f"the second map reads elements of '{arr.data}' that another iteration of the first map writes, or the two "
-        "map ranges differ"
-    )
-
-
-def read_anywhere(sdfg: dace.SDFG, name: str) -> bool:
-    """Whether any state of ``sdfg`` reads container ``name``, or an interstate edge names it."""
-    if any(st.out_degree(n) > 0 for st in sdfg.states() for n in st.data_nodes() if n.data == name):
-        return True
-    return any(name in edge.data.free_symbols for edge in sdfg.all_interstate_edges())
-
-
-def dropping_dead_writes(move: Rewrite, sdfg: dace.SDFG, name: str) -> Rewrite:
-    """``move``, then DaCe's dead-dataflow elimination when the fusion left the intermediate ``name`` a transient no
-    one reads: the fused map would otherwise still store the whole array (its last reader fused into the same map)."""
-
-    def commit() -> None:
-        move.commit()
-        desc = sdfg.arrays.get(name)
-        if desc is not None and desc.transient and not read_anywhere(sdfg, name):
-            Pipeline([DeadDataflowElimination()]).apply_pass(sdfg, {})
-
-    return Rewrite(move.name, commit)
-
-
-def plan_map_fusion(first: Row, second: Row) -> Rewrite | Refused:
-    """Vertical through the data linking the maps in either data-flow order (in place when the first map updates
-    it), else on the fly (the second map recomputes what it reads of the first), else horizontal when no data links
-    the maps."""
-    (a, state), (b, other_state) = first.doall(), second.doall()
-    if other_state is not state:
-        return STATE_BARRIER
-    sdfg = state.sdfg
-    reasons: list[str] = []
-    for producer, consumer in ((a, b), (b, a)):
-        for arr in intermediates(state, producer, consumer):
-            where = {"first_map_exit": state.exit_node(producer), "array": arr, "second_map_entry": consumer}
-            move = pattern(MapFusionVertical, sdfg, where) or pattern(
-                OTFMapFusion, sdfg, where, options={"recompute_windows": True}
-            )
-            if move is not None:
-                return dropping_dead_writes(move, sdfg, arr.data)
-            reasons.append(
-                f"blocked by MapFusionVertical and OTFMapFusion on '{arr.data}': {vertical_refusal(state, producer, arr)}"
-            )
-    if reasons:
-        return Refused("; ".join(reasons) + ".", Refusal.DEPENDENCE)
-    if state.entry_node(a) is not state.entry_node(b):
-        return Refused("maps are in different scopes with no shared data; not a fusion pair.", Refusal.WRONG_ROW_KIND)
-    move = pattern(MapFusionHorizontal, sdfg, {"first_parallel_map_entry": a, "second_parallel_map_entry": b})
-    if move is not None:
-        return move
-    if a.map.range != b.map.range:
-        return Refused(
-            f"different map ranges {a.map.range} and {b.map.range}; horizontal fusion needs one range.",
-            Refusal.DEPENDENCE,
-        )
-    return Refused(
-        "blocked by MapFusionHorizontal: not both parallel-compatible, or a data dependency links them.",
-        Refusal.DEPENDENCE,
-    )
-
-
-def statement_groups(state: SDFGState) -> list[list[nodes.Node]]:
-    """The independent computations of a map body's state: its code nodes, joined through the locals (transients)
-    they exchange, with those locals. A statement lowered to a chain of tasklets is one group."""
-    members: OrderedSet[nodes.Node] = OrderedSet(
-        n
-        for n in state.nodes()
-        if isinstance(n, nodes.CodeNode) or (isinstance(n, nodes.AccessNode) and n.desc(state.sdfg).transient)
-    )
-    sets = UnionFind(members)
-    for edge in state.edges():
-        if edge.src in members and edge.dst in members:
-            sets.union(edge.src, edge.dst)
-    groups: dict[nodes.Node, list[nodes.Node]] = {}
-    for node in members:
-        groups.setdefault(sets[node], []).append(node)
-    return [group for group in groups.values() if any(isinstance(n, nodes.CodeNode) for n in group)]
-
-
-def computations(body: dace.SDFG) -> int:
-    """The computations of a map body MapFission gives a map each: its control-flow regions, and the statement
-    groups of its states."""
-    return sum(1 if not isinstance(block, SDFGState) else len(statement_groups(block)) for block in body.nodes())
-
-
-def shared_load(state: SDFGState, node: nodes.Node) -> bool:
-    """Whether ``node`` is a load ``__out = __in`` into a transient scalar more than one statement reads: the one read
-    per element DaCe's ``MergeDuplicateReads`` makes of a fused body's repeated reads."""
-    if not isinstance(node, nodes.Tasklet) or len(node.in_connectors) != 1 or len(node.out_connectors) != 1:
-        return False
-    ((inp,), (out,)) = (list(node.in_connectors), list(node.out_connectors))
-    if node.code.as_string.strip() != f"{out} = {inp}" or state.in_degree(node) != 1 or state.out_degree(node) != 1:
-        return False
-    scalar = state.out_edges(node)[0].dst
-    if not isinstance(scalar, nodes.AccessNode) or state.in_degree(scalar) != 1:
-        return False
-    desc = scalar.desc(state.sdfg)
-    readers = state.out_edges(scalar)
-    return (
-        isinstance(desc, Scalar)
-        and desc.transient
-        and len(readers) > 1
-        and all(isinstance(e.dst, nodes.CodeNode) and not e.data.is_empty() for e in readers)
-    )
-
-
-def split_shared_loads(state: SDFGState) -> None:
-    """Every reader of a :func:`shared_load` in ``state`` but the first gets a load of its own, so each statement keeps
-    the element it reads and MapFission splits per statement without turning a load into an array of its own."""
-    body = state.sdfg
-    for load in [n for n in state.nodes() if shared_load(state, n)]:
-        (source,) = state.in_edges(load)
-        (stored,) = state.out_edges(load)
-        scalar = cast(nodes.AccessNode, stored.dst)
-        for reader in list(state.out_edges(scalar))[1:]:
-            name = body.add_scalar(scalar.data, scalar.desc(body).dtype, transient=True, find_new_name=True)[0]
-            clone = copy.deepcopy(load)
-            state.add_node(clone)
-            state.add_edge(source.src, source.src_conn, clone, source.dst_conn, copy.deepcopy(source.data))
-            access = state.add_access(name)
-            state.add_edge(clone, stored.src_conn, access, None, dace.Memlet(data=name, subset="0"))
-            state.add_edge(access, None, reader.dst, reader.dst_conn, dace.Memlet(data=name, subset="0"))
-            state.remove_edge(reader)
-
-
-def group_statements(body: dace.SDFG) -> None:
-    """Nest every statement group of more than one code node, so MapFission splits per statement, since splitting per
-    tasklet would turn its locals into arrays."""
-    for state in body.states():
-        for group in statement_groups(state):
-            if sum(isinstance(n, nodes.CodeNode) for n in group) > 1:
-                nest_state_subgraph(body, state, SubgraphView(state, group))
-
-
-def nests_scalar_output(body: dace.SDFG) -> bool:
-    """Whether :func:`group_statements` would nest a group writing a scalar the map passes out: MapFission gives
-    ``body`` an array for that scalar and leaves the new nest's connector a scalar, which memlet propagation refuses."""
-    for state in body.states():
-        for group in statement_groups(state):
-            if sum(isinstance(n, nodes.CodeNode) for n in group) < 2:
-                continue
-            for node in group:
-                for edge in state.out_edges(node):
-                    written = edge.dst.desc(body) if isinstance(edge.dst, nodes.AccessNode) else None
-                    if written is not None and isinstance(written, Scalar) and not written.transient:
-                        return True
-    return False
-
-
-def derives_from_params(body: nodes.NestedSDFG, entry: nodes.MapEntry) -> bool:
-    """Whether ``body`` binds a symbol of its own to an expression of the map's parameters (OTF fusion's ``_i0: i -
-    1``). MapFission rebinds only a parameter passed under its own name, so the binding would outlive the map defining
-    it."""
-    params = set(entry.map.params)
-    return any(
-        name not in params and params & {str(s) for s in dace.symbolic.pystr_to_symbolic(str(value)).free_symbols}
-        for name, value in body.symbol_mapping.items()
-    )
-
-
-def copies_own_constant(body: dace.SDFG) -> bool:
-    """Whether a state of ``body`` copies out of a constant of ``body`` itself: MapFission moves the constant out of the
-    map but not the copy, which runs once outside every new map, with the map's parameter in its memlet unbound."""
-    return any(
-        isinstance(edge.src, nodes.AccessNode)
-        and isinstance(edge.dst, nodes.AccessNode)
-        and edge.src.data in body.constants_prop
-        for state in body.states()
-        for edge in state.edges()
-    )
-
-
-def is_run_of_nests(state: SDFGState, entry: nodes.MapEntry) -> bool:
-    """Whether the flat body of ``entry`` is two or more nests and no statement of its own."""
-    nests = [node for node in state.scope_children()[entry] if isinstance(node, (nodes.CodeNode, nodes.MapEntry))]
-    return len(nests) > 1 and all(
-        isinstance(node, nodes.MapEntry)
-        or (
-            isinstance(node, nodes.NestedSDFG)
-            and any(isinstance(inner, nodes.MapEntry) for inner, _ in node.sdfg.all_nodes_recursive())
-        )
-        for node in nests
-    )
-
-
-def plan_map_fission(row: Row) -> Rewrite | Refused:
-    """Split a map by its independent output groups: a nested-SDFG body by ``MapFission``'s nested pattern, a flat
-    body writing two or more outputs by its component pattern (not per tasklet, which would turn locals into
-    arrays). A flat body of several nests splits per nest: a temporary one nest hands the next gets an element per
-    iteration."""
-    entry, state = row.doall()
-    body = map_body(state, entry)
-    if body is not None and computations(body.sdfg) < 2:
-        return Refused("the map body is one computation; there is nothing to split.", Refusal.WRONG_ROW_KIND)
-    if body is not None:
-        where = {"map_entry": entry, "nested_sdfg": body}
-        nested = pattern(MapFission, state.sdfg, where, expr_index=1)
-        if nested is None or derives_from_params(body, entry) or nests_scalar_output(body.sdfg):
-            return MAP_FISSION_REFUSED
-        if copies_own_constant(body.sdfg):
-            return Refused(
-                "blocked by MapFission: the map body copies out of a constant of its own, a copy MapFission would "
-                "leave outside every new map.",
-                Refusal.DEPENDENCE,
-            )
-        nested_body = body.sdfg
-
-        def split() -> None:
-            for nested_state in nested_body.states():
-                split_shared_loads(nested_state)
-            group_statements(nested_body)
-            nested.commit()
-
-        return Rewrite(nested.name, split)
-    if is_run_of_nests(state, entry):
-        return pattern(MapFission, state.sdfg, {"map_entry": entry}, expr_index=0) or MAP_FISSION_REFUSED
-    outputs = OrderedSet(e.data.data for e in state.in_edges(state.exit_node(entry)) if not e.data.is_empty())
-    if len(outputs) < 2:
-        return MAP_FISSION_REFUSED
-    # the commit groups the statements first, so MapFission is checked on a trial copy grouped the same way
-    trial_state, trial_entry = map_if_trial(entry, state)
-    group_flat_statements(trial_state, trial_entry)
-    if pattern(MapFission, trial_state.sdfg, {"map_entry": trial_entry}, expr_index=0) is None:
-        return MAP_FISSION_REFUSED
-
-    def split_flat() -> None:
-        group_flat_statements(state, entry)
-        flat = pattern(MapFission, state.sdfg, {"map_entry": entry}, expr_index=0)
-        if flat is None:
-            raise RuntimeError(f"MapFission refused {entry.map.label} after grouping, which its trial copy accepted")
-        flat.commit()
-
-    return Rewrite(MapFission.__name__, split_flat)
-
-
-def group_flat_statements(state: SDFGState, entry: nodes.MapEntry) -> None:
-    """Nest each independent statement group of ``entry``'s flat body that holds several statements, so MapFission
-    splits by computation, never per tasklet."""
-    split_shared_loads(state)
-    scopes = state.scope_dict()
-    for group in statement_groups(state):
-        if sum(isinstance(n, nodes.CodeNode) for n in group) > 1 and all(scopes[n] is entry for n in group):
-            nest_state_subgraph(state.sdfg, state, SubgraphView(state, group))
-
-
-def split_point(entry: nodes.MapEntry, state: SDFGState, at: Mapping[str, str] | None) -> tuple[int, Any] | Refused:
-    """The dimension of ``entry`` that ``at`` names and the expression it splits at, or why ``at`` is no split."""
-    label = entry.map.label
-    if not at or len(at) != 1:
-        return Refused(f'pass at, one parameter of {label} and where to split it, e.g. {{"i": "2"}}.', Refusal.ARGUMENT)
-    ((param, text),) = at.items()
-    if param not in entry.map.params:
-        return Refused(f"{param} is not a parameter of {label}; it has {entry.map.params}.", Refusal.ARGUMENT)
-    try:
-        point = dace.symbolic.pystr_to_symbolic(str(text))
-    except (TypeError, SyntaxError, ValueError, sympy.SympifyError) as err:
-        return Refused(f"at[{param!r}] = {text!r} is no expression: {err}.", Refusal.ARGUMENT)
-    if (
-        not isinstance(point, sympy.Expr)
-        or any(not number.is_Integer for number in point.atoms(sympy.Number))
-        or any(power.exp.is_negative for power in point.atoms(sympy.Pow))
-    ):
-        return Refused(
-            f"at[{param!r}] = {text!r} is no integer expression. Divide with //, as in (N + 1) // 2.", Refusal.ARGUMENT
-        )
-    defined = set(state.symbols_defined_at(entry)) | set(state.sdfg.symbols)
-    unknown = sorted(str(s) for s in point.free_symbols if str(s) not in defined)
-    if unknown:
-        return Refused(f"at[{param!r}] = {text!r} names {unknown}, which are not defined at {label}.", Refusal.ARGUMENT)
-    dim = entry.map.params.index(param)
-    if dace.symbolic.equal(entry.map.range[dim][2], 1) is not True:
-        return Refused(
-            f"{label} steps {param} by {entry.map.range[dim][2]}; split-doall takes step 1.", Refusal.ARGUMENT
-        )
-    return dim, point
-
-
-def plan_split_doall(row: Row, at: Mapping[str, str] | None = None) -> Rewrite | Refused:
-    """``doall i in [lo, hi]`` -> ``doall i in [lo, at)`` and, beside it in the same state, ``doall i in [at, hi]``.
-    The iterations are independent, so any cut of the range is the same computation. ``at`` is clamped to the range,
-    so one part may be empty. A communication row moved next to one part (``lib-after``, ``lib-before``) splits the
-    state between them."""
-    entry, state = row.doall()
-    if state.entry_node(entry) is not None:
-        return Refused(
-            f"{entry.map.label} is nested in a doall; split-doall takes a top-level doall.", Refusal.WRONG_ROW_KIND
-        )
-    found = split_point(entry, state, at)
-    if isinstance(found, Refused):
-        return found
-    dim, point = found
-
-    def commit() -> None:
-        lo, hi, step = entry.map.range[dim]
-        first_hi, second_lo = cut_bounds(lo, hi, point, state.sdfg.facts())
-        copied = cast(nodes.MapEntry, replicate_scope(state.sdfg, state, state.scope_subgraph(entry)).entry)
-        entry.map.range[dim] = (lo, first_hi, step)
-        copied.map.range[dim] = (second_lo, hi, step)
-        set_nested_sdfg_parent_references(state.sdfg)
-        propagate_memlets_state(state.sdfg, state)
-
-    return Rewrite(MoveName.SPLIT_DOALL, commit)
-
-
-def cut_bounds(lo: Any, hi: Any, point: Any, facts: symbolic_facts.Facts) -> tuple[Any, Any]:
-    """The last iteration of ``[lo, point)`` and the first of ``[point, hi]``, clamped to ``[lo, hi]`` (``Min``,
-    ``Max``) only where ``facts`` do not prove the clamp changes nothing. Either way an empty range splits into two
-    empty parts, and any other into a partition of it."""
-
-    def proven(expr: Any) -> bool:
-        relation = dace.symbolic.predicate_relation(dace.symbolic.Predicate.NONNEGATIVE, expr)
-        return symbolic_facts.prove(relation, facts) is dace.symbolic.Truth.TRUE
-
-    if proven(point - (hi + 1)):  # at or past the end: all of it stays
-        return hi, hi + 1
-    if proven(lo - point):  # at or before the start: all of it follows
-        return lo - 1, lo
-    first_hi = point - 1 if proven(hi - (point - 1)) else sympy.Min(point - 1, hi)
-    second_lo = point if proven(point - lo) else sympy.Max(point, lo)
-    return first_hi, second_lo
-
-
-def plan_loop_fission(row: Row) -> Rewrite | Refused:
-    loop = row.loop()
-    if not LoopFission.can_fission(loop):
-        return LOOP_FISSION_REFUSED
-    return region_rewrite("LoopFission", loop.sdfg, lambda: LoopFission.fission(loop))
-
-
-def plan_subgraph_fission(entry_row: Row, cut_row: Row) -> Rewrite | Refused:
-    """``map i: A; B`` -> ``map i: A; map i: B``, cut after the block ``cut`` of the map's body."""
-    (entry, state), cut = entry_row.doall(), cut_row.obj
-    body = map_body(state, entry)
-    if body is None or cut.parent_graph is not body.sdfg:
-        return Refused(
-            f"{cut.label} is not a top-level block of the body of {entry.map.label}.", Refusal.WRONG_ROW_KIND
-        )
-    if not body.sdfg.out_edges(cut):
-        return Refused(
-            f"{cut.label} is the last block of the body of {entry.map.label}; name a block before the last.",
-            Refusal.WRONG_ROW_KIND,
-        )
-    where = {"map_entry": entry, "nested_sdfg": body}
-    return pattern(SubgraphFission, state.sdfg, where, options={"cut": cut.label}) or SUBGRAPH_FISSION_REFUSED
-
-
-def scope_copies(state: SDFGState, entry: nodes.MapEntry) -> list[str]:
-    """The arrays of access nodes inside ``entry``'s scope that no inner map reads or writes: a copy beside the map."""
-    children = state.scope_children()[entry]
-    inner = [n for n in children if isinstance(n, nodes.MapEntry)]
-    ends = set(inner) | {state.exit_node(m) for m in inner}
-    return [
-        n.data
-        for n in children
-        if isinstance(n, nodes.AccessNode) and not any(e.src in ends or e.dst in ends for e in state.all_edges(n))
-    ]
-
-
-def pin_single_step(entry: nodes.MapEntry) -> None:
-    """Pin every dimension of ``entry`` to the single value its range takes (its bound): a range of one iteration
-    reads ``begin`` whatever its step, so ``(begin, end, step)`` becomes ``begin:begin`` and the elimination below,
-    which only sees dimensions whose bounds meet, removes the map. Only called when every dimension holds exactly
-    one iteration."""
-    entry.map.range = Range(
-        [
-            (begin, begin, 1, tile)
-            for (begin, end, step), tile in zip(entry.map.range.ranges, entry.map.range.tile_sizes, strict=True)
-        ]
-    )
-
-
-def flatten_map_body(state: SDFGState, entry: nodes.MapEntry) -> list[nodes.MapEntry]:
-    """Inline the nested SDFG that is the body of ``entry`` and drop the one-iteration dimensions of its maps (a map
-    left with none goes). The maps now directly inside ``entry``."""
-    body = map_body(state, entry)
-    assert body is not None, "the caller checked the body"
-    InlineSDFG.apply_to(state.sdfg, nested_sdfg=body, verify=False)
-    relink(state.sdfg)
-    for inner in [n for n in state.scope_children()[entry] if isinstance(n, nodes.MapEntry)]:
-        if all(size == 1 for size in inner.map.range.size()):
-            # a stepped range holds one iteration without meeting bounds: pin it to its single value first
-            pin_single_step(inner)
-        if inner.map.range.num_elements_exact() == 1 or TrivialMapElimination.can_be_applied_to(
-            state.sdfg, map_entry=inner
-        ):
-            TrivialMapElimination.apply_to(state.sdfg, map_entry=inner, verify=False)
-    return [n for n in state.scope_children()[entry] if isinstance(n, nodes.MapEntry)]
-
-
-def body_swap_blocker(state: SDFGState, entry: nodes.MapEntry) -> Refused | None:
-    """Why the map directly inside the body of ``entry`` cannot be swapped with it, or ``None``. This inlines the body
-    in ``state``, so it runs on a detached twin."""
-    body = map_body(state, entry)
-    if body is None or not InlineSDFG.can_be_applied_to(state.sdfg, nested_sdfg=body):
-        return Refused(f"blocked by InlineSDFG: the body of {entry.map.label} cannot be inlined.", Refusal.DEPENDENCE)
-    inner = flatten_map_body(state, entry)
-    beside = (nodes.MapEntry, nodes.MapExit, nodes.AccessNode)
-    holds = [n for n in state.scope_children()[entry] if not isinstance(n, beside)]
-    if len(inner) != 1 or holds or scope_copies(state, entry):
-        return Refused(
-            f"the body of {entry.map.label} holds more than one map or a computation or copy beside it; "
-            "doall-fission or subgraph-fission it first.",
-            Refusal.WRONG_ROW_KIND,
-        )
-    where = {"outer_map_entry": entry, "inner_map_entry": inner[0]}
-    return None if pattern(MapInterchange, state.sdfg, where) else MAP_INTERCHANGE_REFUSED
-
-
-def plan_body_map_map(state: SDFGState, outer: nodes.MapEntry, inner_row: Row) -> Rewrite | Refused:
-    """``map j: {nested SDFG: map k}`` -> ``map k: map j``: the body is inlined first (and its one-iteration maps
-    dropped), so the maps are directly nested. Legality is read on a copy."""
-    inner, inner_state = inner_row.doall()
-    body = map_body(state, outer)
-    if body is None or inner_state.sdfg is not body.sdfg or len(body.sdfg.nodes()) != 1:
-        return Refused(
-            f"{inner.map.label} is not directly inside {outer.map.label}, nor the one map in its body; name a map, "
-            "then the map directly inside it.",
-            Refusal.WRONG_ROW_KIND,
-        )
-    twin_sdfg, twin_state, twin_entry = detached_twin(state.sdfg, state, outer)
-    reason = body_swap_blocker(twin_state, twin_entry)
-    if reason is not None:
-        return reason
-
-    def commit() -> None:
-        (flat,) = flatten_map_body(state, outer)
-        MapInterchange.apply_to(state.sdfg, outer_map_entry=outer, inner_map_entry=flat, verify=False)
-        relink(state.sdfg)
-
-    return Rewrite("MapInterchange", commit)
-
-
-def plan_map_map(outer_row: Row, inner_row: Row) -> Rewrite | Refused:
-    (outer, state), (inner, inner_state) = outer_row.doall(), inner_row.doall()
-    if inner_state is not state:
-        return plan_body_map_map(state, outer, inner_row)
-    if state.entry_node(inner) is not outer:
-        return Refused(
-            f"{inner.map.label} is not directly inside {outer.map.label}; name a map, then the map directly inside it.",
-            Refusal.WRONG_ROW_KIND,
-        )
-    if any(begin == end for begin, end, step in inner.map.range):
-        return plan_trimmed_map_map(state, outer, inner)
-    where = {"outer_map_entry": outer, "inner_map_entry": inner}
-    return pattern(MapInterchange, state.sdfg, where) or MAP_INTERCHANGE_REFUSED
-
-
-def plan_trimmed_map_map(state: SDFGState, outer: nodes.MapEntry, inner: nodes.MapEntry) -> Rewrite | Refused:
-    """``map j: map k, jj in j:j`` -> ``map k: map j``: the inner map's one-iteration dimensions (the one-column map a
-    fission leaves, whose range reads ``j``) are dropped first, since ``MapInterchange`` refuses a range that reads
-    the outer parameter. Legality is read on a copy."""
-    twin, twin_state, twin_outer = detached_twin(state.sdfg, state, outer)
-    twin_inner = twin_state.node(state.node_id(inner))
-    assert isinstance(twin_inner, nodes.MapEntry), "a deep copy keeps node ids"
-    TrivialMapElimination.apply_to(twin, map_entry=twin_inner, verify=False)
-    if twin_inner not in twin_state.nodes():
-        return Refused(
-            f"{inner.map.label} has one iteration only; there is nothing to swap with {outer.map.label}.",
-            Refusal.WRONG_ROW_KIND,
-        )
-    where = {"outer_map_entry": twin_outer, "inner_map_entry": twin_inner}
-    if pattern(MapInterchange, twin, where) is None:
-        return MAP_INTERCHANGE_REFUSED
-
-    def commit() -> None:
-        TrivialMapElimination.apply_to(state.sdfg, map_entry=inner, verify=False)
-        MapInterchange.apply_to(state.sdfg, outer_map_entry=outer, inner_map_entry=inner, verify=False)
-
-    return Rewrite("MapInterchange", commit)
-
-
-#: MoveLoopIntoMap's control-flow body: the maps of the loop's body, behind ifs or in several states, share one axis.
-LANE_BODY = {"cfg_body": True, "lane_axis": True}
-
-
-def loop_map_refusal(loop: LoopRegion, inside: list[nodes.MapEntry]) -> Refused:
-    if inside_map(loop.sdfg):
-        return Refused(
-            f"{loop.label} is inside a doall; move the loop of the outermost doall's body instead.",
-            Refusal.WRONG_ROW_KIND,
-        )
-    if len(inside) > 1:
-        if lane_axis_of(loop) is None:
-            return Refused(
-                f"the doalls inside {loop.label} share no axis; doall-fusion or doall-fission them first.",
-                Refusal.WRONG_ROW_KIND,
-            )
-        lanes = analyze_lanes(loop, loop.sdfg, True)
-        if lanes.refusal is not None:
-            return Refused(f"blocked by MoveLoopIntoMap: {lanes.refusal}", Refusal.DEPENDENCE)
-    return LOOP_INTO_MAP_REFUSED
-
-
-def plan_loop_loop(outer_row: Row, inner_row: Row) -> Rewrite | Refused:
-    """``for i: for j: B`` -> ``for j: for i: B`` (:mod:`tactics.stages.loop_interchange`)."""
-    outer, inner = outer_row.loop(), inner_row.loop()
-    refused = interchange_refusal(outer, inner)
-    if refused is not None:
-        return refused
-
-    def rewrite() -> None:
-        if not swap(outer, inner):
-            raise RuntimeError(f"{outer.label} and {inner.label} did not swap, which planning showed they do")
-        propagate_memlets_sdfg(outer.sdfg.root_sdfg)
-
-    return region_rewrite("interchange-for-for", outer.sdfg, rewrite)
-
-
-def plan_loop_map(loop_row: Row, map_row: Row) -> Rewrite | Refused:
-    """``for t: doall i: B`` -> ``doall i: for t: B``. A body of several maps over one shared axis, in several states
-    or behind ifs, takes the same move (the lane analysis of ``MoveLoopIntoMap``): ``doall i: for t: {A; B; ...}``.
-    ``map_row`` names one of the maps."""
-    loop, entry = loop_row.loop(), map_row.obj
-    inside = loop_maps(loop)
-    if entry not in inside:
-        return Refused(f"{entry.map.label} is not a doall directly inside {loop.label}.", Refusal.WRONG_ROW_KIND)
-    # MoveLoopIntoMap passes a nest only the SDFG's symbols and data, and raises on an outer loop's iterator
-    read = {str(s) for s in loop.free_symbols} - set(loop.sdfg.symbols)
-    if read & enclosing_loop_variables(loop):
-        return Refused(
-            f"blocked by MoveLoopIntoMap: {loop.label} reads the iterator of a loop around it; untile-for it first.",
-            Refusal.DEPENDENCE,
-        )
-    refused = iterator_refusal(loop)
-    if refused is not None:
-        return refused
-    sdfg = loop.sdfg
-    move = pattern(MoveLoopIntoMap, sdfg, {"loop": loop}, options=LANE_BODY)
-    if move is None:
-        return loop_map_refusal(loop, inside)
-    if single_map_body(loop) is not None:
-        return move
-    return region_rewrite(move.name, sdfg, lambda: (move.commit(), propagate_memlets_sdfg(sdfg)))
-
-
-def plan_map_loop(entry_row: Row, loop_row: Row) -> Rewrite | Refused:
-    """``map i: for t: B`` -> ``for t: map i: B``, when the loop is the whole body of the map."""
-    (entry, state), loop = entry_row.doall(), loop_row.loop()
-    body = map_body(state, entry)
-    if body is None or body.sdfg.nodes() != [loop]:
-        return Refused(
-            f"the body of {entry.map.label} is not exactly the loop {loop.label}; subgraph-fission the map around the "
-            "loop first, so the loop is the whole body of a map of its own.",
-            Refusal.WRONG_ROW_KIND,
-        )
-    if state.entry_node(entry) is not None:
-        return plan_nested_map_loop(state, entry)
-    xform = map_loop_interchange(state, entry, body)
-    reason = xform.refusal(state)
-    if reason is not None:
-        return Refused(f"blocked by MapLoopInterchange: {reason}.", Refusal.DEPENDENCE)
-    return Rewrite("MapLoopInterchange", lambda: xform.apply(state, state.sdfg))
-
-
-def map_loop_interchange(state: SDFGState, entry: nodes.MapEntry, body: nodes.NestedSDFG) -> MapLoopInterchange:
-    xform = MapLoopInterchange()
-    match = {MapLoopInterchange.map_entry: state.node_id(entry), MapLoopInterchange.nested_sdfg: state.node_id(body)}
-    xform.setup_match(state.sdfg, state.parent_graph.cfg_id, state.block_id, match, 0)
-    return xform
-
-
-def nest_map(state: SDFGState, entry: nodes.MapEntry) -> tuple[SDFGState, nodes.MapEntry, nodes.NestedSDFG]:
-    """Wrap the map at ``entry`` (inside another map) and its body in a nested SDFG of its own, whose one state holds
-    the map and its access nodes alone. That state, the map and its body there."""
-    nest = nest_state_subgraph(state.sdfg, state, state.scope_subgraph(entry))
-    relink(state.sdfg)
-    (inner,) = nest.sdfg.states()
-    (inner_entry,) = top_level_map_entries(inner)
-    inner_body = map_body(inner, inner_entry)
-    assert inner_body is not None, "nesting keeps the map's body"
-    return inner, inner_entry, inner_body
-
-
-def plan_nested_map_loop(state: SDFGState, entry: nodes.MapEntry) -> Rewrite | Refused:
-    """``map i0: map i: for t: B`` -> ``map i0: for t: map i: B`` (the point map of a tile): ``MapLoopInterchange``
-    splits the state around the map it moves, which a map inside another map cannot be, so the inner map is nested
-    first. Legality is read on a copy."""
-    twin, twin_state, twin_entry = detached_twin(state.sdfg, state, entry)
-    twin_inner, twin_inner_entry, twin_body = nest_map(twin_state, twin_entry)
-    reason = map_loop_interchange(twin_inner, twin_inner_entry, twin_body).refusal(twin_inner)
-    if reason is not None:
-        return Refused(f"blocked by MapLoopInterchange: {reason}.", Refusal.DEPENDENCE)
-
-    def commit() -> None:
-        inner, inner_entry, body = nest_map(state, entry)
-        map_loop_interchange(inner, inner_entry, body).apply(inner, inner.sdfg)
-
-    return Rewrite("MapLoopInterchange", commit)
 
 
 def plan_sink_invariant_guard(cond_row: Row) -> Rewrite | Refused:
@@ -1316,166 +519,6 @@ def plan_snapshot_reads(row: Row) -> Rewrite | Refused:
     return Rewrite("SnapshotReads", lambda: snapshot(state, entry))
 
 
-def tile_pair(outer: nodes.MapEntry, inner: nodes.MapEntry, state: SDFGState) -> MapTilePair | None:
-    return next((pair for pair in map_tile_pairs(state) if pair.outer is outer and pair.inner is inner), None)
-
-
-def plan_untile_doall(outer_row: Row, inner_row: Row) -> Rewrite | Refused:
-    (outer, state), (inner, inner_state) = outer_row.doall(), inner_row.doall()
-    pair = tile_pair(outer, inner, state) if inner_state is state else None
-    if pair is None:
-        return Refused(
-            f"{outer.map.label} is not a tile doall whose points are {inner.map.label}: name the doall stepping over "
-            "tiles, then the doall over one tile's points.",
-            Refusal.WRONG_ROW_KIND,
-        )
-
-    def commit() -> None:
-        # one tile dimension per pair: repeat until no tile kernel of these points is left
-        current: MapTilePair | None = pair
-        while current is not None:
-            untile_map_pair(state.sdfg, state, current)
-            eliminate_pinned_maps(state.sdfg, state, {current.outer})
-            current = next((p for p in map_tile_pairs(state) if p.inner is inner), None)
-        propagate_memlets_sdfg(state.sdfg.root_sdfg)
-
-    return Rewrite("untile_map_pair", commit)
-
-
-def handed_out(state: SDFGState, node: nodes.Node) -> list[MultiConnectorEdge[dace.Memlet]]:
-    """The edges out of ``node`` that carry data: an empty memlet only orders."""
-    return [edge for edge in state.out_edges(node) if not edge.data.is_empty()]
-
-
-def forwarded_outputs(state: SDFGState, outer: nodes.MapEntry, inner: nodes.MapEntry) -> list[nodes.AccessNode]:
-    """The access nodes between the exits of two nested doalls that only hand on what the inner one wrote, each with one
-    edge to the outer exit, then the nodes of the same arrays with none: a zero fill beside the sum it starts."""
-    inner_exit, outer_exit = state.exit_node(inner), state.exit_node(outer)
-    written = [
-        node
-        for node in OrderedSet(edge.dst for edge in state.out_edges(inner_exit))
-        if isinstance(node, nodes.AccessNode)
-        and all(edge.src is inner_exit for edge in state.in_edges(node))
-        and all(edge.dst is outer_exit for edge in state.out_edges(node))
-        and all(
-            edge.data.data == node.data and edge.data.other_subset is None
-            for edge in [*state.in_edges(node), *handed_out(state, node)]
-        )
-    ]
-    handing = [node for node in written if len(handed_out(state, node)) == 1]
-    arrays = {node.data for node in handing}
-    if len(arrays) < len(handing):  # bypass_outputs could not tell which outer edge a fill of the array belongs to
-        return []
-    return handing + [node for node in written if not handed_out(state, node) and node.data in arrays]
-
-
-def bypass_outputs(state: SDFGState, between: list[nodes.AccessNode], outer_exit: nodes.MapExit) -> None:
-    """Hand each write of the inner doall into the nodes ``between`` (:func:`forwarded_outputs`) straight to
-    ``outer_exit``. The iterations write what they wrote, so no new pair of them conflicts."""
-    handed_on = {node.data: edge for node in between for edge in handed_out(state, node)}
-    outside = {
-        name: list(state.out_edges_by_connector(outer_exit, edge.dst_conn.replace("IN_", "OUT_", 1)))
-        for name, edge in handed_on.items()
-    }
-    for node in between:
-        for write in state.in_edges(node):
-            name = outer_exit.next_connector()
-            outer_exit.add_in_connector(f"IN_{name}")
-            outer_exit.add_out_connector(f"OUT_{name}")
-            state.add_edge(write.src, write.src_conn, outer_exit, f"IN_{name}", write.data)
-            for edge in outside[node.data]:
-                memlet = copy.deepcopy(edge.data)
-                memlet.wcr = write.data.wcr
-                state.add_edge(outer_exit, f"OUT_{name}", edge.dst, edge.dst_conn, memlet)
-    for edge in [*handed_on.values(), *chain.from_iterable(outside.values())]:
-        state.remove_edge_and_connectors(edge)
-    state.remove_nodes_from(between)
-
-
-def is_perfect_but_for(state: SDFGState, outer: nodes.MapEntry, inner: nodes.MapEntry, between: list[Any]) -> bool:
-    """Whether MapCollapse takes the pair once the nodes ``between`` their exits are bypassed."""
-    inner_exit, outer_exit = state.exit_node(inner), state.exit_node(outer)
-    ranges_read = {str(symbol) for symbol in inner.map.range.free_symbols}
-    return (
-        inner.map.schedule == outer.map.schedule
-        and not ranges_read & set(outer.map.params)
-        and all(conn.startswith("IN_") for conn in inner.in_connectors)
-        and all(edge.dst is inner for edge in state.out_edges(outer))
-        and all(edge.src is outer for edge in state.in_edges(inner))
-        and all(edge.dst is outer_exit or edge.dst in between for edge in state.out_edges(inner_exit))
-        and all(edge.src is inner_exit or edge.src in between for edge in state.in_edges(outer_exit))
-    )
-
-
-def plan_flatten_body(state: SDFGState, outer: nodes.MapEntry) -> Rewrite | Refused:
-    """``doall i: {nested SDFG: doall j: B}`` becomes ``doall (i, j): B``: the body is inlined first. Legality is read
-    on a copy."""
-
-    def flattened(state: SDFGState, entry: nodes.MapEntry) -> Rewrite | Refused:
-        """Inline the body of ``entry`` in ``state`` and plan the two doalls, now directly nested."""
-        body = map_body(state, entry)
-        if body is None or not InlineSDFG.can_be_applied_to(state.sdfg, nested_sdfg=body):
-            return Refused(
-                f"blocked by InlineSDFG: the body of {entry.map.label} cannot be inlined.", Refusal.DEPENDENCE
-            )
-        inside = flatten_map_body(state, entry)
-        if len(inside) != 1:
-            return Refused(f"the body of {entry.map.label} is not one doall.", Refusal.WRONG_ROW_KIND)
-        return plan_flatten_doalls(Row(entry, state), Row(inside[0], state))
-
-    _, twin_state, twin_entry = detached_twin(state.sdfg, state, outer)
-    tried = flattened(twin_state, twin_entry)
-    if not isinstance(tried, Rewrite):
-        return tried
-
-    def commit() -> None:
-        planned = flattened(state, outer)
-        if not isinstance(planned, Rewrite):
-            raise RuntimeError(f"{outer.map.label} did not flatten, which its copy did: {planned}")
-        planned.commit()
-
-    return Rewrite("InlineSDFG, MapCollapse", commit)
-
-
-def plan_flatten_doalls(outer_row: Row, inner_row: Row) -> Rewrite | Refused:
-    (outer, state), (inner, inner_state) = outer_row.doall(), inner_row.doall()
-    body = map_body(state, outer)
-    if body is not None and inner_state.sdfg is body.sdfg and body.sdfg.nodes() == [inner_state]:
-        return plan_flatten_body(state, outer)
-    if inner_state is not state or state.entry_node(inner) is not outer:
-        return Refused(
-            f"{inner.map.label} is not directly inside {outer.map.label}; name a doall, then the one inside it.",
-            Refusal.WRONG_ROW_KIND,
-        )
-    where = {"outer_map_entry": outer, "inner_map_entry": inner}
-    between = forwarded_outputs(state, outer, inner)
-    if between and is_perfect_but_for(state, outer, inner, between):
-
-        def commit() -> None:
-            bypass_outputs(state, between, state.exit_node(outer))
-            MapCollapse.apply_to(state.sdfg, annotate=False, save=False, **where)
-            propagate_memlets_sdfg(state.sdfg.root_sdfg)
-
-        return Rewrite("MapCollapse", commit)
-    return pattern(MapCollapse, state.sdfg, where) or Refused(
-        "blocked by MapCollapse: the outer doall holds more than the inner one, or the inner range reads the outer "
-        "parameter.",
-        Refusal.DEPENDENCE,
-    )
-
-
-def plan_unflatten_doall(row: Row) -> Rewrite | Refused:
-    entry, state = row.doall()
-    if len(entry.map.params) < MIN_TILING_SIZE:
-        return Refused(f"{entry.map.label} has one dimension; there is nothing to expand.", Refusal.WRONG_ROW_KIND)
-    # every nested kernel keeps the kernel's own schedule: MapExpansion's default runs the inner ones sequentially
-    options = {"inner_schedule": entry.map.schedule}
-    move = pattern(MapExpansion, state.sdfg, {"map_entry": entry}, options=options)
-    if move is None:
-        raise RuntimeError(f"MapExpansion refused {entry.map.label}, which has two dimensions or more")
-    return move
-
-
 def holds_a_doall(state: SDFGState, entry: nodes.MapEntry) -> bool:
     """Whether another map runs inside the map at ``entry``, in its scope or in a nested SDFG of its body."""
     for node in state.scope_subgraph(entry).nodes():
@@ -1576,19 +619,6 @@ def plan_untile_for(row: Row) -> Rewrite | Refused:
         return None
 
     return Rewrite("UntileLoops.untile_loop", commit)
-
-
-def iterator_refusal(loop: LoopRegion) -> Refused | None:
-    """Why no move may drop the variable of ``loop``: something reads it after the loop, before it is assigned again.
-    ``None`` when nothing does."""
-    name = loop.loop_variable
-    leaving = [edge.data for edge in loop.parent_graph.out_edges(loop)]
-    read = any(name in edge.read_symbols() for edge in leaving)
-    if not read and (not leaving or any(name not in edge.assignments for edge in leaving)):
-        read = bool(live_after_loop(build_lift_context(loop.sdfg), loop, {name}))
-    if not read:
-        return None
-    return Refused(f"the program reads {name} after {loop.label}, which the move would drop.", Refusal.DEPENDENCE)
 
 
 def constant(expr: Any, sdfg: dace.SDFG) -> int | None:
@@ -1800,34 +830,12 @@ def plan_specialize_symbol(symbol: str | None, value: int | float | None, contex
     return Rewrite("specialize_variant", lambda: fixed)
 
 
-def state_of_map(sdfg: dace.SDFG, label: str) -> tuple[SDFGState, nodes.MapEntry]:
-    """The map labeled ``label``, anywhere in ``sdfg``, and the state holding it.
-
-    :raises KeyError: no map has that label, or two of one state do, as after a split."""
-    for state in (state for owner in sdfg.all_sdfgs_recursive() for state in owner.states()):
-        found = [n for n in state.nodes() if isinstance(n, nodes.MapEntry) and n.map.label == label]
-        if len(found) == 1:
-            return state, found[0]
-        if found:
-            break
-    raise KeyError(label)
-
-
 def guarded_doalls(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     """The doalls whose nested-SDFG body holds a conditional as one of its top-level blocks."""
     for state, entry in map_rows(sdfg):
         body = map_body(state, entry)
         if body is not None and any(isinstance(block, ConditionalBlock) for block in body.sdfg.nodes()):
             yield (Row(entry, state),)
-
-
-def map_if_trial(entry: nodes.MapEntry, state: SDFGState) -> tuple[SDFGState, nodes.MapEntry]:
-    """The state and map to try a rewrite of ``entry`` on: a copy of the state alone when it is a state of the program
-    itself, else a copy of the whole program, since an enclosing scope can decide it."""
-    if state.sdfg is state.sdfg.root_sdfg:
-        twin_state, copies = state_twin(state)
-        return twin_state, cast(nodes.MapEntry, copies[entry])
-    return state_of_map(copy.deepcopy(state.sdfg.root_sdfg), entry.map.label)
 
 
 def plan_map_if(row: Row) -> Rewrite | Refused:
@@ -1846,99 +854,6 @@ def plan_map_if(row: Row) -> Rewrite | Refused:
         state.sdfg.apply_transformations_repeated(PruneConnectors)
 
     return region_rewrite("hoist_map_invariant_guards", state.sdfg, hoist)
-
-
-def plan_lib_move(row: Row, target: Row, place: Place) -> Rewrite | Refused:
-    if isinstance(target.obj, nodes.MapEntry):
-        return plan_lib_move_at_doall(row, target, place)
-    plan = plan_lib_motion(row, target, place)
-    if isinstance(plan, Refused):
-        return plan
-    return region_rewrite(f"lib-{place}", row.call()[1].sdfg, plan)
-
-
-def resolve_call(root: dace.SDFG, call: nodes.Node) -> Row | None:
-    """The row of ``root`` holding what ``call`` holds: its label under its own type. ``None`` when it is gone or
-    ambiguous."""
-    found = [(n, s) for n, s in root.all_nodes_recursive() if n.label == call.label and isinstance(n, type(call))]
-    return Row(*found[0]) if len(found) == 1 else None
-
-
-def apply_lib_move_at_doall(
-    home: SDFGState, entry: nodes.MapEntry, call_row: Row, place: Place
-) -> Callable[[], object] | Refused:
-    """Split ``home`` at ``entry`` and move ``call_row`` next to the split: the move's commit, or why it is refused.
-    Probe and commit share it: both split first, since the move is only legal on the split state."""
-    block = split_at(home, entry, place is Place.AFTER)
-    relink(home.sdfg)
-    call, state = call_row.call()
-    if state is home and call not in home.nodes():  # the split took the call along into the first part
-        (state,) = home.parent_graph.predecessors(home)
-    return plan_lib_motion(Row(call, state), Row(block), place)
-
-
-def stale_row(label: str) -> Refused:
-    """The row ``label`` is gone or ambiguous: the program changed since the move was listed."""
-    return Refused(f"{label} is gone; the program changed since the move was listed.", Refusal.UNKNOWN_LABEL)
-
-
-def plan_lib_move_at_doall(row: Row, target: Row, place: Place) -> Rewrite | Refused:
-    """The call ``row`` into a state of its own just before or after (``place``) the doall ``target``: the doall's
-    state splits there first (``lib_motion.split_at``), then the call moves as to a block. Tried on a copy, so a
-    refused move leaves the state whole."""
-    entry, home = target.doall()
-    if home.entry_node(entry) is not None:
-        return Refused(f"{entry.map.label} is nested in a doall; name a top-level doall.", Refusal.WRONG_ROW_KIND)
-    why = split_refusal(home, entry, place is Place.AFTER)
-    if why is not None:
-        return why
-    call = row.obj
-    trial = copy.deepcopy(home.sdfg.root_sdfg)
-    trial_home, trial_entry = state_of_map(trial, entry.map.label)
-    trial_row = resolve_call(trial, call)
-    if trial_row is None:
-        return stale_row(call.label)
-    problem = apply_lib_move_at_doall(trial_home, trial_entry, trial_row, place)
-    if isinstance(problem, Refused):
-        return problem
-
-    def commit() -> object:
-        # the program may have changed since the probe, so the trial is redone on the program as it is now: a
-        # refusal is returned and leaves the program as it was
-        verify = copy.deepcopy(home.sdfg.root_sdfg)
-        try:
-            verify_home, verify_entry = state_of_map(verify, entry.map.label)
-        except KeyError:
-            return stale_row(entry.map.label)
-        verify_row = resolve_call(verify, call)
-        if verify_row is None:
-            return stale_row(call.label)
-        problem = apply_lib_move_at_doall(verify_home, verify_entry, verify_row, place)
-        if isinstance(problem, Refused):
-            return problem
-        done = apply_lib_move_at_doall(home, entry, row, place)
-        if isinstance(done, Refused):
-            return done
-        done()
-        relink(home.sdfg)
-        return None
-
-    return Rewrite(f"lib-{place}", commit)
-
-
-def plan_split_blocking_move(row: Row) -> Rewrite | Refused:
-    plan = plan_split_blocking(row)
-    if isinstance(plan, Refused):
-        return plan
-    return region_rewrite(SPLIT_BLOCKING, row.call()[1].sdfg, plan)
-
-
-def blocking_rows(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
-    """Every top-level blocking communication row that has a start-and-wait form."""
-    for state in sdfg.states():
-        for node in state.nodes():
-            if is_call(state, node) and split_blocking_refusal(state, node) is None:
-                yield (Row(node, state),)
 
 
 def plan_skew_wavefront(row: Row, tile_sizes: Sequence[int] = (), target: Device = Device.CPU) -> Rewrite | Refused:
@@ -2060,211 +975,6 @@ def plan_set_schedule_cpu(
         entry.map.omp_num_threads = 0 if threads is None else threads
 
     return Rewrite("OpenMP schedule", commit)
-
-
-@dataclass(frozen=True, slots=True)
-class GpuChoice:
-    """What ``set-schedule-gpu`` chose for one doall: the thread block of a kernel doall, or the schedule of a doall
-    inside one. The session keeps it per kernel and sets it after every placement, which resets both."""
-
-    block: tuple[int, ...] = ()
-    schedule: GpuSchedule = GpuSchedule.SEQUENTIAL
-    #: For a queue schedule, how many round widths a block or warp takes from a range at once. 0 takes all of it.
-    chunk: int = 0
-
-    def text(self) -> str:
-        if self.block:
-            return f"block={list(self.block)}"
-        return f"{self.schedule}, chunk={self.chunk}" if self.chunk else self.schedule
-
-
-def gpu_role(state: SDFGState, entry: nodes.MapEntry) -> GpuRole | None:
-    """``kernel`` for an outermost doall of a GPU kernel's body, ``inner`` for a doall directly inside one, else
-    ``None``: deeper doalls run in order on each thread."""
-    if in_doall(entry, state):
-        outer = state.entry_node(entry)
-        if isinstance(outer, nodes.MapEntry) and not in_doall(outer, state):
-            return GpuRole.INNER
-        return None
-    return GpuRole.KERNEL
-
-
-def plan_set_schedule_gpu(
-    row: Row, block: Sequence[int], schedule: str | None, chosen: Mapping[str, GpuChoice], chunk: int | None = None
-) -> GpuChoice | Refused:
-    """The choice ``set-schedule-gpu`` makes for the doall ``row`` of a GPU kernel's body, given what the kernel's
-    other doalls hold (``chosen``, by label), or why it is refused. DaCe's GPU code generator takes a kernel's thread
-    block either from the kernel doall or from the doalls its threads share, never both. A dynamic doall's block size
-    comes from DaCe's configuration (``compiler.cuda.dynamic_map_block_size``), and static and dynamic doalls cannot
-    share a kernel."""
-    entry, state = row.doall()
-    label, role = entry.map.label, gpu_role(state, entry)
-    if role is None:
-        return Refused(
-            f"{label} runs inside a doall inside the kernel, in order on each thread; set-schedule-gpu takes the kernel "
-            "doall or a doall directly inside it.",
-            Refusal.WRONG_ROW_KIND,
-        )
-    if role is GpuRole.KERNEL:
-        if chunk is not None:
-            return Refused(
-                f"{entry.map.label} is the kernel doall: chunk goes with a queue schedule.", Refusal.ARGUMENT
-            )
-        return kernel_doall_choice(entry, state, block, schedule, chosen)
-    return inner_doall_choice(entry, state, block, schedule, chosen, chunk)
-
-
-def kernel_doall_choice(
-    entry: nodes.MapEntry,
-    state: SDFGState,
-    block: Sequence[int],
-    schedule: str | None,
-    chosen: Mapping[str, GpuChoice],
-) -> GpuChoice | Refused:
-    """:func:`plan_set_schedule_gpu` on a kernel doall: a thread block, unless a doall inside it shares the threads."""
-    label = entry.map.label
-    inner = [
-        other.map.label
-        for other in state.scope_children()[entry]
-        if isinstance(other, nodes.MapEntry)
-        and chosen.get(other.map.label, GpuChoice()).schedule is not GpuSchedule.SEQUENTIAL
-    ]
-    if schedule is not None:
-        return Refused(
-            f"{label} is the kernel doall: it takes block, the threads of one block; schedule goes "
-            "on a doall inside it.",
-            Refusal.ARGUMENT,
-        )
-    last = int(dace.Config.get("compiler", "cuda", "block_size_lastdim_limit"))
-    if (
-        not 1 <= len(block) <= MAX_BLOCK_DIMS
-        or any(size < MIN_TILE_SIZE for size in block)
-        or prod(block) > MAX_BLOCK_THREADS
-        or (len(block) == MAX_BLOCK_DIMS and block[2] > last)
-    ):
-        return Refused(
-            f"block takes one to three positive sizes of at most {MAX_BLOCK_THREADS} threads in all, the third of "
-            f"at most {last}; not {list(block)}.",
-            Refusal.ARGUMENT,
-        )
-    if inner:
-        return Refused(
-            f"{', '.join(inner)} in {label} share the block's threads, so their schedule fixes the block; set them "
-            "to sequential first.",
-            Refusal.ARGUMENT,
-        )
-    # Pad shorter block specs with 1s to match CUDA dim3 semantics.
-    rank = min(len(entry.map.params), MAX_BLOCK_DIMS)
-    if len(block) > rank:
-        return Refused(
-            f"block takes one size per dimension of {label}, at most {rank}; not {list(block)}.",
-            Refusal.ARGUMENT,
-        )
-    return GpuChoice(block=(*block, *(1,) * (rank - len(block))))
-
-
-def sibling_clash(
-    entry: nodes.MapEntry, state: SDFGState, schedule: GpuSchedule, chosen: Mapping[str, GpuChoice]
-) -> str | None:
-    """Why ``schedule`` on ``entry`` clashes with a sibling doall in the same kernel doall: static and dynamic doalls
-    cannot share a kernel. ``None`` when every sibling shares it the same way."""
-    kernel = cast(nodes.MapEntry, state.entry_node(entry))
-    siblings = {
-        other.map.label: chosen.get(other.map.label, GpuChoice()).schedule
-        for other in state.scope_children()[kernel]
-        if isinstance(other, nodes.MapEntry) and other is not entry
-    }
-    kind = GPU_INNER_SCHEDULES[schedule]
-    clash = [
-        name
-        for name, held in siblings.items()
-        if held is not GpuSchedule.SEQUENTIAL and GPU_INNER_SCHEDULES[held] is not kind
-    ]
-    if not clash:
-        return None
-    return (
-        f"{', '.join(clash)} in the same kernel is shared another way; static and dynamic doalls cannot share a kernel."
-    )
-
-
-def static_extent_refusal(entry: nodes.MapEntry) -> str | None:
-    """Why a static inner doall ``entry`` cannot give each thread of the block one iteration: its extent is unbounded
-    or above :data:`MAX_BLOCK_THREADS`. ``None`` when it fits."""
-    # bounded the way DaCe sizes a thread block: min(N, (i + 1) * 32) - i * 32 is 32, its last block guarded
-    extent = prod(dace.symbolic.overapproximate(size) for size in entry.map.range.size())
-    if dace.symbolic.issymbolic(extent) or int(extent) > MAX_BLOCK_THREADS:
-        return (
-            f"a static doall gives each thread of the block one iteration, so its extent ({extent}) must be "
-            f"bounded by a constant of at most {MAX_BLOCK_THREADS}; tile it first, or take dynamic."
-        )
-    return None
-
-
-def inner_doall_choice(
-    entry: nodes.MapEntry,
-    state: SDFGState,
-    block: Sequence[int],
-    schedule: str | None,
-    chosen: Mapping[str, GpuChoice],
-    chunk: int | None,
-) -> GpuChoice | Refused:
-    """:func:`plan_set_schedule_gpu` on a doall directly inside the kernel doall: how its threads share it."""
-    label = entry.map.label
-    kernel = cast(nodes.MapEntry, state.entry_node(entry))
-    if block:
-        return Refused(f"{label} is inside the kernel doall {kernel.map.label}; block goes on that.", Refusal.ARGUMENT)
-    if schedule not in GPU_INNER_SCHEDULES:
-        return Refused(
-            f"set-schedule-gpu takes schedule, one of {list(GPU_INNER_SCHEDULES)}, on {label}; not {schedule!r}.",
-            Refusal.ARGUMENT,
-        )
-    shared = GpuSchedule(schedule)
-    if chunk is not None and (shared not in GPU_QUEUE_SCHEDULES or chunk < MIN_QUEUE_CHUNK):
-        return Refused(
-            f"chunk is a number of round widths, at least 0, and goes with {' or '.join(GPU_QUEUE_SCHEDULES)}; not "
-            f"chunk={chunk} with {shared}.",
-            Refusal.ARGUMENT,
-        )
-    if shared is GpuSchedule.SEQUENTIAL:
-        return GpuChoice()
-    if chosen.get(kernel.map.label, GpuChoice()).block:
-        return Refused(
-            f"the kernel doall {kernel.map.label} has a block of its own; set-schedule-gpu takes the block from one "
-            "place only. Roll that move back first.",
-            Refusal.ARGUMENT,
-        )
-    clash = sibling_clash(entry, state, shared, chosen)
-    if clash is not None:
-        return Refused(clash, Refusal.ARGUMENT)
-    if shared in GPU_QUEUE_SCHEDULES and len(entry.map.params) != 1:
-        return Refused(f"a {shared} doall has one dimension; {label} has {len(entry.map.params)}.", Refusal.ARGUMENT)
-    if shared is GpuSchedule.STATIC:
-        refused = static_extent_refusal(entry)
-        if refused is not None:
-            return Refused(refused, Refusal.ARGUMENT)
-    return GpuChoice(schedule=shared, chunk=chunk or 0)
-
-
-def set_gpu_choices(sdfg: dace.SDFG, choices: Mapping[str, Mapping[str, GpuChoice]]) -> None:
-    """Set the choices of ``set-schedule-gpu`` on the placed GPU kernels of ``sdfg``, by kernel name and doall label.
-    A label a later move retired is skipped."""
-    for ext in external_calls(sdfg):
-        held = choices.get(ext.name)
-        if not held or ext.schedule not in dtypes.GPU_SCHEDULES or ext.standalone_sdfg is None:
-            continue
-        for node, owner in ext.standalone_sdfg.all_nodes_recursive():
-            if isinstance(node, nodes.MapEntry) and node.map.label in held:
-                choice = held[node.map.label]
-                if choice.block:
-                    node.map.gpu_block_size = list(choice.block)
-                elif choice.schedule is not GpuSchedule.SEQUENTIAL:
-                    node.map.schedule = GPU_INNER_SCHEDULES[choice.schedule]
-                    if choice.schedule in GPU_QUEUE_SCHEDULES:
-                        guided = choice.schedule is GpuSchedule.GUIDED
-                        node.map.omp_schedule = (
-                            dtypes.OMPScheduleType.Guided if guided else dtypes.OMPScheduleType.Default
-                        )
-                        node.map.omp_chunk_size = choice.chunk
 
 
 def plan_hoist_invariant_code(row: Row) -> Rewrite | Refused:
