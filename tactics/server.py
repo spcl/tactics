@@ -1,11 +1,11 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A :class:`~tactics.session.Session` in a process of its own, controlled over a pipe: the caller's threads never fork,
-and a crash in generated code ends this process and leaves the caller alone. The HPCAgent-Bench plugin serves each
-episode's kernel with one. HPCAgent-Bench is imported when a session starts, so importing tactics never loads it.
+"""A :class:`~tactics.session.Session` in its own process, controlled over a pipe.
 
-A call that builds or runs code stops when its caller asks (:data:`STOP_SIGNAL`), keeping the session and everything
-it already built and measured, so the same call goes on from there."""
+The caller never forks, and a crash in generated code ends only this process. The HPCAgent-Bench plugin serves each
+episode with one. HPCAgent-Bench is imported when a session starts.
+
+A caller can stop a building or running call (:data:`STOP_SIGNAL`). The session keeps what it built and measured."""
 
 from __future__ import annotations
 
@@ -179,9 +179,8 @@ def authored_kinds(session: Session) -> list[MoveKind]:
 def kinds_offered(
     disabled: frozenset[str], gpu: bool, phases: Collection[PhaseName], backend: Backend
 ) -> list[MoveKind]:
-    """The move kinds a session can run: none that is switched off, none that acts on a GPU without a GPU target, none
-    whose hardware ``backend`` lacks, and none of a phase the agent does not run. The skill pages
-    (``scripts/gen_moves_doc.py``) list the same."""
+    """The move kinds a session can run: switched-off moves, GPU moves without a GPU target, moves for other hardware
+    and moves of other phases are left out. ``scripts/gen_moves_doc.py`` lists the same."""
     return [
         kind
         for kind in move_kinds()
@@ -198,9 +197,7 @@ def offered_kinds(session: Session) -> list[MoveKind]:
 
 
 def may_have_changed(result: object) -> bool:
-    """Whether a call's result may have changed the program: an applied move, scope, kernel source or phase step did,
-    and a tuning or restore may have (:func:`repeats_of` repeats only a kept size or a rollback). Any other shape (a
-    tree, a listing, an error's payload) did not."""
+    """Whether a result may have changed the program. A tree, a listing or an error cannot."""
     if isinstance(result, MoveResult):
         return result.status is MoveStatus.APPLIED
     if isinstance(result, PlaceResult):
@@ -218,9 +215,8 @@ def may_have_changed(result: object) -> bool:
 def listed_moves(
     session: Session, kind: str | None = None, scope: str | None = None, labels: Sequence[str] | None = None
 ) -> list[Move]:
-    """:meth:`~tactics.session.Session.list_moves` without the moves of a phase the agent does not run (the session's
-    own checks, and the default stages, still list every phase's). In the phase scoped, every kernel's moves when no
-    ``scope`` names one."""
+    """:meth:`~tactics.session.Session.list_moves` without the moves of phases the agent skips. In the scoped phase, a
+    missing ``scope`` means every kernel."""
     everywhere = scope is None and session.phase is PhaseName.SCOPED
     scopes: list[str | None] = [*session.kernels()] if everywhere else [scope]
     return [
@@ -234,8 +230,8 @@ def listed_moves(
 def with_tree(
     call: Callable[..., MoveResult | BatchResult | TuneResult],
 ) -> Callable[..., MoveResult | BatchResult | TuneResult]:
-    """``call``, whose applied answer carries the subtree it rewrote, so the agent need not read the whole tree again.
-    It keeps ``call``'s signature, which the tool's arguments are checked against."""
+    """``call`` whose applied answer also holds the rewritten subtree. It keeps the signature, which checks the
+    arguments."""
 
     @functools.wraps(call)
     def answered(session: Session, **arguments: object) -> MoveResult | BatchResult | TuneResult:
@@ -262,9 +258,8 @@ def applied_moves(session: Session) -> list[MoveResult]:
 
 
 def unmeasured(session: Session, measure: Measure = Measure.CORRECTNESS) -> None:
-    """No direct answer: ``get_performance`` answers the measurement :func:`timed_call` takes after the call, at
-    ``measure`` (``correctness`` for correctness only, ``half`` with times at half the session's sizes, ``full`` at
-    the session's sizes)."""
+    """No direct answer. ``get_performance`` answers the measurement that :func:`timed_call` takes afterwards at
+    ``measure``."""
     return None
 
 
@@ -338,8 +333,8 @@ CALLS: dict[str, Callable[..., object]] = {
 
 
 def wants_check(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
-    """Whether the call checks the program at the check sizes: an ``apply_moves`` or ``apply_schedule_move`` whose
-    ``verify`` is not ``none``. A rollback and a rebuild's repeat (``timed`` false) never check."""
+    """Whether the call checks the program: ``apply_moves`` or ``apply_schedule_move`` with ``verify`` other than
+    ``none``. A rollback and a rebuild never check."""
     if tool == "apply_schedule_move":
         return (
             timed
@@ -359,9 +354,7 @@ def parse_measure(arguments: Mapping[str, Any]) -> Measure:
 
 
 def wants_half(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
-    """Whether the call measures at half the session's sizes: a timed ``get_performance`` with ``measure`` half, for
-    which ``serve`` draws the half bundle (:func:`half_data`) first. A rebuild's repeat (``timed`` false) measures
-    nothing."""
+    """Whether the call measures at half sizes, which need :func:`half_data` first."""
     return tool == "get_performance" and timed and parse_measure(arguments) is Measure.HALF
 
 
@@ -370,9 +363,7 @@ class Trait(Name):
 
     #: Its answer carries :meth:`~tactics.session.Session.performance`. A move answers at once and is measured on request.
     TIMED = "timed"
-    #: It builds or runs code, so it holds a device slot and a leaving client stops it. Every other call is Python on
-    #: the session's program, which takes a fraction of a second. Which of them loads the bench's data is
-    #: :func:`needs_data`'s call.
+    #: These calls build or run code, so they hold a device slot and a leaving client stops them.
     MEASURING = "measuring"
     #: It measures inside the call itself, so it takes the bench's data as arguments.
     TAKES_DATA = "takes_data"
@@ -408,37 +399,30 @@ AGENT_CODE_TOOLS = tools_with(Trait.AGENT_CODE)
 
 
 def needs_data(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
-    """Whether a call needs the bench's data loaded first: a tool that measures on it (:data:`TAKES_DATA` or
-    :data:`TIMED`), or an ``apply_moves`` that checks the program. ``finalize`` builds from the session's sizes, and
-    a rebuild's repeat (``timed`` false) never checks, so neither loads it."""
+    """Whether a call needs the bench data: it measures, or it is an ``apply_moves`` that checks."""
     if tool in TAKES_DATA or tool in TIMED or tool in LOADS_DATA:
         return True
     return wants_check(tool, arguments, timed)
 
 
 def loads_session_data(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
-    """Whether the call runs on the bench's data at the session's sizes, which ``serve`` loads for it: every tool but
-    ``get_performance``, which loads that only at ``measure`` full (``correctness`` and ``half`` load their own smaller
-    bundles). A rebuild's repeat (``timed`` false) runs on nothing."""
+    """Whether ``serve`` loads data at the session sizes. ``get_performance`` needs it only at ``full``."""
     if tool != "get_performance":
         return True
     return timed and parse_measure(arguments) is Measure.FULL
 
 
-#: Tools whose calls change the session's program. One that fails, its timed answer included, leaves it as it was.
-#: A fresh session repeats them to be the program the agent left: a tune_move as the move it kept, and a
-#: get_performance as the rollbacks that restored the fastest version.
+#: Tools that change the program. A failed call leaves it unchanged. A fresh session repeats them to rebuild it.
 CHANGING = frozenset(name for name, tool in TOOLS.items() if tool.effect is not Effect.READ) - {"finalize"}
 
-#: How the program's feedback builds its kernels: stage 5's first configuration of each kernel, as cheap to repeat
-#: after every move as a comparison needs. The compiler sweep of stage 6 stays with finalize, what is graded.
+#: The feedback builds each kernel with stage 5's first configuration, which is cheap enough to repeat. The sweep stays
+#: with finalize.
 FEEDBACK_CODEGEN = Codegen.FIRST
 
 #: Seconds a closing session process gets before it is terminated.
 CLOSE_TIMEOUT_S = 5.0
 
-#: Seconds of work one tool call may take before it is stopped. Below the agents' own limit on a call (1800 s), so an
-#: agent reads why and what to do instead of its client's timeout.
+#: Seconds one tool call may take. It is below the agents' own limit of 1800 s, so the agent reads why.
 TOOL_TIMEOUT_S = 1500.0
 
 #: How often a waiting caller looks for its client and the session's answer.
@@ -452,10 +436,8 @@ STOP_SIGNAL = signal.SIGUSR1
 
 
 class Reply(Record):
-    """One call's answer: the session's result and, for a timed tool, its performance. ``error`` instead on failure.
-    ``stopped``: the call was stopped, nothing is wrong and the session keeps what it did. ``ended``: the session
-    process is gone, this call's change with it. ``forced_moves`` counts the moves of the session's program that were
-    forced past a check, ``None`` when no session answered."""
+    """The answer of one call: the result and, for a timed tool, the performance, or ``error``. ``stopped``: the session
+    keeps what it did. ``ended``: the process is gone. ``forced_moves`` counts moves forced past a check."""
 
     result: Any = None
     performance: Performance | None = None
@@ -472,10 +454,10 @@ def start(setup: Setup, codegen: Codegen = Codegen.SWEEP) -> tuple[Session, dict
 
 
 def started_session(setup: Setup, codegen: Codegen = Codegen.SWEEP) -> Session:
-    """The canonicalized session of ``setup``'s kernel, before any data. The agent chooses the moves. Scopes, placement
-    and code generation (``codegen``, the stage 6 sweep by default) run on their defaults.
+    """The canonicalized session of the kernel of ``setup``, without data. Scopes, placement and ``codegen`` run on
+    defaults.
 
-    :raises LookupError: Tactics has no program of the kernel, or none in the datatype the judge grades it in."""
+    :raises LookupError: No program of the kernel, or none in the graded datatype."""
     from hpcagent_bench import config
     from hpcagent_bench.support.bindings.contract import graded_datatype
 
@@ -522,10 +504,8 @@ def move_text(arguments: dict[str, Any]) -> str:
 
 
 def applied(tool: str, reply: Reply) -> bool:
-    """Whether the change of ``tool`` that ``reply`` answers changed the program, or the session's requests: a refused
-    move or kernel, a tree and a listing are answers and change nothing. A recorded transformation request counts,
-    since the requests gate (:meth:`~tactics.session.Session.requests_refusal`) reads it and a rebuilt session must hold it. A default
-    stage that answers the tree or its new kernels counts too: repeating one that changed nothing changes nothing."""
+    """Whether ``reply`` changed the program or the requests. A recorded request counts, because a rebuilt session must
+    hold it."""
     if reply.error:
         return False
     if tool == "run_defaults" and not isinstance(reply.result, PlaceResult):
@@ -543,12 +523,10 @@ def timed_call(
     timed: bool = True,
     setup: Setup | None = None,
 ) -> Reply:
-    """``tool``'s result on ``session``, and its performance when it is timed. A stop during that measurement does not
-    undo the tool: its result stands, without the feedback.
+    """The result of ``tool``, with its performance when timed. A stop during the measurement keeps the result.
 
-    :param timed: False for a rebuild's repeat: nobody reads its performance.
-    :param setup: The kernel the session serves. A ``correctness`` or ``half`` ``get_performance`` loads its data
-        through it."""
+    :param timed: False for a rebuild: nobody reads the performance.
+    :param setup: The kernel of the session, used to load ``correctness`` and ``half`` data."""
     if tool in TAKES_DATA:
         if data is None:
             raise LookupError(f"{tool} measures, so its data must be loaded first")
@@ -576,11 +554,8 @@ def timed_performance(
     data: tuple[dict[str, np.ndarray], Reference | None] | None,
     setup: Setup | None,
 ) -> Reply:
-    """``get_performance``'s answer on ``session``: a stop during it stops the call, leaving no result. A
-    ``correctness`` measure (the default) builds the program and runs it once at the small check sizes, answering only
-    whether it is correct. A ``half`` one adds the whole-program, offloading and per-kernel times at half the session's
-    sizes, and is refused when the bench cannot scale the kernel down. A ``full`` one times them at the session's
-    sizes, as ``score`` grades it."""
+    """The answer of ``get_performance``. ``correctness`` (default) builds and runs once at check sizes. ``half`` adds
+    times at half sizes. ``full`` times at session sizes, as ``score`` grades."""
     measure = parse_measure(arguments)
     if measure is Measure.FULL:
         if data is None:
@@ -599,9 +574,7 @@ def timed_performance(
     return Reply(result=None, performance=session.correctness(check.inputs, check.reference, check.sizes))
 
 
-#: The phases each tool works in, from the wire table (:data:`tactics.wire.TOOLS`). A tool not here works in
-#: every phase. ``list_moves``, ``apply_move`` and ``tune_move`` take the program in the structured phase and a kernel
-#: (``scope``) in the scoped phase.
+#: The phases of each tool, from :data:`tactics.wire.TOOLS`. A tool not listed works in every phase.
 TOOL_PHASES: dict[str, frozenset[PhaseName]] = {name: tool.phases for name, tool in TOOLS.items() if tool.phases}
 #: The ``run_defaults`` stages of each phase.
 STAGE_PHASES: dict[str, PhaseName] = {
@@ -610,18 +583,14 @@ STAGE_PHASES: dict[str, PhaseName] = {
     Stage.SCOPES: PhaseName.SCOPES,
     Stage.PLACEMENT: PhaseName.SCOPES,
 }
-#: The move kinds of the scopes phase: where kernels run (``run-on-*``) and how their doalls are scheduled. Every other move with a
-#: ``scope`` is the scoped phase's.
+#: The move kinds of the scopes phase. Every other move with a ``scope`` belongs to the scoped phase.
 SCOPES_PHASE_KINDS = frozenset(
     {MoveName.SET_SCHEDULE_CPU, MoveName.SET_SCHEDULE_GPU, MoveName.PERSISTENT_KERNEL, *RUN_ON_KINDS}
 )
 
 
 def kind_phases(kind: str) -> frozenset[PhaseName]:
-    """The phases whose tools apply ``kind``: the scopes phase's (:data:`SCOPES_PHASE_KINDS`), the scoped phase's
-    (device moves and ``set-fp-mode``), the structured phase's (whole-program reach), ``rollback`` in all three, and
-    every other kind in structured and scoped. A user (authored) kind is no catalogue kind and works in both of
-    those."""
+    """The phases whose tools apply ``kind``."""
     if kind in SCOPES_PHASE_KINDS:
         return frozenset({PhaseName.SCOPES})
     if kind in DEVICE_KINDS or kind == MoveName.SET_FP_MODE:
@@ -708,12 +677,10 @@ def answer(
     timed: bool = True,
     setup: Setup | None = None,
 ) -> Reply:
-    """The reply to one call. A change stays only if its whole answer succeeds, and its error says so. A tool of
-    another phase is refused (:func:`phase_refusal`), unless the call is a rebuild's repeat (``timed`` false): it
-    passed the gate when the agent made it.
+    """The reply to one call. A change stays only if the whole answer succeeds. A tool of another phase is refused,
+    except in a rebuild.
 
-    :param setup: The kernel the session serves. A ``correctness`` or ``half`` ``get_performance`` loads its data
-        through it."""
+    :param setup: The kernel of the session, used to load ``correctness`` and ``half`` data."""
     refused = phase_refusal(session, tool, arguments) if timed else None
     if refused is not None:
         return Reply(error=refused)
@@ -734,10 +701,8 @@ def answer(
 
 
 def pin(slot: DeviceSlot | None, gpu: bool, cores: set[int], environment: dict[str, str]) -> None:
-    """What this call starts runs as a graded child of device slot ``slot`` does: on the slot's cores and memory, with
-    a team of their size, and on its GPU if it is a GPU slot. On all of ``cores`` without a slot. Each call starts from
-    the session's first ``cores`` and ``environment``, as the bench narrows the current mask and device list. The slot's
-    memory binds only the children the call starts, never the session, which holds its data across calls."""
+    """Run what this call starts like a graded child of device slot ``slot``: its cores, memory, team size and GPU.
+    Every call starts from the first cores and environment of the session."""
     from hpcagent_bench import flags
     from hpcagent_bench.harness import native_call
 
@@ -760,15 +725,12 @@ def pin(slot: DeviceSlot | None, gpu: bool, cores: set[int], environment: dict[s
 
 
 def stale_check(check: CheckData | None, session: Session, checked_at: int | None) -> bool:
-    """Whether the check bundle must be (re)built: none yet, or the program changed since it was taken (a retreat
-    returns to other sizes than the bundle's). The stamp is the session's program clock, since two batches can name the
-    same kind and labels while carrying different parameters."""
+    """Whether to rebuild the check bundle: there is none, or the program changed since it was taken."""
     return check is None or session.program_version != checked_at
 
 
 def serve(connection: Connection, setup: Setup) -> None:
-    """The child: build the session, report ready (or why not), then answer ``(tool, arguments, slot, timed)`` until
-    closed: ``slot`` is the device slot the call holds, ``timed`` as :func:`timed_call` takes it."""
+    """The child process: build the session, report ready, then answer calls until closed."""
     try:
         session = started_session(setup)
     except Exception as err:  # noqa: BLE001 -- the caller reads why the session could not start
@@ -824,10 +786,8 @@ def serve(connection: Connection, setup: Setup) -> None:
 
 
 def end_with_parent(parent: int, scratch: str) -> None:
-    """End the session once ``parent``, the judge, is gone: only the judge bounds its calls. ``PR_SET_PDEATHSIG`` does
-    not serve, because it fires when the creating thread ends, and a handler thread ends with its connection. A PID read
-    once may be reused by an unrelated process by the time the parent is gone. The session then ends with that process'
-    group, and a scratch removed here is one this session made, so ending early only loses this session."""
+    """End the session when ``parent``, the judge, is gone, because only the judge limits calls. ``PR_SET_PDEATHSIG``
+    fires too early, and a PID may be reused."""
     while os.getppid() == parent:
         time.sleep(POLL_S)
     try:
@@ -840,8 +800,8 @@ def end_with_parent(parent: int, scratch: str) -> None:
 def own_group(
     target: Callable[[Connection, Setup], None], connection: Connection, setup: Setup, parent: int, scratch: str
 ) -> None:
-    """``target`` in a process group of its own, so that ending the session ends the builds and runs it started, and
-    with its temporary files in ``scratch``, which outlives a SIGKILL of the session."""
+    """Run ``target`` in its own process group with temporary files in ``scratch``, so ending the session ends all it
+    started."""
     os.setpgrp()
     tempfile.tempdir = os.environ["TMPDIR"] = scratch
     threading.Thread(target=end_with_parent, args=(parent, scratch), daemon=True).start()
@@ -872,8 +832,8 @@ class SessionProcess:
         context = multiprocessing.get_context("spawn")
         self.connection, child = context.Pipe()
         scratch = tempfile.mkdtemp(prefix="nfsession_")
-        # not a daemon: the session forks and spawns children of its own; the finalizer ends it with the caller, ahead
-        # of the join of every child that multiprocessing makes at exit, which a weakref.finalize may come after
+        # Not a daemon, because the session starts children. The finalizer ends it before multiprocessing joins
+        # children.
         self.process = context.Process(target=own_group, args=(target, child, setup, os.getpid(), scratch))
         # libomp, the one runtime Tactics links (plugin.yaml openmp), with the BLAS and FFTW built against it
         with openmp_environment("tactics"):
@@ -916,12 +876,12 @@ class SessionProcess:
         slot: DeviceSlot | None = None,
         timed: bool = True,
     ) -> Reply:
-        """Run ``tool`` (a key of :data:`CALLS`) with ``arguments`` in the session process. A measuring call is stopped
-        once ``gone`` is set, and any call after ``timeout_s``.
+        """Run ``tool`` in the session process. A measuring call stops once ``gone`` is set, any call after
+        ``timeout_s``.
 
-        :param gone: Set when the client left. A call that holds no device slot finishes either way, for its retry.
-        :param slot: The device slot the call holds, which what it starts runs on.
-        :param timed: False to leave out the performance of a timed tool."""
+        :param gone: Set when the client left. A call without a device slot still finishes.
+        :param slot: The device slot the call holds.
+        :param timed: False to skip the performance of a timed tool."""
         try:
             self.connection.send((tool, arguments, slot, timed))
         except (BrokenPipeError, ConnectionResetError):  # a dead session: read its EOF below, not a timeout
@@ -937,8 +897,8 @@ class SessionProcess:
         return self.received(tool, timeout_s)
 
     def stop(self, tool: str, timeout_s: float) -> Reply:
-        """Stop the running ``tool``, a signal per poll (one sent before the session took the call would be lost). A
-        session that does not answer is ended, and only then its process is lost."""
+        """Stop ``tool`` with one signal per poll, because an early signal can be lost. An unresponsive session is
+        ended."""
         pid, give_up = self.process.pid, time.monotonic() + STOP_GRACE_S
         assert pid is not None, "a started process has a pid"
         while time.monotonic() < give_up:
