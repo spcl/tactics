@@ -1,7 +1,6 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Interchange of loops and doalls, and merging nested doalls (untile, flatten) or splitting one: the planners, each
-with what it refuses."""
+"""Interchange of loops and doalls, and merging or splitting nested doalls: the planners and their refusals."""
 
 from __future__ import annotations
 
@@ -70,10 +69,8 @@ def scope_copies(state: SDFGState, entry: nodes.MapEntry) -> list[str]:
 
 
 def pin_single_step(entry: nodes.MapEntry) -> None:
-    """Pin every dimension of ``entry`` to the single value its range takes (its bound): a range of one iteration
-    reads ``begin`` whatever its step, so ``(begin, end, step)`` becomes ``begin:begin`` and the elimination below,
-    which only sees dimensions whose bounds meet, removes the map. Only called when every dimension holds exactly
-    one iteration."""
+    """Pin every dimension of ``entry`` to its one value, so the elimination below removes the map. Call it only on
+    one-iteration ranges."""
     entry.map.range = Range(
         [
             (begin, begin, 1, tile)
@@ -83,8 +80,7 @@ def pin_single_step(entry: nodes.MapEntry) -> None:
 
 
 def flatten_map_body(state: SDFGState, entry: nodes.MapEntry) -> list[nodes.MapEntry]:
-    """Inline the nested SDFG that is the body of ``entry`` and drop the one-iteration dimensions of its maps (a map
-    left with none goes). The maps now directly inside ``entry``."""
+    """Inline the nested SDFG body of ``entry`` and drop one-iteration dimensions. Returns the maps now directly inside."""
     body = map_body(state, entry)
     assert body is not None, "the caller checked the body"
     InlineSDFG.apply_to(state.sdfg, nested_sdfg=body, verify=False)
@@ -101,8 +97,7 @@ def flatten_map_body(state: SDFGState, entry: nodes.MapEntry) -> list[nodes.MapE
 
 
 def body_swap_blocker(state: SDFGState, entry: nodes.MapEntry) -> Refused | None:
-    """Why the map directly inside the body of ``entry`` cannot be swapped with it, or ``None``. This inlines the body
-    in ``state``, so it runs on a detached twin."""
+    """Why the map inside ``entry``'s body cannot swap with it, or ``None``. It inlines the body, so run it on a twin."""
     body = map_body(state, entry)
     if body is None or not InlineSDFG.can_be_applied_to(state.sdfg, nested_sdfg=body):
         return Refused(f"blocked by InlineSDFG: the body of {entry.map.label} cannot be inlined.", Refusal.DEPENDENCE)
@@ -120,8 +115,7 @@ def body_swap_blocker(state: SDFGState, entry: nodes.MapEntry) -> Refused | None
 
 
 def plan_body_map_map(state: SDFGState, outer: nodes.MapEntry, inner_row: Row) -> Rewrite | Refused:
-    """``map j: {nested SDFG: map k}`` -> ``map k: map j``: the body is inlined first (and its one-iteration maps
-    dropped), so the maps are directly nested. Legality is read on a copy."""
+    """``map j: {nested SDFG: map k}`` -> ``map k: map j``. The body is inlined first. Legality is read on a copy."""
     inner, inner_state = inner_row.doall()
     body = map_body(state, outer)
     if body is None or inner_state.sdfg is not body.sdfg or len(body.sdfg.nodes()) != 1:
@@ -159,9 +153,8 @@ def plan_map_map(outer_row: Row, inner_row: Row) -> Rewrite | Refused:
 
 
 def plan_trimmed_map_map(state: SDFGState, outer: nodes.MapEntry, inner: nodes.MapEntry) -> Rewrite | Refused:
-    """``map j: map k, jj in j:j`` -> ``map k: map j``: the inner map's one-iteration dimensions (the one-column map a
-    fission leaves, whose range reads ``j``) are dropped first, since ``MapInterchange`` refuses a range that reads
-    the outer parameter. Legality is read on a copy."""
+    """``map j: map k, jj in j:j`` -> ``map k: map j``. ``MapInterchange`` refuses a range that reads the outer
+    parameter, so those dimensions drop first. Legality is read on a copy."""
     twin, twin_state, twin_outer = detached_twin(state.sdfg, state, outer)
     twin_inner = twin_state.node(state.node_id(inner))
     assert isinstance(twin_inner, nodes.MapEntry), "a deep copy keeps node ids"
@@ -220,8 +213,7 @@ def plan_loop_loop(outer_row: Row, inner_row: Row) -> Rewrite | Refused:
 
 
 def plan_loop_map(loop_row: Row, map_row: Row) -> Rewrite | Refused:
-    """``for t: doall i: B`` -> ``doall i: for t: B``. A body of several maps over one shared axis, in several states
-    or behind ifs, takes the same move (the lane analysis of ``MoveLoopIntoMap``): ``doall i: for t: {A; B; ...}``.
+    """``for t: doall i: B`` -> ``doall i: for t: B``. A body of several maps over one shared axis takes the same move.
     ``map_row`` names one of the maps."""
     loop, entry = loop_row.loop(), map_row.obj
     inside = loop_maps(loop)
@@ -273,8 +265,7 @@ def map_loop_interchange(state: SDFGState, entry: nodes.MapEntry, body: nodes.Ne
 
 
 def nest_map(state: SDFGState, entry: nodes.MapEntry) -> tuple[SDFGState, nodes.MapEntry, nodes.NestedSDFG]:
-    """Wrap the map at ``entry`` (inside another map) and its body in a nested SDFG of its own, whose one state holds
-    the map and its access nodes alone. That state, the map and its body there."""
+    """Wrap an inner map and its body in a nested SDFG with one state. Returns the state, map and body."""
     nest = nest_state_subgraph(state.sdfg, state, state.scope_subgraph(entry))
     relink(state.sdfg)
     (inner,) = nest.sdfg.states()
@@ -285,8 +276,7 @@ def nest_map(state: SDFGState, entry: nodes.MapEntry) -> tuple[SDFGState, nodes.
 
 
 def plan_nested_map_loop(state: SDFGState, entry: nodes.MapEntry) -> Rewrite | Refused:
-    """``map i0: map i: for t: B`` -> ``map i0: for t: map i: B`` (the point map of a tile): ``MapLoopInterchange``
-    splits the state around the map it moves, which a map inside another map cannot be, so the inner map is nested
+    """``map i0: map i: for t: B`` -> ``map i0: for t: map i: B``. ``MapLoopInterchange`` needs the inner map nested
     first. Legality is read on a copy."""
     twin, twin_state, twin_entry = detached_twin(state.sdfg, state, entry)
     twin_inner, twin_inner_entry, twin_body = nest_map(twin_state, twin_entry)
@@ -333,8 +323,8 @@ def handed_out(state: SDFGState, node: nodes.Node) -> list[MultiConnectorEdge[da
 
 
 def forwarded_outputs(state: SDFGState, outer: nodes.MapEntry, inner: nodes.MapEntry) -> list[nodes.AccessNode]:
-    """The access nodes between the exits of two nested doalls that only hand on what the inner one wrote, each with one
-    edge to the outer exit, then the nodes of the same arrays with none: a zero fill beside the sum it starts."""
+    """The access nodes between two nested doall exits that only pass on the inner writes, then the idle nodes of the
+    same arrays."""
     inner_exit, outer_exit = state.exit_node(inner), state.exit_node(outer)
     written = [
         node
@@ -355,8 +345,7 @@ def forwarded_outputs(state: SDFGState, outer: nodes.MapEntry, inner: nodes.MapE
 
 
 def bypass_outputs(state: SDFGState, between: list[nodes.AccessNode], outer_exit: nodes.MapExit) -> None:
-    """Hand each write of the inner doall into the nodes ``between`` (:func:`forwarded_outputs`) straight to
-    ``outer_exit``. The iterations write what they wrote, so no new pair of them conflicts."""
+    """Connect the inner writes of ``between`` straight to ``outer_exit``. The writes stay the same."""
     handed_on = {node.data: edge for node in between for edge in handed_out(state, node)}
     outside = {
         name: list(state.out_edges_by_connector(outer_exit, edge.dst_conn.replace("IN_", "OUT_", 1)))
@@ -393,7 +382,7 @@ def is_perfect_but_for(state: SDFGState, outer: nodes.MapEntry, inner: nodes.Map
 
 
 def plan_flatten_body(state: SDFGState, outer: nodes.MapEntry) -> Rewrite | Refused:
-    """``doall i: {nested SDFG: doall j: B}`` becomes ``doall (i, j): B``: the body is inlined first. Legality is read
+    """``doall i: {nested SDFG: doall j: B}`` becomes ``doall (i, j): B``. The body is inlined first. Legality is read
     on a copy."""
 
     def flattened(state: SDFGState, entry: nodes.MapEntry) -> Rewrite | Refused:
@@ -462,8 +451,7 @@ def plan_unflatten_doall(row: Row) -> Rewrite | Refused:
 
 
 def iterator_refusal(loop: LoopRegion) -> Refused | None:
-    """Why no move may drop the variable of ``loop``: something reads it after the loop, before it is assigned again.
-    ``None`` when nothing does."""
+    """Why no move may drop the variable of ``loop``: something reads it after the loop. ``None`` when nothing does."""
     name = loop.loop_variable
     leaving = [edge.data for edge in loop.parent_graph.out_edges(loop)]
     read = any(name in edge.read_symbols() for edge in leaving)

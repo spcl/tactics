@@ -56,8 +56,7 @@ SUBGRAPH_FISSION_REFUSED = Refused(
 
 
 def intermediates(state: SDFGState, producer: nodes.MapEntry, consumer: nodes.MapEntry) -> list[nodes.AccessNode]:
-    """The access nodes the ``producer`` map writes and the ``consumer`` map reads. An edge with an empty memlet only
-    orders the two maps and reads nothing."""
+    """The access nodes that ``producer`` writes and ``consumer`` reads. An empty memlet only orders."""
     written = OrderedSet(e.dst for e in state.out_edges(state.exit_node(producer)) if not e.data.is_empty())
     return [
         a
@@ -81,8 +80,8 @@ def keeps_a_doall(loop: LoopRegion) -> bool:
 
 
 def fuse_body_states(loop: LoopRegion) -> int:
-    """Merge consecutive states directly in ``loop`` while ``StateFusion`` allows, so the maps the two bodies brought
-    meet in one state, where ``doall-fusion`` takes them. How many merges."""
+    """Merge consecutive states in ``loop`` while ``StateFusion`` allows, so ``doall-fusion`` sees the maps in one
+    state. Returns the number of merges."""
     merged = 0
     while True:
         pair = next(
@@ -102,9 +101,8 @@ def fuse_body_states(loop: LoopRegion) -> int:
 
 
 def plan_loop_fusion(first: Row, second: Row) -> Rewrite | Refused:
-    """The two loops become one, then the states of the merged body become one where ``StateFusion`` allows. Loops
-    that each hold a map fuse even when LoopFusion would rather leave one to ``LoopToMap``: sequential, the loop keeps
-    the maps' parallelism (``doall-to-for`` makes such loops on purpose)."""
+    """Fuse two loops, then the states of the body. Loops with maps fuse even where LoopFusion prefers ``LoopToMap``:
+    the maps stay parallel."""
     loop_a, loop_b = first.loop(), second.loop()
     if loop_a.parent_graph is not loop_b.parent_graph:
         return Refused(
@@ -152,8 +150,7 @@ def read_anywhere(sdfg: dace.SDFG, name: str) -> bool:
 
 
 def dropping_dead_writes(move: Rewrite, sdfg: dace.SDFG, name: str) -> Rewrite:
-    """``move``, then DaCe's dead-dataflow elimination when the fusion left the intermediate ``name`` a transient no
-    one reads: the fused map would otherwise still store the whole array (its last reader fused into the same map)."""
+    """``move``, then dead-dataflow elimination when the fusion left ``name`` a transient that no one reads."""
 
     def commit() -> None:
         move.commit()
@@ -165,9 +162,8 @@ def dropping_dead_writes(move: Rewrite, sdfg: dace.SDFG, name: str) -> Rewrite:
 
 
 def plan_map_fusion(first: Row, second: Row) -> Rewrite | Refused:
-    """Vertical through the data linking the maps in either data-flow order (in place when the first map updates
-    it), else on the fly (the second map recomputes what it reads of the first), else horizontal when no data links
-    the maps."""
+    """Fuse vertically through the linking data, else on the fly (the second map recomputes), else horizontally when no
+    data links the maps."""
     (a, state), (b, other_state) = first.doall(), second.doall()
     if other_state is not state:
         return STATE_BARRIER
@@ -203,8 +199,7 @@ def plan_map_fusion(first: Row, second: Row) -> Rewrite | Refused:
 
 
 def statement_groups(state: SDFGState) -> list[list[nodes.Node]]:
-    """The independent computations of a map body's state: its code nodes, joined through the locals (transients)
-    they exchange, with those locals. A statement lowered to a chain of tasklets is one group."""
+    """The independent computations of a map body's state: code nodes joined through their local transients."""
     members: OrderedSet[nodes.Node] = OrderedSet(
         n
         for n in state.nodes()
@@ -221,14 +216,12 @@ def statement_groups(state: SDFGState) -> list[list[nodes.Node]]:
 
 
 def computations(body: dace.SDFG) -> int:
-    """The computations of a map body MapFission gives a map each: its control-flow regions, and the statement
-    groups of its states."""
+    """The computations that MapFission gives a map each: control-flow regions and statement groups."""
     return sum(1 if not isinstance(block, SDFGState) else len(statement_groups(block)) for block in body.nodes())
 
 
 def shared_load(state: SDFGState, node: nodes.Node) -> bool:
-    """Whether ``node`` is a load ``__out = __in`` into a transient scalar more than one statement reads: the one read
-    per element DaCe's ``MergeDuplicateReads`` makes of a fused body's repeated reads."""
+    """Whether ``node`` is a load ``__out = __in`` into a scalar that several statements read."""
     if not isinstance(node, nodes.Tasklet) or len(node.in_connectors) != 1 or len(node.out_connectors) != 1:
         return False
     ((inp,), (out,)) = (list(node.in_connectors), list(node.out_connectors))
@@ -248,8 +241,7 @@ def shared_load(state: SDFGState, node: nodes.Node) -> bool:
 
 
 def split_shared_loads(state: SDFGState) -> None:
-    """Every reader of a :func:`shared_load` in ``state`` but the first gets a load of its own, so each statement keeps
-    the element it reads and MapFission splits per statement without turning a load into an array of its own."""
+    """Give every reader of a shared load but the first its own load, so MapFission splits per statement."""
     body = state.sdfg
     for load in [n for n in state.nodes() if shared_load(state, n)]:
         (source,) = state.in_edges(load)
@@ -267,8 +259,7 @@ def split_shared_loads(state: SDFGState) -> None:
 
 
 def group_statements(body: dace.SDFG) -> None:
-    """Nest every statement group of more than one code node, so MapFission splits per statement, since splitting per
-    tasklet would turn its locals into arrays."""
+    """Nest every statement group of several code nodes. A split per tasklet would turn its locals into arrays."""
     for state in body.states():
         for group in statement_groups(state):
             if sum(isinstance(n, nodes.CodeNode) for n in group) > 1:
@@ -276,8 +267,8 @@ def group_statements(body: dace.SDFG) -> None:
 
 
 def nests_scalar_output(body: dace.SDFG) -> bool:
-    """Whether :func:`group_statements` would nest a group writing a scalar the map passes out: MapFission gives
-    ``body`` an array for that scalar and leaves the new nest's connector a scalar, which memlet propagation refuses."""
+    """Whether :func:`group_statements` would nest a group that writes a scalar the map passes out. Memlet propagation
+    refuses that."""
     for state in body.states():
         for group in statement_groups(state):
             if sum(isinstance(n, nodes.CodeNode) for n in group) < 2:
@@ -291,9 +282,8 @@ def nests_scalar_output(body: dace.SDFG) -> bool:
 
 
 def derives_from_params(body: nodes.NestedSDFG, entry: nodes.MapEntry) -> bool:
-    """Whether ``body`` binds a symbol of its own to an expression of the map's parameters (OTF fusion's ``_i0: i -
-    1``). MapFission rebinds only a parameter passed under its own name, so the binding would outlive the map defining
-    it."""
+    """Whether ``body`` binds a symbol to an expression of the map's parameters (``_i0: i - 1``). MapFission would leave
+    it unbound."""
     params = set(entry.map.params)
     return any(
         name not in params and params & {str(s) for s in dace.symbolic.pystr_to_symbolic(str(value)).free_symbols}
@@ -302,8 +292,7 @@ def derives_from_params(body: nodes.NestedSDFG, entry: nodes.MapEntry) -> bool:
 
 
 def copies_own_constant(body: dace.SDFG) -> bool:
-    """Whether a state of ``body`` copies out of a constant of ``body`` itself: MapFission moves the constant out of the
-    map but not the copy, which runs once outside every new map, with the map's parameter in its memlet unbound."""
+    """Whether ``body`` copies out of its own constant. MapFission would move the constant and leave the copy."""
     return any(
         isinstance(edge.src, nodes.AccessNode)
         and isinstance(edge.dst, nodes.AccessNode)
@@ -327,10 +316,8 @@ def is_run_of_nests(state: SDFGState, entry: nodes.MapEntry) -> bool:
 
 
 def plan_map_fission(row: Row) -> Rewrite | Refused:
-    """Split a map by its independent output groups: a nested-SDFG body by ``MapFission``'s nested pattern, a flat
-    body writing two or more outputs by its component pattern (not per tasklet, which would turn locals into
-    arrays). A flat body of several nests splits per nest: a temporary one nest hands the next gets an element per
-    iteration."""
+    """Split a map by its independent output groups: by ``MapFission``'s nested pattern, or its component pattern for a
+    flat body with two or more outputs. A temporary between nests gets an element per iteration."""
     entry, state = row.doall()
     body = map_body(state, entry)
     if body is not None and computations(body.sdfg) < 2:
@@ -377,8 +364,7 @@ def plan_map_fission(row: Row) -> Rewrite | Refused:
 
 
 def group_flat_statements(state: SDFGState, entry: nodes.MapEntry) -> None:
-    """Nest each independent statement group of ``entry``'s flat body that holds several statements, so MapFission
-    splits by computation, never per tasklet."""
+    """Nest each independent statement group of a flat body, so MapFission never splits per tasklet."""
     split_shared_loads(state)
     scopes = state.scope_dict()
     for group in statement_groups(state):
@@ -419,10 +405,8 @@ def split_point(entry: nodes.MapEntry, state: SDFGState, at: Mapping[str, str] |
 
 
 def plan_split_doall(row: Row, at: Mapping[str, str] | None = None) -> Rewrite | Refused:
-    """``doall i in [lo, hi]`` -> ``doall i in [lo, at)`` and, beside it in the same state, ``doall i in [at, hi]``.
-    The iterations are independent, so any cut of the range is the same computation. ``at`` is clamped to the range,
-    so one part may be empty. A communication row moved next to one part (``lib-after``, ``lib-before``) splits the
-    state between them."""
+    """``doall i in [lo, hi]`` -> ``doall i in [lo, at)`` and ``doall i in [at, hi]`` in the same state. The iterations
+    are independent. ``at`` is clamped, so a part may be empty. A communication row beside one part splits the state."""
     entry, state = row.doall()
     if state.entry_node(entry) is not None:
         return Refused(
@@ -446,9 +430,8 @@ def plan_split_doall(row: Row, at: Mapping[str, str] | None = None) -> Rewrite |
 
 
 def cut_bounds(lo: Any, hi: Any, point: Any, facts: symbolic_facts.Facts) -> tuple[Any, Any]:
-    """The last iteration of ``[lo, point)`` and the first of ``[point, hi]``, clamped to ``[lo, hi]`` (``Min``,
-    ``Max``) only where ``facts`` do not prove the clamp changes nothing. Either way an empty range splits into two
-    empty parts, and any other into a partition of it."""
+    """The last iteration of ``[lo, point)`` and the first of ``[point, hi]``, clamped only where ``facts`` do not prove
+    the clamp is idle."""
 
     def proven(expr: Any) -> bool:
         relation = dace.symbolic.predicate_relation(dace.symbolic.Predicate.NONNEGATIVE, expr)

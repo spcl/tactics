@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``cast``: an array in another element type, by FP-Arena's floating-point type change. Tactics owns the callback
-relayout's ``apply_requests`` takes, so relayout stays free of the FP-Arena dependency."""
+"""``cast``: an array in another element type, by FP-Arena's type change. Tactics owns the callback of relayout's
+``apply_requests``, so relayout needs no FP-Arena."""
 
 import ast
 from typing import cast
@@ -55,9 +55,8 @@ class HalfOperands(ast.NodeTransformer):
 
 
 def compute_halves_in_float(sdfg: dace.SDFG) -> None:
-    """Make every statement of ``sdfg``, at any depth, read a half as a float32: a half is a storage type here. Without
-    it DaCe rounds a literal beside a half to a half, and a kernel's ``_Float16`` arithmetic rounds each result to a
-    half on a CPU that has the instructions and on no other."""
+    """Make every statement of ``sdfg`` read a half as a float32: a half is only a storage type. Without it the result
+    depends on the CPU's half instructions."""
     for node, state in sdfg.all_nodes_recursive():
         if not isinstance(node, nodes.Tasklet) or node.language != dace.Language.Python:
             continue
@@ -73,11 +72,12 @@ def compute_halves_in_float(sdfg: dace.SDFG) -> None:
 
 
 def cast_array(sdfg: dace.SDFG, name: str, precision: Precision, convert: bool = True) -> str:
-    """``sdfg``'s array ``name`` in the element type of ``precision``, by FP-Arena's type change and propagation
-    (checkout group ``fparena``). Every other floating-point argument keeps its type. The transients the array reaches
-    take the type the propagation gives them. A transient is cast in place. An argument works through a transient
-    converted in and out, or, without ``convert``, is passed in the new type by the caller. Returns the name the
-    program now works on."""
+    """Give array ``name`` the element type of ``precision`` through FP-Arena's type change and propagation (group
+    ``fparena``).
+
+    Other floating-point arguments keep their type. Reached transients take the propagated type. A transient is cast in
+    place. An argument is converted in and out through a transient, or, without ``convert``, the caller passes the new
+    type. Returns the name the program now uses."""
     from fp_arena.transformations import change_and_propagate_fp_types  # the checkout group fparena
 
     target = PRECISION_TYPES.get(precision)
@@ -97,8 +97,7 @@ def cast_array(sdfg: dace.SDFG, name: str, precision: Precision, convert: bool =
     compute_halves_in_float(sdfg)
     if not argument or not convert:
         return name
-    # FP-Arena's working copy is the transient ``fp_casted_<name>_<type>``; give it the name the Python pass gives it
-    # (a zip's struct member is named after it), minted fresh so an existing array of that name is not overwritten.
+    # Rename FP-Arena's transient ``fp_casted_<name>_<type>`` as the Python pass does, to a fresh name.
     internal = f"fp_casted_{name}_{target.to_string()}"
     working = cast("str", sdutil.find_new_name_avoiding_connectors(sdfg, f"{name}_{target.to_string()}"))
     sdfg.replace_dict({internal: working})

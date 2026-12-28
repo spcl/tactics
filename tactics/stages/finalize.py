@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Assembly: the program in the bench C ABI, its kernels linked from their own archives, built into the ``.so`` a
-library submission (``source_mode any``) hands the judge. Each kernel keeps the compiler and flags it was built with."""
+"""Assembly: build the ``.so`` of a library submission (``source_mode any``) in the bench C ABI. Kernels link from their
+own archives and keep their compiler and flags."""
 
 from __future__ import annotations
 
@@ -52,8 +52,8 @@ SubmittedRequests = Annotated[
 
 
 class Final(Record):
-    """An assembled program: the library to submit with the scratch bytes it needs (``"0"``: none), the entry source
-    (and device unit) it was built from and what it links."""
+    """An assembled program: the library, its scratch bytes (``"0"``: none), the entry source with any device unit, and
+    what it links."""
 
     library: Path
     workspace_bytes: str
@@ -67,9 +67,7 @@ class Final(Record):
 
 
 def host_touched(sdfg: dace.SDFG, name: str) -> bool:
-    """Whether code that runs on the host reads or writes argument ``name``: a transition, the condition of a branch
-    or loop, or a node other than a copy to or from device memory (a CPU kernel, a host statement). An ordering-only
-    empty memlet copies nothing."""
+    """Whether code on the host reads or writes argument ``name``. A copy to or from device memory does not count."""
     if any(name in edge.data.free_symbols for edge in sdfg.all_interstate_edges()):
         return True
     if any(
@@ -92,8 +90,8 @@ def host_touched(sdfg: dace.SDFG, name: str) -> bool:
 
 
 def host_twin(sdfg: dace.SDFG, name: str, first: SDFGState, lasts: list[SDFGState]) -> None:
-    """Make argument ``name`` device memory read through a transient host twin: copied in at ``first``, and back at
-    each of ``lasts`` when the program writes it."""
+    """Make argument ``name`` device memory that the host reads through a transient twin: copied in at ``first``, and
+    back at each of ``lasts`` when written."""
     desc = sdfg.arrays[name]
     twin = sdfg.find_new_symbol(f"{name}_host")
     sdfg.replace(name, twin)
@@ -121,8 +119,8 @@ def exit_states(sdfg: dace.SDFG, label: str) -> list[SDFGState]:
 
 
 def whole_copies(sdfg: dace.SDFG, name: str) -> list[tuple[SDFGState, MultiConnectorEdge[dace.Memlet]]] | None:
-    """Every edge at argument ``name``, each a copy of the whole array from or to one other container. ``None`` when
-    ``name`` is used in any other way."""
+    """Every edge at argument ``name`` as a whole-array copy to or from one other container. ``None`` when ``name`` has
+    another use."""
     found: list[tuple[SDFGState, MultiConnectorEdge[dace.Memlet]]] = []
     for state in sdfg.states():
         for node in state.data_nodes():
@@ -140,8 +138,7 @@ def whole_copies(sdfg: dace.SDFG, name: str) -> list[tuple[SDFGState, MultiConne
 
 
 def always_followed_by(block: ControlFlowBlock, ends: list[SDFGState]) -> bool:
-    """Whether one of the top-level states ``ends`` runs after ``block`` on every way on, in an SDFG with no return: it
-    is met on the straight way on from the top-level block that holds ``block``."""
+    """Whether one of the top-level states ``ends`` runs after ``block`` on every way on."""
     here: ControlFlowBlock = block
     while not isinstance(here.parent_graph, dace.SDFG):
         here = here.parent_graph
@@ -153,9 +150,8 @@ def always_followed_by(block: ControlFlowBlock, ends: list[SDFGState]) -> bool:
 
 
 def use_arguments_in_place(sdfg: dace.SDFG) -> None:
-    """Placement gives each argument a buffer on the device, copied in and out. Once the argument is device memory
-    itself, the buffer is a second copy of it: the kernels work on the argument where that is the same, so where no copy
-    in can follow a write of the buffer, and a copy out follows every write."""
+    """Placement copies each argument into a device buffer. When the argument is already device memory, the kernels use
+    it directly. That needs no copy in after a buffer write and a copy out after every write."""
     returns = any(isinstance(block, ReturnBlock) for block in sdfg.all_control_flow_blocks())
     later = StateReachability().apply_pass(sdfg, {})[sdfg.cfg_id]
     for name in [name for name, desc in sdfg.arrays.items() if not desc.transient]:
@@ -198,9 +194,8 @@ def use_arguments_in_place(sdfg: dace.SDFG) -> None:
 
 
 def device_arguments(sdfg: dace.SDFG) -> None:
-    """The judge grades a GPU task with every argument in device memory: each array argument of ``sdfg`` becomes
-    device memory the kernels work on (:func:`use_arguments_in_place`), and one the host touches is read through a host
-    copy, copied in first and, when written, back at every exit."""
+    """The judge passes every argument of a GPU task in device memory. Make each array argument device memory. The host
+    reads one through a copy."""
     names = [
         name
         for name, desc in sdfg.arrays.items()
@@ -226,8 +221,7 @@ def device_arguments(sdfg: dace.SDFG) -> None:
 
 
 def called_binding(spec: BenchSpec, bench: BenchTarget, requests: Requests) -> Binding | None:
-    """The binding the judge calls the submission through when ``requests`` split an argument (``unzip``), or ``None``
-    for the kernel's own."""
+    """The binding the judge calls the submission through when ``requests`` unzip an argument, or ``None``."""
     from hpcagent_bench.harness import native_marshal
     from hpcagent_bench.harness.requests_api import Requests as BenchRequests
     from hpcagent_bench.harness.requests_api import kernel_arrays, kernel_dtypes
@@ -242,8 +236,8 @@ def called_binding(spec: BenchSpec, bench: BenchTarget, requests: Requests) -> B
 
 
 def cast_spec(spec: BenchSpec, requests: Requests) -> BenchSpec:
-    """``spec`` declaring every array ``requests`` casts at the cast's element type, so the bench renders the entry
-    with the pointer types its judge passes."""
+    """``spec`` with every array that ``requests`` cast declared at its element type, so the bench renders matching
+    pointer types."""
     casts = {name: precision.element for name, precision in requests.precisions().items()}
     if not casts:
         return spec
@@ -258,11 +252,10 @@ def assemble(
     out_dir: Path,
     requests: Requests | None = None,
 ) -> Final:
-    """Render ``sdfg`` (every kernel already bound to its archive) by CPF in the bench C ABI and build it into
-    ``out_dir``. On a GPU target with device code the form is a C++ host unit and a device unit in the GPU backend's
-    language (CUDA or HIP), built into one library as the judge builds a two-unit GPU submission. Without device code it
-    is the CPU form. ``kernels`` maps each kernel to the variant that built it, for the answer only. ``requests`` lays
-    out and casts the arguments the program takes so, and the entry declares each cast argument at its new type."""
+    """Render ``sdfg``, with its kernels bound to archives, by CPF in the bench C ABI and build it into ``out_dir``.
+
+    GPU code gives a C++ host unit and a CUDA or HIP device unit in one library. ``kernels`` maps each kernel to its
+    variant, for the answer only. ``requests`` lays out and casts the arguments."""
     from hpcagent_bench import languages_build as languages
     from hpcagent_bench.categories import Language
     from hpcagent_bench.cpf.bridge import render_canonical

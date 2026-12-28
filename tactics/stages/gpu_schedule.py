@@ -1,7 +1,6 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The schedule of a GPU kernel's doalls, as ``set-schedule-gpu`` chooses it: the kernel's own doall, or one inside
-it."""
+"""The schedule of a GPU kernel's doalls, as ``set-schedule-gpu`` chooses it: the kernel doall or one inside it."""
 
 from __future__ import annotations
 
@@ -38,8 +37,7 @@ class GpuRole(Name):
     INNER = "inner"
 
 
-#: The schedules of a doall inside a kernel as DaCe schedules. ``guided`` is the dynamic queue with batches that halve
-#: (the map's ``omp_schedule``).
+#: The schedules of a doall inside a kernel. ``guided`` is the dynamic queue with halving batches.
 GPU_INNER_SCHEDULES = {
     GpuSchedule.SEQUENTIAL: dtypes.ScheduleType.Sequential,
     GpuSchedule.STATIC: dtypes.ScheduleType.GPU_ThreadBlock,
@@ -58,8 +56,8 @@ MIN_QUEUE_CHUNK = 0
 
 @dataclass(frozen=True, slots=True)
 class GpuChoice:
-    """What ``set-schedule-gpu`` chose for one doall: the thread block of a kernel doall, or the schedule of a doall
-    inside one. The session keeps it per kernel and sets it after every placement, which resets both."""
+    """One choice of ``set-schedule-gpu``: a kernel doall's thread block, or an inner doall's schedule. The session sets
+    it again after every placement."""
 
     block: tuple[int, ...] = ()
     schedule: GpuSchedule = GpuSchedule.SEQUENTIAL
@@ -73,8 +71,8 @@ class GpuChoice:
 
 
 def gpu_role(state: SDFGState, entry: nodes.MapEntry) -> GpuRole | None:
-    """``kernel`` for an outermost doall of a GPU kernel's body, ``inner`` for a doall directly inside one, else
-    ``None``: deeper doalls run in order on each thread."""
+    """``kernel`` for an outermost doall of a GPU kernel, ``inner`` for one directly inside it, else ``None``. Deeper
+    doalls run in order."""
     if in_doall(entry, state):
         outer = state.entry_node(entry)
         if isinstance(outer, nodes.MapEntry) and not in_doall(outer, state):
@@ -86,11 +84,9 @@ def gpu_role(state: SDFGState, entry: nodes.MapEntry) -> GpuRole | None:
 def plan_set_schedule_gpu(
     row: Row, block: Sequence[int], schedule: str | None, chosen: Mapping[str, GpuChoice], chunk: int | None = None
 ) -> GpuChoice | Refused:
-    """The choice ``set-schedule-gpu`` makes for the doall ``row`` of a GPU kernel's body, given what the kernel's
-    other doalls hold (``chosen``, by label), or why it is refused. DaCe's GPU code generator takes a kernel's thread
-    block either from the kernel doall or from the doalls its threads share, never both. A dynamic doall's block size
-    comes from DaCe's configuration (``compiler.cuda.dynamic_map_block_size``), and static and dynamic doalls cannot
-    share a kernel."""
+    """The choice for the doall ``row``, given the kernel's other choices (``chosen``), or the refusal. A thread block
+    comes from the kernel doall or from its inner doalls, never both. Static and dynamic doalls cannot share a kernel.
+    """
     entry, state = row.doall()
     label, role = entry.map.label, gpu_role(state, entry)
     if role is None:
@@ -160,8 +156,7 @@ def kernel_doall_choice(
 def sibling_clash(
     entry: nodes.MapEntry, state: SDFGState, schedule: GpuSchedule, chosen: Mapping[str, GpuChoice]
 ) -> str | None:
-    """Why ``schedule`` on ``entry`` clashes with a sibling doall in the same kernel doall: static and dynamic doalls
-    cannot share a kernel. ``None`` when every sibling shares it the same way."""
+    """Why ``schedule`` clashes with a sibling doall, or ``None``."""
     kernel = cast(nodes.MapEntry, state.entry_node(entry))
     siblings = {
         other.map.label: chosen.get(other.map.label, GpuChoice()).schedule
@@ -182,8 +177,8 @@ def sibling_clash(
 
 
 def static_extent_refusal(entry: nodes.MapEntry) -> str | None:
-    """Why a static inner doall ``entry`` cannot give each thread of the block one iteration: its extent is unbounded
-    or above :data:`MAX_BLOCK_THREADS`. ``None`` when it fits."""
+    """Why a static inner doall cannot give each thread one iteration: its extent is unbounded or above
+    :data:`MAX_BLOCK_THREADS`. ``None`` when it fits."""
     # bounded the way DaCe sizes a thread block: min(N, (i + 1) * 32) - i * 32 is 32, its last block guarded
     extent = prod(dace.symbolic.overapproximate(size) for size in entry.map.range.size())
     if dace.symbolic.issymbolic(extent) or int(extent) > MAX_BLOCK_THREADS:
@@ -240,8 +235,7 @@ def inner_doall_choice(
 
 
 def set_gpu_choices(sdfg: dace.SDFG, choices: Mapping[str, Mapping[str, GpuChoice]]) -> None:
-    """Set the choices of ``set-schedule-gpu`` on the placed GPU kernels of ``sdfg``, by kernel name and doall label.
-    A label a later move retired is skipped."""
+    """Set the choices on the placed GPU kernels of ``sdfg``. A retired label is skipped."""
     for ext in external_calls(sdfg):
         held = choices.get(ext.name)
         if not held or ext.schedule not in dtypes.GPU_SCHEDULES or ext.standalone_sdfg is None:

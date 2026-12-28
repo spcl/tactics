@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Soundness gate for authored user moves (``docs/design/transformation-requests.rst``): checks cluster examples,
-cleanup fixed points, and corpus reference matches."""
+"""The soundness gate for authored moves (``docs/design/transformation-requests.rst``): cluster examples, cleanup fixed
+points and corpus reference matches."""
 
 import copy
 import inspect
@@ -52,8 +52,8 @@ def fixed_point_failure(session: Session, where: str) -> str:
 
 
 def applied_everywhere(session: Session, kind: str, where: str) -> tuple[int, list[str], dict[int, Session]]:
-    """Apply each offered site of ``kind`` on its own trial. Return the site count, the failures and the applied
-    trials by site number."""
+    """Apply each offered site of ``kind`` on its own trial. Returns the site count, the failures and the trials by site
+    number."""
     failures: list[str] = []
     trials: dict[int, Session] = {}
     moves = session.list_moves(kind)
@@ -73,8 +73,7 @@ def applied_everywhere(session: Session, kind: str, where: str) -> tuple[int, li
 
 
 def computes_like(session: Session, after: tuple[DaceProgram, dict[str, Any]], where: str) -> str:
-    """Empty when the session's program leaves the values ``after`` leaves in every argument, on one draw of random
-    inputs at :data:`~tactics.stages.requests.EXAMPLE_SIZE`, else why not."""
+    """Empty when the session's program and ``after`` leave the same argument values on one random input, else why not."""
     parameters = inspect.signature(after[0].f).parameters
     symbols = {str(v): EXAMPLE_SIZE for v in after[1].values() if isinstance(v, dace.symbolic.symbol)}
     rng = np.random.default_rng(GATE_SEED)
@@ -117,8 +116,8 @@ def example_failures(move: AuthoredMove, examples: list[Example], work_dir: Path
 def site_failures(
     session: Session, kind: str, inputs: dict[str, np.ndarray], reference: Reference
 ) -> tuple[int, list[str]]:
-    """Check 2 and 3 on one corpus kernel: every site offered, applied on its own trial, and the whole program run
-    against the bench's reference. Returns the count of sites and the failures."""
+    """Checks 2 and 3 on one corpus kernel: apply every site and run the program against the reference. Returns the site
+    count and the failures."""
     where = session.bench.kernel if session.bench is not None else "program"
     sites, failures, trials = applied_everywhere(session, kind, where)
     for index, trial in trials.items():

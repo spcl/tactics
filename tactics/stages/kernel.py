@@ -1,7 +1,6 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Stage 5, kernel optimization: render one kernel as a standalone CPF unit with one C entry, then build and validate
-``lib<kernel>.a``."""
+"""Stage 5: render one kernel as a standalone CPF unit with one C entry, then build and check ``lib<kernel>.a``."""
 
 from __future__ import annotations
 
@@ -86,9 +85,8 @@ ORACLE_TIMEOUT_S = 10.0
 
 @dataclass(slots=True)
 class KernelSource:
-    """The kernel's CPF translation unit, defining ``extern "C" <name>`` with parameters in ``abi_order``. A GPU
-    kernel CPF renders in two has the host launcher in ``unit`` and the ``__global__`` kernels and the launchers
-    it calls in ``device_unit``."""
+    """The kernel's CPF unit with ``extern "C" <name>``, parameters in ``abi_order``. A two-unit GPU kernel has the
+    launcher in ``unit`` and the device code in ``device_unit``."""
 
     name: str
     unit: Path
@@ -112,10 +110,8 @@ class KernelSource:
 
 @dataclass(slots=True)
 class KernelVerdict:
-    """A build built at ``fp_mode``, compared to the NumPy oracle and timed. ``within`` says whether its outputs pass
-    the bench's grade (:func:`~tactics.build.grading.grade_kernel`), the same band at every FP mode. ``md_rel`` is
-    the bench's max relative error. ``unchecked`` says why the kernel cannot run standalone (a symbol only the program
-    computes), so it was neither compared nor timed."""
+    """A build at ``fp_mode``, compared to the NumPy oracle and timed. ``within``: the outputs pass the bench grade.
+    ``md_rel``: the max relative error. ``unchecked``: why it cannot run standalone."""
 
     fp_mode: FpMode
     md_rel: float
@@ -139,17 +135,14 @@ def unchecked_verdict(fp_mode: FpMode, reason: str) -> KernelVerdict:
     return KernelVerdict(fp_mode, float("inf"), False, float("inf"), unchecked=reason)
 
 
-#: Why a kernel whose measuring child was killed goes unchecked: the kernel's OOM killer takes a child
-#: whose memory, bound to its slot's NUMA node, no longer fits beside what else that node holds. The kernel itself
-#: did nothing wrong.
+#: Why a killed measuring child leaves its kernel unchecked: the OOM killer, not the kernel.
 KILLED_REASON = (
     "its run alone was killed (signal 9), most likely out of memory on its NUMA node; the whole program checks it"
 )
 
 
 def killed_verdict(fp_mode: FpMode, failure: Failure) -> KernelVerdict | None:
-    """The unchecked verdict of a measurement whose child was killed by SIGKILL. ``None`` for any other failure:
-    a runaway child is killed too, but fails as a timeout."""
+    """The unchecked verdict for a child killed by SIGKILL. ``None`` for any other failure."""
     return unchecked_verdict(fp_mode, KILLED_REASON) if failure.signal == signal.SIGKILL else None
 
 
@@ -167,8 +160,8 @@ def abi_ready_copy(boundary: Boundary) -> dace.SDFG:
 
 
 def cpu_schedule(boundary: Boundary) -> dace.SDFG:
-    """The kernel copy the C++ unit renders: :func:`abi_ready_copy` finalized for the CPU, unspecialized (top-level
-    maps parallel, nested maps sequential, no CPU specialization pass): the moves are the kernel's only rewrites."""
+    """The CPU kernel copy the C++ unit renders: top-level maps parallel, nested maps sequential, no specialization.
+    Only the moves rewrite it."""
     sdfg = abi_ready_copy(boundary)
     pin_pure_without_library(sdfg)
     sdfg = finalize_for_target(sdfg, "cpu", specialize=False)
@@ -177,9 +170,8 @@ def cpu_schedule(boundary: Boundary) -> dace.SDFG:
 
 
 def gpu_schedule(boundary: Boundary) -> dace.SDFG:
-    """The kernel copy the CUDA or HIP unit renders: offloaded whole, so its arrays arrive as device pointers, then
-    finalized for the GPU, unspecialized (no GPU specialization pass, DaCe's default block size): the device moves
-    are the kernel's only rewrites."""
+    """The GPU kernel copy the CUDA or HIP unit renders: offloaded whole, no specialization. Only the device moves
+    rewrite it."""
     sdfg = abi_ready_copy(boundary)
     # placement offloaded the body already; DaCe's offloading takes only Default or CPU scopes and derives them again
     for node, _ in sdfg.all_nodes_recursive():
@@ -210,8 +202,7 @@ def build_gpu_archive(
     link: Sequence[str],
     includes: Sequence[str] = (),
 ) -> None:
-    """Build ``archive`` from ``units`` with ``backend``'s ``compiler``, at the backend's own flags when the sweep
-    passes none."""
+    """Build ``archive`` from ``units`` with ``backend``'s compiler. A sweep without flags uses the backend's."""
     chosen = flags if flags is not None else DEVICE_BASE_FLAGS[backend]()
     build_device_archive(units, archive, archive.with_suffix(".so"), compiler, [*chosen, *includes], link, backend)
 
@@ -222,8 +213,7 @@ def process_runtime_libraries() -> list[str]:
 
 
 def cpu_runtime_libraries(compiler: str) -> list[str]:
-    """What a program linking a CPU kernel's library links: the process's runtime (``compiler`` is unused because the
-    runtime is the process's)."""
+    """The libraries a program with a CPU kernel links: the process's runtime."""
     return process_runtime_libraries()
 
 
@@ -232,8 +222,7 @@ def gpu_runtime_libraries(backend: Backend, compiler: str) -> list[str]:
     return [*process_runtime_libraries(), *device_link_flags(backend, compiler)]
 
 
-#: A kernel archive builder: the units, the compiler, the sweep's flags (``None``: the backend default), the
-#: archive, the vendor libraries it calls and their headers.
+#: A kernel archive builder: units, compiler, flags (``None``: default), archive, vendor libraries and headers.
 BuildLibrary = Callable[[Sequence[Path], str, list[str] | None, Path, Sequence[str], Sequence[str]], None]
 
 #: The runtimes a program linking a kernel's library, built by one compiler, must link after its objects.
@@ -246,7 +235,8 @@ hip_runtime_libraries: RuntimeLibraries = functools.partial(gpu_runtime_librarie
 
 
 class KernelNumbers(Result):
-    """One measured kernel: the bench's grade of its outputs against the oracle, and its time per call. ``ungradeable`` says why the bench refuses the band at an output's accumulation length."""
+    """One measured kernel: the grade of its outputs and its time per call. ``ungradeable`` says why the bench refuses
+    the band."""
 
     md_rel: float
     within: bool
@@ -301,10 +291,9 @@ def measure_on_gpu(
     sizes: Mapping[str, SymbolValue],
     reps: int,
 ) -> KernelNumbers | Failure:
-    """The GPU twin, called in a freshly spawned interpreter: a child forked from a process that already holds a
-    device context cannot use the device. The comparison runs here, so this process never touches the device."""
-    # without a comparison there is nothing to grade: leave the outputs on the device, as the CPU path skips its
-    # snapshot when there is nothing to compare.
+    """The GPU twin in a fresh interpreter: a forked child cannot use the parent's device context. The comparison runs
+    there."""
+    # Without a comparison, leave the outputs on the device.
     names = list(src.boundary.outputs) if expected is not None else []
     with output_files(names) as files:
         call = DeviceCall(
@@ -351,16 +340,13 @@ GPU_FORMS: dict[Backend, KernelForm] = {
 
 
 def kernel_form(device: Device) -> KernelForm:
-    """How a kernel on ``device`` is scheduled, rendered, built and called. A GPU kernel in
-    the dialect of this machine's GPU backend."""
+    """How a kernel on ``device`` is scheduled, rendered, built and called."""
     return CPU_FORM if device is Device.CPU else GPU_FORMS[gpu_backend()]
 
 
 def persistent_loops(sdfg: dace.SDFG, device: Device, loops: AbstractSet[str]) -> int:
-    """Run the sequential loops of kernels labeled ``loops`` in the scheduled kernel ``sdfg`` as one persistent kernel
-    each (DaCe's ``MegakernelLoops``: on the GPU behind a runtime test that every kernel's work fits the resident
-    threads, with the per-launch loop as the fallback. On the CPU as one OpenMP team). The number of loops it fused, 0
-    for none."""
+    """Run the loops labeled ``loops`` as one persistent kernel each (DaCe's ``MegakernelLoops``). Returns the number
+    fused."""
     device_type = dtypes.DeviceType.GPU if device is Device.GPU else dtypes.DeviceType.CPU
     return MegakernelLoops(device_type, set(loops)).apply_pass(sdfg, {}) or 0
 
@@ -371,8 +357,8 @@ def line_block(entry: nodes.MapEntry, threads: int) -> list[int]:
 
 
 def with_megakernel_blocks(boundary: Boundary, loops: AbstractSet[str]) -> Boundary:
-    """Copy ``boundary`` and set 1-D megakernel thread-block sizes on unconfigured doalls inside ``loops`` so GPU
-    tiling does not conflict with the megakernel's 1-D launch."""
+    """A copy of ``boundary`` with 1-D thread blocks on unconfigured doalls in ``loops``, to match the 1-D megakernel
+    launch."""
     body = copy.deepcopy(boundary.standalone_sdfg)
     threads = MegakernelLoops().block_size
     for loop in body.all_control_flow_regions(recursive=True):
@@ -404,9 +390,8 @@ def thread_block_maps(sdfg: dace.SDFG) -> bool:
 
 
 def expand_device_reductions(sdfg: dace.SDFG) -> bool:
-    """Expand each reduction that is a GPU kernel of its own as CPF would (``pure``: a kernel over the results, each
-    thread reducing one). Few results (a size declared small, as a block count) leave the device idle, so a loop runs
-    over them instead and one kernel reduces each on all threads. Whether there was one."""
+    """Expand each reduction that is its own GPU kernel as CPF would (``pure``). Few results get a loop with one kernel
+    each. Returns whether there was one."""
     reductions = [
         (node, state)
         for node, state in sdfg.all_nodes_recursive()
@@ -429,9 +414,8 @@ def expand_device_reductions(sdfg: dace.SDFG) -> bool:
 
 
 def with_default_blocks(sdfg: dace.SDFG) -> None:
-    """Give every GPU kernel of ``sdfg`` that sets no thread block and holds no thread-block doall DaCe's default
-    block as a 1-D block, so the size is part of the program instead of DaCe's warned codegen fallback. A reduction that
-    is a kernel of its own is expanded first, as CPF would (``pure``), for the kernels it launches."""
+    """Give every GPU kernel without a thread block the 1-D default block, so the program states it. Own reductions are
+    expanded first."""
     if expand_device_reductions(sdfg):
         infer_types.set_default_schedule_and_storage_types(sdfg, None)
     threads = math.prod(int(size) for size in str(dace.Config.get("compiler", "cuda", "default_block_size")).split(","))
@@ -457,9 +441,8 @@ def scheduled_kernel(
     persistent: AbstractSet[str] = frozenset(),
     edits: Sequence[ScheduleEdit] = (),
 ) -> dace.SDFG:
-    """The body of kernel ``ext`` as its unit is rendered from: scheduled for its device, the loops labeled
-    ``persistent`` run as one persistent kernel each (:func:`persistent_loops`), then the ``edits`` of the schedule
-    phase applied in order."""
+    """The kernel body that the unit renders: scheduled for its device, persistent loops fused, then the schedule
+    ``edits`` in order."""
     device = kernel_device(ext)
     if persistent and device is Device.GPU:
         boundary = with_megakernel_blocks(boundary, persistent)
@@ -472,9 +455,8 @@ def scheduled_kernel(
                 f"has {sorted(blocks)}"
             )
     elif device is Device.GPU and launches(sdfg) > 1 and not thread_block_maps(sdfg):
-        # one scope is one kernel: its doalls (a branch of each, a run of them) launch as one persistent kernel.
-        # shortcut: DaCe's megakernel takes flat kernels only, so a body with thread-block maps (a block reduction)
-        # launches per doall; upgrade when MegaKernelOptimization keeps an inner block's size
+        # One scope is one persistent kernel. shortcut: DaCe's megakernel takes flat kernels only, so a body with
+        # thread-block maps launches per doall. Upgrade when MegaKernelOptimization keeps an inner block size.
         MegaKernelOptimization().apply_pass(sdfg, {})
     apply_edits(sdfg, edits)
     if device is Device.GPU:
@@ -483,8 +465,7 @@ def scheduled_kernel(
 
 
 def round_halves_in_the_language(sdfg: dace.SDFG) -> None:
-    """Drop FP-Arena's ``round_to_half`` calls from ``sdfg``. DaCe's half converts a double through float, which rounds
-    twice. The kernel's text has ``_Float16``, which rounds a double once by itself, and no FP-Arena header."""
+    """Drop FP-Arena's ``round_to_half`` calls: DaCe's half rounds a double twice, ``_Float16`` rounds once."""
     for node, _ in sdfg.all_nodes_recursive():
         if isinstance(node, nodes.Tasklet) and "round_to_half(" in node.code.as_string:
             node.code = CodeBlock(re.sub(r"\b(fp_arena::)?round_to_half\(", "(", node.code.as_string), node.language)
@@ -498,11 +479,10 @@ def schedule_kernel(
     edits: Sequence[ScheduleEdit] = (),
     manual: bool = False,
 ) -> KernelSource:
-    """The kernel for the device stage 4 placed ``ext`` on, rendered by CPF into ``<out_dir>/<kernel>.cpp``,
-    ``.cu`` or ``.hip``, whose one entry is ``ext``'s symbol (:func:`scheduled_kernel`). In the ``manual``
-    synchronization mode the body passes :func:`check_happens_before` first, and its streams run concurrently.
+    """Render the kernel for its device into ``<out_dir>/<kernel>.cpp``, ``.cu`` or ``.hip``. ``manual`` synchronization
+    checks happens-before first and runs streams concurrently.
 
-    :raises ValueError: In the manual mode, the body holds a race no sync orders."""
+    :raises ValueError: In manual mode, the body has a race that no sync orders."""
     device = kernel_device(ext)
     form = kernel_form(device)
     sdfg = scheduled_kernel(ext, boundary, persistent, edits)
@@ -533,8 +513,7 @@ def schedule_kernel(
 
 
 def kernel_text(src: KernelSource) -> str:
-    """The kernel's source as one text: the host unit, then, for a GPU kernel CPF rendered in two, the marker line
-    and the device unit."""
+    """The kernel source as one text: the host unit, then the marker and the device unit."""
     if src.device_unit is None:
         return src.unit.read_text()
     return f"{src.unit.read_text()}\n{DEVICE_UNIT_MARKER}\n{src.device_unit.read_text()}"
@@ -559,10 +538,8 @@ def kernel_runtime_libraries(src: KernelSource, compiler: str) -> list[str]:
 
 
 def use_kernel_library(ext: ExternalCall, lib_path: Path, src: KernelSource, runtime_libraries: Sequence[str]) -> None:
-    """Point ``ext`` at a built library and the runtimes it needs, and select the extern-call expansion. The
-    prototype is the unit's own parameter list: the parent's symbol types may be narrower than the entry's. A half
-    is declared by DaCe's name for it: the program passes ``dace::float16`` and CPF lowers that name back to the
-    unit's ``_Float16``."""
+    """Point ``ext`` at a built library and select the extern-call expansion. The prototype is the unit's parameter
+    list. A half is declared as ``dace::float16``."""
     ext.lib_path, ext.symbol, ext.abi_order = str(lib_path), src.symbol, list(src.abi_order)
     ext.signature = re.sub(r"\b_Float16\b", dace.float16.ctype, raw_signature(src.unit.read_text(), src.symbol))
     ext.link_flags = list(runtime_libraries)
@@ -579,11 +556,9 @@ class Workload:
 
 @dataclass(frozen=True, slots=True)
 class Probe:
-    """What a build of a kernel is measured on: timed on ``timed``, compared on ``checked`` to the ``oracle`` outputs
-    of those inputs. ``checked`` is ``timed`` unless the oracle cannot finish at the timed sizes. A kernel checked at
-    a smaller size is timed without a comparison. ``unchecked`` says why the oracle finished at no size: such a kernel
-    goes unchecked, and the whole program checks it. ``lengths`` is each output's accumulation length at the checked
-    sizes (:func:`~tactics.ir.accumulation.accumulation_lengths`). An output without one takes the bench's default."""
+    """What a kernel build is measured on: timed on ``timed``, compared on ``checked`` to ``oracle``. A smaller check
+    size means no comparison at the timed size. ``unchecked`` says why no oracle finished. ``lengths`` are the
+    accumulation lengths per output."""
 
     timed: Workload
     checked: Workload
@@ -597,8 +572,7 @@ class Probe:
 
 
 def outermost_name(sdfg: dace.SDFG, name: str) -> str:
-    """The container of the top SDFG that ``name`` of nested ``sdfg`` is written into, through each parent's output
-    connector of that name."""
+    """The container of the top SDFG that ``name`` of nested ``sdfg`` is written into."""
     while sdfg.parent_nsdfg_node is not None and sdfg.parent is not None:
         state, node = sdfg.parent, sdfg.parent_nsdfg_node
         edge = next((e for e in state.out_edges(node) if e.src_conn == name), None)
@@ -610,8 +584,7 @@ def outermost_name(sdfg: dace.SDFG, name: str) -> str:
 
 
 def unspecified_outputs(boundary: Boundary) -> list[str]:
-    """The outputs of ``boundary`` whose values the kernel does not define: the tag scratch a ``ScatterConflictCheck``
-    writes (DaCe: never read before it is written, and it may carry stale values), which no oracle can predict."""
+    """The outputs the kernel leaves undefined, such as the tag scratch of ``ScatterConflictCheck``."""
     names: list[str] = []
     for node, state in boundary.standalone_sdfg.all_nodes_recursive():
         if not isinstance(node, ScatterConflictCheck):
@@ -625,8 +598,7 @@ def unspecified_outputs(boundary: Boundary) -> list[str]:
 
 
 def checked_probe(boundary: Boundary, timed: Workload, checked: Workload, oracle: dict[str, np.ndarray]) -> Probe:
-    """A probe compared on ``checked``, with the accumulation length of each output at its sizes. An output whose
-    values the kernel leaves undefined (:func:`unspecified_outputs`) is not compared."""
+    """A probe on ``checked`` with accumulation lengths. Undefined outputs are not compared."""
     unspecified = unspecified_outputs(boundary)
     oracle = {name: array for name, array in oracle.items() if name not in unspecified}
     arrays = {**checked.inputs, **oracle}
@@ -645,12 +617,8 @@ def full_probe(
     sizes: Mapping[str, SymbolValue],
     bench: Sequence[Mapping[str, np.ndarray]] = (),
 ) -> Probe:
-    """A probe at ``sizes`` with no timeout: the oracle runs interpreted in this process (:func:`run_oracle`),
-    however long that takes. Only callers without a time budget use this (``Session.kernel_probe`` when the session
-    names no ``check_sizes``). Everywhere else :func:`bounded_probe` caps the oracle at :data:`ORACLE_TIMEOUT_S`. An
-    oracle that raises leaves the kernel unchecked, as in :func:`bounded_probe`: the seeded inputs can be outside its
-    domain (an intermediate index array filled as a permutation of its own length subscripts a shorter array).
-    ``bench`` is the bench's data :func:`make_inputs` takes the program's arguments from."""
+    """A probe at ``sizes`` without timeout. The oracle runs in this process. Use it only without a time budget:
+    :func:`bounded_probe` caps the oracle. A failing oracle leaves the kernel unchecked."""
     timed = Workload(make_inputs(boundary, sizes, bench=bench), sizes)
     try:
         oracle = run_oracle(prep, boundary, timed.inputs, sizes)
@@ -668,12 +636,12 @@ def bounded_probe(
     bench: Sequence[Mapping[str, np.ndarray]] = (),
     known_failure: str = "",
 ) -> Probe:
-    """Build a probe bounded by :data:`ORACLE_TIMEOUT_S` per size, running the oracle at ``check_sizes`` and
-    optionally at ``sizes`` when estimated to finish in time.
+    """Build a probe with the oracle capped at :data:`ORACLE_TIMEOUT_S` per size. It runs at ``check_sizes``, and at
+    ``sizes`` when that fits.
 
-    :param full: Whether to attempt oracle evaluation at ``sizes``.
-    :param bench: Whole-program benchmark arrays used to populate matching inputs.
-    :param known_failure: Prior check-size failure reason. Skips re-running the oracle when non-empty."""
+    :param full: Also try the oracle at ``sizes``.
+    :param bench: Benchmark arrays that fill matching inputs.
+    :param known_failure: An earlier failure at check size. It skips the oracle."""
     timed = Workload(make_inputs(boundary, sizes, bench=bench), sizes)
     checked = Workload(make_inputs(boundary, check_sizes, bench=bench), check_sizes)
     if known_failure:
@@ -693,8 +661,8 @@ def bounded_probe(
 
 
 def measure_kernel(archive: Path, src: KernelSource, probe: Probe, reps: int, fp_mode: FpMode) -> KernelVerdict:
-    """Call the twin's C entry in an isolated child (forked for a CPU kernel, spawned for a GPU kernel): one run
-    compared to the oracle, then ``reps`` timed runs. A crash or timeout comes back as a verdict with ``error`` set."""
+    """Call the C entry in an isolated child, forked for CPU and spawned for GPU: one compared run, then ``reps`` timed
+    runs. A crash or timeout sets ``error``."""
     if probe.unchecked:
         return unchecked_verdict(fp_mode, probe.unchecked)
     measure, shared = kernel_form(src.device).measure, archive.with_suffix(".so")
