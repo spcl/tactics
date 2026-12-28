@@ -1771,21 +1771,21 @@ def cast(episode: str, kernel: str, array: str) -> None:
 
 
 # Reproducer (never remove): finalize refused every cast, as its entry declared the argument at the kernel's precision.
-# viterbi answers a path of state indices, which rounding its log probabilities to float32 leaves as it is.
+# tsvc_2_s441 reads d for its sign alone, which rounding to float32 leaves as it is.
 @pytest.mark.judge
 def test_the_judge_passes_a_cast_library_the_narrow_type_its_requests_say(loaded: None, cast_judge: str) -> None:
-    episode, kernel = "episode-cast", "viterbi"
-    permute = {"action": "permute", "array": "log_trans", "order": ["i1", "i0"]}
-    cast(episode, kernel, "log_trans")
-    moved = post("apply_move", episode, kernel, kind="relayout", labels=[], operation=permute).answer["result"]
+    episode, kernel = "episode-cast", "tsvc_2_s441"
+    block = {"action": "block", "array": "d", "digit": "i0", "factor": 8, "into": ["ib", "ii"]}
+    cast(episode, kernel, "d")
+    moved = post("apply_move", episode, kernel, kind="relayout", labels=[], operation=block).answer["result"]
     assert moved["status"] == "applied", moved
 
     final = post("finalize", episode, kernel).answer["result"]
     grade = graded(cast_judge, kernel, final)
     without = graded(cast_judge, kernel, {**final, "requests": {}})
 
-    assert final["requests"] == {"operations": [{"action": "cast", "array": "log_trans", "to": "fp32"}, permute]}
-    assert "const float *__restrict__ log_trans" in final["source"], final["source"]
+    assert final["requests"] == {"operations": [{"action": "cast", "array": "d", "to": "fp32"}, block]}
+    assert "const float *__restrict__ d" in final["source"], final["source"]
     assert grade.build_ok is True and grade.correct is True, grade.detail
     assert without.correct is not True, "the grade does not depend on the requests"
 
