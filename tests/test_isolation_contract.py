@@ -209,9 +209,7 @@ class KilledForm:
 def test_a_killed_kernel_check_is_unchecked_and_a_crash_is_still_a_failure(
     monkeypatch: pytest.MonkeyPatch, failure: Failure
 ) -> None:
-    """Issue #126: poisson_cg_3d's extcall_for0, about 63 GB in its check child at XL, was killed on its slot's NUMA
-    node, and the agent was told to fix the kernel. A kill now says the whole program checks it; a segfault still
-    asks for a fix."""
+    """#126: an OOM-killed check was reported as a kernel bug. A kill means unchecked, a segfault still asks for a fix."""
     workload = Workload({}, {})
     probe = Probe(workload, workload, {})
     src = cast(KernelSource, SimpleNamespace(device=Device.CPU))
@@ -356,9 +354,7 @@ def test_a_child_keeps_its_callers_mask_when_libomp_is_initialized() -> None:
 # Reproducer: timing child inherited libomp's one-core mask (#75)
 @needs_affinity
 def test_a_child_runs_on_the_session_cores_when_openmp_bound_the_caller_to_one() -> None:
-    """libomp binds the thread that starts it to the first place, often one CPU; a child given that mask would run
-    its whole team on one core and time the program tens of times slower (spcl/tactics#75). In a spawned process, as
-    above."""
+    """#75: libomp binds its starting thread to one CPU. A child must not inherit that mask."""
     with multiprocessing.get_context("spawn").Pool(1) as pool:
         full, bound, child = pool.apply(child_mask_after_openmp_bound_the_caller)
 
@@ -426,8 +422,7 @@ def build_and_report_mappings(answers: Any, folder: str) -> None:
 # Reproducer: loading the timed program bound the caller to one core (#99)
 @needs_affinity
 def test_building_a_program_to_time_maps_neither_it_nor_an_openmp_runtime_into_the_caller(tmp_path: Path) -> None:
-    """Loading the program maps libomp here, which with OMP_PROC_BIND or OMP_PLACES binds this process to one core
-    and every child it forks with it (spcl/tactics#99); only the timing child may load it."""
+    """#99: loading the program maps libomp, which can bind this process to one core. Only the timing child loads it."""
     built, newly_mapped, library = in_fresh_process(build_and_report_mappings, str(tmp_path))
 
     assert built

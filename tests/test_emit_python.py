@@ -475,8 +475,7 @@ def two_state_body(name: str) -> dace.SDFG:
 
 
 def test_a_nested_map_reusing_the_outer_map_parameter_keeps_both_iterators() -> None:
-    """A nest inside a map over ``__i0`` maps over ``__i0`` again (legal: map parameters are scoped). Emitted inline,
-    the inner loop would overwrite the outer iterator, so the inner one is renamed."""
+    """A nest may map over ``__i0`` again inside a map over ``__i0``. Inline emission must rename the inner one."""
     inner = dace.SDFG("row")
     inner.add_symbol("M", dace.int64)  # first: an array's shape declares an undeclared symbol int
     inner.add_array("x", [M], dace.float64)
@@ -657,8 +656,8 @@ def scatter_check_sdfg() -> dace.SDFG:
 def test_a_scatter_conflict_check_is_one_numpy_call_not_a_scratch_sized_by_the_data(
     idx: list[int], expected: int
 ) -> None:
-    """The check's own expansion sizes a tag array from ``max(idx)``, which the caller cannot allocate; the oracle
-    flags a repeated non-negative value directly and skips a negative one, as the expansion does."""
+    """The expansion's tag array has a data-dependent size that no caller can allocate. The oracle flags repeated
+    non-negative values itself."""
     values = np.array(idx, dtype=np.int64)
 
     call, source = emit_and_run(scatter_check_sdfg(), {"idx": values}, {"N": len(idx)})
@@ -966,8 +965,7 @@ def test_a_nest_that_writes_a_row_through_a_resolution_leaves_the_row_the_compil
 
 # Reproducer: emitter refused the pure Dot's WCR under a map (#80, gramschmidt)
 def test_a_pure_dot_expansion_under_a_map_adds_its_value_to_what_the_target_held() -> None:
-    """#80: gramschmidt's ``inline-library[lib_blas0]``. The pure Dot sets ``_result = 0``, then accumulates into it
-    with the same WCR the outer edge has; the emitter refused it as ``writes through a write-conflict resolution``."""
+    """#80: the emitter refused the pure Dot, which accumulates with the same WCR as the outer edge."""
     sdfg = dace.SDFG("dot_rows")
     sdfg.add_array("x", [M, N], dace.float64)
     sdfg.add_array("y", [M, N], dace.float64)
@@ -1001,9 +999,8 @@ def gramschmidt(A: dace.float64[M, N], Q: dace.float64[M, N], R: dace.float64[N,
 
 # Reproducer: oracle raised UnboundLocalError on a WCR-only scalar (#80, gramschmidt)
 def test_a_transient_scalar_no_other_node_writes_starts_from_the_identity_on_each_loop_iteration() -> None:
-    """#80, gramschmidt after ``inline-library[lib_blas0]``: the pure Dot adds into the transient ``nrm`` through an outer
-    WCR, and nothing else writes ``nrm``. Reading it first raised ``UnboundLocalError`` in the oracle, and would carry the
-    last column's norm into the next."""
+    """#80: nothing but the Dot's WCR writes the transient ``nrm``. The oracle must start it from the identity in each
+    iteration."""
     session = Session(gramschmidt.to_sdfg(simplify=True))
     session.canonicalize()
     assert session.apply_move("inline-library", ("lib_blas0",)).status.name == "APPLIED"

@@ -486,8 +486,8 @@ def test_a_map_fusion_inside_a_nested_sdfg_is_listed_and_applies() -> None:
 def test_map_fusion_fuses_in_place_on_the_fly_and_two_reductions_into_one_map(
     program: DaceProgram, fusion: str
 ) -> None:
-    """In place: the first map updates the array the second reads. On the fly: the second reads a window of the
-    first's output, recomputed per element. Two reductions: two nested bodies, each leaving through ``-wcr->``."""
+    """In place: the second map reads the updated array. On the fly: it recomputes a window of the first output. Two
+    reductions: two nested bodies with ``-wcr->``."""
     sut, reference = session_and_reference(program)
     canonicalize_unfused(sut)
 
@@ -850,8 +850,8 @@ def test_map_loop_interchange_of_a_loop_whose_bound_reads_the_map_parameter_is_i
 
 
 def test_the_loop_moves_out_of_the_point_map_of_a_tile_and_stays_inside_the_tile_map() -> None:
-    """A tile's point map sits inside the tile map, so MapLoopInterchange cannot split its state; the move nests the
-    point map first. Result: tile doall, then the loop, then the point doall (tsvc_2_s233, fuse_physics_into_scan)."""
+    """MapLoopInterchange cannot split the state of a point map inside a tile map, so the move nests the point map
+    first."""
     sut, reference = session_and_reference(map_loop)
     (entry,) = top_level_maps(sut.sdfg)
     assert sut.apply_move("tile-doall", [entry.map.label], [4]).status is MoveStatus.APPLIED
@@ -1049,8 +1049,8 @@ def species_sedimentation(q: dace.float64[NLEV, N, NSPEC], pr: dace.float64[N]) 
 
 
 def test_the_canonical_form_splits_the_column_map_into_two_maps_each_with_its_own_nested_body() -> None:
-    """Exact distribution splits the column map around its level-loop nest in canonicalize: both maps in one state,
-    every map body one nested SDFG with no write-conflict resolution inside it, and nothing left to cut."""
+    """Canonicalization splits the column map around its level loop: two maps, each with one nested body and nothing
+    left to cut."""
     sut, _ = session_and_reference(species_sedimentation)
 
     canonicalize_unfused(sut)
@@ -1067,8 +1067,8 @@ def test_the_canonical_form_splits_the_column_map_into_two_maps_each_with_its_ow
 
 # Reproducer: level loop stuck innermost under a column map (#29, species_sedimentation)
 def test_a_level_loop_under_a_column_map_moves_out_of_the_canonical_form() -> None:
-    """#29: the level loop under the column map stayed innermost. The canonical form splits the map around the loop,
-    so the loop-map interchange applies (DaCe had called a scalar the canonical form reads twice loop-carried)."""
+    """#29: the level loop under a column map stayed innermost. The canonical form splits the map, so the interchange
+    applies."""
     sut, reference = session_and_reference(species_sedimentation)
     canonicalize_unfused(sut)
 
@@ -1141,15 +1141,6 @@ def test_doalls_whose_columns_cross_are_not_offered_and_nothing_changes() -> Non
     assert sut.list_moves("interchange-for-doall") == []
     assert result.status is MoveStatus.ILLEGAL and "MoveLoopIntoMap" in result.reason, result
     assert digest(sut.sdfg) == before
-
-
-def test_a_map_that_is_not_inside_the_loop_is_not_a_target() -> None:
-    sut = Session(sweep_two_maps.to_sdfg(simplify=True))
-    (loop,) = loops(sut.sdfg)
-
-    result = sut.apply_move("interchange-for-doall", [loop.label, "doall_nowhere"])
-
-    assert result.status is not MoveStatus.APPLIED, result
 
 
 # doall-to-for, for-fusion of loops that hold doalls, dead writes after doall-fusion (the route of

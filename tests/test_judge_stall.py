@@ -4,8 +4,8 @@
 # pyright: reportGeneralTypeIssues=false
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""What keeps a dozen agents moving on one judge: a library call keeps its implementation from the first call to the
-oracle, the oracle's cost is bounded, a long call's work survives its stop, and feedback rebuilds only what changed."""
+"""What keeps many agents moving on one judge: stable library implementations, a bounded oracle, work that survives a
+stop and rebuilds of changed kernels only."""
 
 import os
 import re

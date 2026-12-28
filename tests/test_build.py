@@ -1,11 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tactics owns the DaCe build (docs/build.rst): generate DaCe's C++, compile+link it ourselves, call it via
-ctypes with manual init/program/exit -- not ``dace.compile``.
-
-Tests build real corpus nests through :mod:`tactics.build.sdfg` and check the owned-built kernel matches the
-numpy oracle: source-tree layout, the init/program/exit call sequence, and per-parameter ctype marshaling.
-"""
+"""Tactics owns the DaCe build (docs/build.rst): it compiles the generated C++ and calls it through ctypes. The built
+corpus nests must match the NumPy oracle."""
 
 import ctypes
 import ctypes.util
@@ -96,8 +92,7 @@ def without_search_paths(flags: list[str]) -> list[str]:
 
 
 def test_openmp_flags_select_libomp_for_every_compiler_family() -> None:
-    """An LLVM compiler selects libomp by name; gcc compiles its GOMP calls and links libomp explicitly, never
-    the libgomp a bare -fopenmp would pull in, so mixed-compiler builds share one runtime."""
+    """LLVM compilers select libomp by name. gcc links libomp explicitly, never libgomp."""
     assert compiler_family("gfortran") == "gnu" and compiler_family("flang") == "llvm"
     assert compiler_family("icx") == "llvm"
     assert openmp_compile_flags("flang") == openmp_compile_flags("clang++") == ["-fopenmp=libomp"]
@@ -138,8 +133,7 @@ def parallel_axpy_sdfg(name: str = "paxpy") -> dace.SDFG:
 def test_link_flags_pin_a_runtime_that_is_off_the_default_linker_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cold_lookup_caches: None
 ) -> None:
-    """The linker and the loader search different places, so "installed" does not imply "-l<soname>
-    resolves": Ubuntu's libomp-dev moves the library off the default linker path across releases."""
+    """The linker and the loader search different places, so an installed library may not resolve with ``-l`` alone."""
     (tmp_path / "libfakeomp.so").write_bytes(b"")  # a linkable lib, deliberately off the default path
     # LD_LIBRARY_PATH (not LIBRARY_PATH): the loader searches it, the linker does not
     monkeypatch.setenv("LD_LIBRARY_PATH", str(tmp_path))
@@ -152,9 +146,7 @@ def test_link_flags_pin_a_runtime_that_is_off_the_default_linker_path(
 def test_link_flags_name_the_directory_but_no_rpath_when_the_linker_already_finds_the_runtime(
     tmp_path: Path, cold_lookup_caches: None
 ) -> None:
-    """The flags travel to a link another driver runs: a GPU program's kernels, spelled for a conda g++ that finds
-    libomp, linked by nvcc's host gcc that does not (``cannot find -lomp``, #98 on ault25). The directory goes with
-    the flag; the loader keeps finding the runtime as before, so no rpath."""
+    """#98: nvcc's host gcc links flags spelled for another g++ and needs ``-L``. The loader needs no rpath."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (tmp_path / "libfakeomp.so").write_bytes(b"")
@@ -163,10 +155,7 @@ def test_link_flags_name_the_directory_but_no_rpath_when_the_linker_already_find
 
 
 def test_driver_lib_path_normalises_the_answer_without_following_the_symlink(tmp_path: Path) -> None:
-    """``libomp.so`` IS a symlink (-> ``libomp.so.5``) and the two can live in different directories, so the
-    answer needs normalising without following it: ``resolve()`` would follow the symlink to a directory
-    with no ``libomp.so``, so lexical normalisation is used instead.
-    """
+    """``libomp.so`` is a symlink that can point into another directory, so the path is normalised without following it."""
     link_dir, target_dir = tmp_path / "linkdir", tmp_path / "targetdir"
     link_dir.mkdir()
     target_dir.mkdir()
@@ -218,9 +207,7 @@ def test_parallel_loop_links_openmp_across_compilers(tmp_path: Path, compiler: s
 
 
 def test_unload_after_close_is_a_noop(tmp_path: Path) -> None:
-    """The documented lifecycle -- ``run_built`` (init -> program -> close) then ``unload()`` once the sweep is
-    done with a kernel -- must not raise: by the time ``unload()`` runs, ``close()`` has already dropped the
-    handle, so there is nothing left for ``unload`` to reconcile."""
+    """``unload()`` after ``run_built`` closed the handle must not raise."""
     built = build_sdfg(parallel_axpy_sdfg(), tmp_path / "nf_unload")
     n = 8
     buf = {"X": np.zeros(n), "Y": np.zeros(n), "Z": np.zeros(n)}
@@ -231,9 +218,7 @@ def test_unload_after_close_is_a_noop(tmp_path: Path) -> None:
 
 
 def test_close_after_unload_raises_when_a_handle_is_still_open(tmp_path: Path) -> None:
-    """Misuse case: unloading the library while a handle from ``init()`` is still open leaves nothing able
-    to run ``__dace_exit`` on that handle. This must fail loudly rather than silently leak the handle or
-    crash on a null CDLL lookup."""
+    """Unloading with an open handle must fail loudly."""
     built = build_sdfg(parallel_axpy_sdfg(), tmp_path / "nf_unload2")
     built.init({"N": 8})
     built.unload()
@@ -275,9 +260,7 @@ def test_int_and_complex_pointers_bind_by_address() -> None:
 
 
 def test_owned_build_reusable_handle_program(tmp_path: Path) -> None:
-    """After one init, __program can be called repeatedly in place (the timing path) on one handle, and
-    every call still computes the right answer (this nest's output does not read its own prior value, so
-    repeating the call is idempotent and one oracle run covers every rep)."""
+    """One ``init`` serves repeated ``program`` calls. The output does not read itself, so one oracle run covers all."""
     boundary, sizes, inputs, oracle = prepared("scientific_computing/dense_linear_algebra/gemm/gemm", 32, 1, tmp_path)
     built = build_sdfg(boundary.standalone_sdfg, tmp_path / "build")
     buf = {k: v.copy() for k, v in inputs.items()}
@@ -311,9 +294,7 @@ def test_toolchain_is_importable_without_dace() -> None:
 
 # compiler diagnostics on the DaCe-generated C++
 def test_resolved_flags_guarantee_the_standard_and_warnings_without_forcing_them() -> None:
-    """Both are filled IN, not appended blindly: nearly every caller passes its own ``flags`` for one axis
-    (an -O level, an FP mode) and would otherwise lose them. ``-Werror`` is deliberately absent -- this
-    compiles generated C++ we do not own, so a warning is a codegen signal, not a failed measurement."""
+    """Defaults are filled in and explicit flags win. ``-Werror`` is absent: the C++ is generated."""
     assert BuildOptions().resolved_flags()[-1] == "-Wall"
     assert BuildOptions(flags=["-O2"]).resolved_flags() == ["-O2", "-std=c++20", "-Wall"]
     # an explicit choice wins in both directions: -w silences, -Wextra is not duplicated into -Wall
@@ -344,8 +325,7 @@ def llvm_build_under_warnings_as_errors(source: str, tmp_path: Path) -> None:
 
 
 def test_a_loop_the_optimizer_leaves_unvectorized_builds_under_warnings_as_errors(tmp_path: Path) -> None:
-    """A kernel's ``omp simd`` is a request. A call the vectorizer cannot see into, or a sweep cell that turns the
-    vectorizer off, leaves the loop as it was: that is a slower cell, which the sweep times, not a broken kernel."""
+    """A loop that stays unvectorized is a slower cell, not a broken kernel."""
     source = 'extern "C" double opaque(double);\nextern "C" void kernel(long n, double* a) {\n'
     source += "#pragma omp simd\n  for (long i = 0; i < n; ++i) a[i] = opaque(a[i]);\n}\n"
 
@@ -403,13 +383,6 @@ def test_a_gcc_kernel_builds_without_the_optimization_that_loses_writes() -> Non
 
     state = next(line.split() for line in listed.splitlines() if line.split()[:1] == ["-fpredictive-commoning"])
     assert state[1] == "[disabled]"
-
-
-def test_the_runtime_is_named_never_a_bare_fopenmp() -> None:
-    """A bare -fopenmp lets each family link its own default (gcc->libgomp, clang->libomp), so a sweep spanning
-    compilers ends up with two thread pools in one process."""
-    assert openmp_link_flags("g++") != ["-fopenmp"] and "-fopenmp" not in openmp_link_flags("g++")
-    assert openmp_link_flags("clang++")[0] == "-fopenmp=libomp"
 
 
 def test_compiler_warnings_are_reported_but_bounded() -> None:

@@ -4,9 +4,8 @@
 # pyright: reportGeneralTypeIssues=false
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""Kernel optimization on five tiny kernels: the default kernel is a standalone CPF unit, its one C entry takes
-CPF's argument order with the types ``ExternalCall`` declares, ``lib<kernel>.a`` defines that entry, and every
-built kernel matches its NumPy oracle."""
+"""Kernel optimization on tiny kernels: a standalone CPF unit with one C entry, ``lib<kernel>.a`` and a match with the
+NumPy oracle."""
 
 import json
 import os
@@ -208,9 +207,7 @@ def test_the_default_kernel_is_a_standalone_cpf_unit(tmp_path: Path, program: Da
 
 
 def test_the_cpu_kernel_renders_the_unspecialized_form_so_a_scatter_sums_with_atomics(tmp_path: Path) -> None:
-    """Tactics renders a kernel without DaCe's CPU specialization: the moves are its only rewrites. A scatter
-    reduction stays the canonical form's WCR, which CPF renders as one atomic update per iteration of one parallel
-    loop; the specialized form range-privatizes ``h`` per thread, with barriers between its phases."""
+    """Tactics skips DaCe's CPU specialization, so a scatter stays one parallel loop with atomic updates."""
     _, ext, boundary = lowered_kernel(scattered)
 
     text = schedule_kernel(ext, boundary, tmp_path).unit.read_text()
@@ -238,8 +235,7 @@ def test_the_gpu_schedule_puts_every_argument_array_on_the_device_and_copies_not
 def test_a_gpu_kernel_is_a_host_and_a_device_unit_whose_entry_matches_the_external_call_prototype(
     tmp_path: Path, program: DaceProgram
 ) -> None:
-    """After stage 4 places the kernel on the GPU, stage 5 renders the GPU language with the same entry the parent
-    calls: the host unit holds the entry, the device unit the kernels and the launchers the entry calls."""
+    """The GPU kernel has the entry the parent calls: the host unit holds it, the device unit the kernels and launchers."""
     api = gpu_backend()
     suffix = GPU_FORMS[api].suffix
     sdfg, ext, boundary = gpu_lowered_kernel(program)
@@ -277,9 +273,8 @@ def test_a_length_one_device_array_input_is_a_device_pointer_in_the_prototype(tm
 
 
 def test_the_unit_defines_one_entry_in_cpf_order_not_manifest_order(tmp_path: Path) -> None:
-    """The entry takes CPF's order (arrays by name, then scalars by name). For ``vadd`` the output ``a``
-    sorts before the inputs, so the manifest's role order differs -- binding by it would swap same-typed
-    pointers silently."""
+    """CPF orders arrays by name, then scalars. ``vadd``'s output ``a`` comes first, so binding by manifest order would
+    swap pointers."""
     _, ext, boundary = lowered_kernel(vadd)
 
     src = schedule_kernel(ext, boundary, tmp_path)
@@ -294,9 +289,7 @@ def test_the_unit_defines_one_entry_in_cpf_order_not_manifest_order(tmp_path: Pa
 def test_the_entry_declares_each_parameter_as_the_external_call_prototype_does(
     tmp_path: Path, program: DaceProgram
 ) -> None:
-    """C linkage matches on the name alone, so a prototype/definition type mismatch links cleanly and
-    corrupts the call: an ``int`` symbol must arrive as the ``int64_t`` the parent declares, an array as a
-    pointer, and the read-only scalar ``alpha`` by value."""
+    """C linkage matches names only, so a type mismatch links and corrupts the call."""
     sdfg, ext, boundary = lowered_kernel(program)
     src = schedule_kernel(ext, boundary, tmp_path)
     use_kernel_library(ext, tmp_path / "unused.a", src, [])
@@ -324,8 +317,7 @@ def test_a_read_only_scalar_input_crosses_the_boundary_by_value(tmp_path: Path) 
 
 @pytest.mark.e2e
 def test_the_program_hands_a_length_one_host_array_to_the_kernel_as_a_pointer_to_its_element(tmp_path: Path) -> None:
-    """``alpha`` is a length-1 array in host memory: the prototype takes it by pointer, as the entry does, the call
-    passes the address of the parent's copy of its element, and the program's output matches NumPy."""
+    """A length-1 host array passes by pointer: the call takes the address of the parent's copy."""
     sdfg, ext, boundary = lowered_kernel(scaled_by_cell)
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
     archive = build_kernel_library(src, "g++", None, tmp_path / "lib")
@@ -426,9 +418,7 @@ def test_the_built_kernel_matches_its_numpy_oracle_bit_for_bit(
 
 @pytest.mark.e2e
 def test_a_reduction_kernel_matches_its_oracle_within_the_dtype_floor(tmp_path: Path) -> None:
-    """A row sum is an OpenMP simd reduction, which may reassociate the sum even at the strict rung (floating-point
-    reordering is allowed on reductions): it matches the sequential oracle within one ULP of its dtype, not bit for
-    bit."""
+    """An OpenMP simd reduction may reassociate, so the row sum matches within one ULP."""
     verdict = strict_verdict(tmp_path, stencil_row_sum, {"M": 13, "N": 67})
 
     assert verdict.error == "", verdict.error
@@ -526,9 +516,8 @@ def run_scaled_by_cell_on_device(folder: str) -> ScaledRun:
 
 @pytest.mark.gpu
 def test_the_program_hands_a_length_one_device_array_to_the_gpu_kernel_as_a_device_pointer(tmp_path: Path) -> None:
-    """The program calls the linked GPU kernel with ``alpha`` still in device memory. A host address in that
-    slot reads garbage or faults, so the program's output is compared with NumPy, in a spawned interpreter: a CUDA
-    context made by an earlier test of this process does not survive a fork."""
+    """A host address for ``alpha`` would read garbage, so the output is compared with NumPy. It runs spawned: a CUDA
+    context does not survive a fork."""
     result = run_spawned(run_scaled_by_cell_on_device, str(tmp_path), ScaledRun)
 
     assert isinstance(result, ScaledRun), result
@@ -645,8 +634,7 @@ if __name__ == "__main__":
 
 @pytest.mark.gpu
 def test_a_gpu_kernel_measures_correctly_after_its_process_created_a_device_context(tmp_path: Path) -> None:
-    """A device context does not survive fork, so the measurement must not run in a child forked from a process
-    that already used the GPU. A fresh interpreter keeps this test's context out of the rest of the suite."""
+    """A device context does not survive a fork, so the measurement must not fork from a process that used the GPU."""
     script = tmp_path / "device_initialized_parent.py"
     script.write_text(DEVICE_INITIALIZED_PARENT)
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(REPO_ROOT), *sys.path])}

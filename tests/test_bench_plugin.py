@@ -144,8 +144,7 @@ EPISODE_FOLDER = sandbox.episode_folder
 
 
 def own_folder(episode_id: str | None) -> pathlib.Path | None:
-    """The episode's folder in the shared folder, as a per-agent-folder run gives it (Tactics refuses the shared root
-    itself); none for a grade sent without an episode, which reads the shared root."""
+    """The episode's folder, as a per-agent-folder run gives it. A grade without an episode reads the shared root."""
     if not episode_id:
         return None
     folder = pathlib.Path(sandbox.shared_dir()) / "agents" / str(episode_id)
@@ -363,9 +362,7 @@ def test_the_packet_exposes_the_structured_phase_and_its_page_and_every_tool_is_
 def test_profile_takes_no_code_and_sends_the_library_finalize_built_with_its_scratch(
     over_mcp: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A run's agents sent ``source`` the library judge refuses, or the library without the ``workspace_bytes`` that
-    library's scratch needs, a NULL workspace and a SIGSEGV. Neither can be said now, and finalize gets no instrument:
-    its arguments are forbidden."""
+    """Agents sent ``source`` or a library without its ``workspace_bytes``, which crashed. Neither is possible now."""
     calls: list[tuple[str, dict[str, object]]] = []
 
     def judge(route: str, body: dict[str, object]) -> dict[str, object]:
@@ -1049,8 +1046,7 @@ def test_a_retry_reads_the_answer_of_a_change_whose_client_left_instead_of_apply
 
 
 def test_a_change_made_again_after_a_read_runs_again(stub: Stub) -> None:
-    """Reproducer (never remove): the kept answer of a change whose client left was dropped by the next change only, so
-    a second rollback after a read got the first one's answer and never ran."""
+    """Reproducer (never remove): a second rollback after a read got the kept answer of the first and never ran."""
     from tactics.wire import ApplyMove
 
     route = sys.modules[ROUTES["tactics"].handler.__module__]
@@ -1329,8 +1325,8 @@ def spawned_judge(
     allow: Sequence[str] = ("load",),
     precisions: Sequence[str] = (),
 ) -> Iterator[str]:
-    """A judge in a spawned process, grading at S as the bench's own suite does. Not a thread of this one: a GPU
-    grade initializes the device runtime in the judge's process, and a later test forking this one dies with it."""
+    """A judge in a spawned process that grades at S. A thread would initialize the GPU runtime in this process and
+    break later forks."""
     # The judge's shared folder, and the one the session process a test starts writes its library into.
     monkeypatch.setenv("HPCAGENT_BENCH_SHARED_DIR", str(tmp_path))
     # The session writes its library into the shared root itself: no per-agent folder.
@@ -1596,8 +1592,8 @@ def scripted_episode(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[ScriptedModel, runner_common.EndReason, str]:
-    """One episode of the bench's Anthropic harness on ``packet_name``: its MCP server lists the judge's tools over
-    ``judge_mcp`` and ``replies`` are the model's turns. Answers the model, with every request it got, and the end."""
+    """One episode of the bench's Anthropic harness on ``packet_name``. ``replies`` are the model's turns. Returns the
+    model with its requests, and the end."""
     home, work = tmp_path / "home", tmp_path / "work"
     work.mkdir()
     packet = packets.resolve(packet_name, "cpp")
