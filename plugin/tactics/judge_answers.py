@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The tool answers the judge renders for the agent, from the typed records of :mod:`tactics.answer_models`: the same
-facts as short lines, without the JSON layout. The judge, its journal and every other caller keep the records."""
+"""Render the answers of the judge tools as short lines from the records of :mod:`tactics.answer_models`. Everyone
+except the agent keeps the records."""
 
 import functools
 import json
@@ -58,7 +58,7 @@ def value_text(value: object) -> str:
 
 
 def extras(record: Mapping[str, Any], skip: Collection[str], defaults: Mapping[str, object]) -> list[str]:
-    """``record``'s other fields as ``name=value``, by name; those that say nothing or hold their default go."""
+    """The other fields of ``record`` as sorted ``name=value``, without empty and default values."""
     return [
         f"{name}={value_text(value)}"
         for name, value in sorted(record.items())
@@ -67,8 +67,7 @@ def extras(record: Mapping[str, Any], skip: Collection[str], defaults: Mapping[s
 
 
 class Answer[R](Record):
-    """The judge's answer to one tool call: the tool's ``result``, and the program's ``performance`` after a timed
-    one."""
+    """One tool answer: the ``result``, and ``performance`` after a timed call."""
 
     tool: str
     result: R
@@ -115,8 +114,7 @@ def lines[T](answer: dict[str, Any], model: type[Answer[list[T]]], line: Callabl
 
 
 def wrapper(answer: Mapping[str, Any], rendered: Collection[str]) -> dict[str, Any]:
-    """What of ``answer`` stays beside its text: every field that says something, but the ``rendered`` ones, the
-    tool's name and a true ``ok``."""
+    """The fields that stay beside the text: all but the ``rendered`` ones, the tool name and a true ``ok``."""
     return {
         name: value
         for name, value in answer.items()
@@ -140,8 +138,7 @@ def kinds_answer(answer: dict[str, Any]) -> dict[str, Any]:
 
 
 def performance_answer(answer: dict[str, Any]) -> dict[str, Any]:
-    """``get_performance``'s report as lines: the ranked hints, the kernels as a table, the whole program, and where
-    data moves when anything runs off the CPU: only then does data move between memories."""
+    """The performance report: hints, a table of kernels, the program and, with a GPU, the data transfers."""
     got = parsed(answer, Answer[Restored | None])
     if got is None or got.performance is None:
         return answer
@@ -160,8 +157,7 @@ def performance_answer(answer: dict[str, Any]) -> dict[str, Any]:
 
 
 def batch_answer(answer: dict[str, Any]) -> dict[str, Any]:
-    """``apply_moves``' answer: its status (with the move that failed, from 0, the substep and why), why no check ran
-    if none did, then one result line per move it applied."""
+    """The status, the failed move (from 0) and why, then one line per applied move."""
     got = parsed(answer, Answer[BatchResult])
     if got is None:
         return answer
@@ -179,7 +175,7 @@ def batch_answer(answer: dict[str, Any]) -> dict[str, Any]:
 
 
 def move_answer(answer: dict[str, Any]) -> dict[str, Any]:
-    """``apply_move``'s answer: its result line, then the subtree the move rewrote (or the whole tree)."""
+    """The result line, then the rewritten subtree."""
     got = parsed(answer, Answer[MoveResult])
     if got is None:
         return answer
@@ -188,8 +184,7 @@ def move_answer(answer: dict[str, Any]) -> dict[str, Any]:
 
 
 def tune_answer(answer: dict[str, Any]) -> dict[str, Any]:
-    """``tune_move``'s answer: the move's kind and labels, then the values it tried as a table (the program as it
-    stands at the sizes ``now``), then the subtree a kept value rewrote."""
+    """The move, a table of the tried values (``now`` marks the program as it stands), then the rewritten subtree."""
     got = parsed(answer, Answer[TuneResult])
     if got is None:
         return answer
@@ -208,10 +203,8 @@ MISSED_MOVE = (
 
 
 def phase_answer(answer: dict[str, Any], asks: bool = False, guides: str = "") -> dict[str, Any]:
-    """A phase tool's answer: its status and phase (``: reason`` when refused), the defaults it ran and the phases it
-    took back, the summary of the phase it left, then the guide of the phase it moved to, from the folder ``guides``
-    names; a step into the kernels phase ends with :data:`MISSED_MOVE` when the packet ``asks`` for transformation
-    requests."""
+    """A phase answer: status, fields, summary and the guide of the new phase from ``guides``. With ``asks``, a step
+    into the kernels phase ends with :data:`MISSED_MOVE`."""
     got = parsed(answer, Answer[PhaseStep])
     if got is None:
         return answer
@@ -253,8 +246,7 @@ PHASE_TOOLS = frozenset({"advance_phase", "undo_phase", "return_to_phase"})
 
 
 def phase_guides_dir(configured: str) -> Path:
-    """The phase-guide folder ``configured`` (a packet's :data:`PHASE_GUIDES_ENV`, relative to the plugin's folder), or
-    the shipped :data:`PHASE_GUIDES` when it is empty.
+    """The guide folder ``configured``, relative to the plugin folder, or :data:`PHASE_GUIDES` when empty.
 
     :raises ValueError: It lies outside the plugin's folder: a call names it, and the judge reads it.
     :raises FileNotFoundError: It is no folder."""
@@ -270,11 +262,9 @@ def phase_guides_dir(configured: str) -> Path:
 
 @functools.lru_cache
 def guide_text(phase: str, guides: str = "") -> str | None:
-    """The guide of the phase a phase tool moved to: the file of the folder ``guides`` names, else the
-    shipped prompt file, or ``None`` when the shipped folder has none.
+    """The guide of ``phase`` from ``guides`` or the shipped folder. ``None`` when the shipped folder has none.
 
-    :raises FileNotFoundError: The named folder has no guide of ``phase``: its own guides are shown, and never the
-        shipped one in their place."""
+    :raises FileNotFoundError: The named folder has no guide of ``phase``. The shipped one never replaces it."""
     directory = phase_guides_dir(guides)
     guide = directory / f"{phase}.md"
     if guide.is_file():
@@ -287,12 +277,10 @@ def guide_text(phase: str, guides: str = "") -> str | None:
 def agent_answer(
     name: str, answer: dict[str, Any], defaults: Mapping[str, object], guides: str = "", asks: bool = False
 ) -> dict[str, Any]:
-    """The judge's ``answer`` to the tool ``name`` as the agent reads it, wherever it is rendered: the agent-side tool or
-    the judge's MCP endpoint. A phase tool's answer carries the guide from the folder ``guides`` names (the packet's
-    :data:`PHASE_GUIDES_ENV`; empty: the shipped guides); ``advance_phase`` into the kernels phase asks for the moves
-    the agent missed when the packet ``asks`` (it offers ``request_transformation`` and sets no requests gate).
+    """The answer of tool ``name`` as the agent reads it. ``guides`` names the guide folder and ``asks`` adds the
+    missed-move question to ``advance_phase``.
 
-    :raises ValueError: The answer does not fit the tool's model; nothing of it is shown."""
+    :raises ValueError: The answer does not fit the model of the tool."""
     try:
         if name in PHASE_TOOLS:
             return phase_answer(answer, asks and name == "advance_phase", guides)

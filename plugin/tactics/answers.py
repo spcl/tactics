@@ -1,8 +1,9 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What the agent reads back from ``submit``, ``score`` and ``profile``: the judge's answer as short lines, the same
-facts without the JSON layout, and the text of measured fields. The standard library only, so the agent image (no DaCe,
-no Tactics) runs it. The judge renders the other tools' answers (``judge_answers.py``)."""
+"""Render the answers of ``submit``, ``score`` and ``profile`` as short lines.
+
+The agent image has no DaCe and no Tactics, so this module uses the standard library only. ``judge_answers.py`` renders
+the other tools."""
 
 import contextlib
 import json
@@ -51,8 +52,7 @@ def number(value: float) -> str:
 
 
 def duration(seconds: float) -> str:
-    """A time in the largest unit it is at least one of, at :data:`DIGITS` significant digits: ``0.893s`` reads
-    ``893ms``."""
+    """A time in its largest fitting unit at :data:`DIGITS` digits: ``0.893s`` reads ``893ms``."""
     for unit, size in PRINTED_UNITS:
         scaled = float(f"{seconds / size:.{DIGITS}g}")
         if abs(scaled) >= UNIT_MIN or unit == "ns":
@@ -74,8 +74,7 @@ def plain(value: object) -> str:
 
 
 def measured(name: str, value: object) -> tuple[str, str]:
-    """A measured field as the agent reads it: a time renamed without its unit and printed with one, a
-    :data:`JSON_FIELDS` string unpacked."""
+    """The name and text of a measured field. A time loses the unit in its name and gains it in its value."""
     if name in JSON_FIELDS and isinstance(value, str):
         with contextlib.suppress(json.JSONDecodeError):
             value = json.loads(value)
@@ -91,8 +90,7 @@ def measured(name: str, value: object) -> tuple[str, str]:
 
 
 def fields(record: Mapping[str, Any], skip: Collection[str] = ()) -> list[str]:
-    """``record``'s measured fields as ``name=value``, by name, those that say nothing left out. A value with a space
-    in it goes on a line of its own, as ``name: value``, after the others."""
+    """The measured fields of ``record`` as sorted ``name=value``. A value with spaces gets its own line at the end."""
     pairs = [
         measured(name, value)
         for name, value in sorted(record.items())
@@ -111,8 +109,8 @@ def cell_text(text: str) -> str:
 def table(
     title: str, records: Sequence[Mapping[str, Any]], lead: tuple[str, ...], skip: Collection[str] = ()
 ) -> list[str]:
-    """``records`` as a markdown table under ``title:``. With more than one record, a value every record shares is
-    said once on the title line instead of in a column; a column no record fills goes; a missing value reads ``-``."""
+    """``records`` as a markdown table under ``title:``. A value all records share moves to the title. A missing value
+    reads ``-``."""
     rows = [
         dict(
             measured(name, value) for name, value in record.items() if name not in skip and not unset_measurement(value)
@@ -147,9 +145,8 @@ def score_skip(answer: Mapping[str, Any]) -> tuple[str, ...]:
 
 
 def score_answer(answer: dict[str, Any]) -> dict[str, Any]:
-    """``score``'s grade as lines: speedup and correctness first, the judge's detail, the other fields, then the graded
-    cells as a table. The grading protocol's fields and hidden-input counts of zero go, and the kernel's name stays
-    beside the text."""
+    """The grade as lines: speedup and correctness, detail, other fields, then a table of cells. Protocol fields and
+    zero hidden counts are left out."""
     if failed(answer) or not {"speedup", "cells"} & answer.keys():
         return answer
     text = [" ".join(f"{name}={plain(answer[name])}" for name in SCORE_HEAD if name in answer)]
@@ -166,17 +163,15 @@ def score_answer(answer: dict[str, Any]) -> dict[str, Any]:
 
 
 def submit_answer(answer: dict[str, Any]) -> dict[str, Any]:
-    """``submit``'s verdict: :data:`VERDICT` alone, also from a judge that answers the whole grade
-    (``service.submit_feedback: full``)."""
+    """The :data:`VERDICT` fields alone, even when the judge sends the whole grade."""
     if failed(answer) or "correct" not in answer:
         return answer
     return {name: answer[name] for name in VERDICT if name in answer}
 
 
 def profile_answer(answer: dict[str, Any]) -> dict[str, Any]:
-    """``profile``'s report: the scalar fields beside it on one line, then its own ``text``. The structured copy of
-    the same data (counters, call graph, hotspots) and the kernel's name go. A run at ``ranks`` has no text: its runs
-    come as a table, one row per rank count. Any other answer without a text comes as it came."""
+    """The scalar fields, then the ``text`` of the report. A run at ``ranks`` gives a table of runs. Structured copies
+    are left out. Other answers pass unchanged."""
     runs = answer.get("runs")
     if failed(answer) or not (isinstance(answer.get("text"), str) or isinstance(runs, list)):
         return answer
