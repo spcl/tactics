@@ -37,8 +37,8 @@ def in_scope(rel: str) -> bool:
 
 
 def tracked_files() -> list[str]:
-    out = subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, capture_output=True, text=True)
-    return [line for line in out.stdout.splitlines() if line.strip()] if out.returncode == 0 else []
+    out = subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, stdout=subprocess.PIPE, text=True, check=True)
+    return [line for line in out.stdout.splitlines() if line.strip()]
 
 
 def prefix_len(lines: list[str]) -> int:

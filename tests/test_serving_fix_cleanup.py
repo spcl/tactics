@@ -201,13 +201,7 @@ def test_a_timed_call_without_its_data_is_a_lookup_error() -> None:
 
 # Reproducer: TOOL_PHASES restated the wire table's phases (tactics/server.py TOOL_PHASES).
 def test_tool_phases_come_from_the_wire_table() -> None:
-    from tactics.wire import TOOLS, Phase
-
-    assert TOOL_PHASES == {
-        name: frozenset(PhaseName(phase.value) for phase in tool.phases if phase is not Phase.ANY)
-        for name, tool in TOOLS.items()
-        if any(phase is not Phase.ANY for phase in tool.phases)
-    }
+    assert TOOL_PHASES == {name: tool.phases for name, tool in wire_tools.items() if tool.phases}
     assert TOOL_PHASES == {
         "list_moves": frozenset({PhaseName.STRUCTURED, PhaseName.SCOPED}),
         "apply_move": frozenset({PhaseName.STRUCTURED, PhaseName.SCOPED}),

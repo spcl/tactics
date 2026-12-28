@@ -378,7 +378,7 @@ def time_device_reps(
         memory.runtime.check(memory.runtime.call("DeviceSynchronize"), "device synchronization")
 
     launch()
-    outputs = {name: host[name].copy() for name in output_names if name in memory.pointers}
+    outputs = {name: host[name].copy() for name in output_names}
     for name, buffer in outputs.items():
         memory.download(name, buffer)
     return outputs, time_reps(reps, restore_outputs, launch)

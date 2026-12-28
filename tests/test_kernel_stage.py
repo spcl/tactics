@@ -42,6 +42,7 @@ from tactics.corpus.translate import prepare
 from tactics.ir.extract import Boundary
 from tactics.paths import REPO_ROOT
 from tactics.stages.canonicalize import Targets, canonicalize, fuse_and_finish
+from tactics.stages.expand import gpu_backend
 from tactics.stages.kernel import (
     GPU_FORMS,
     KernelSource,
@@ -223,7 +224,7 @@ def test_a_gpu_kernel_is_a_host_and_a_device_unit_whose_entry_matches_the_extern
 ) -> None:
     """After stage 4 places the kernel on the GPU, stage 5 renders the GPU language with the same entry the parent
     calls: the host unit holds the entry, the device unit the kernels and the launchers the entry calls."""
-    api = get_gpu_backend()
+    api = gpu_backend()
     suffix = GPU_FORMS[api].suffix
     sdfg, ext, boundary = gpu_lowered_kernel(program)
     src = schedule_kernel(ext, boundary, tmp_path)

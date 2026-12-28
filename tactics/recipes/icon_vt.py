@@ -12,7 +12,6 @@ from typing import Literal
 
 from dace import SDFG, dtypes
 from dace.sdfg import nodes
-from dace.sdfg.state import SDFGState
 from ordered_set import OrderedSet
 
 from tactics.answer_models import Move
@@ -20,7 +19,7 @@ from tactics.ir.introspect import tree_rows
 from tactics.records import MoveStatus, Name
 from tactics.session import Session
 from tactics.stages.categories import MoveName
-from tactics.stages.moves import PROPAGATE_CONFIG, config_names
+from tactics.stages.moves import PROPAGATE_CONFIG, config_names, holds_a_doall
 from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
 from tactics.wire import Stage
 
@@ -119,15 +118,6 @@ def run_storage_moves(session: Session, persistent: bool) -> list[RecipeStep]:
             kept.append(str(move.container))
     steps.append(RecipeStep("set-lifetime", "applied" if kept else "skipped", f"persistent: {sorted(kept)}"))
     return steps
-
-
-def holds_a_doall(state: SDFGState, entry: nodes.MapEntry) -> bool:
-    """Whether the body of ``entry`` holds a doall, in its nests too."""
-    return any(
-        isinstance(inner, nodes.MapEntry)
-        for node in state.scope_children()[entry]
-        for inner in ([n for n, _ in node.sdfg.all_nodes_recursive()] if isinstance(node, nodes.NestedSDFG) else [node])
-    )
 
 
 def next_perfect_nest_move(session: Session, depth: int) -> Move | None:

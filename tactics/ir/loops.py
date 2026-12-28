@@ -10,7 +10,7 @@ import logging
 from collections.abc import Mapping
 
 import dace
-from dace.sdfg.state import BreakBlock, ControlFlowRegion, LoopRegion, SDFGState
+from dace.sdfg.state import BreakBlock, LoopRegion, SDFGState
 from dace.transformation.passes.analysis import loop_analysis
 from dace.transformation.passes.parallelization.parallelize_loops import REFUSALS, ParallelizeLoops
 
@@ -27,17 +27,8 @@ type SymbolicBound = dace.symbolic.SymbolicType | str
 
 def enclosing_loops(state: SDFGState) -> list[LoopRegion]:
     """The counted loops around ``state``, outermost first, including those around the nested SDFGs it sits in."""
-    loops: list[LoopRegion] = []
-    region: ControlFlowRegion | None = state.parent_graph
-    while region is not None:
-        if isinstance(region, dace.SDFG):
-            holder = region.parent  # the state holding this nested SDFG, ``None`` at the program's top
-            region = holder.parent_graph if holder is not None else None
-            continue
-        if isinstance(region, LoopRegion) and region.loop_variable:
-            loops.append(region)
-        region = region.parent_graph
-    return loops[::-1]
+    around = loop_analysis.enclosing_loops(state, across_nested=True)
+    return [loop for loop in reversed(around) if loop.loop_variable]
 
 
 def has_unvalued_symbol(bounds: list[SymbolicBound], env: dict[dace.symbolic.symbol | str, int | float]) -> bool:
@@ -51,14 +42,10 @@ def has_unvalued_symbol(bounds: list[SymbolicBound], env: dict[dace.symbolic.sym
 def middle_value(loop: LoopRegion, env: dict[dace.symbolic.symbol | str, int | float]) -> int | None:
     """The iterator value halfway through ``loop`` under ``env``, or ``None`` for a loop that is not a counted range or
     whose bounds use a symbol ``env`` has no value for (``gmres``'s ``kk_iter``, which the program computes)."""
-    start = loop_analysis.get_init_assignment(loop)
-    end = loop_analysis.get_loop_end(loop)
-    stride = loop_analysis.get_loop_stride(loop)
-    if start is None or end is None or stride is None:
+    bounds = loop_analysis.loop_range(loop)
+    if bounds is None or has_unvalued_symbol([*bounds], env):
         return None
-    if has_unvalued_symbol([start, end, stride], env):
-        return None
-    first, last, step = (int(dace.symbolic.evaluate(x, env)) for x in (start, end, stride))
+    first, last, step = (int(dace.symbolic.evaluate(x, env)) for x in bounds)
     count = (last - first) // step + 1
     return first + (max(count, 1) - 1) // HALF * step
 

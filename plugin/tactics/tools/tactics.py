@@ -17,8 +17,6 @@ from hpcagent_bench_plugins.tactics.answers import agent_answer, profile_answer,
 # (tactics/wire.py holds the judge's tool table).
 #: The judge route every tool posts to, as ``/tactics/<tool>`` (``tactics.wire.ROUTE``).
 ROUTE = "tactics"
-#: The packet setting naming the phases its agent runs (``tactics.wire.AGENT_PHASES_ENV``).
-AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
 #: The MCP annotations of a tool that reads, and of one that adds. Every call reaches only the judge's own session.
 READS = Hints(read_only=True, idempotent=True, open_world=False)
 ADDS = Hints(read_only=False, destructive=False, open_world=False)
@@ -28,21 +26,21 @@ class NoArgs(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
 
-#: The packet setting naming what a run switches off, comma-separated: move categories, move kinds, ``authored`` or
-#: ``all``. A packet's ``env`` reaches only this side, so every call carries it to the judge, which fixes it at the first.
-DISABLED_MOVES_ENV = "TACTICS_DISABLED_MOVES"
-#: The packet settings every call carries the same way: the folder of user moves, and the phase entered only after a
-#: transformation request (``tactics.stages.authored.CATALOGUE_ENV``, ``tactics.session.Session.requests_at``).
-CATALOGUE_ENV = "TACTICS_CATALOGUE"
-REQUESTS_AT_ENV = "TACTICS_REQUESTS_AT"
-#: The packet setting choosing how streams and syncs are made (``tactics.wire.SYNC_MODE_ENV``).
-SYNC_MODE_ENV = "TACTICS_SYNC_MODE"
-
+#: The packet settings every call carries, as comma-separated names: its body field and the variable it is read from. A
+#: packet's ``env`` reaches only this side, and the judge fixes each setting at the first call
+#: (:class:`tactics.run_settings.RunSettings`). The MCP calls carry them as plugin.yaml's ``judge_mcp.meta`` says.
+PACKET_SETTINGS = {
+    "disabled_moves": "TACTICS_DISABLED_MOVES",
+    "agent_phases": "TACTICS_AGENT_PHASES",
+    "catalogue": "TACTICS_CATALOGUE",
+    "requests_at": "TACTICS_REQUESTS_AT",
+    "sync_mode": "TACTICS_SYNC_MODE",
+}
 
 #: Every ``TACTICS_*`` variable there is: the packet settings, then what the judge, the reports and CI read.
 KNOWN_ENV = frozenset(
     {
-        *(DISABLED_MOVES_ENV, AGENT_PHASES_ENV, CATALOGUE_ENV, REQUESTS_AT_ENV, SYNC_MODE_ENV),
+        *PACKET_SETTINGS.values(),
         *("TACTICS_TOOL_TEXTS", "TACTICS_PHASE_GUIDES"),
         *("TACTICS_CATALOGUE_ROOT", "TACTICS_COMMIT", "TACTICS_SEAL_KEEP", "TACTICS_CI_NO_SKIP"),
     }
@@ -78,11 +76,7 @@ def poster(name: str, query: str = "") -> Callable[[dict[str, Any]], dict[str, A
                 **payload,
                 "kernel": kernel,
                 # the packet's settings travel with every call: the judge does not see this environment
-                "disabled_moves": csv_env(DISABLED_MOVES_ENV),
-                "agent_phases": csv_env(AGENT_PHASES_ENV),
-                "catalogue": csv_env(CATALOGUE_ENV),
-                "requests_at": csv_env(REQUESTS_AT_ENV),
-                "sync_mode": csv_env(SYNC_MODE_ENV),
+                **{field: csv_env(variable) for field, variable in PACKET_SETTINGS.items()},
             },
         )
         # only finalize posts here, and its answer takes no move defaults
@@ -103,13 +97,13 @@ def rendered(
 
 
 def delivering(
-    deliver: Callable[[dict[str, Any]], dict[str, Any]], final_tool: str = "finalize", query: str = ""
+    deliver: Callable[[dict[str, Any]], dict[str, Any]], query: str = ""
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    """``deliver`` of the library ``final_tool`` builds from the session: the program is what the moves made of it."""
+    """``deliver`` of the library ``finalize`` builds from the session: the program is what the moves made of it."""
 
     def run(payload: dict[str, Any]) -> dict[str, Any]:
         # finalize takes no arguments: what the call adds (an instrument, say) is for ``deliver`` alone
-        built = poster(final_tool, query)({"kernel": http_json.assigned_kernel(payload)})
+        built = poster("finalize", query)({"kernel": http_json.assigned_kernel(payload)})
         if "error" in built:
             failed: dict[str, Any] = {"ok": False, "error": built["error"]}
             if built.get("cause"):

@@ -10,6 +10,7 @@ from types import ModuleType
 from typing import Any, cast
 
 import pytest
+import yaml
 from hpcagent_agent import judge_mcp, prompt_blocks
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import packets, prompt_build
@@ -23,7 +24,7 @@ from tactics.answer_models import Device
 from tactics.paths import REPO_ROOT
 from tactics.run_settings import RunSettings
 from tactics.server import kind_phases, kinds_offered
-from tactics.stages.categories import MOVES
+from tactics.stages.categories import MOVES, Backend
 from tactics.stages.moves import MOVE_SHAPES
 from tactics.stages.phases import AUTO_PHASE_ORDER, PhaseName
 
@@ -255,6 +256,16 @@ def test_an_unknown_tactics_variable_is_refused_by_name(tactics_plugin: tuple[Pl
             agent_tools.check_environment(packet_env(name))
 
 
+def test_both_transports_carry_the_same_packet_settings(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench_plugins.tactics.tools import tactics as agent_tools
+
+    manifest = yaml.safe_load((REPO_ROOT / "plugin" / "tactics" / "plugin.yaml").read_text(encoding="utf-8"))
+    meta = manifest["judge_mcp"]["meta"]
+    assert agent_tools.PACKET_SETTINGS.items() <= meta.items()
+    assert meta.keys() <= wire.IDENTITY
+    assert {variable for variable in meta.values() if variable.startswith("TACTICS_")} <= agent_tools.KNOWN_ENV
+
+
 def test_study_guides_reach_advance_phase(tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch) -> None:
     from hpcagent_bench_plugins.tactics.answers import PHASE_GUIDES_ENV
     from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
@@ -464,7 +475,7 @@ def test_a_study_arm_prompt_names_the_kinds_its_session_lists_and_no_other(
             RunSettings.model_validate({"disabled": env["TACTICS_DISABLED_MOVES"].split(",")}).disabled,
             gpu,
             phases,
-            "hip",
+            Backend.HIP,
         )
     }
     agent, task = arm_texts(tactics_plugin, packet)

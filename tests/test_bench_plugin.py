@@ -70,7 +70,7 @@ from tactics.run_settings import RunSettings
 from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply, Setup, size_rung
 from tactics.session import DEFAULTS_PREFIX, Codegen, KernelOutcome, Session
 from tactics.stages.categories import GROUPS
-from tactics.stages.phases import AUTO_PHASE_ORDER
+from tactics.stages.phases import AUTO_PHASE_ORDER, PhaseName
 from tactics_bench import DefaultOptimizer, NoWaveOptimizer, ReferenceOptimizer
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
@@ -305,11 +305,11 @@ def test_plugin_modules_imported_sees_lazy_and_package_imports() -> None:
 def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: None) -> None:
     from hpcagent_bench_plugins.tactics.answers import PHASE_TOOLS
 
-    from tactics.wire import TOOLS, Phase
+    from tactics.wire import TOOLS
 
     manifest = yaml.safe_load((PLUGIN / "plugin.yaml").read_text())
     gated = {tool: {p.value for p in phases} for tool, phases in TOOL_PHASES.items()}
-    labelled = {tool: {p.value for p in d.phases} for tool, d in TOOLS.items() if Phase.ANY not in d.phases}
+    labelled = {tool: {p.value for p in d.phases} for tool, d in TOOLS.items() if d.phases}
 
     assert "phases" not in manifest, "the bench's phases are not Tactics': Tactics gates its own tools"
     assert gated == labelled, "the server's gate and the phases each tool says it works in"
@@ -318,7 +318,7 @@ def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: N
             *(
                 t
                 for t, d in TOOLS.items()
-                if (Phase.ANY in d.phases or Phase.STRUCTURED in d.phases)
+                if (not d.phases or PhaseName.STRUCTURED in d.phases)
                 and t not in PACKET_OWN_TOOLS
                 and t not in PHASE_TOOLS
             ),
@@ -341,12 +341,12 @@ def test_a_blind_agent_is_not_served_a_measurement_and_the_tool_list_says_one_su
 
 
 def test_the_packet_exposes_the_structured_phase_and_its_page_and_every_tool_is_served(loaded: None) -> None:
-    from tactics.wire import TOOLS, Phase
+    from tactics.wire import TOOLS
 
     packet = PACKETS["tactics"].tools
 
     assert plugins.NEXT_PHASE not in packet, "Tactics' own phase tools, not the bench's"
-    assert all(Phase.ANY in TOOLS[t].phases or Phase.STRUCTURED in TOOLS[t].phases for t in packet if t in TOOLS)
+    assert all(not TOOLS[t].phases or PhaseName.STRUCTURED in TOOLS[t].phases for t in packet if t in TOOLS)
     assert OVERRIDDEN <= registry.OVERRIDES.keys() and OVERRIDDEN <= set(packet)
     assert "set_scope" not in packet and "list_move_kinds" in packet
     assert split_frontmatter(PAGE.read_text())[0].name == "tactics"

@@ -89,13 +89,14 @@ from dace.transformation.passes.parallelization.wavefront.skew import WavefrontS
 from dace.transformation.passes.parallelization.wavefront.statements import occurrence_index
 from dace.transformation.passes.vectorization.vectorize_multi_dim import VectorizeMap
 from dace.transformation.transformation import PatternTransformation
+from networkx.utils import UnionFind
 from ordered_set import OrderedSet
 
 from tactics.answer_models import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL, Legality, MoveKind
 from tactics.ir.comm import comm_class
 from tactics.ir.extract import detached_twin, find_state_of_node, state_twin
 from tactics.ir.introspect import Row
-from tactics.ir.names import in_order, inside_map, is_call, top_level_map_entries
+from tactics.ir.names import in_order, inside_map, is_call, top_level_map_entries, tree_label
 from tactics.records import CRASHES, Refusal, Refused
 from tactics.stages.categories import INVERSE, MOVES, MoveName, category_of
 from tactics.stages.convergence import ExitOnConvergence
@@ -434,11 +435,6 @@ SUBGRAPH_FISSION_REFUSED = Refused(
 MAP_IF_REFUSED = "blocked by hoist_map_invariant_guards: {map} holds no if that reads neither its parameters nor what its body writes."
 
 
-def tree_label(obj: Any) -> str:
-    """The label a tree row prints for ``obj``."""
-    return str(obj.map.label if isinstance(obj, (nodes.MapEntry, nodes.MapExit)) else obj.label)
-
-
 def check_kind(kind: str) -> str:
     if kind not in MOVE_SHAPES:
         # not the whole table: it names kinds this run may not offer (GPU moves on a CPU run); list_move_kinds does
@@ -641,23 +637,18 @@ def plan_map_fusion(first: Row, second: Row) -> Rewrite | str:
 def statement_groups(state: SDFGState) -> list[list[nodes.Node]]:
     """The independent computations of a map body's state: its code nodes, joined through the locals (transients)
     they exchange, with those locals. A statement lowered to a chain of tasklets is one group."""
-    leader: dict[nodes.Node, nodes.Node] = {
-        n: n
+    members: OrderedSet[nodes.Node] = OrderedSet(
+        n
         for n in state.nodes()
         if isinstance(n, nodes.CodeNode) or (isinstance(n, nodes.AccessNode) and n.desc(state.sdfg).transient)
-    }
-
-    def root(node: nodes.Node) -> nodes.Node:
-        while leader[node] is not node:
-            node = leader[node]
-        return node
-
+    )
+    sets = UnionFind(members)
     for edge in state.edges():
-        if edge.src in leader and edge.dst in leader:
-            leader[root(edge.dst)] = root(edge.src)
+        if edge.src in members and edge.dst in members:
+            sets.union(edge.src, edge.dst)
     groups: dict[nodes.Node, list[nodes.Node]] = {}
-    for node in leader:
-        groups.setdefault(root(node), []).append(node)
+    for node in members:
+        groups.setdefault(sets[node], []).append(node)
     return [group for group in groups.values() if any(isinstance(n, nodes.CodeNode) for n in group)]
 
 
@@ -1688,10 +1679,10 @@ def constant(expr: Any, sdfg: dace.SDFG) -> int | None:
 
 def loop_trips(loop: LoopRegion) -> int | None:
     """How many iterations ``loop`` runs, counted as ``LoopUnroll`` counts them. ``None`` when not constant."""
-    start, end = loop_analysis.get_init_assignment(loop), loop_analysis.get_loop_end(loop)
-    stride = loop_analysis.get_loop_stride(loop)
-    if start is None or end is None or stride is None:
+    bounds = loop_analysis.loop_range(loop)
+    if bounds is None:
         return None
+    start, end, stride = bounds
     diff, step = constant(cast(sympy.Expr, end) - start, loop.sdfg), constant(stride, loop.sdfg)
     if diff is None or not step:
         return None

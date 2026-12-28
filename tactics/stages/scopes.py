@@ -39,10 +39,10 @@ from tactics.ir.extract import (
     inherit_symbol_predicates,
 )
 from tactics.ir.introspect import Row
-from tactics.ir.names import in_order, is_call, top_level_doalls, top_level_map_entries
+from tactics.ir.names import in_order, is_call, top_level_doalls, top_level_map_entries, tree_label
 from tactics.records import Refusal, Refused
 from tactics.stages.canonicalize import Targets
-from tactics.stages.moves import map_body, plan_subgraph_fission, tree_label
+from tactics.stages.moves import map_body, plan_subgraph_fission
 
 
 def is_parallel_nest(node: nodes.Node) -> bool:

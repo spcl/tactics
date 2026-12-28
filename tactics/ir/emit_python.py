@@ -15,7 +15,6 @@ import atexit
 import copy
 import functools
 import hashlib
-import importlib.util
 import re
 import shutil
 import tempfile
@@ -50,6 +49,7 @@ from dace.sdfg.type_inference import condition_types, infer_expr_type, infer_typ
 from dace.sdfg.utils import dfs_topological_sort, get_view_edge, inline_sdfgs, map_view_to_array
 from dace.transformation.interstate.expand_nested_sdfg_inputs import ExpandNestedSDFGInputs
 from dace.transformation.passes.analysis import loop_analysis
+from dace.transformation.passes.analysis.loop_analysis import innermost_loop
 from dace.transformation.passes.inline_tasklet_connectors import InlineTaskletConnectors
 from dace.transformation.passes.remove_views import RemoveViews
 from dace.utils import find_new_name
@@ -57,7 +57,8 @@ from ordered_set import OrderedSet
 
 from tactics.ir.dace_types import strings
 from tactics.ir.extract import Boundary
-from tactics.ir.names import rename_connectors
+from tactics.ir.names import passes_through, rename_connectors
+from tactics.paths import module_from_file
 
 
 class UnsupportedNest(Exception):
@@ -918,12 +919,6 @@ def map_lines(scope: Scope, state: SDFGState, entry: nodes.MapEntry, order: list
     return [*python("\n".join(lines), scope.names), *body] if lines else body
 
 
-def passes_through(name: str, value: object) -> bool:
-    """Whether a symbol mapping entry hands the nest the outer ``name`` unchanged. DaCe stores the value as an
-    expression or as a code string, and ``symstr`` of a string parenthesizes it."""
-    return bool(name == symbolic.symstr(symbolic.pystr_to_symbolic(value)))
-
-
 def kernel_scratch(name: str, desc: dt.Data, sdfg: dace.SDFG) -> bool:
     """Whether the transient ``name`` of a nest inside ``sdfg`` is the scratch :func:`hoist_nested_scratch` made of
     it at the top: a transient of the outermost SDFG with the same name, shape and type."""
@@ -976,17 +971,9 @@ def inlined_lines(scope: Scope, node: nodes.NestedSDFG) -> list[str]:
     body = region_lines(inner, inner_sdfg, None)
     if not returns:
         return lines + body
-    if any(enclosing_loop(r) is not None for r in returns) or ONCE in outer_names:
+    if any(innermost_loop(r) is not None for r in returns) or ONCE in outer_names:
         raise UnsupportedNest(f"nested SDFG {node.label} returns from inside a loop, or {ONCE!r} is taken")
     return [*lines, f"for {ONCE} in range(1):", *indent(body)]
-
-
-def enclosing_loop(block: ControlFlowBlock) -> LoopRegion | None:
-    """The loop a ``break`` or ``continue`` in ``block`` targets, within its SDFG."""
-    region = block.parent_graph
-    while region is not None and not isinstance(region, (LoopRegion, dace.SDFG)):
-        region = region.parent_graph
-    return region if isinstance(region, LoopRegion) else None
 
 
 def read_of(scope: Scope, state: SDFGState, node: nodes.Node, connector: str) -> str:
@@ -1179,7 +1166,7 @@ def loop_lines(scope: Scope, loop: LoopRegion) -> list[str]:
     update = (
         [] if loop.update_statement is None else python(loop.update_statement.as_string, scope.names, compiled=True)
     )
-    continues = any(isinstance(b, ContinueBlock) and enclosing_loop(b) is loop for b in loop.all_control_flow_blocks())
+    continues = any(isinstance(b, ContinueBlock) and innermost_loop(b) is loop for b in loop.all_control_flow_blocks())
     if loop.inverted and continues:
         raise UnsupportedNest(f"do-while loop {loop.label} holds a continue, which would skip its exit test")
     inner = Scope(scope.sdfg, scope.names, scope.active | ({var} if var else set()))
@@ -1362,8 +1349,4 @@ def load_emitted(source: str, name: str) -> ModuleType:
     """Import emitted ``source`` as a module. The file name hashes the source, since bytecode caching keys on mtime."""
     path = emitted_dir() / f"{name}_{hashlib.sha256(source.encode()).hexdigest()[:HASH_DIGITS]}.py"
     path.write_text(source)
-    spec = importlib.util.spec_from_file_location(f"tactics_emitted.{name}", path)
-    assert spec is not None and spec.loader is not None, f"{path} is not importable"
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return module_from_file(f"tactics_emitted.{name}", path)

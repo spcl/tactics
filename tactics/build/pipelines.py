@@ -15,6 +15,7 @@ from pathlib import Path
 from tactics.build.toolchain import (
     COMPILE_TIMEOUT_S,
     CXX_STD,
+    ERROR_TAIL,
     PROBE_TIMEOUT_S,
     archive_commands,
     openmp_compile_flags,
@@ -37,8 +38,6 @@ MLIR_LOWERING: tuple[str, ...] = (
     "--convert-scf-to-openmp",
     "--convert-polygeist-to-llvm=use-c-style-memref=1",
 )
-#: Characters of a tool's error output the agent reads.
-ERROR_TAIL = 2000
 
 
 @lru_cache(maxsize=None, typed=True)

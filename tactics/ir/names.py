@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import dace
+from dace import symbolic
 from dace.libraries.comm.nodes.node import CommNode
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.libraries.standard.nodes.copy.common import INPUT_CONNECTOR_NAME, OUTPUT_CONNECTOR_NAME
@@ -128,6 +129,17 @@ def inline_top_level_nsdfgs(sdfg: dace.SDFG) -> int:
 
 
 # canonical labels
+
+
+def tree_label(obj: Any) -> str:
+    """The label a tree row prints for ``obj``."""
+    return str(obj.map.label if isinstance(obj, (nodes.MapEntry, nodes.MapExit)) else obj.label)
+
+
+def passes_through(name: str, value: object) -> bool:
+    """Whether a symbol mapping entry hands the nest the outer ``name`` unchanged. DaCe stores the value as an
+    expression or as a code string, and ``symstr`` of a string parenthesizes it."""
+    return bool(name == symbolic.symstr(symbolic.pystr_to_symbolic(value)))
 
 
 def counted(loop: LoopRegion) -> bool:

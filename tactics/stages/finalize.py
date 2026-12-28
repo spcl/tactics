@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Annotated
 import dace
 import pydantic
 from dace import dtypes
-from dace.codegen.common import get_gpu_backend
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
 from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.sdfg import nodes
@@ -26,6 +25,7 @@ from relayout.requests import requests_json
 
 from tactics.records import Record
 from tactics.stages.canonicalize import carrying_edges
+from tactics.stages.expand import gpu_backend
 
 if TYPE_CHECKING:
     from hpcagent_bench.spec import BenchSpec
@@ -274,7 +274,7 @@ def assemble(
     if bench.gpu:
         device_arguments(sdfg)
     # a GPU form is asked for in DaCe's backend, the kernels' one; the bench would pick its own
-    dialect = Language[get_gpu_backend().upper()] if bench.gpu else Language.CPP
+    dialect = Language[gpu_backend().name] if bench.gpu else Language.CPP
     form = render_canonical(
         spec,
         spec.short_name,

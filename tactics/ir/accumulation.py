@@ -159,10 +159,10 @@ def map_frame(entry: nodes.MapEntry, frame: Frame) -> Frame:
 def loop_frame(loop: LoopRegion, frame: Frame) -> Frame:
     """``frame`` inside ``loop``: repeated by its largest trip count, its iterator in scope. Not countable when the
     loop has no counted bounds (a while loop)."""
-    start, end = loop_analysis.get_init_assignment(loop), loop_analysis.get_loop_end(loop)
-    stride = loop_analysis.get_loop_stride(loop)
-    if not loop.loop_variable or start is None or end is None or stride is None:
+    bounds = loop_analysis.loop_range(loop)
+    if not loop.loop_variable or bounds is None:
         return frame.times(None, {})
+    start, end, stride = bounds
     step = corners(stride, frame.env)
     if step is None or step[0] != step[1] or step[0] == 0:
         return frame.times(None, {})

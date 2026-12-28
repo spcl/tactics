@@ -22,17 +22,16 @@ from tactics.build.arena import TIMED_BUDGET_S
 from tactics.records import MoveStatus
 from tactics.server import answer
 from tactics.session import (
-    MAX_TUNED_VALUES,
     TUNE_BUDGET_S,
     TUNE_SLOWER_STOP,
     TUNE_START_MARGIN_S,
-    UNDO_DEPTH,
     Session,
     fastest_beating,
     size_limit,
 )
 from tactics.stages.kernel import failed_verdict
 from tactics.stages.performance import ProgramTime, Reference
+from tactics.wire import MAX_TUNED_VALUES, UNDO_DEPTH
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 64

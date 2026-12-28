@@ -7,6 +7,7 @@ import dace
 import pytest
 from helpers import corpus_kernel
 
+from tactics.ir.names import tree_label
 from tactics.records import CRASHES, MoveStatus, Refusal, refusal_of
 from tactics.session import Session
 from tactics.stages.moves import (
@@ -16,7 +17,6 @@ from tactics.stages.moves import (
     plan_move,
     probe_implementation,
     probe_sizes,
-    tree_label,
 )
 from tactics.stages.vectorize import VECTORIZE_DOALL
 

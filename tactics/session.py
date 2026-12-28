@@ -27,11 +27,10 @@ from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
 from string import digits
-from typing import Any, Concatenate, Literal, cast, get_args
+from typing import Any, Concatenate, Literal, cast
 
 import dace
 import numpy as np
-from dace.codegen.common import get_gpu_backend
 from dace.libraries.standard.nodes.external_call import ExternalCall, data_name, external_calls
 from dace.sdfg import nodes
 from dace.sdfg.performance_evaluation.helpers import get_uuid
@@ -105,7 +104,7 @@ from tactics.ir.introspect import (
     tree_rows,
 )
 from tactics.ir.loops import loop_symbol_values
-from tactics.ir.names import ROW_NAME, Namer, inline_top_level_nsdfgs, normalize_labels
+from tactics.ir.names import ROW_NAME, Namer, inline_top_level_nsdfgs, normalize_labels, tree_label
 from tactics.ir.subtree import changed_view, subtree
 from tactics.records import (
     CRASHES,
@@ -147,7 +146,7 @@ from tactics.stages.compress_indices import (
     index_candidates,
     narrow_index_arrays,
 )
-from tactics.stages.expand import implementations, in_doall, set_default_implementations, settle
+from tactics.stages.expand import gpu_backend, implementations, in_doall, set_default_implementations, settle
 from tactics.stages.feedback import Evidence, Origin
 from tactics.stages.finalize import BenchTarget, Final, assemble
 from tactics.stages.kernel import (
@@ -233,7 +232,6 @@ from tactics.stages.moves import (
     size_argument,
     size_arguments,
     split_points,
-    tree_label,
 )
 from tactics.stages.performance import Reference, kernel_reports, offload_report, time_program
 from tactics.stages.phases import PhaseName, checked_phases, phase_order
@@ -289,13 +287,10 @@ from tactics.stages.storage import (
 from tactics.stages.stress import SerialRuns
 from tactics.stages.variants import Variant, VariantCell, build_workers, device_variants, select_variant
 from tactics.stages.vectorize import VECTORIZE_DOALL
-from tactics.wire import MeasureData, Stage, VerifyMode
+from tactics.wire import MAX_TUNED_VALUES, MIN_TUNED_VALUES, ROLLBACK_SLOWDOWN, UNDO_DEPTH, Measure, Stage, VerifyMode
 
 #: Characters of a failed build's error text a caller gets back.
 ERROR_TAIL = 1500
-
-#: How many of the last moves and default move stages :meth:`~tactics.session.Session.undo` can take back, each a copy of the program.
-UNDO_DEPTH = 8
 
 
 def kernel_language(device: str) -> str:
@@ -505,9 +500,7 @@ DEFAULTS_PREFIX = "defaults-"
 
 #: The moves :meth:`~tactics.session.Session.tune_move` tries at several sizes, each in the sizes argument it takes
 #: (:func:`~tactics.stages.moves.size_argument`): tile sizes or vector lanes.
-TUNABLE = frozenset({"tile-doall", "tile-for", VECTORIZE_DOALL})
-#: The most values one :meth:`~tactics.session.Session.tune_move` call tries.
-MAX_TUNED_VALUES = 4
+TUNABLE = frozenset({MoveName.TILE_DOALL, MoveName.TILE_FOR, MoveName.VECTORIZE_DOALL})
 
 #: Early-stop slowdown factor for :meth:`~tactics.session.Session.tune_move` trials to abort runaway configurations.
 TUNE_SLOWER_STOP = 5.0
@@ -722,6 +715,16 @@ class KernelOutcome(Record):
     remaining: tuple[str, ...] = ()
 
 
+def verdict_outcome(kernel: str, verdict: KernelVerdict) -> KernelOutcome:
+    """What ``verdict`` says of ``kernel``: unchecked, wrong, or ok with its time."""
+    if verdict.unchecked:
+        return KernelOutcome(kernel=kernel, status=KernelStatus.UNCHECKED, reason=verdict.unchecked)
+    if not verdict.ok:
+        reason = verdict.error or f"max rel err {verdict.md_rel:.3g} at {verdict.fp_mode}"
+        return KernelOutcome(kernel=kernel, status=KernelStatus.WRONG, reason=reason)
+    return KernelOutcome(kernel=kernel, status=KernelStatus.OK, time_us=verdict.time_us)
+
+
 class Config(Record):
     """The configuration stage 6 chose."""
 
@@ -820,16 +823,6 @@ class Codegen(Name):
     SWEEP = "sweep"
 
 
-#: The exact spellings ``measure`` takes: a value outside these is refused, never silently treated as ``correctness``.
-MEASURE_MODES: tuple[MeasureData, ...] = get_args(MeasureData)
-#: The measure that checks correctness at the check sizes without timing the program.
-MEASURE_CORRECTNESS: MeasureData = "correctness"
-#: The measure that checks correctness and times the program at half the session's sizes.
-MEASURE_HALF: MeasureData = "half"
-#: The measure that measures at the session's sizes.
-MEASURE_FULL: MeasureData = "full"
-#: The measure ``get_performance`` takes when not asked.
-MEASURE_DEFAULT: MeasureData = MEASURE_CORRECTNESS
 #: A measurement and what it was of: the inputs, the reference, the repetitions and the codegen.
 Measured = tuple[dict[str, np.ndarray], Reference | None, int, Codegen, Performance]
 #: A sweep winner's identity: the kernel, the text of its units, the sizes it was timed at, and the FP mode.
@@ -884,7 +877,7 @@ def undone_on_failure[**Params, Answer](
 
 #: How much slower than the fastest version a measured program must be before ``performance`` restores that
 #: version: a margin over the timing noise, so a tie never undoes the agent's work.
-GUARD_MARGIN = 1.03
+GUARD_MARGIN = 1 + ROLLBACK_SLOWDOWN / 100
 
 
 #: The exact spellings ``verify`` takes: a value outside these is refused, never silently treated as ``none``.
@@ -1358,18 +1351,18 @@ class Session:
         self.requests.append(Request(name=name, description=description, rows=tuple(rows), examples=pairs))
         return RequestResult(status="recorded", name=name, rows=tuple(rows))
 
-    def keep_fastest(self, report: ProgramReport, measure: MeasureData = MEASURE_FULL) -> Restored | None:
+    def keep_fastest(self, report: ProgramReport, measure: Measure = Measure.FULL) -> Restored | None:
         """After ``performance`` measured ``report`` with ``measure``: a correct program faster than every one before
         becomes the fastest version. One slower by more than :data:`GUARD_MARGIN` is rolled back to it, when rollbacks
         reach it. One rule per measure, no argument besides it: half times never compare with full ones, so no measured
         program is ever lost to a slower one measured the same way. A correctness measure carries no time and keeps
         nothing."""
-        if measure == MEASURE_CORRECTNESS or report.correct is not True or report.time_us is None:
+        if measure is Measure.CORRECTNESS or report.correct is not True or report.time_us is None:
             return None
-        quickest = self.fastest if measure == MEASURE_FULL else self.fastest_half
+        quickest = self.fastest if measure is Measure.FULL else self.fastest_half
         if quickest is None or report.time_us < quickest[0]:
             quickest = (report.time_us, list(self.applied))
-            if measure == MEASURE_FULL:
+            if measure is Measure.FULL:
                 self.fastest = quickest
             else:
                 self.fastest_half = quickest
@@ -1394,7 +1387,7 @@ class Session:
             # the bucket's version is gone from history (a rollback of the other measure undid past it): adopt what
             # stands, which is measured and correct, instead of guarding an unrestorable ghost
             adopted = (report.time_us, list(self.applied))
-            if measure == MEASURE_FULL:
+            if measure is Measure.FULL:
                 self.fastest = adopted
             else:
                 self.fastest_half = adopted
@@ -1968,7 +1961,7 @@ class Session:
     def runs_here(self, kind: str) -> bool:
         """Whether the built-in ``kind`` is switched on and this machine's GPU backend has its hardware."""
         backend = MOVES[kind].backend
-        return switched_off(kind, self.disabled_moves) is None and (backend is None or backend == get_gpu_backend())
+        return switched_off(kind, self.disabled_moves) is None and (backend is None or backend is gpu_backend())
 
     def unstaged(self, moves: list[Move], scope: str | None) -> list[Move]:
         """``moves`` without the device moves that would clash with what the GPU kernel ``scope`` holds: staging sets
@@ -2274,10 +2267,6 @@ class Session:
         if scope is None:
             reason = Refused(f"persistent-kernel takes scope, one of the kernels {sorted(kernels)}.", Refusal.ARGUMENT)
             return illegal(PERSISTENT_KERNEL, names, reason)
-        if scope not in kernels:
-            missing = self.unknown_scope(PERSISTENT_KERNEL, names, scope)
-            assert missing is not None, "an unknown scope is not found"
-            return missing
         held = sorted(self.persistent_of(scope))
         if held:
             reason = Refused(
@@ -2449,17 +2438,12 @@ class Session:
         return str(scoped.reason)
 
     def set_fp_mode(self, scope: str | None, fp_mode: str | None) -> MoveResult:
-        """Build kernel ``scope`` in ``fp_mode`` only, from now on. Refused for an unknown kernel or a mode the target
-        has no build of."""
+        """Build kernel ``scope`` in ``fp_mode`` only, from now on. Refused for a mode the target has no build of."""
         kernels = sorted(self.kernels())
         offered = fp_modes(self.targets.gpu)
         if scope is None:
             reason = Refused(f"set-fp-mode takes scope, one of the kernels {kernels}.", Refusal.ARGUMENT)
             return illegal(SET_FP_MODE, (), reason)
-        if scope not in kernels:
-            missing = self.unknown_scope(SET_FP_MODE, (), scope)
-            assert missing is not None, "an unknown scope is not found"
-            return missing
         if fp_mode is None or fp_mode not in offered:
             reason = Refused(
                 f"set-fp-mode takes one of {list(offered)} on this target; not {fp_mode!r}.", Refusal.ARGUMENT
@@ -2478,9 +2462,9 @@ class Session:
         if refused is not None:
             return illegal(CHANGE_PRECISION, (), refused)
         assert container is not None and dtype is not None, "precision_refusal requires both"
-        stored = f"{container} stored as {dtype}"
+        stored, precision = f"{container} stored as {dtype}", DTYPES[dtype]
         if not self.sdfg.arrays[container].transient:
-            cast_to = Cast(array=container, to=DTYPES[dtype])
+            cast_to = Cast(array=container, to=precision)
             done = self.request(
                 CHANGE_PRECISION,
                 stored,
@@ -2490,7 +2474,7 @@ class Session:
         else:
 
             def rewrite() -> None:
-                set_precision(self.sdfg, container, dtype)
+                set_precision(self.sdfg, container, precision)
 
             done = self.program_rewrite(CHANGE_PRECISION, stored, rewrite, PRECISION_WARNING)
         mixed = mixed_products(self.sdfg) if done.status is MoveStatus.APPLIED else []
@@ -2511,7 +2495,7 @@ class Session:
         if refused is not None:
             return illegal(kind, (), refused)
         assert dtype is not None, "compression_refusal requires dtype"
-        target_dtype, _, _ = NARROW_DTYPES[dtype]
+        target_dtype = NARROW_DTYPES[dtype]
         narrow = compress_index_arrays if kind == COMPRESS_INDICES else narrow_index_arrays
 
         def rewrite() -> None:
@@ -3049,8 +3033,8 @@ class Session:
 
         :raises RuntimeError: The kept value, which applied and was taken back, does not apply again."""
         names = tuple(labels)
-        if kind not in TUNABLE or not 1 <= len(values) <= MAX_TUNED_VALUES:
-            reason = f"tune_move takes one of {sorted(TUNABLE)} and 1 to {MAX_TUNED_VALUES} values of its sizes"
+        if kind not in TUNABLE or not MIN_TUNED_VALUES <= len(values) <= MAX_TUNED_VALUES:
+            reason = f"tune_move takes one of {sorted(TUNABLE)} and {MIN_TUNED_VALUES} to {MAX_TUNED_VALUES} values of its sizes"
             return TuneResult(
                 kind=kind, labels=names, values=[TunedValue(status=TunedValueStatus.ILLEGAL, reason=reason)]
             )
@@ -3727,13 +3711,10 @@ class Session:
             src, variant, archive = build.source, build.variant, build.archive
         with self.stopper.armed():
             verdict = self.kernel_verdict(name, src, archive, reps, variant.fp_mode)
-        if verdict.unchecked:
-            return KernelOutcome(kernel=name, status=KernelStatus.UNCHECKED, reason=verdict.unchecked)
-        if not verdict.ok:
-            reason = verdict.error or f"max rel err {verdict.md_rel:.3g} at {verdict.fp_mode}"
-            return KernelOutcome(kernel=name, status=KernelStatus.WRONG, reason=reason)
-        self.kernel_times[name] = verdict.time_us
-        return KernelOutcome(kernel=name, status=KernelStatus.OK, time_us=verdict.time_us)
+        outcome = verdict_outcome(name, verdict)
+        if outcome.status is KernelStatus.OK:
+            self.kernel_times[name] = verdict.time_us
+        return outcome
 
     def done_kernel(self) -> KernelDone:
         """Mark the kernel in focus done and clear the focus. The answer names the next kernel no source was written
@@ -3818,16 +3799,14 @@ class Session:
                 if checked
                 else unchecked_verdict(variant.fp_mode, REPEATED)
             )
-        if not verdict.ok and not verdict.unchecked:
-            reason = verdict.error or f"max rel err {verdict.md_rel:.3g} at {verdict.fp_mode}"
-            return KernelOutcome(kernel=name, status=KernelStatus.WRONG, reason=reason)
+        outcome = verdict_outcome(name, verdict)
+        if outcome.status is KernelStatus.WRONG:
+            return outcome
         build = KernelBuild(src, variant, archive, verdict, written=True)
         with self.atomic():
             self.bind(name, build)
             self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=MoveName.WRITE_KERNEL, labels=(name,), reason=""))
-        if verdict.unchecked:
-            return KernelOutcome(kernel=name, status=KernelStatus.UNCHECKED, reason=verdict.unchecked)
-        return KernelOutcome(kernel=name, status=KernelStatus.OK, time_us=verdict.time_us)
+        return outcome
 
     def set_pipeline(self, ir: str, pipeline: str) -> MoveResult:
         """Build every kernel through the agent's own pass ``pipeline`` from now on (``ir``: ``llvm`` for ``opt

@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from dace.codegen import cpf
-from dace.codegen.common import get_gpu_backend
 
 from tactics.build import flags
 from tactics.build.isolation import process_cpus
@@ -22,6 +21,8 @@ from tactics.build.toolchain import (
     discover_hip_toolchains,
     discover_toolchains,
 )
+from tactics.stages.categories import Backend
+from tactics.stages.expand import gpu_backend
 from tactics.stages.kernel import (
     KernelSource,
     KernelVerdict,
@@ -126,15 +127,17 @@ def cpu_variants(compilers: Sequence[str] | None) -> list[Variant]:
 def gpu_variants(compilers: Sequence[str] | None) -> list[Variant]:
     """The GPU cells of every compiler on PATH for this machine's GPU backend: nvcc for CUDA, hipcc for HIP.
     ``compilers`` names one (``nvcc-13.1``, ``hipcc-6.3``) or all of a kind (``nvcc``, ``hipcc``)."""
-    if get_gpu_backend() == "hip":
-        hipccs = discover_hip_toolchains()
-        return enumerate_hip_variants(
-            [tc for tc in hipccs if compilers is None or "hipcc" in compilers or tc.name in compilers]
-        )
-    nvccs = discover_cuda_toolchains()
-    return enumerate_cuda_variants(
-        [tc for tc in nvccs if compilers is None or "nvcc" in compilers or tc.name in compilers]
-    )
+    match gpu_backend():
+        case Backend.CUDA:
+            nvccs = discover_cuda_toolchains()
+            return enumerate_cuda_variants(
+                [tc for tc in nvccs if compilers is None or "nvcc" in compilers or tc.name in compilers]
+            )
+        case Backend.HIP:
+            hipccs = discover_hip_toolchains()
+            return enumerate_hip_variants(
+                [tc for tc in hipccs if compilers is None or "hipcc" in compilers or tc.name in compilers]
+            )
 
 
 VARIANTS_BY_DEVICE: dict[str, Callable[[Sequence[str] | None], list[Variant]]] = {

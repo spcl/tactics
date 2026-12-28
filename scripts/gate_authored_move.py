@@ -19,8 +19,7 @@ from typing import Literal
 import pydantic
 from hpcagent_bench.plugin_api import ReferenceUnavailable
 
-from tactics.build.grading import DEFAULT_DATATYPE
-from tactics.corpus.bench import iter_dace_kernels
+from tactics.corpus.bench import CORPUS_DATATYPE, iter_dace_kernels
 from tactics.paths import REPO_ROOT
 from tactics.server import Setup, start
 from tactics.stages.authored import CATALOGUE_ENV, load_move
@@ -103,7 +102,7 @@ def main() -> None:
             for kernel in args.kernels or [k.short_name for k in iter_dace_kernels()]:
                 try:
                     session, inputs, reference = start(
-                        Setup(kernel=kernel, preset=args.preset, datatype=DEFAULT_DATATYPE, gpu=False)
+                        Setup(kernel=kernel, preset=args.preset, datatype=CORPUS_DATATYPE, gpu=False)
                     )
                 except ReferenceUnavailable as err:
                     report.site_failures.append(str(err))

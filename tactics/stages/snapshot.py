@@ -199,12 +199,11 @@ def snapshot(state: SDFGState, entry: nodes.MapEntry, written: set[str] | None =
 def snapshot_applies(state: SDFGState, entry: nodes.MapEntry) -> bool:
     """Whether :func:`snapshot` has something to copy. Read from the doall's own memlets, with its body inlined on a
     copy of the doall alone. A doall that reads no array another doall writes is refused without the copy."""
-    written = written_by_another_doall(state, entry)
-    if not any(e.data.data in written for e in state.in_edges(entry) if isinstance(e.src, nodes.AccessNode)):
+    if not reads_another_doalls_write(state, entry):
         return False
     twin_state, twin_entry = scope_twin(state, entry)
     try:
-        applied = snapshot(twin_state, twin_entry, written)
+        applied = snapshot(twin_state, twin_entry, written_by_another_doall(state, entry))
         # the twin lacks the doalls that write the transients it reads, which validation warns of
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", "WARNING: Use of uninitialized transient", UserWarning)

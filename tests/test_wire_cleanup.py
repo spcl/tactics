@@ -5,8 +5,7 @@
 import tactics.wire as wire
 from tactics.answer_models import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL
 from tactics.mcp_server import checked_call
-from tactics.session import MAX_TUNED_VALUES
-from tactics.wire import TOOLS, ApplyMove, TuneMove
+from tactics.wire import MAX_TUNED_VALUES, TOOLS, ApplyMove, TuneMove
 
 
 def test_wire_defaults_match_the_session_probes() -> None:
@@ -34,10 +33,6 @@ def test_run_defaults_has_no_round_stage() -> None:
     refused = checked_call("run_defaults", {"stage": "round"})
     assert isinstance(refused, str) and refused.startswith("run_defaults:")
     assert isinstance(checked_call("run_defaults", {"stage": "moves"}), tuple)
-
-
-def test_agent_phases_env_is_exported() -> None:
-    assert "AGENT_PHASES_ENV" in wire.__all__
 
 
 # Reproducer (never remove): tune_move said it measured "as get_performance measures", whose default times nothing

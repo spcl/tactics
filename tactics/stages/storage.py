@@ -6,6 +6,7 @@ Each wraps a dace-extended pass (``lift_transients``, ``privatize_transients``, 
 legality check first. All three are checked moves."""
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import cast
 
 import dace
@@ -41,13 +42,18 @@ def body_nests(state: SDFGState, entry: nodes.MapEntry) -> list[nodes.NestedSDFG
     return [node for node in state.scope_children()[entry] if isinstance(node, nodes.NestedSDFG)]
 
 
-#: What a lift is judged against, computed once per program: :func:`shape_symbol_reasons` and
-#: :func:`symbols_defined_inside` of the root program.
-LiftFacts = tuple[dict[str, str], OrderedSet[str]]
+@dataclass(frozen=True, slots=True)
+class LiftFacts:
+    """What a lift is judged against, computed once per program."""
+
+    #: :func:`shape_symbol_reasons` of the root program.
+    reasons: dict[str, str]
+    #: :func:`symbols_defined_inside` of the root program.
+    inside: OrderedSet[str]
 
 
 def lift_facts(root: dace.SDFG) -> LiftFacts:
-    return shape_symbol_reasons(root), symbols_defined_inside(root)
+    return LiftFacts(shape_symbol_reasons(root), symbols_defined_inside(root))
 
 
 def liftable(state: SDFGState, entry: nodes.MapEntry, facts: LiftFacts) -> list[str]:
@@ -71,16 +77,15 @@ def lift_refusal(state: SDFGState, entry: nodes.MapEntry, container: str, facts:
     owners = [nest for nest in body_nests(state, entry) if container in nest.sdfg.arrays]
     if len(owners) != 1 or not should_lift(owners[0].sdfg.arrays[container]):
         return f"no nest directly inside {entry.map.label} declares the temporary array {container!r}."
-    reasons, inside = facts
     try:
-        plan = lift_transients.plan_lift(owners[0], state, container, {}, inside)
+        plan = lift_transients.plan_lift(owners[0], state, container, {}, facts.inside)
     except LiftRefused as refused:
         return f"{refused}."
     lifted = [] if plan is None else plan.shape
     for dim in lifted:
         for sym in map(str, symbolic.symlist(dim)):
-            if sym in reasons:
-                return f"the lifted shape {tuple(lifted)} of {container!r} uses {sym!r}, which {reasons[sym]}."
+            if sym in facts.reasons:
+                return f"the lifted shape {tuple(lifted)} of {container!r} uses {sym!r}, which {facts.reasons[sym]}."
     return None
 
 
@@ -104,7 +109,7 @@ def lift(state: SDFGState, entry: nodes.MapEntry, container: str) -> None:
         nest,
         state,
         container,
-        lift_transients.plan_lift(nest, state, container, {}, lift_facts(state.sdfg.root_sdfg)[1]),
+        lift_transients.plan_lift(nest, state, container, {}, lift_facts(state.sdfg.root_sdfg).inside),
     )
 
 

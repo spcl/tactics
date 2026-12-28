@@ -14,34 +14,7 @@ import yaml
 
 from tactics.answer_models import PROBE_PIPELINE_DEPTH, PROBE_UNROLL
 from tactics.records import Name
-
-__all__ = [
-    "AGENT_PHASES_ENV",
-    "CALL_REPORT",
-    "EXAMPLES_MIN",
-    "IDENTITY",
-    "MCP_PATH",
-    "MOVE_DEFAULTS",
-    "ROUTE",
-    "SCHEDULE_STREAMS",
-    "STRESS_RUNS",
-    "SYNC_MODE_ENV",
-    "TOOLS",
-    "TOOL_TEXTS_ENV",
-    "TUNE_SIZES_MAX",
-    "TUNE_SIZES_MIN",
-    "Args",
-    "Effect",
-    "NoArgs",
-    "Phase",
-    "MeasureData",
-    "ToolDef",
-    "ToolText",
-    "load_tool_texts",
-    "mcp_tools",
-    "tool_texts",
-    "tool_texts_file",
-]
+from tactics.stages.phases import PHASE_ORDER, PhaseName
 
 #: The judge route every tool posts to, as ``/tactics/<tool>``.
 ROUTE = "tactics"
@@ -79,44 +52,26 @@ CALL_REPORT = frozenset(
         "start_source_hash",
     }
 )
-#: The packet setting naming the phases its agent runs, comma-separated. Unset, every phase. Like the disabled moves, a
-#: packet's ``env`` reaches only the agent's side, so every call carries it to the judge, which fixes it at the first.
-AGENT_PHASES_ENV = "TACTICS_AGENT_PHASES"
-#: The packet setting choosing how streams and synchronization are made: ``auto`` (unset: DaCe's scheduler) or
-#: ``manual`` (the agent's ``schedule`` phase). Every call carries it, and the judge fixes it at the first, as the phases.
-SYNC_MODE_ENV = "TACTICS_SYNC_MODE"
 #: Optional YAML file overriding MCP tool (and argument) descriptions served by ``tools/list``, relative
 #: to the plugin's folder. The request carries the packet's value as ``_meta.tool_texts``, and the judge refuses a file
 #: outside that folder (``plugin/tactics/mcp_endpoint.py``).
 TOOL_TEXTS_ENV = "TACTICS_TOOL_TEXTS"
 
-#: How many of the last changes ``rollback`` can take back, and the most moves one ``apply_moves`` takes. Mirrors
-#: :data:`tactics.session.UNDO_DEPTH`.
-ROLLBACK_WINDOW = 8
+#: How many of the last changes ``rollback`` can take back, and the most moves one ``apply_moves`` takes.
+UNDO_DEPTH = 8
 #: How many percent slower than the fastest measured program a program must be before ``get_performance`` rolls it back.
 ROLLBACK_SLOWDOWN = 3
-#: The fewest and most sizes one ``tune_move`` call tries. The most mirrors :data:`tactics.session.MAX_TUNED_VALUES`.
-TUNE_SIZES_MIN = 1
-TUNE_SIZES_MAX = 4
+#: The fewest and most sizes one ``tune_move`` call tries.
+MIN_TUNED_VALUES = 1
+MAX_TUNED_VALUES = 4
 #: How many GPU streams the schedule phase assigns, 0 to this minus one. The manual mode builds with as many
 #: concurrent streams (DaCe's ``compiler.cuda.max_concurrent_streams``).
 SCHEDULE_STREAMS = 4
-#: How often verify stress runs the program with a manual schedule. Each run must match the serial schedule bit
-#: for bit.
+#: How often verify stress runs the program with a manual schedule. Each run must match the serial schedule: bit for
+#: bit where that repeats itself bit for bit, else within the task's oracle tolerance.
 STRESS_RUNS = 5
-#: The fewest before/after program pairs a transformation request shows. Mirrors :data:`tactics.stages.requests.MIN_EXAMPLES`.
-EXAMPLES_MIN = 3
-
-
-class Phase(enum.StrEnum):
-    """A tool's phase: the id of its ``phases.<id>`` in plugin.yaml, or any phase."""
-
-    STRUCTURED = "structured"
-    SCOPES = "scopes"
-    SCHEDULE = "schedule"
-    SCOPED = "scoped"
-    KERNELS = "kernels"
-    ANY = "any"
+#: The fewest before/after program pairs a transformation request shows: fewer cannot pin down a pattern.
+MIN_EXAMPLES = 3
 
 
 class VerifyMode(Name):
@@ -141,6 +96,17 @@ class StressMode(Name):
 
     STRESS = "stress"
     NONE = "none"
+
+
+class Measure(Name):
+    """How ``get_performance`` measures."""
+
+    #: Correctness at the small check sizes, without a time.
+    CORRECTNESS = "correctness"
+    #: Correctness, and times at half the session's sizes.
+    HALF = "half"
+    #: Correctness, and times at the session's sizes.
+    FULL = "full"
 
 
 class Args(pydantic.BaseModel):
@@ -216,8 +182,8 @@ class TuneMove(Labeled):
         description="The move to try sizes of: tile sizes (tiling) or lanes (vectorize-doall)."
     )
     values: list[list[int]] = pydantic.Field(
-        min_length=TUNE_SIZES_MIN,
-        max_length=TUNE_SIZES_MAX,
+        min_length=MIN_TUNED_VALUES,
+        max_length=MAX_TUNED_VALUES,
         description="1 to 4 values of the kind's sizes, each as apply_move takes them, e.g. [[64], [128], [256]].",
     )
     scope: str | None = pydantic.Field(default=None, description="The kernel, as apply_move takes it.")
@@ -238,7 +204,7 @@ class RequestTransformation(Args):
     description: str = pydantic.Field(description="What it does and when it is legal, in a few sentences.")
     rows: list[str] = pydantic.Field(description="The rows of the current tree it would apply to.")
     examples: list[ExamplePair] = pydantic.Field(
-        min_length=EXAMPLES_MIN,
+        min_length=MIN_EXAMPLES,
         description="At least 3 pairs of small programs of your own, each before and after the transformation.",
     )
 
@@ -279,8 +245,8 @@ class InScope(Args):
 class ApplyMoves(Args):
     moves: list["ApplyMove"] = pydantic.Field(
         min_length=1,
-        max_length=ROLLBACK_WINDOW,
-        description=f"1 to {ROLLBACK_WINDOW} moves in order, each as apply_move takes it (labels as the tree has them "
+        max_length=UNDO_DEPTH,
+        description=f"1 to {UNDO_DEPTH} moves in order, each as apply_move takes it (labels as the tree has them "
         "then), so rollback reaches every one.",
     )
     verify: Literal[VerifyMode.BATCH, VerifyMode.EACH, VerifyMode.NONE] = pydantic.Field(
@@ -484,13 +450,9 @@ class WriteKernel(Args):
     checked: bool = pydantic.Field(default=True, exclude=True)
 
 
-#: How ``get_performance`` measures (the one spelling every layer reads): ``correctness``, ``half`` or ``full``.
-MeasureData = Literal["correctness", "half", "full"]
-
-
 class GetPerformance(Args):
-    measure: MeasureData = pydantic.Field(
-        default="correctness",
+    measure: Literal[Measure.CORRECTNESS, Measure.HALF, Measure.FULL] = pydantic.Field(
+        default=Measure.CORRECTNESS,
         description=(
             "correctness (default): build and run the program once at the small check sizes, answering only whether it "
             "is correct. half: correctness plus the whole-program, offloading and per-kernel times at half this "
@@ -510,9 +472,11 @@ class Effect(enum.StrEnum):
 
 
 class GotoPhase(Args):
-    phase: Literal["structured", "scopes", "schedule", "scoped", "kernels"] = pydantic.Field(
-        description="An earlier phase to return to: structured, scopes, schedule, scoped or kernels (one the run gives "
-        "the agent)."
+    phase: Literal[PhaseName.STRUCTURED, PhaseName.SCOPES, PhaseName.SCHEDULE, PhaseName.SCOPED, PhaseName.KERNELS] = (
+        pydantic.Field(
+            description="An earlier phase to return to: structured, scopes, schedule, scoped or kernels (one the run gives "
+            "the agent)."
+        )
     )
 
 
@@ -561,7 +525,8 @@ class ApplyScheduleMove(Args):
 
 
 class ToolDef(NamedTuple):
-    phases: frozenset[Phase]
+    #: The phases the tool works in. Empty: every phase.
+    phases: frozenset[PhaseName]
     args: type[Args]
     description: str
     effect: Effect = Effect.ADD
@@ -572,62 +537,62 @@ class ToolDef(NamedTuple):
     @property
     def label(self) -> str:
         """The phases as the tool's description and its record name them: ``structured|scoped``, or ``any``."""
-        return "|".join(p.value for p in Phase if p in self.phases)
+        return "|".join(p for p in PHASE_ORDER if p in self.phases) or "any"
 
 
-def phases(*names: Phase) -> frozenset[Phase]:
+def phases(*names: PhaseName) -> frozenset[PhaseName]:
     return frozenset(names)
 
 
 TOOLS: dict[str, ToolDef] = {
     "advance_phase": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         AdvancePhase,
         "Leave this phase for the next one. The phases between run their defaults. The answer names the new phase and "
         "what ran on the way.",
     ),
     "undo_phase": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         NoArgs,
         "Take this phase back completely, with the defaults run on the way into it, and return to the previous phase as "
         "you left it.",
         Effect.REPLACE,
     ),
     "return_to_phase": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         GotoPhase,
         "Return to an earlier phase, taking every phase after it back (undo_phase until there), e.g. after a score.",
         Effect.REPLACE,
     ),
     "get_cpf": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         NoArgs,
         "Start here: the program in canonical parallel form, as a labeled tree.",
         Effect.READ,
     ),
     "view_tree": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         ViewTree,
         "Open states and doalls with everything below them, close some again, print bodies as C or Python, then show "
         "the tree, or one row's subtree (root). Changes only what is shown.",
         Effect.READ,
     ),
     "get_work_depth": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         GetWorkDepth,
         "Work (operations) and depth (the longest dependent chain) of tree rows, at this session's sizes or as "
         "formulas: rank loops by them before choosing what to move. The tree does not print them.",
         Effect.READ,
     ),
     "list_move_kinds": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         NoArgs,
         "Every move kind, user moves (authored) included, one line each: the tree rows it takes, its arguments, "
         "category, device, reach, checked or assumed, inverse, and what it does.",
         Effect.READ,
     ),
     "list_moves": ToolDef(
-        phases(Phase.STRUCTURED, Phase.SCOPED),
+        phases(PhaseName.STRUCTURED, PhaseName.SCOPED),
         ListMoves,
         "Every legal move right now, of every kind list_move_kinds names: in the whole program (the phase structured) "
         "or in every kernel (the phase scoped). Pass scope, labels or kind to list only the moves of that kernel, on "
@@ -635,7 +600,7 @@ TOOLS: dict[str, ToolDef] = {
         Effect.READ,
     ),
     "apply_moves": ToolDef(
-        phases(Phase.STRUCTURED, Phase.SCOPED),
+        phases(PhaseName.STRUCTURED, PhaseName.SCOPED),
         ApplyMoves,
         "Apply several moves in order, all or nothing. Each move takes apply_move's arguments, as apply_move describes "
         "them. The program is checked by building and running it at the small check sizes against the reference: once "
@@ -647,17 +612,17 @@ TOOLS: dict[str, ToolDef] = {
         move_texts=False,
     ),
     "apply_move": ToolDef(
-        phases(Phase.STRUCTURED, Phase.SCOPED),
+        phases(PhaseName.STRUCTURED, PhaseName.SCOPED),
         ApplyMove,
         "Apply one move as list_moves listed it (or with your own tile_sizes, lanes, block, max_iterations, "
         "config_values). It answers at once with the outcome and without a time: call get_performance after the moves "
         "you want to compare. It retires the labels of the rows it took. Its tree field is the subtree it rewrote "
         "under the rows around it (the rest of the tree you read is unchanged), or the whole tree when the change "
-        f"reaches the top. kind rollback, labels [], takes the last change back (the last {ROLLBACK_WINDOW} can be). "
+        f"reaches the top. kind rollback, labels [], takes the last change back (the last {UNDO_DEPTH} can be). "
         "Prefer rollback over an inverse move: the exact inverse on rows the last move made is answered as rollback.",
     ),
     "tune_move": ToolDef(
-        phases(Phase.STRUCTURED, Phase.SCOPED),
+        phases(PhaseName.STRUCTURED, PhaseName.SCOPED),
         TuneMove,
         "Try a tiling or vectorize-doall move at several sizes in one call. Each size is applied, "
         "timed at this run's full sizes (as get_performance with measure full: a build and a timed run per size, "
@@ -669,21 +634,21 @@ TOOLS: dict[str, ToolDef] = {
         "labels are as if you had applied only the kept size. Use it instead of tiling, untiling and tiling again.",
     ),
     "set_llvm_passes": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         SetLlvmPasses,
         "Build every kernel through this LLVM pass pipeline (opt -passes= syntax): its C++ is lowered to IR without "
         "optimization, the pipeline runs, then only the back end. The syntax is checked now, and get_performance "
         "checks the results. A second call replaces the pipeline.",
     ),
     "set_mlir_passes": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         SetMlirPasses,
         "Build every kernel through this MLIR pass pipeline (polygeist-opt --pass-pipeline= syntax) on the affine MLIR "
         "cgeist makes of its C++, then a fixed lowering to LLVM. The syntax is checked now, and get_performance checks "
         "the results. A second call replaces the pipeline.",
     ),
     "view_ir": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         ViewIr,
         "One row per loop of every kernel after your pass moves: for<n> (affine), sfor<n> (scf) and par<n> (parallel) "
         "with their bounds in the MLIR phase, loop<n> with its header block and vec=W in the LLVM phase. loops names "
@@ -691,26 +656,26 @@ TOOLS: dict[str, ToolDef] = {
         Effect.READ,
     ),
     "list_pass_moves": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         NoArgs,
         "The pass moves of your phase (MLIR first, then LLVM), their arguments and the pass each runs.",
         Effect.READ,
     ),
     "apply_pass_move": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         ApplyPassMove,
         "Append one pass move to every kernel's pipeline. Answers applied, or refused with no change (the IR came "
         "out identical) or failed (the tool's output). A refused move records nothing. kind rollback takes the last "
         "change back. get_performance checks and times the result.",
     ),
     "advance_pass_phase": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         NoArgs,
         "From the MLIR moves to the LLVM moves, on the IR the fixed lowering writes. The MLIR moves are closed after "
         "it.",
     ),
     "request_transformation": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         RequestTransformation,
         "If you think you need a transformation no move offers (list_moves on the rows found none), ask for it: "
         "explain what it does and when it is legal, and give at least 3 pairs of small programs of your own before and "
@@ -719,26 +684,28 @@ TOOLS: dict[str, ToolDef] = {
         Effect.READ,
     ),
     "run_defaults": ToolDef(
-        phases(Phase.STRUCTURED, Phase.SCOPES),
+        phases(PhaseName.STRUCTURED, PhaseName.SCOPES),
         RunDefaults,
         "Finish one stage with Tactics' default heuristic. Call get_performance to time it.",
     ),
     "set_scope": ToolDef(
-        phases(Phase.SCOPES),
+        phases(PhaseName.SCOPES),
         Labeled,
         "Make one kernel of several top-level doalls of one state, or of a straight run of blocks. Answers with the "
         "kernel's name.",
     ),
-    "unset_scope": ToolDef(phases(Phase.SCOPES), UnsetScope, "Inline a kernel back into the program.", Effect.REPLACE),
+    "unset_scope": ToolDef(
+        phases(PhaseName.SCOPES), UnsetScope, "Inline a kernel back into the program.", Effect.REPLACE
+    ),
     "list_scope_moves": ToolDef(
-        phases(Phase.SCOPES),
+        phases(PhaseName.SCOPES),
         ListScopeMoves,
         "The moves of the scopes phase: run-on-cpu, run-on-gpu and their -persistent forms on every kernel and every "
         "run of consecutive kernels. With scope: the schedules and persistent runs inside that kernel.",
         Effect.READ,
     ),
     "apply_scope_move": ToolDef(
-        phases(Phase.SCOPES),
+        phases(PhaseName.SCOPES),
         ApplyMove,
         "A move of the scopes phase, as list_scope_moves listed it, with apply_move's arguments as apply_move "
         "describes them. run-on-* places kernels (rollback takes it back). A schedule or persistent run names its "
@@ -746,7 +713,7 @@ TOOLS: dict[str, ToolDef] = {
         move_texts=False,
     ),
     "finalize_scope": ToolDef(
-        phases(Phase.SCOPES),
+        phases(PhaseName.SCOPES),
         NoArgs,
         "Finish the scopes: work no scope covers gets the default scopes, what no run-on move placed gets its default "
         "device, and the GPU kernels' host/device "
@@ -754,7 +721,7 @@ TOOLS: dict[str, ToolDef] = {
         "kernel's device and the copies. Measure (get_performance) only after it.",
     ),
     "list_schedule_moves": ToolDef(
-        phases(Phase.SCHEDULE),
+        phases(PhaseName.SCHEDULE),
         ListScheduleMoves,
         "The schedule move candidates, per kernel: assign-stream on a GPU doall, insert-sync on an edge whose ends may "
         "race, remove-sync on a sync. A persistent CPU kernel with a grid sync places every barrier itself, so each of its "
@@ -763,7 +730,7 @@ TOOLS: dict[str, ToolDef] = {
         Effect.READ,
     ),
     "apply_schedule_move": ToolDef(
-        phases(Phase.SCHEDULE),
+        phases(PhaseName.SCHEDULE),
         ApplyScheduleMove,
         "Apply one schedule move as list_schedule_moves listed it. Every move is checked statically: two accesses of "
         "one array on different streams, a host read after a GPU write, and two stages of a persistent kernel must be "
@@ -774,21 +741,21 @@ TOOLS: dict[str, ToolDef] = {
         "change back.",
     ),
     "list_kernels": ToolDef(
-        phases(Phase.KERNELS),
+        phases(PhaseName.KERNELS),
         NoArgs,
         "Every kernel with its device, its arguments, its status (untouched, edited or done) and the last time "
         "write_kernel or time_kernel measured.",
         Effect.READ,
     ),
     "focus_kernel": ToolDef(
-        phases(Phase.KERNELS),
+        phases(PhaseName.KERNELS),
         KernelName,
         "Make one kernel the only one you work on: answers its files, one per translation unit, and its read-only "
         "contract (entry, arguments, oracle tolerance, what may change). write_kernel, time_kernel and done_kernel "
         "act on the kernel in focus.",
     ),
     "write_kernel": ToolDef(
-        phases(Phase.KERNELS),
+        phases(PhaseName.KERNELS),
         WriteKernel,
         "Replace units of the kernel in focus. They are built, checked against the kernel's oracle and linked only "
         "when they match (status unchecked: it has no oracle, so it is linked and the whole program checks it). "
@@ -796,18 +763,18 @@ TOOLS: dict[str, ToolDef] = {
         Effect.REPLACE,
     ),
     "time_kernel": ToolDef(
-        phases(Phase.KERNELS),
+        phases(PhaseName.KERNELS),
         NoArgs,
         "Time the kernel in focus as it stands, at this run's sizes, as write_kernel times a source. Changes nothing.",
         Effect.READ,
     ),
     "done_kernel": ToolDef(
-        phases(Phase.KERNELS),
+        phases(PhaseName.KERNELS),
         NoArgs,
         "Mark the kernel in focus done and clear the focus. Answers the next kernel no source was written for.",
     ),
     "get_performance": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         GetPerformance,
         "Check the program as it stands, or time it. By default (measure correctness) it is built and run once at the "
         "small check sizes, answering only whether it is correct. measure half adds the whole-program time, "
@@ -824,13 +791,13 @@ TOOLS: dict[str, ToolDef] = {
         "result. score grades full.",
     ),
     "applied_moves": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         NoArgs,
         "Every change this program holds, in order: moves, defaults, scopes, kernels.",
         Effect.READ,
     ),
     "finalize": ToolDef(
-        phases(Phase.ANY),
+        phases(),
         NoArgs,
         "Build the program as one library in the bench C ABI.",
         # ADD, not READ: the library is written into the folder the judge and the agent share.

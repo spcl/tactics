@@ -3,13 +3,13 @@
 """The ordered phases: ``structured``, ``scopes``, optional ``schedule`` (``TACTICS_SYNC_MODE=manual``), ``scoped``,
 ``kernels``."""
 
-import enum
 from collections.abc import Iterable
 
+from tactics.records import Name
 from tactics.stages.categories import partition_known
 
 
-class PhaseName(enum.StrEnum):
+class PhaseName(Name):
     """A phase the agent can be in, in order."""
 
     STRUCTURED = "structured"

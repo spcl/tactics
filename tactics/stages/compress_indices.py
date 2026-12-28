@@ -36,12 +36,12 @@ __all__ = [
     "narrow_index_arrays",
 ]
 
-#: Supported narrow integer dtypes: name -> (DaCe typeclass, inclusive min, inclusive max).
-NARROW_DTYPES: dict[str, tuple[dtypes.typeclass, int, int]] = {
-    "uint8": (dtypes.uint8, 0, 255),
-    "uint16": (dtypes.uint16, 0, 65535),
-    "int8": (dtypes.int8, -128, 127),
-    "int16": (dtypes.int16, -32768, 32767),
+#: Supported narrow integer dtypes by name.
+NARROW_DTYPES: dict[str, dtypes.typeclass] = {
+    "uint8": dtypes.uint8,
+    "uint16": dtypes.uint16,
+    "int8": dtypes.int8,
+    "int16": dtypes.int16,
 }
 
 
@@ -77,7 +77,7 @@ def compression_refusal(sdfg: SDFG, containers: Sequence[str] | None, dtype: str
         return Refused(f"pass containers: a list of arrays out of {candidates}.", Refusal.ARGUMENT)
     if dtype is None or dtype not in NARROW_DTYPES:
         return Refused(f"dtype must be one of {sorted(NARROW_DTYPES)}, got {dtype!r}.", Refusal.ARGUMENT)
-    target_dtype, _, _ = NARROW_DTYPES[dtype]
+    target_dtype = NARROW_DTYPES[dtype]
     for name in containers:
         if name not in sdfg.arrays:
             return Refused(f"{name!r} names no array of the program. Candidates: {candidates}.", Refusal.ARGUMENT)
@@ -394,12 +394,12 @@ def add_siblings(sdfg: SDFG, array_names: Iterable[str], target_dtype: dtypes.ty
 
 def bounds_of_dtype(target_dtype: dtypes.typeclass) -> tuple[int, int]:
     """Inclusive ``(lo, hi)`` representable range of ``target_dtype``."""
-    for tc, lo, hi in NARROW_DTYPES.values():
-        if tc == target_dtype:
-            return lo, hi
-    raise ValueError(
-        f"{target_dtype} is not a narrow index dtype: compress-indices takes one of {sorted(NARROW_DTYPES)}"
-    )
+    if target_dtype not in NARROW_DTYPES.values():
+        raise ValueError(
+            f"{target_dtype} is not a narrow index dtype: compress-indices takes one of {sorted(NARROW_DTYPES)}"
+        )
+    limits = np.iinfo(target_dtype.type)
+    return int(limits.min), int(limits.max)
 
 
 def compress_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: dtypes.typeclass) -> int:

@@ -18,7 +18,8 @@ from tactics.run_settings import RunSettings
 from tactics.server import answer, applied, request_named_transformation
 from tactics.session import REQUESTS_QUESTION, Session
 from tactics.stages.finalize import BenchTarget
-from tactics.stages.requests import MIN_EXAMPLES, Example
+from tactics.stages.requests import Example
+from tactics.wire import MIN_EXAMPLES
 
 N = dace.symbol("N", dtype=dace.int64)
 

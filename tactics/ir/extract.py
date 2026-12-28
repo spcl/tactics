@@ -221,11 +221,10 @@ def inherit_symbol_predicates(standalone: dace.SDFG, nsdfg_node: nodes.NestedSDF
 def iterator_range(loop: LoopRegion) -> tuple[sympy.Expr, sympy.Expr] | None:
     """``(low, high)`` with ``low <= iterator <= high`` in every iteration of ``loop``, or ``None`` for a loop that is
     not a counted range with a constant, nonzero step."""
-    start = loop_analysis.get_init_assignment(loop)
-    end = loop_analysis.get_loop_end(loop)
-    stride = loop_analysis.get_loop_stride(loop)
-    if start is None or end is None or stride is None:
+    bounds = loop_analysis.loop_range(loop)
+    if bounds is None:
         return None
+    start, end, stride = bounds
     step = sympy.sympify(stride)
     if not step.is_number or step == 0:
         return None

@@ -65,7 +65,7 @@ def summary(cluster: Cluster) -> ClusterSummary:
             AskedSummary(episode=a.episode, kernel=a.kernel, name=a.request.name, description=a.request.description)
             for a in cluster.asked
         ],
-        failed_examples=[list(failure) for failure in cluster.failed],
+        failed_examples=[[f.episode, f.kernel, f.request, f.error] for f in cluster.failed],
     )
 
 

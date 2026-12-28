@@ -37,7 +37,7 @@ from tactics.ir.dace_types import strings
 from tactics.ir.emit_c import body_c
 from tactics.ir.emit_python import UnsupportedNest, lower, map_python, program_names
 from tactics.ir.loops import at_full_count
-from tactics.ir.names import in_order, is_call, is_copy_tasklet, ordered_scope_children
+from tactics.ir.names import in_order, is_call, is_copy_tasklet, ordered_scope_children, tree_label
 
 #: Tree drawing: the guide under a node that has siblings below it, and the one under the last child.
 TEE, ELBOW, PIPE, BLANK = "|- ", "`- ", "|  ", "   "
@@ -327,7 +327,7 @@ def tree_rows(sdfg: dace.SDFG) -> dict[str, Row]:
             rows[block.label] = (block, None)
             if isinstance(block, SDFGState):
                 kernels = (n for n in block.nodes() if isinstance(n, nodes.MapEntry) or is_call(block, n))
-                rows.update((n.map.label if isinstance(n, nodes.MapEntry) else n.label, (n, block)) for n in kernels)
+                rows.update((tree_label(n), (n, block)) for n in kernels)
     return rows
 
 

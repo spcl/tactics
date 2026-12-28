@@ -5,6 +5,7 @@ compiler remarks) into short hints, most important first."""
 
 from __future__ import annotations
 
+import enum
 import re
 import subprocess
 import tempfile
@@ -29,10 +30,6 @@ HINT_TEXT = 160
 #: Distinct vectorizer reasons a kernel's hints quote.
 VECTOR_REASONS = 2
 
-#: Hint ranks, most important first.
-RANK_NAMES = ("FAILED", "WRONG", "HOT", "ORIGIN", "SPILLS", "NOT_VECTORIZED", "UNCHECKED")
-FAILED, WRONG, HOT, ORIGIN, SPILLS, NOT_VECTORIZED, UNCHECKED = range(len(RANK_NAMES))
-
 #: Vectorizer reasons, by a phrase they contain, and what to try.
 VECTOR_ADVICE: tuple[tuple[str, str], ...] = (
     ("control flow", "move the condition out of the loop (hoist-invariant-guard) or make the body branch-free"),
@@ -47,6 +44,18 @@ DEFAULT_VECTOR_ADVICE = "simplify the loop body, or split it with fission"
 
 #: A vectorizer remark that only reports the cost model's choice, which stage 6 already sweeps.
 COST_MODEL_VERDICT = "not profitable"
+
+
+class Rank(enum.IntEnum):
+    """The hint ranks, most important first."""
+
+    FAILED = 0
+    WRONG = 1
+    HOT = 2
+    ORIGIN = 3
+    SPILLS = 4
+    NOT_VECTORIZED = 5
+    UNCHECKED = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,24 +158,24 @@ def failed_hint(kernel: str, error: str, origin: Origin | None, last: str) -> st
     )
 
 
-def hints(ev: Evidence, share: float, origin: Origin | None = None, last: str = "") -> list[tuple[int, str]]:
+def hints(ev: Evidence, share: float, origin: Origin | None = None, last: str = "") -> list[tuple[Rank, str]]:
     """``(rank, text)`` for every rule ``ev`` triggers. A lower rank is more important."""
     k, verdict = ev.kernel, ev.verdict
     if verdict.error:
-        return [(FAILED, failed_hint(k, verdict.error, origin, last))]
+        return [(Rank.FAILED, failed_hint(k, verdict.error, origin, last))]
     if verdict.unchecked:
-        return [(UNCHECKED, f"{k}: not checked alone: {verdict.unchecked}.")]
-    out: list[tuple[int, str]] = []
+        return [(Rank.UNCHECKED, f"{k}: not checked alone: {verdict.unchecked}.")]
+    out: list[tuple[Rank, str]] = []
     if not verdict.ok:
         wrong = f"{k}: wrong result, max rel err {verdict.md_rel:.2g} at {verdict.fp_mode}"
-        out.append((WRONG, f"{wrong} -> check index bounds, races and reduction order."))
+        out.append((Rank.WRONG, f"{wrong} -> check index bounds, races and reduction order."))
     if share >= HOT_SHARE:
-        out.append((HOT, f"{k} is {share:.0%} of kernel time ({verdict.time_us:.1f} us) -> optimize it first."))
+        out.append((Rank.HOT, f"{k} is {share:.0%} of kernel time ({verdict.time_us:.1f} us) -> optimize it first."))
     registers, spilled = spills(ev.remarks)
     if spilled:
-        out.append((SPILLS, f"{k}: {spilled} spilled at {registers} registers -> loop body too big, try fission."))
+        out.append((Rank.SPILLS, f"{k}: {spilled} spilled at {registers} registers -> loop body too big, try fission."))
     reasons = vectorizer_reasons(ev.remarks)[:VECTOR_REASONS]
-    out += [(NOT_VECTORIZED, f"{k}: loop not vectorized: {r} -> {vector_advice(r)}.") for r in reasons]
+    out += [(Rank.NOT_VECTORIZED, f"{k}: loop not vectorized: {r} -> {vector_advice(r)}.") for r in reasons]
     return out
 
 
@@ -191,7 +200,7 @@ def report(
     the change applied last."""
     origins = origins if origins is not None else {}
     total = sum(ev.verdict.time_us for ev in evidence if ev.verdict.ok)
-    ranked: list[tuple[int, float, str]] = []
+    ranked: list[tuple[Rank, float, str]] = []
     for ev in evidence:
         portion = ev.verdict.time_us / total if ev.verdict.ok and total > 0 else 0.0
         # one kernel is never the hot one among others
@@ -200,7 +209,7 @@ def report(
         for rank, text in hints(ev, portion if len(evidence) > 1 else 0, origin, last):
             ranked.append((rank, -portion, text))
         if origin is not None and portion > 0:
-            ranked.append((ORIGIN, -portion, origin_line(origin, portion)))
+            ranked.append((Rank.ORIGIN, -portion, origin_line(origin, portion)))
     # within a rank the larger share first, so the hottest rows lead
     lines = [text for _, _, text in sorted(ranked, key=lambda hint: hint[:2])[:limit]]
     times = ", ".join(f"{ev.kernel} {ev.verdict.time_us:.1f} us" for ev in evidence if ev.verdict.ok)

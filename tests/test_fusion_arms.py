@@ -26,8 +26,8 @@ from helpers import (
 )
 
 from tactics.ir.introspect import tree_rows
-from tactics.ir.names import top_level_map_entries
-from tactics.stages.moves import Rewrite, plan_move, tree_label
+from tactics.ir.names import top_level_map_entries, tree_label
+from tactics.stages.moves import Rewrite, plan_move
 
 N = dace.symbol("N")
 

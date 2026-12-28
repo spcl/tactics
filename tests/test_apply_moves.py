@@ -18,9 +18,9 @@ from helpers import canonicalize_unfused, three_stages
 
 from tactics.answer_models import ProgramReport
 from tactics.records import Refusal
-from tactics.session import UNDO_DEPTH, CheckData, Session
+from tactics.session import CheckData, Session
 from tactics.stages.performance import Reference
-from tactics.wire import ROLLBACK_WINDOW, ApplyMoves, VerifyMode
+from tactics.wire import UNDO_DEPTH, ApplyMoves, VerifyMode
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 16
@@ -240,7 +240,7 @@ def test_a_batch_longer_than_the_cap_is_refused(tmp_path: Path) -> None:
     assert (done.status, done.failed_at, done.refusal) == ("refused", None, Refusal.ARGUMENT)
     assert f"at most {UNDO_DEPTH} moves" in done.reason
     assert sut.describe() == tree and sut.applied == []
-    assert ApplyMoves.model_json_schema()["properties"]["moves"]["maxItems"] == ROLLBACK_WINDOW == UNDO_DEPTH
+    assert ApplyMoves.model_json_schema()["properties"]["moves"]["maxItems"] == UNDO_DEPTH
 
 
 # Reproducer (never remove): a check that could not build the program rebuilt every prefix and blamed move 0

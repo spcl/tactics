@@ -15,7 +15,6 @@ from pathlib import Path
 from pydantic import TypeAdapter
 
 from tactics.build.pipelines import (
-    ERROR_TAIL,
     MLIR_LOWERING,
     PipelineError,
     archived,
@@ -26,7 +25,7 @@ from tactics.build.pipelines import (
     run_step,
     sibling,
 )
-from tactics.build.toolchain import PROBE_TIMEOUT_S, sealed_probe, sidecar_path
+from tactics.build.toolchain import ERROR_TAIL, PROBE_TIMEOUT_S, sealed_probe, sidecar_path
 
 #: The tools the moves run, beside the compiler.
 TOOLS = ("cgeist", "polygeist-opt", "mlir-translate", "opt")

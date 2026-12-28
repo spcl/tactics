@@ -18,6 +18,7 @@ from dace.memlet import Memlet
 from dace.sdfg import InterstateEdge, nodes
 from dace.sdfg.state import LoopRegion, SDFGState
 from dace.transformation.dataflow import MapExpansion
+from relayout.ops import Precision
 
 from tactics.build.grading import Expected
 from tactics.build.isolation import Failure
@@ -38,7 +39,7 @@ from tactics.stages.expand import (
     device_implementations,
     implementation_target,
 )
-from tactics.stages.feedback import RANK_NAMES, Evidence, Origin, failed_hint, hints, kernel_label
+from tactics.stages.feedback import Evidence, Origin, Rank, failed_hint, hints, kernel_label
 from tactics.stages.finalize import host_touched
 from tactics.stages.gate import GATE_REPS, GATE_SEED, example_failures
 from tactics.stages.kernel import (
@@ -196,7 +197,7 @@ def test_failed_hints_name_the_row_and_last_change() -> None:
     assert ranked[0] == 0
     assert ranked[1] == failed_hint("extcall_lib_blas0", "KeyError: '_out_gemv'", origin, "inline-library on lib_blas0")
     assert ranked[1].startswith("extcall_lib_blas0 (cut from lib_blas0, opaque library call (Gemv)): failed after ")
-    assert len(RANK_NAMES) == 7
+    assert len(Rank) == 7
 
 
 # Reproducer: the gate timed with time_program(..., 1, False), ignoring the session GPU (stages review, gate.py).
@@ -323,7 +324,7 @@ def test_a_megakernel_block_of_a_four_dimensional_doall_has_the_three_dimensions
 
 # Reproducer: one kernel form per backend for builds and runtimes (stages review, kernel.py).
 def test_each_backend_builds_and_links_through_its_one_form() -> None:
-    forms = {"cpu": CPU_FORM, **GPU_FORMS}
+    forms = {"cpu": CPU_FORM, **{backend.value: form for backend, form in GPU_FORMS.items()}}
     assert {name: (form.build, form.runtime) for name, form in forms.items()} == {
         "cpu": (build_cpu_library, cpu_runtime_libraries),
         "cuda": (build_cuda_library, cuda_runtime_libraries),
@@ -500,7 +501,7 @@ def test_set_precision_reaches_arrays_passed_into_nests() -> None:
     assert use_refusal(outer, "t") == ""
     assert list(nested_arrays(outer, "t")) == [(inner, "t")]
 
-    set_precision(outer, "t", "float32")
+    set_precision(outer, "t", Precision.FP32)
 
     assert outer.arrays["t"].dtype == dace.float32
     assert inner.arrays["t"].dtype == dace.float32

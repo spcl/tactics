@@ -69,12 +69,13 @@ Extending Tactics
   only ``Rewrite.commit`` mutates), ``CANDIDATES``, ``MOVE_ARGS``, and ``move_kinds``. Add its row (category, device,
   reach, legality) and inverse in ``tactics/stages/categories.py``. Regenerate docs and prompt pages with ``python scripts/gen_moves_doc.py``.
 - **Add a tool**: declare a ``ToolDef`` in ``tactics/wire.py`` (``TOOLS``), map it in ``tactics/server.py`` (``CALLS``,
-  plus ``TOOL_DATA`` if it builds, runs or times code), and expose it in ``plugin/tactics/plugin.yaml``.
+  plus ``TOOL_DATA`` if it builds, runs or times code or takes the agent's code), and expose it in
+  ``plugin/tactics/plugin.yaml``.
   ``tests/test_bench_plugin.py`` checks consistency across all three.
 - **Add a closing rule**: wrap the handler with ``until(closed, why, call)`` in ``tactics/server.py`` so ``Session``
   stays unrestricted for direct callers. Keep persistent state on ``Session`` and copy it in ``trial()``.
-- **Add a phase**: register it in ``PhaseName`` (``tactics/stages/phases.py``) and ``Phase`` (``tactics/wire.py``),
-  name it in its tools' ``ToolDef``, and add its guide at ``plugin/tactics/prompt/phases/<id>.md``.
+- **Add a phase**: register it in ``PhaseName`` (``tactics/stages/phases.py``), name it in its tools' ``ToolDef`` and in
+  ``GotoPhase`` (``tactics/wire.py``), and add its guide at ``plugin/tactics/prompt/phases/<id>.md``.
 - **Add a default stage**: add it to ``Stage`` and ``RunDefaults`` (``wire.py``) and to
   ``Session.run_defaults``. End mutating defaults with ``self.bump()``.
 - **Add a packet**: add ``packets.<key>`` in ``plugin/tactics/plugin.yaml`` (typically via ``extends``) and any prompt

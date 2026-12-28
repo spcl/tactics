@@ -12,7 +12,6 @@ A catalogue entry is a folder ``<kind>/move.py`` defining:
 - ``TEXT``: what the move does, in one or two sentences, as ``list_move_kinds`` shows it.
 """
 
-import importlib.util
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,9 +22,10 @@ from dace.sdfg.state import ControlFlowBlock, LoopRegion, SDFGState
 from dace.transformation import transformation as xf
 from dace.transformation.passes.pattern_matching import match_patterns
 
-from tactics.paths import REPO_ROOT
+from tactics.paths import REPO_ROOT, module_from_file
 from tactics.settings import TacticsSettings
 from tactics.stages.categories import MoveName
+from tactics.stages.moves import ROW_KEYWORDS
 
 #: The environment variable naming the catalogue folder. Unset, the repository's ``catalogue``.
 CATALOGUE_ENV = "TACTICS_CATALOGUE"
@@ -34,10 +34,7 @@ DEFAULT_CATALOGUE = REPO_ROOT / "catalogue"
 TAKEN_KINDS = frozenset(MoveName)
 #: The row keyword of each pattern node type, as the tree and ``list_move_kinds`` name rows.
 ROW_KINDS: dict[type, str] = {
-    nodes.MapEntry: "doall",
-    LoopRegion: "for",
-    SDFGState: "state",
-    nodes.LibraryNode: "lib_<family>",
+    row: ROW_KEYWORDS[row] for row in (nodes.MapEntry, LoopRegion, SDFGState, nodes.LibraryNode)
 }
 
 
@@ -83,12 +80,8 @@ def load_move(folder: Path) -> AuthoredMove:
         raise CatalogueError(f"{folder.name}: a built-in move has this name; rename the folder")
     path = folder / "move.py"
     # a catalogue entry is a file, not a package module: loaded by path, as replay loads a solution
-    spec = importlib.util.spec_from_file_location(f"tactics_authored_{folder.name.replace('-', '_')}", path)
-    if spec is None or spec.loader is None:
-        raise CatalogueError(f"{folder.name}: no move.py")
-    module = importlib.util.module_from_spec(spec)
     try:
-        spec.loader.exec_module(module)
+        module = module_from_file(f"tactics_authored_{folder.name.replace('-', '_')}", path)
     except Exception as err:  # noqa: BLE001 -- any failure of an entry is its error, named
         raise CatalogueError(f"{folder.name}: move.py does not run: {type(err).__name__}: {err}") from err
     fields = vars(module)

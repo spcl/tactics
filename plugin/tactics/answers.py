@@ -17,29 +17,6 @@ import pydantic
 from .answer_models import BatchResult, Move, MoveKind, MoveResult, Performance, PhaseStep, Restored, TuneResult
 from .records import Record, spelled
 
-__all__ = [
-    "PHASE_GUIDES_ENV",
-    "RENDERED",
-    "agent_answer",
-    "batch_answer",
-    "guide_text",
-    "kinds_answer",
-    "lines",
-    "move_answer",
-    "move_line",
-    "moves_answer",
-    "performance_answer",
-    "phase_answer",
-    "phase_guides_dir",
-    "profile_answer",
-    "result_line",
-    "results_answer",
-    "score_answer",
-    "submit_answer",
-    "tune_answer",
-    "wrapper",
-]
-
 #: What a list with nothing in it reads as.
 NONE = "none"
 
@@ -178,15 +155,13 @@ def moves_answer(answer: dict[str, Any], defaults: Mapping[str, object]) -> dict
     return lines(answer, Answer[list[Move]], lambda move: move_line(move, defaults))
 
 
-def results_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
+def results_answer(answer: dict[str, Any]) -> dict[str, Any]:
     """``applied_moves``' answer as one move result per line."""
-    del defaults
     return lines(answer, Answer[list[MoveResult]], result_line)
 
 
-def kinds_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
+def kinds_answer(answer: dict[str, Any]) -> dict[str, Any]:
     """``list_move_kinds``' answer as one kind per line."""
-    del defaults
     return lines(answer, Answer[list[MoveKind]], MoveKind.line)
 
 
@@ -319,10 +294,9 @@ def submit_answer(answer: dict[str, Any]) -> dict[str, Any]:
     return {name: answer[name] for name in VERDICT if name in answer}
 
 
-def performance_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
+def performance_answer(answer: dict[str, Any]) -> dict[str, Any]:
     """``get_performance``'s report as lines: the ranked hints, the kernels as a table, the whole program, and where
     data moves when anything runs off the CPU: only then does data move between memories."""
-    del defaults
     got = parsed(answer, Answer[Restored | None])
     if got is None or got.performance is None:
         return answer
@@ -356,10 +330,9 @@ def profile_answer(answer: dict[str, Any]) -> dict[str, Any]:
     return {"text": "\n".join([*fields(scalars), *body])}
 
 
-def batch_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
+def batch_answer(answer: dict[str, Any]) -> dict[str, Any]:
     """``apply_moves``' answer: its status (with the move that failed, from 0, the substep and why), why no check ran
     if none did, then one result line per move it applied."""
-    del defaults
     got = parsed(answer, Answer[BatchResult])
     if got is None:
         return answer
@@ -376,9 +349,8 @@ def batch_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None =
     return {**wrapper(answer, ("result",)), "text": "\n".join(text)}
 
 
-def move_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
+def move_answer(answer: dict[str, Any]) -> dict[str, Any]:
     """``apply_move``'s answer: its result line, then the subtree the move rewrote (or the whole tree)."""
-    del defaults
     got = parsed(answer, Answer[MoveResult])
     if got is None:
         return answer
@@ -386,10 +358,9 @@ def move_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = 
     return {**wrapper(answer, ("result",)), "text": "\n".join(text)}
 
 
-def tune_answer(answer: dict[str, Any], defaults: Mapping[str, object] | None = None) -> dict[str, Any]:
+def tune_answer(answer: dict[str, Any]) -> dict[str, Any]:
     """``tune_move``'s answer: the move's kind and labels, then the values it tried as a table (the program as it
     stands at the sizes ``now``), then the subtree a kept value rewrote."""
-    del defaults
     got = parsed(answer, Answer[TuneResult])
     if got is None:
         return answer
@@ -427,11 +398,11 @@ def phase_answer(answer: dict[str, Any], asks: bool = False, guides: str = "") -
     return {**wrapper(answer, ("result",)), "text": "\n".join(text)}
 
 
-#: Tool -> how its answer reaches the agent, given the move arguments' defaults; tools not here answer as they came.
-#: The phase tools render with :func:`phase_answer` (:func:`agent_answer`).
-RENDERED: dict[str, Callable[[dict[str, Any], Mapping[str, object]], dict[str, Any]]] = {
-    "list_moves": moves_answer,
-    "list_scope_moves": moves_answer,
+#: The tools that list moves, rendered with :func:`moves_answer`, which takes the move arguments' defaults.
+MOVE_LISTS = frozenset({"list_moves", "list_scope_moves"})
+#: Tool -> how its answer reaches the agent, for the tools besides :data:`MOVE_LISTS` and :data:`PHASE_TOOLS`. Any
+#: other tool answers as it came.
+RENDERED: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "applied_moves": results_answer,
     "apply_moves": batch_answer,
     "apply_move": move_answer,
@@ -496,7 +467,9 @@ def agent_answer(
     try:
         if name in PHASE_TOOLS:
             return phase_answer(answer, asks and name == "advance_phase", guides)
+        if name in MOVE_LISTS:
+            return moves_answer(answer, defaults)
         render = RENDERED.get(name)
-        return answer if render is None else render(answer, defaults)
+        return answer if render is None else render(answer)
     except pydantic.ValidationError as err:
         raise ValueError(f"{name}: the judge's answer does not fit its model: {err}") from err

@@ -105,12 +105,13 @@ def precision_refusal(sdfg: dace.SDFG, container: str | None, dtype: str | None,
     return Refused(reason + ".", Refusal.ARGUMENT) if reason else None
 
 
-def set_precision(sdfg: dace.SDFG, container: str, dtype: str) -> None:
-    """Store the internal ``container`` as ``dtype`` in ``sdfg`` and in every nest it is passed to, under its name
+def set_precision(sdfg: dace.SDFG, container: str, precision: Precision) -> None:
+    """Store the internal ``container`` at ``precision`` in ``sdfg`` and in every nest it is passed to, under its name
     there."""
-    sdfg.arrays[container].dtype = PRECISION_TYPES[DTYPES[dtype]]
+    dtype = PRECISION_TYPES[precision]
+    sdfg.arrays[container].dtype = dtype
     for nested_sdfg, local in nested_arrays(sdfg, container):
-        nested_sdfg.arrays[local].dtype = PRECISION_TYPES[DTYPES[dtype]]
+        nested_sdfg.arrays[local].dtype = dtype
     compute_halves_in_float(sdfg)
 
 

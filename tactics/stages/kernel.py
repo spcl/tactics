@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import functools
 import math
 import re
 import signal
@@ -20,7 +21,6 @@ import dace
 import numpy as np
 from dace import dtypes
 from dace.codegen import cpf
-from dace.codegen.common import get_gpu_backend
 from dace.libraries.sort.nodes.scatter_conflict_check import SCRATCH_CONNECTOR_NAME, ScatterConflictCheck
 from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.libraries.standard.nodes.reduce import Reduce
@@ -71,7 +71,8 @@ from tactics.corpus.translate import Prepared
 from tactics.ir.accumulation import accumulation_lengths
 from tactics.ir.extract import INT64, Boundary
 from tactics.records import CRASHES
-from tactics.stages.expand import pin_pure_without_library
+from tactics.stages.categories import Backend
+from tactics.stages.expand import gpu_backend, pin_pure_without_library
 from tactics.stages.moves import MAX_BLOCK_DIMS  # the one definition lives in moves
 from tactics.stages.placement import kernel_device
 from tactics.stages.schedule import ASSIGN_STREAM, ScheduleEdit, apply_edits, check_happens_before, violations_text
@@ -220,37 +221,6 @@ def build_gpu_archive(
     archive_fn(units, archive, archive.with_suffix(".so"), compiler, [*chosen, *includes], link)
 
 
-def build_cuda_library(
-    units: Sequence[Path],
-    compiler: str,
-    flags: list[str] | None,
-    archive: Path,
-    link: Sequence[str],
-    includes: Sequence[str] = (),
-) -> None:
-    build_gpu_archive(
-        build_cuda_archive,
-        lambda: cuda_base_flags(cpf.CUDA_BUILD_FLAGS),
-        units,
-        compiler,
-        flags,
-        archive,
-        link,
-        includes,
-    )
-
-
-def build_hip_library(
-    units: Sequence[Path],
-    compiler: str,
-    flags: list[str] | None,
-    archive: Path,
-    link: Sequence[str],
-    includes: Sequence[str] = (),
-) -> None:
-    build_gpu_archive(build_hip_archive, hip_base_flags, units, compiler, flags, archive, link, includes)
-
-
 def process_runtime_libraries() -> list[str]:
     """libomp, the process's one OpenMP runtime, spelled for the program's linker."""
     return openmp_link_flags(program_compiler())
@@ -275,6 +245,12 @@ def hip_runtime_libraries(compiler: str) -> list[str]:
 #: A kernel archive builder: the units, the compiler, the sweep's flags (``None``: the backend default), the
 #: archive, the vendor libraries it calls and their headers.
 BuildLibrary = Callable[[Sequence[Path], str, list[str] | None, Path, Sequence[str], Sequence[str]], None]
+
+build_cuda_library: BuildLibrary = functools.partial(
+    build_gpu_archive, build_cuda_archive, lambda: cuda_base_flags(cpf.CUDA_BUILD_FLAGS)
+)
+build_hip_library: BuildLibrary = functools.partial(build_gpu_archive, build_hip_archive, hip_base_flags)
+
 #: The runtimes a program linking a kernel's library, built by one compiler, must link after its objects.
 RuntimeLibraries = Callable[[str], list[str]]
 
@@ -378,16 +354,16 @@ class KernelForm:
 CPU_FORM = KernelForm("c++", ".cpp", cpu_schedule, build_cpu_library, measure_on_cpu, cpu_runtime_libraries)
 
 #: The GPU form per DaCe GPU backend (``compiler.cuda.backend``, else probed from the machine).
-GPU_FORMS: dict[str, KernelForm] = {
-    "cuda": KernelForm("cuda", ".cu", gpu_schedule, build_cuda_library, measure_on_gpu, cuda_runtime_libraries),
-    "hip": KernelForm("hip", ".hip", gpu_schedule, build_hip_library, measure_on_gpu, hip_runtime_libraries),
+GPU_FORMS: dict[Backend, KernelForm] = {
+    Backend.CUDA: KernelForm("cuda", ".cu", gpu_schedule, build_cuda_library, measure_on_gpu, cuda_runtime_libraries),
+    Backend.HIP: KernelForm("hip", ".hip", gpu_schedule, build_hip_library, measure_on_gpu, hip_runtime_libraries),
 }
 
 
 def kernel_form(device: str) -> KernelForm:
     """How a kernel on ``device`` (``cpu`` or ``gpu``) is scheduled, rendered, built and called. A GPU kernel in
     the dialect of this machine's GPU backend."""
-    return CPU_FORM if device == "cpu" else GPU_FORMS[get_gpu_backend()]
+    return CPU_FORM if device == "cpu" else GPU_FORMS[gpu_backend()]
 
 
 def persistent_loops(sdfg: dace.SDFG, device: str, loops: AbstractSet[str]) -> int:
@@ -397,6 +373,11 @@ def persistent_loops(sdfg: dace.SDFG, device: str, loops: AbstractSet[str]) -> i
     for none."""
     device_type = dtypes.DeviceType.GPU if device == "gpu" else dtypes.DeviceType.CPU
     return MegakernelLoops(device_type, set(loops)).apply_pass(sdfg, {}) or 0
+
+
+def line_block(entry: nodes.MapEntry, threads: int) -> list[int]:
+    """The thread block of the doall ``entry`` that puts all ``threads`` along its first dimension."""
+    return [threads, *[1] * (min(len(entry.map.params), MAX_BLOCK_DIMS) - 1)]
 
 
 def with_megakernel_blocks(boundary: Boundary, loops: AbstractSet[str]) -> Boundary:
@@ -411,7 +392,7 @@ def with_megakernel_blocks(boundary: Boundary, loops: AbstractSet[str]) -> Bound
             if isinstance(node, nodes.MapEntry) and parent.entry_node(node) is None and not node.map.gpu_block_size:
                 if not node.map.params:
                     continue
-                node.map.gpu_block_size = [threads, *[1] * (min(len(node.map.params), MAX_BLOCK_DIMS) - 1)]
+                node.map.gpu_block_size = line_block(node, threads)
     return dataclasses.replace(boundary, standalone_sdfg=body)
 
 
@@ -477,7 +458,7 @@ def with_default_blocks(sdfg: dace.SDFG) -> None:
             if isinstance(inner, (nodes.NestedSDFG, nodes.MapEntry)) and inner is not node
         ):
             continue
-        node.map.gpu_block_size = [threads, *[1] * (min(len(node.map.params), MAX_BLOCK_DIMS) - 1)]
+        node.map.gpu_block_size = line_block(node, threads)
 
 
 def scheduled_kernel(

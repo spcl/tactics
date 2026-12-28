@@ -46,7 +46,7 @@ from dace.sdfg.state import (
 from dace.transformation.helpers import state_fission
 from dace.transformation.passes.analysis import loop_analysis
 
-from tactics.ir.names import in_order
+from tactics.ir.names import in_order, tree_label
 from tactics.records import Refusal, Refused
 
 #: The connector through which an operation writes, and a wait reads, its request.
@@ -692,12 +692,8 @@ def loop_extent(loop: LoopRegion) -> tuple[str, tuple[str, ...]]:
     """A loop's kind and its range (start, end, stride), or its condition when it is not counted, the variable
     renamed to :data:`LOOP_VARIABLE`."""
     rename = {loop.loop_variable: LOOP_VARIABLE} if loop.loop_variable else {}
-    bounds = [
-        loop_analysis.get_init_assignment(loop),
-        loop_analysis.get_loop_end(loop),
-        loop_analysis.get_loop_stride(loop),
-    ]
-    if loop.loop_variable and all(bound is not None for bound in bounds):
+    bounds = loop_analysis.loop_range(loop)
+    if loop.loop_variable and bounds is not None:
         return "for", tuple(str(dace.symbolic.pystr_to_symbolic(str(b)).subs(rename)) for b in bounds)
     condition = loop.loop_condition.as_string if loop.loop_condition is not None else ""
     return "while", (str(dace.symbolic.pystr_to_symbolic(condition).subs(rename)) if condition else "",)
@@ -813,10 +809,6 @@ def reached(state: SDFGState, start: nodes.Node, forward: bool) -> set[nodes.Nod
     return seen
 
 
-def work_label(node: nodes.Node) -> str:
-    return str(node.map.label) if isinstance(node, nodes.MapEntry) else str(node.label)
-
-
 def cut_scopes(state: SDFGState, moved: list[nodes.Node]) -> list[nodes.Node]:
     """Every node moved when ``moved`` work is cut out of ``state``: whole map scopes, single rows otherwise."""
     return [
@@ -832,7 +824,7 @@ def split_one_row(state: SDFGState, row: nodes.Node, work: list[nodes.Node]) -> 
     unordered = [n for n in work if n is not row and n not in before and n not in after]
     if unordered:
         raise ValueError(
-            f"{row.label} and {work_label(unordered[0])} share {state.label} with no data flow between them, so "
+            f"{row.label} and {tree_label(unordered[0])} share {state.label} with no data flow between them, so "
             "nothing orders them; split the program there"
         )
     earlier = [n for n in work if n in before]
@@ -872,6 +864,5 @@ def isolation_refusal(sdfg: dace.SDFG) -> str | None:
             return f"put {node.label} into a doall"
         others = [n for n in parent.nodes() if isinstance(n, (nodes.LibraryNode, nodes.MapEntry)) and n is not node]
         if others:
-            other = others[0].map.label if isinstance(others[0], nodes.MapEntry) else others[0].label
-            return f"put {node.label} into one state with {other}"
+            return f"put {node.label} into one state with {tree_label(others[0])}"
     return None

@@ -15,7 +15,7 @@ from typing import Any
 
 import pydantic
 
-from tactics.build.grading import DEFAULT_DATATYPE
+from tactics.corpus.bench import CORPUS_DATATYPE
 from tactics.plugin_record import JOURNAL_LINE, SCHEMA, EpisodeRecord, JournalCall
 from tactics.run_settings import RunSettings
 from tactics.server import FEEDBACK_CODEGEN, Setup, answer, applied, start
@@ -170,7 +170,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--episode", default="", help="with --db: the episode's label")
     parser.add_argument("--kernel", required=True, help="the bench kernel the episode ran")
     parser.add_argument("--preset", default="S", help="the size preset to measure at")
-    parser.add_argument("--datatype", default=DEFAULT_DATATYPE, help="the graded datatype")
+    parser.add_argument("--datatype", default=CORPUS_DATATYPE, help="the graded datatype")
     parser.add_argument("--gpu", action="store_true", help="the episode ran on the GPU")
     parser.add_argument("--repeats", type=int, default=2, help="measurements per prefix; their spread is the noise")
     parser.add_argument("--out", type=pathlib.Path, required=True, help="the JSON to write")

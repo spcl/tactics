@@ -16,6 +16,7 @@ from ordered_set import OrderedSet
 from tactics.answer_models import MoveKind
 from tactics.paths import REPO_ROOT
 from tactics.server import kind_phases, kinds_offered
+from tactics.stages.categories import Backend
 from tactics.stages.moves import move_kinds
 from tactics.stages.phases import PHASE_ORDER, PhaseName
 
@@ -36,7 +37,7 @@ PAGES: dict[str, tuple[frozenset[str], bool, frozenset[PhaseName]]] = {
 }
 #: The GPU backend the pages describe: the study's GPU packets run on HIP, so no page lists a CUDA-only kind
 #: (``tactics.stages.categories.MOVES``), as the session of a HIP machine offers none.
-PAGE_BACKEND = "hip"
+PAGE_BACKEND = Backend.HIP
 KINDS = OrderedSet(kind.kind for kind in move_kinds())
 PAGES_DIR = PLUGIN / "prompt" / "skill"
 #: A move kind the page names in backticks.

@@ -31,7 +31,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from tokenizers import Tokenizer
 
 from tactics.answer_models import Performance
-from tactics.build.grading import DEFAULT_DATATYPE
+from tactics.corpus.bench import CORPUS_DATATYPE
 from tactics.paths import REPO_ROOT
 from tactics.plugin_record import JOURNAL_LINE
 from tactics.server import CALLS, TIMED, Reply, Setup, answer, session_data, started_session
@@ -89,15 +89,15 @@ def checked_arguments(tool: str, arguments: dict[str, Any]) -> dict[str, Any] | 
 
 
 def rendered_current(tool: str, reply: Reply) -> str:
-    """The answer as the route's JSON through the plugin's renderer for ``tool``
-    (``answers.RENDERED``, with the move defaults the agent side passes), indented and key-sorted by the MCP server.
+    """The answer as the route's JSON through the plugin's renderer for ``tool`` (``answers.agent_answer``, with the
+    move defaults the judge passes), indented and key-sorted by the MCP server.
     A phase tool's guide is not added: it is the same text in every format."""
     if reply.error:
         return rendered_v1(tool, reply)
     response = ToolAnswer(tool=tool, result=reply.result, performance=reply.performance).to_json()
-    render = plugin_module("answers").RENDERED.get(tool)
-    if render is not None:
-        response = render(response, MOVE_DEFAULTS)
+    answers = plugin_module("answers")
+    if tool not in answers.PHASE_TOOLS:
+        response = answers.agent_answer(tool, response, MOVE_DEFAULTS)
     return json.dumps(response, indent=2, sort_keys=True)
 
 
@@ -369,7 +369,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--kernel", help="The bench kernel the session serves; not needed with --recorded.")
     parser.add_argument("--preset", default="S")
-    parser.add_argument("--datatype", default=DEFAULT_DATATYPE)
+    parser.add_argument("--datatype", default=CORPUS_DATATYPE)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--calls", type=Path, help="JSONL of [tool, arguments], e.g. a move journal.")
     source.add_argument("--transcript", type=Path, help="An agent transcript; its Tactics calls are replayed.")

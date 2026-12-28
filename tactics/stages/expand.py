@@ -23,6 +23,7 @@ from dace.transformation.passes.finalize.finalize import (
 )
 
 from tactics.stages.canonicalize import Targets, canonicalize
+from tactics.stages.categories import Backend
 
 #: The expansions free of a vendor call, in the order tried: maps and tasklets, else a specialization into other
 #: library nodes (a matmul into a gemm), which are expanded in turn.
@@ -33,6 +34,13 @@ EXPANSIONS = ("pure", "specialize")
 DEVICE_TARGET = "device"
 #: Where :func:`implementation_target` says a host library call runs.
 HOST_TARGET = "host"
+
+
+def gpu_backend() -> Backend:
+    """This machine's GPU backend, as DaCe configures or probes it.
+
+    :raises ValueError: DaCe is configured for a backend Tactics has no kernels for."""
+    return Backend(get_gpu_backend())
 
 
 def expansion(node: nodes.LibraryNode) -> str | None:
@@ -94,9 +102,11 @@ def installed(expansion: type[Any]) -> bool:
 def device_implementations(name: str) -> tuple[str, ...]:
     """The device library calls and device expansions a GPU kernel of library node type ``name`` renders, in the
     dialect of this machine's GPU."""
-    dialect = (
-        cpf_lowering.Dialect.STANDALONE_HIP if get_gpu_backend() == "hip" else cpf_lowering.Dialect.STANDALONE_CUDA
-    )
+    match gpu_backend():
+        case Backend.CUDA:
+            dialect = cpf_lowering.Dialect.STANDALONE_CUDA
+        case Backend.HIP:
+            dialect = cpf_lowering.Dialect.STANDALONE_HIP
     return (*cpf.VENDOR_IMPLEMENTATIONS_DEVICE[dialect], *cpf.RENDERABLE_BY_NODE_DEVICE.get(name, ()))
 
 

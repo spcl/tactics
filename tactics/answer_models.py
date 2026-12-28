@@ -278,8 +278,8 @@ class ProgramReport(Record):
     """The whole program at the session's sizes: its time, and whether its outputs match the reference (``None``
     without one. ``mismatched`` names the outputs that differ). ``error`` set when it did not build or run.
     ``unchecked`` says why ``correct`` is ``None``: a time with it set is of a program nothing was compared against.
-    ``reference`` is where the reference outputs came from (empty when there was none). ``mismatch_detail`` is the
-    bench's account of each mismatched output (the error it measured), when the reference carries the bench's rule."""
+    ``mismatch_detail`` is the bench's account of each mismatched output (the error it measured), when the reference
+    carries the bench's rule."""
 
     time_us: float | None = None
     correct: bool | None = None

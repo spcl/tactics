@@ -86,7 +86,7 @@ def test_the_current_answer_is_the_plugins_rendering_and_shorter_than_v1(
 
     current = sut.rendered_current("list_moves", reply)
 
-    assert json.loads(current) == json.loads(json.dumps(answers.RENDERED["list_moves"](route, MOVE_DEFAULTS)))
+    assert json.loads(current) == json.loads(json.dumps(answers.moves_answer(route, MOVE_DEFAULTS)))
     assert len(current) < len(sut.rendered_v1("list_moves", reply))
     assert sut.rendered_current("apply_move", Reply(error="no row for9")) == sut.rendered_v1(
         "apply_move", Reply(error="no row for9")

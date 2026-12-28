@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import datetime
 import importlib.metadata
-import importlib.util
 import os
 import resource
 import subprocess
@@ -26,8 +25,9 @@ from dace.sdfg.state import ControlFlowBlock
 from pydantic import BaseModel, ConfigDict
 
 from tactics.answer_models import Move
+from tactics.corpus.bench import CORPUS_DATATYPE
 from tactics.ir.introspect import Row, nest_reads_writes
-from tactics.paths import REPO_ROOT
+from tactics.paths import REPO_ROOT, module_from_file
 from tactics.records import MoveStatus, Record
 from tactics.server import Setup, start
 from tactics.session import Codegen, Session
@@ -44,14 +44,10 @@ DESCRIPTION = "Replay a benchmark's reference solution: a Python script of stage
 US_PER_MS = 1e3
 #: Whole-program calls timed per variant (each time is their mean).
 DEFAULT_REPS = 5
-#: The datatype the bench oracle grades.
-DATATYPE = "float64"
 #: Where the records go, one folder per kernel. Kept out of the repository like quickstart's runs.
 REPLAY_DIR = REPO_ROOT / "experiments" / "replay"
 #: Thread placement of every timed run, as the benchmark records were measured.
 OMP_PLACEMENT = {"OMP_PROC_BIND": "close", "OMP_PLACES": "cores"}
-#: Overrides the Tactics commit a record names, for a tree copied without its ``.git``.
-COMMIT_ENV = "TACTICS_COMMIT"
 #: Spaces per level of a written record.
 JSON_INDENT = 2
 #: Fields of a ``--config`` spelling: device, threads, preset.
@@ -66,8 +62,6 @@ FULL_SHA = 40
 DIRTY_SUFFIX = "+dirty"
 #: The characters of a git SHA.
 HEX_DIGITS = frozenset("0123456789abcdef")
-#: Variants the report checks: the baseline and the reference, in run order.
-CHECKED_VARIANTS = 2
 
 
 class ReplayError(RuntimeError):
@@ -256,12 +250,7 @@ class Solution:
 def load_solution(path: Path) -> Solution:
     """Import a solution script: ``KERNEL``, ``CONFIGS``, ``solve``, optional ``CI_SKIP``. Loaded by
     file path, as :meth:`CorpusKernel.module` loads a ``_dace.py``: a benchmark folder is not a package."""
-    spec = importlib.util.spec_from_file_location(f"tactics_solution_{path.stem}", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"{path} is not importable")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    names = vars(module)
+    names = vars(module_from_file(f"tactics_solution_{path.stem}", path))
     missing = [name for name in ("KERNEL", "CONFIGS", "solve") if name not in names]
     if missing:
         raise ImportError(f"{path} defines no {', '.join(missing)}")
@@ -420,7 +409,8 @@ def started(solution: Solution, ctx: Context) -> tuple[Session, dict[str, np.nda
     """The canonicalized session of ``solution``'s kernel on ``ctx`` and its data."""
     # the first configuration per kernel: a replay compares moves, not compiler sweeps
     return start(
-        Setup(kernel=solution.kernel, preset=ctx.preset, datatype=DATATYPE, gpu=ctx.device == "gpu"), Codegen.FIRST
+        Setup(kernel=solution.kernel, preset=ctx.preset, datatype=CORPUS_DATATYPE, gpu=ctx.device == "gpu"),
+        Codegen.FIRST,
     )
 
 
@@ -550,7 +540,7 @@ def run_config(solution: Solution, ctx: Context, reps: int) -> int:
     report = replay(solution, ctx, reps)
     write_report(report, report_path(solution, ctx))
     print(markdown([report]))
-    checked = all(v.correct is True and not v.error for v in report.variants[:CHECKED_VARIANTS])
+    checked = all(v.correct is True and not v.error for v in report.variants)
     return 0 if checked else 1
 
 

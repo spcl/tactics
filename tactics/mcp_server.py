@@ -21,6 +21,7 @@ from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
+from tactics.corpus.bench import CORPUS_DATATYPE
 from tactics.server import CALLS, Reply, SessionProcess, Setup
 from tactics.wire import TOOLS, mcp_tools
 
@@ -107,7 +108,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="tactics-mcp", description=summary)
     parser.add_argument("kernel", help="a HPCAgent-Bench kernel, e.g. jacobi_2d")
     parser.add_argument("--preset", default="S", help="the size preset (S, M, L, ...)")
-    parser.add_argument("--datatype", default="float64", help="the graded datatype")
+    parser.add_argument("--datatype", default=CORPUS_DATATYPE, help="the graded datatype")
     parser.add_argument("--gpu", action="store_true", help="target the GPU as well as the CPU")
     parser.add_argument(
         "--root", default="", help=f"the folder finalize builds in; default: ${SHARED_DIR_ENV}, else a new one"

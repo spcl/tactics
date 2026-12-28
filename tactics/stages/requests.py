@@ -19,14 +19,14 @@ from typing import Any, Literal
 import dace
 import numpy as np
 from dace.frontend.python.parser import DaceProgram
+from networkx.utils import UnionFind
 
 from tactics.build.isolation import Failure, Result, run_spawned
 from tactics.build.toolchain import captured
 from tactics.records import Record, Refusal, RefusalOutcome
 from tactics.stages.canonicalize import Targets, canonicalize
+from tactics.wire import MIN_EXAMPLES
 
-#: The fewest example pairs a request takes: fewer cannot pin down a pattern.
-MIN_EXAMPLES = 3
 #: The extent every symbol of an example takes when its pair is run on random inputs.
 EXAMPLE_SIZE = 7
 #: Consecutive lines of the task's reference source that, found in an example, refuse it as a copy of the task.
@@ -261,13 +261,23 @@ class Asked:
     request: Request
 
 
+@dataclass(frozen=True, slots=True)
+class FailedExample:
+    """An example of a recorded request that did not build."""
+
+    episode: str
+    kernel: str
+    request: str
+    error: str
+
+
 @dataclass(slots=True)
 class Cluster:
     """Requests that ask for one transformation, as far as their examples show."""
 
     asked: list[Asked] = field(default_factory=list)
-    #: Examples that did not build, ``(episode, kernel, request name, error)``: kept out of every key.
-    failed: list[tuple[str, str, str, str]] = field(default_factory=list)
+    #: Examples that did not build, kept out of every key.
+    failed: list[FailedExample] = field(default_factory=list)
 
     @property
     def kernels(self) -> frozenset[str]:
@@ -282,27 +292,20 @@ def cluster_requests(requests: Iterable[Asked], targets: Targets) -> list[Cluste
     """The requests grouped into clusters (shared pattern keys, transitively), the most asked first: by kernels, then
     episodes, then requests. A request whose examples all fail to build is a cluster of its own."""
     asked = list(requests)
-    parent = list(range(len(asked)))
-
-    def root(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
+    sets = UnionFind(range(len(asked)))
     owner: dict[str, int] = {}
-    failures: dict[int, list[tuple[str, str, str, str]]] = {}
+    failures: dict[int, list[FailedExample]] = {}
     for i, one in enumerate(asked):
         for example in one.request.examples:
             try:
                 key = pattern_key(example, targets)
             except Exception as err:  # noqa: BLE001 -- a recorded example DaCe cannot build is reported, not fatal
-                failures.setdefault(i, []).append((one.episode, one.kernel, one.request.name, str(err)))
+                failures.setdefault(i, []).append(FailedExample(one.episode, one.kernel, one.request.name, str(err)))
                 continue
-            parent[root(i)] = root(owner.setdefault(key, i))
+            sets.union(owner.setdefault(key, i), i)
     groups: dict[int, Cluster] = {}
     for i, one in enumerate(asked):
-        cluster = groups.setdefault(root(i), Cluster())
+        cluster = groups.setdefault(sets[i], Cluster())
         cluster.asked.append(one)
         cluster.failed += failures.get(i, [])
     return sorted(groups.values(), key=lambda c: (-len(c.kernels), -len(c.episodes), -len(c.asked)))
@@ -323,9 +326,7 @@ class ExampleCheck(Result):
     """What a spawned child needs to run the examples: the examples and the targets, never the task's reference."""
 
     examples: list[Example]
-    gpu: bool
-    max_statements: int
-    wavefront: bool
+    targets: Targets
 
 
 class ExampleVerdict(Result):
@@ -343,17 +344,14 @@ def example_refusal(examples: Sequence[Example], targets: Targets, reference: st
     for index, example in enumerate(examples):
         if reference and (copied_lines(example.before, reference) or copied_lines(example.after, reference)):
             return f"example {index} copies the task's reference source; write small programs of your own"
-    check = ExampleCheck(
-        examples=list(examples), gpu=targets.gpu, max_statements=targets.max_statements, wavefront=targets.wavefront
-    )
+    check = ExampleCheck(examples=list(examples), targets=targets)
     verdict = run_spawned(checked_examples, check, ExampleVerdict, gpu=targets.gpu)
     return f"the examples could not be checked: {verdict.error}" if isinstance(verdict, Failure) else verdict.reason
 
 
 def checked_examples(check: ExampleCheck) -> ExampleVerdict:
     """The spawned child's side of :func:`example_refusal`: the examples run and compared."""
-    targets = Targets(gpu=check.gpu, max_statements=check.max_statements, wavefront=check.wavefront)
-    return ExampleVerdict(reason=examples_reason(check.examples, targets))
+    return ExampleVerdict(reason=examples_reason(check.examples, check.targets))
 
 
 def examples_reason(examples: Sequence[Example], targets: Targets) -> str:

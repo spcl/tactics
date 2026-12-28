@@ -21,11 +21,6 @@ from tactics.answer_models import OffloadReport, Performance, ProgramReport
 from tactics.corpus.bench import corpus_kernel
 from tactics.server import FEEDBACK_CODEGEN, HALF_REPS, HalfBundle, Setup, timed_call
 from tactics.session import (
-    MEASURE_CORRECTNESS,
-    MEASURE_DEFAULT,
-    MEASURE_FULL,
-    MEASURE_HALF,
-    MEASURE_MODES,
     CheckData,
     Codegen,
     Session,
@@ -34,7 +29,7 @@ from tactics.session import (
 from tactics.stages.authored import AuthoredMove
 from tactics.stages.canonicalize import Targets
 from tactics.stages.performance import Reference
-from tactics.wire import TOOLS, GetPerformance, MeasureData
+from tactics.wire import TOOLS, GetPerformance, Measure
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -46,9 +41,11 @@ def doubled(a: dace.float64[N], b: dace.float64[N]) -> None:
 
 
 def test_measure_defaults_to_correctness_and_spells_all_three_modes() -> None:
-    assert MEASURE_DEFAULT == MEASURE_CORRECTNESS == "correctness"
-    assert MEASURE_MODES == ("correctness", "half", "full")
-    assert MEASURE_HALF == "half" and MEASURE_FULL == "full"
+    assert {mode.name: mode.value for mode in Measure} == {
+        "CORRECTNESS": "correctness",
+        "HALF": "half",
+        "FULL": "full",
+    }
     assert TOOLS["get_performance"].args is GetPerformance
     assert GetPerformance().measure == "correctness"
 
@@ -74,7 +71,7 @@ class RecordingSession(Session):
         self.calls["performance"] = (args, kwargs)
         return untimed_report()
 
-    def keep_fastest(self, report: ProgramReport, measure: MeasureData = MEASURE_FULL) -> None:
+    def keep_fastest(self, report: ProgramReport, measure: Measure = Measure.FULL) -> None:
         self.calls["keep_fastest"] = (report, measure)
 
     def correctness(self, *args: Any, **kwargs: Any) -> Performance:
@@ -88,8 +85,8 @@ def recording_stub(calls: dict[str, Any]) -> Session:
 
 # Reproducer: every layer re-checked the measure its own way (tactics/server.py parse_measure).
 def test_parse_measure_takes_the_three_spellings_and_defaults_to_correctness() -> None:
-    assert server.parse_measure({}) == MEASURE_CORRECTNESS
-    assert [server.parse_measure({"measure": mode}) for mode in MEASURE_MODES] == list(MEASURE_MODES)
+    assert server.parse_measure({}) == Measure.CORRECTNESS
+    assert [server.parse_measure({"measure": mode}) for mode in Measure] == list(Measure)
     with pytest.raises(ValueError, match="measure takes"):
         server.parse_measure({"measure": "Full"})
 
@@ -153,7 +150,7 @@ def test_a_half_call_times_once_at_half_the_sizes_with_its_own_guard(monkeypatch
     )
 
     assert calls["performance"] == ((inputs, None, HALF_REPS, FEEDBACK_CODEGEN), {"sizes": half})
-    assert calls["keep_fastest"][1] == MEASURE_HALF, "half times never compare with full ones"
+    assert calls["keep_fastest"][1] == Measure.HALF, "half times never compare with full ones"
     assert reply.performance is not None
 
 
@@ -191,7 +188,7 @@ def test_a_full_call_times_the_programs_own_sizes_for_its_own_guard() -> None:
 
     assert calls["performance"] == ((inputs, reference), {"codegen": FEEDBACK_CODEGEN})
     assert "sizes" not in calls["performance"][1], "full measures at the session's own sizes"
-    assert calls["keep_fastest"][1] == MEASURE_FULL
+    assert calls["keep_fastest"][1] == Measure.FULL
     assert reply.performance is not None
 
 
@@ -200,12 +197,12 @@ def test_half_times_keep_their_own_fastest_version(tmp_path: Path) -> None:
     sut = doubled_session(tmp_path)
     before = sut.describe()
 
-    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), MEASURE_HALF) is None
+    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), Measure.HALF) is None
     assert sut.fastest is None and sut.fastest_half is not None and sut.fastest_half[0] == 10.0
 
     move = sut.list_moves("tile-doall")[0]
     sut.apply_move("tile-doall", move.labels, tile_sizes=[8])
-    restored = sut.keep_fastest(ProgramReport(time_us=30.0, correct=True), MEASURE_HALF)
+    restored = sut.keep_fastest(ProgramReport(time_us=30.0, correct=True), Measure.HALF)
 
     assert restored is not None and restored.rolled_back == 1
     assert sut.describe() == before, "a slow half measure rolls back to the fastest half one"
@@ -217,10 +214,10 @@ def test_a_rollback_past_the_half_version_adopts_what_stands(tmp_path: Path) -> 
     sut = doubled_session(tmp_path)
     move = sut.list_moves("tile-doall")[0]
     sut.apply_move("tile-doall", move.labels, tile_sizes=[8])
-    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), MEASURE_HALF) is None
+    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), Measure.HALF) is None
     sut.undo()
 
-    assert sut.keep_fastest(ProgramReport(time_us=50.0, correct=True), MEASURE_HALF) is None
+    assert sut.keep_fastest(ProgramReport(time_us=50.0, correct=True), Measure.HALF) is None
     assert sut.fastest_half is not None and sut.fastest_half[0] == 50.0
     assert sut.applied == [], "adopting the version that stands changes nothing"
 
@@ -228,9 +225,9 @@ def test_a_rollback_past_the_half_version_adopts_what_stands(tmp_path: Path) -> 
 def test_a_correctness_and_a_full_time_leave_the_other_buckets_alone(tmp_path: Path) -> None:
     sut = doubled_session(tmp_path)
 
-    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), MEASURE_HALF) is None
-    assert sut.keep_fastest(ProgramReport(time_us=1000.0, correct=True), MEASURE_FULL) is None
-    assert sut.keep_fastest(ProgramReport(time_us=5.0, correct=True), MEASURE_CORRECTNESS) is None
+    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), Measure.HALF) is None
+    assert sut.keep_fastest(ProgramReport(time_us=1000.0, correct=True), Measure.FULL) is None
+    assert sut.keep_fastest(ProgramReport(time_us=5.0, correct=True), Measure.CORRECTNESS) is None
 
     assert sut.fastest_half is not None and sut.fastest_half[0] == 10.0
     assert sut.fastest is not None and sut.fastest[0] == 1000.0
@@ -345,16 +342,16 @@ def test_a_half_rollback_restores_the_program_a_full_measure_then_measures(tmp_p
     sut = doubled_session(tmp_path)
     before = sut.describe()
 
-    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), MEASURE_HALF) is None
+    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), Measure.HALF) is None
     move = sut.list_moves("tile-doall")[0]
     sut.apply_move("tile-doall", move.labels, tile_sizes=[8])
     assert len(sut.applied) == 1
-    restored = sut.keep_fastest(ProgramReport(time_us=30.0, correct=True), MEASURE_HALF)
+    restored = sut.keep_fastest(ProgramReport(time_us=30.0, correct=True), Measure.HALF)
 
     assert restored is not None and restored.rolled_back == 1
     assert sut.describe() == before, "the half guard restores the program"
     assert sut.fastest is None, "the half guard never touches the full version"
-    assert sut.keep_fastest(ProgramReport(time_us=1000.0, correct=True), MEASURE_FULL) is None
+    assert sut.keep_fastest(ProgramReport(time_us=1000.0, correct=True), Measure.FULL) is None
     assert sut.fastest is not None and sut.fastest[0] == 1000.0
 
 
