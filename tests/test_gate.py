@@ -23,6 +23,7 @@ from tactics.session import Session
 from tactics.stages import gate
 from tactics.stages.authored import load_move
 from tactics.stages.gate import GATE_REPS, GATE_SEED, example_failures
+from tactics.stages.performance import Reference
 from tactics.stages.requests import Example
 
 EXPAND = """
@@ -232,7 +233,7 @@ def test_a_failure_names_its_own_site_after_a_refused_one(monkeypatch: pytest.Mo
     monkeypatch.setattr(gate, "fixed_point_failure", lambda session, where: "")
     monkeypatch.setattr(gate, "time_program", lambda *args, **kwargs: ProgramReport(error="boom"))
 
-    sites, failures = gate.site_failures(cast(Session, session), "new-move", {}, cast(gate.Reference, None))
+    sites, failures = gate.site_failures(cast(Session, session), "new-move", {}, cast(Reference, None))
 
     assert sites == 2
     assert failures[1] == "program site 1: boom"
