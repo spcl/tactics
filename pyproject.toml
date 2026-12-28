@@ -48,8 +48,7 @@ tactics-mcp = "tactics.mcp_server:main"
 # The one supported install is dace-tactics[dace-extended]: the extra names the DaCe Tactics works on (import dace).
 # spcl's PyPI `dace` installs the same package and lacks its passes, so there is no extra for it.
 dace-extended = ["dace-extended>=1.2.0", "dace-relayout[dace-extended]>=0.7.0"]
-# Tactics supplies the SDFG cast callback it injects into relayout's `apply_requests`, and the blocked-FP
-# composition over FP-Arena's lowering (DaCe comes with the dace-extended extra).
+# FP-Arena does the casts: Tactics hands relayout's `apply_requests` a cast callback built on it.
 fparena = ["fp-arena[dace-extended]>=0.7.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench. tactics_bench imports

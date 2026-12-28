@@ -6,17 +6,13 @@ standalone check of the kernel needs a value for each."""
 from __future__ import annotations
 
 import copy
-import logging
 from collections.abc import Mapping
 
 import dace
 from dace.sdfg.state import BreakBlock, LoopRegion, SDFGState
 from dace.transformation.passes.analysis import loop_analysis
-from dace.transformation.passes.parallelization.parallelize_loops import REFUSALS, ParallelizeLoops
 
 from tactics.build.toolchain import SymbolValue
-
-logger = logging.getLogger(__name__)
 
 #: A loop's iteration count is halved to pick its middle iteration, an interior value that boundary reads miss.
 HALF = 2
@@ -62,19 +58,6 @@ def loop_symbol_values(state: SDFGState, sizes: Mapping[str, SymbolValue]) -> di
             values[loop.loop_variable] = value
             env[dace.symbolic.symbol(loop.loop_variable)] = value
     return values
-
-
-def parallelize_loops(sdfg: dace.SDFG) -> tuple[int, list[str]]:
-    """Lift every loop DaCe's :class:`ParallelizeLoops` accepts into a map: how many it lifted and, for each loop it
-    left a loop, its label and DaCe's refusal (also logged)."""
-    results: dict[str, object] = {}
-    lifted = ParallelizeLoops().apply_pass(sdfg, results) or 0
-    refusals = results.get(REFUSALS, {})
-    assert isinstance(refusals, dict)
-    left = [f"{loop.label}: {why.message if why else 'held back after acceptance'}" for loop, why in refusals.items()]
-    for line in left:
-        logger.info("loop left sequential, %s", line)
-    return lifted, left
 
 
 def at_full_count(sdfg: dace.SDFG) -> dace.SDFG:
