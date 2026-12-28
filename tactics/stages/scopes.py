@@ -212,7 +212,7 @@ def group_members(state: SDFGState, entries: Sequence[nodes.Node]) -> OrderedSet
 
 def map_group(sdfg: dace.SDFG, rows: Sequence[Row]) -> Extract | str:
     """Top-level maps of one state of ``sdfg``, with the access nodes one writes and another reads."""
-    state = rows[0][1]
+    state = rows[0].state
     if state is None or any(other is not state for row_obj, other in rows):
         return "the named maps are in different states; name the blocks that hold them instead."
     if state.sdfg is not sdfg:
@@ -320,14 +320,14 @@ def default_units(sdfg: dace.SDFG | ControlFlowRegion) -> list[Row]:
     for block in in_order(sdfg):
         if isinstance(block, SDFGState):
             units += [
-                (entry, block)
+                Row(entry, block)
                 for entry in top_level_doalls(block)
                 if is_parallel_nest(entry)
                 and not (isinstance(entry, nodes.MapEntry) and custom_reduction(block, block.exit_node(entry)))
             ]
         elif isinstance(block, LoopRegion) and not holds_parallel_map(block):
             if not comm_rows_in(block) and not holds_kernel(block):
-                units.append((block, None))
+                units.append(Row(block))
             else:
                 units += default_units(block)
         elif isinstance(block, ConditionalBlock):
@@ -363,8 +363,8 @@ def best_cut(state: SDFGState, entry: nodes.MapEntry, least: int) -> Callable[[]
         before = sum(counts[: i + 1])
         if before < least or total - before < least:
             continue
-        rewrite = plan_subgraph_fission((entry, state), (cut, None))
-        if isinstance(rewrite, str):
+        rewrite = plan_subgraph_fission(Row(entry, state), Row(cut))
+        if isinstance(rewrite, Refused):
             continue
         written = {name for block in blocks[: i + 1] for name in block.read_and_write_sets()[1]}
         read = {name for block in blocks[i + 1 :] for name in block.read_and_write_sets()[0]}
@@ -378,8 +378,7 @@ def split_large_maps(sdfg: dace.SDFG, max_statements: int) -> int:
     """Split every default map scope above ``max_statements`` (at most :data:`MAX_CUTS` cuts each, every piece at
     least :data:`MIN_PIECE` of the original). Returns how many cuts were made."""
     made = 0
-    for entry, state in [row for row in default_units(sdfg) if isinstance(row[0], nodes.MapEntry)]:
-        assert state is not None, "a map row carries its state"
+    for entry, state in [row.doall() for row in default_units(sdfg) if isinstance(row.obj, nodes.MapEntry)]:
         least = math.ceil(MIN_PIECE * map_statements(state, entry))
         others = set(top_level_map_entries(state)) - {entry}
         for cut_index in range(MAX_CUTS):

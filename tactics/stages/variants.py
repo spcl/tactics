@@ -9,21 +9,18 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from dace.codegen import cpf
-
 from tactics.answer_models import Device
 from tactics.build import flags
-from tactics.build.flags import FpMode
+from tactics.build.flags import CostModel, FpMode
 from tactics.build.isolation import process_cpus
+from tactics.build.pipelines import PipelineIr
 from tactics.build.toolchain import (
-    CudaToolchain,
-    HipToolchain,
+    DEVICE_COMPILERS,
+    DeviceToolchain,
     Toolchain,
-    discover_cuda_toolchains,
-    discover_hip_toolchains,
+    discover_device_toolchains,
     discover_toolchains,
 )
-from tactics.stages.categories import Backend
 from tactics.stages.expand import gpu_backend
 from tactics.stages.kernel import (
     KernelSource,
@@ -41,8 +38,8 @@ class Variant:
 
     compiler: str
     fp_mode: FpMode
-    #: The cell's :class:`~tactics.build.flags.CostModel`, or the IR of a pass pipeline build.
-    cost_model: str
+    #: The cell's cost model, or the IR of a pass pipeline build, whose ``flags`` hold the pipeline's text.
+    cost_model: CostModel | PipelineIr
     flags: tuple[str, ...]
     toolchain: str
 
@@ -97,16 +94,11 @@ def enumerate_variants(toolchains: Sequence[Toolchain]) -> list[Variant]:
     )
 
 
-def enumerate_cuda_variants(toolchains: Sequence[CudaToolchain]) -> list[Variant]:
-    """Every nvcc x GPU FP rung cell. A GPU cell has no cost model to sweep."""
+def enumerate_device_variants(toolchains: Sequence[DeviceToolchain]) -> list[Variant]:
+    """Every nvcc or hipcc x GPU FP rung cell. A GPU cell has no cost model to sweep."""
     return enumerate_cells(
-        toolchains, lambda tc: ((tc.nvcc, cell, tc.name) for cell in flags.cuda_flag_matrix(cpf.CUDA_BUILD_FLAGS))
+        toolchains, lambda tc: ((tc.compiler, cell, tc.name) for cell in flags.device_flag_matrix(tc.backend))
     )
-
-
-def enumerate_hip_variants(toolchains: Sequence[HipToolchain]) -> list[Variant]:
-    """Every hipcc x GPU FP rung cell. A GPU cell has no cost model to sweep."""
-    return enumerate_cells(toolchains, lambda tc: ((tc.hipcc, cell, tc.name) for cell in flags.hip_flag_matrix()))
 
 
 def cpu_variants(compilers: Sequence[str] | None) -> list[Variant]:
@@ -117,17 +109,11 @@ def cpu_variants(compilers: Sequence[str] | None) -> list[Variant]:
 def gpu_variants(compilers: Sequence[str] | None) -> list[Variant]:
     """The GPU cells of every compiler on PATH for this machine's GPU backend: nvcc for CUDA, hipcc for HIP.
     ``compilers`` names one (``nvcc-13.1``, ``hipcc-6.3``) or all of a kind (``nvcc``, ``hipcc``)."""
-    match gpu_backend():
-        case Backend.CUDA:
-            nvccs = discover_cuda_toolchains()
-            return enumerate_cuda_variants(
-                [tc for tc in nvccs if compilers is None or "nvcc" in compilers or tc.name in compilers]
-            )
-        case Backend.HIP:
-            hipccs = discover_hip_toolchains()
-            return enumerate_hip_variants(
-                [tc for tc in hipccs if compilers is None or "hipcc" in compilers or tc.name in compilers]
-            )
+    backend = gpu_backend()
+    exe, found = DEVICE_COMPILERS[backend].exe, discover_device_toolchains(backend)
+    return enumerate_device_variants(
+        [tc for tc in found if compilers is None or exe in compilers or tc.name in compilers]
+    )
 
 
 VARIANTS_BY_DEVICE: dict[Device, Callable[[Sequence[str] | None], list[Variant]]] = {

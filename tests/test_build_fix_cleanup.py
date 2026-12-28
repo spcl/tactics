@@ -251,7 +251,9 @@ def test_mlir_after_always_regenerates_the_affine_file(monkeypatch: pytest.Monke
     unit.write_text("// v2\n")
     stale = sidecar_path(tmp_path, unit, ".mlir")
     stale.write_text("// stale v1\n")
-    monkeypatch.setattr(pass_moves, "tools", lambda compiler: {"cgeist": "cgeist", "polygeist-opt": "popt"})
+    monkeypatch.setattr(
+        pass_moves, "tools", lambda compiler, names, needs: {"cgeist": "cgeist", "polygeist-opt": "popt"}
+    )
     monkeypatch.setattr(pass_moves, "cgeist_flags", lambda compiler: ())
     steps: list[str] = []
 

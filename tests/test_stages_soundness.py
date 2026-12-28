@@ -16,6 +16,8 @@ from dace.memlet import Memlet
 from dace.sdfg.state import LoopRegion
 from dace.transformation.interstate.move_if_into_map import single_body_nsdfg
 
+from tactics.answer_models import Move
+from tactics.ir.introspect import Row
 from tactics.records import Refusal, Refused
 from tactics.stages.canonicalize import Targets, canonicalize
 from tactics.stages.compress_indices import compress_index_arrays, compression_refusal, narrow_index_arrays
@@ -63,7 +65,7 @@ def test_a_loop_whose_variable_is_read_after_it_does_not_unroll(where: str) -> N
     """Reproducer (never remove): unroll-for left the variable undefined, and the program lost its arguments."""
     sdfg, loop = loop_read_after(where)
 
-    refused = plan_move("unroll-for", [(loop, None)])
+    refused = plan_move(Move(kind="unroll-for", labels=()), [Row(loop)])
 
     assert isinstance(refused, Refused) and refused.refusal is Refusal.DEPENDENCE, refused
     assert "reads i after" in refused
@@ -87,7 +89,7 @@ def test_a_doall_that_does_not_unroll_says_its_own_reason(schedule: dace.Schedul
         "fill", {"i": ranges}, {}, "y = 1.0", {"y": Memlet("a[i]")}, external_edges=True, schedule=schedule
     )
 
-    refused = plan_move("unroll-doall", [(entry, state)])
+    refused = plan_move(Move(kind="unroll-doall", labels=()), [Row(entry, state)])
 
     assert isinstance(refused, Refused) and refused.refusal is Refusal.WRONG_ROW_KIND
     assert why in refused
@@ -379,11 +381,13 @@ def test_a_split_point_that_is_no_integer_expression_is_refused(at: str) -> None
         "fill", {"i": "0:M"}, {}, "y = 1.0", {"y": Memlet("a[i]")}, external_edges=True
     )
 
-    refused = plan_move("split-doall", [(entry, state)], at={"i": at})
+    refused = plan_move(Move(kind="split-doall", labels=(), at={"i": at}), [Row(entry, state)])
 
     assert isinstance(refused, Refused) and refused.refusal is Refusal.ARGUMENT, refused
     assert "at['i']" in refused
-    assert isinstance(plan_move("split-doall", [(entry, state)], at={"i": "(M + 1)//2"}), Rewrite)
+    assert isinstance(
+        plan_move(Move(kind="split-doall", labels=(), at={"i": "(M + 1)//2"}), [Row(entry, state)]), Rewrite
+    )
 
 
 def test_a_tile_loop_whose_point_loop_starts_at_zero_is_listed() -> None:
@@ -410,13 +414,13 @@ def test_a_loop_whose_variable_is_read_after_it_does_not_move_into_its_doall() -
     _, entry, _ = state.add_mapped_tasklet(
         "step", {"i": f"0:{N}"}, {"x": Memlet("a[i]")}, "y = x + 1", {"y": Memlet("a[i]")}, external_edges=True
     )
-    rows = [(loop, None), (entry, state)]
-    assert isinstance(plan_move("interchange-for-doall", rows), Rewrite)
+    rows = [Row(loop), Row(entry, state)]
+    assert isinstance(plan_move(Move(kind="interchange-for-doall", labels=()), rows), Rewrite)
     after = sdfg.add_state()
     sdfg.add_edge(loop, after, dace.InterstateEdge())
     statement(after, "t", "b[0]")
 
-    refused = plan_move("interchange-for-doall", rows)
+    refused = plan_move(Move(kind="interchange-for-doall", labels=()), rows)
 
     assert isinstance(refused, Refused) and "reads t after" in refused
 
@@ -431,12 +435,12 @@ def test_a_tiled_loop_whose_variable_is_read_after_it_does_not_untile(name: str)
     sdfg.add_node(tiles, is_start_block=True)
     tiles.add_node(points, is_start_block=True)
     statement(points.add_state(is_start_block=True), "1.0", "a[ii]")
-    assert isinstance(plan_move("untile-for", [(tiles, None)]), Rewrite)
+    assert isinstance(plan_move(Move(kind="untile-for", labels=()), [Row(tiles)]), Rewrite)
     after = sdfg.add_state()
     sdfg.add_edge(tiles, after, dace.InterstateEdge())
     statement(after, name, "b[0]")
 
-    refused = plan_move("untile-for", [(tiles, None)])
+    refused = plan_move(Move(kind="untile-for", labels=()), [Row(tiles)])
 
     assert isinstance(refused, Refused) and f"reads {name} after" in refused
 

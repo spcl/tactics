@@ -18,6 +18,7 @@ from hpcagent_bench import languages_offload
 from tactics import server
 from tactics.build import arena, flags, isolation
 from tactics.build.isolation import Result
+from tactics.build.toolchain import Backend
 
 MARKER = {"HSA_XNACK": "marker-1"}
 
@@ -144,7 +145,7 @@ def test_hip_flags_carry_the_bench_gfx_target_never_native(monkeypatch: pytest.M
     flags.hip_arch.cache_clear()
 
     built = flags.hip_base_flags()
-    matrix = flags.hip_flag_matrix()
+    matrix = flags.device_flag_matrix(Backend.HIP)
     flags.hip_arch.cache_clear()
 
     assert "--offload-arch=gfx-marker" in built

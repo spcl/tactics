@@ -96,8 +96,7 @@ def plan_lift(row: Row, container: str | None) -> Refused | None:
             f"{LIFT_TRANSIENT} takes container=, the temporary of the doall's body; list_moves names them.",
             Refusal.ARGUMENT,
         )
-    entry, state = cast(nodes.MapEntry, row[0]), row[1]
-    assert state is not None, "a doall row has its state"
+    entry, state = row.doall()
     reason = lift_refusal(state, entry, container, lift_facts(state.sdfg.root_sdfg))
     return None if reason is None else Refused(reason, Refusal.ARGUMENT)
 
@@ -120,7 +119,7 @@ def lift_rows(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
         for state in owner.states():
             for node in state.nodes():
                 if isinstance(node, nodes.MapEntry) and liftable(state, node, facts):
-                    yield ((node, state),)
+                    yield (Row(node, state),)
 
 
 def privatize_candidates(sdfg: dace.SDFG) -> list[str]:

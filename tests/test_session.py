@@ -105,7 +105,7 @@ def test_rows_sharing_a_label_get_kernel_names_of_their_own() -> None:
             "piece", {"i": "0:3"}, {}, "o = 1", {"o": dace.Memlet(f"{out}[i]")}, external_edges=True
         )
         entry.map.label = "doall0"
-        rows.append((entry, state))
+        rows.append(introspect.Row(entry, state))
 
     assert row_kernel_names(sdfg, rows) == ["extcall_doall0", "extcall_doall0_0"]
 

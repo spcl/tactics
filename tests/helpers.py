@@ -183,7 +183,7 @@ def apply_move(sdfg: dace.SDFG, move: tuple[str, tuple[str, ...]]) -> str:
     """Apply one listed ``(kind, labels)`` move; returns the transformation that ran."""
     kind, labels = move
     rows = tree_rows(sdfg)
-    plan = plan_move(kind, [rows[label] for label in labels])
+    plan = plan_move(Move(kind=kind, labels=()), [rows[label] for label in labels])
     assert isinstance(plan, Rewrite), plan
     plan.commit()
     return plan.name

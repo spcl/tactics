@@ -22,6 +22,8 @@ from dace.libraries.standard.nodes.sync import Sync, SyncScope
 from dace.sdfg.nodes import MapEntry
 from dace.sdfg.state import LoopRegion
 
+from tactics.answer_models import Move
+from tactics.ir.introspect import Row
 from tactics.ir.names import is_copy, is_copy_tasklet
 from tactics.records import MoveStatus
 from tactics.session import Session
@@ -307,7 +309,7 @@ def test_a_call_with_side_effects_never_moves() -> None:
     call = CodeLibraryNode([], [], name="opaque")
     second.add_node(call)
 
-    result = plan_move("lib-before", [(call, second), (first, None)])
+    result = plan_move(Move(kind="lib-before", labels=()), [Row(call, second), Row(first)])
 
     assert isinstance(result, str) and "side effects" in result, result
 
@@ -363,7 +365,7 @@ def copy_then_target(target_writes: int, wcr: bool) -> tuple[dace.SDFG, CopyLibr
 def test_a_call_does_not_join_a_state_that_accumulates_into_what_it_touches() -> None:
     sdfg, node, copier = copy_then_target(1, wcr=True)
 
-    result = plan_move("lib-into", [(node, copier), (sdfg.start_block, None)])
+    result = plan_move(Move(kind="lib-into", labels=()), [Row(node, copier), Row(sdfg.start_block)])
 
     assert isinstance(result, str) and "accumulates into x" in result, result
 
@@ -371,7 +373,7 @@ def test_a_call_does_not_join_a_state_that_accumulates_into_what_it_touches() ->
 def test_a_call_does_not_join_a_state_with_two_unordered_writes_of_what_it_reads() -> None:
     sdfg, node, copier = copy_then_target(2, wcr=False)
 
-    result = plan_move("lib-into", [(node, copier), (sdfg.start_block, None)])
+    result = plan_move(Move(kind="lib-into", labels=()), [Row(node, copier), Row(sdfg.start_block)])
 
     assert isinstance(result, str) and "no order between the writes" in result, result
 
@@ -402,7 +404,7 @@ def device_program(barrier_scope: SyncScope = SyncScope.DEVICE) -> tuple[dace.SD
 def test_a_host_barrier_moves_ahead_of_host_work_that_touches_no_device_data() -> None:
     sdfg, barrier, (kernel, host, wait) = device_program()
 
-    plan = plan_move("lib-before", [(barrier, wait), (host, None)])
+    plan = plan_move(Move(kind="lib-before", labels=()), [Row(barrier, wait), Row(host)])
 
     assert not isinstance(plan, str), plan
     plan.commit()
@@ -413,7 +415,7 @@ def test_a_host_barrier_moves_ahead_of_host_work_that_touches_no_device_data() -
 def test_a_host_barrier_never_crosses_device_work() -> None:
     sdfg, barrier, (kernel, host, wait) = device_program()
 
-    result = plan_move("lib-before", [(barrier, wait), (kernel, None)])
+    result = plan_move(Move(kind="lib-before", labels=()), [Row(barrier, wait), Row(kernel)])
 
     assert isinstance(result, str) and "kernel issues device work" in result, result
 
@@ -421,7 +423,7 @@ def test_a_host_barrier_never_crosses_device_work() -> None:
 def test_a_host_barrier_joins_a_state_after_its_device_work() -> None:
     sdfg, barrier, (kernel, host, wait) = device_program()
 
-    plan = plan_move("lib-into", [(barrier, wait), (kernel, None)])
+    plan = plan_move(Move(kind="lib-into", labels=()), [Row(barrier, wait), Row(kernel)])
 
     assert not isinstance(plan, str), plan
     plan.commit()
@@ -443,7 +445,7 @@ def test_a_host_barrier_never_joins_ahead_of_device_work() -> None:
         external_edges=True,
     )
 
-    result = plan_move("lib-into", [(barrier, wait), (later, None)])
+    result = plan_move(Move(kind="lib-into", labels=()), [Row(barrier, wait), Row(later)])
 
     assert isinstance(result, str) and "device work the barrier would come before" in result, result
 
@@ -451,7 +453,7 @@ def test_a_host_barrier_never_joins_ahead_of_device_work() -> None:
 def test_a_barrier_inside_a_kernel_never_moves() -> None:
     sdfg, barrier, (kernel, host, wait) = device_program(SyncScope.BLOCK)
 
-    result = plan_move("lib-before", [(barrier, wait), (host, None)])
+    result = plan_move(Move(kind="lib-before", labels=()), [Row(barrier, wait), Row(host)])
 
     assert isinstance(result, str) and "block barrier" in result, result
 

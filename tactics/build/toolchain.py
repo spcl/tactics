@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 import threading
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -140,6 +140,13 @@ class Family(enum.StrEnum):
     GNU = "gnu"
     LLVM = "llvm"
     INTEL = "intel"
+
+
+class Backend(enum.StrEnum):
+    """A GPU backend."""
+
+    CUDA = "cuda"
+    HIP = "hip"
 
 
 @functools.lru_cache(maxsize=None, typed=True)
@@ -425,16 +432,44 @@ def discover_toolchains() -> list[Toolchain]:
 
 
 @dataclass(frozen=True, slots=True)
-class CudaToolchain:
-    """One nvcc found on PATH, with its CUDA release and the directory its ``libcudart`` lives in."""
+class DeviceCompiler:
+    """The compiler of one GPU backend: the device runtime a kernel it built links, how ``--version`` names the release,
+    and the unit and flags of a probe library that links the runtime."""
 
-    nvcc: str
+    exe: str
+    library: str
     release: str
-    cudart_dir: str
+    probe_source: str
+    probe_flags: tuple[str, ...]
+
+
+DEVICE_COMPILERS: dict[Backend, DeviceCompiler] = {
+    # nvcc rejects -Wl, and forwards -Xlinker= instead
+    Backend.CUDA: DeviceCompiler(
+        "nvcc",
+        "cudart",
+        r"release (\d+\.\d+)",
+        "probe.cu",
+        ("-Xcompiler=-fPIC", f"-Xlinker={AS_NEEDED.removeprefix('-Wl,')}"),
+    ),
+    Backend.HIP: DeviceCompiler(
+        "hipcc", "amdhip64", r"HIP version: (\d+\.\d+)", "probe.cpp", ("-fPIC", AS_NEEDED, "-x", "c++")
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceToolchain:
+    """One device compiler found on PATH, with its release and the directory its device runtime lives in."""
+
+    backend: Backend
+    compiler: str
+    release: str
+    runtime_dir: str
 
     @property
     def name(self) -> str:
-        return f"nvcc-{self.release}"
+        return f"{DEVICE_COMPILERS[self.backend].exe}-{self.release}"
 
 
 def path_executables(exe: str) -> list[str]:
@@ -448,22 +483,17 @@ def path_executables(exe: str) -> list[str]:
 
 
 @functools.lru_cache(maxsize=None, typed=True)
-def nvcc_release(nvcc: str) -> str:
-    """``major.minor`` of the CUDA toolkit ``nvcc`` belongs to."""
-    done = sealed_probe([nvcc, "--version"])
+def device_release(backend: Backend, compiler: str) -> str:
+    """``major.minor`` of the CUDA toolkit or HIP release ``compiler`` belongs to."""
+    done = sealed_probe([compiler, "--version"])
     out = "" if done is None else done.stdout
-    match = re.search(r"release (\d+\.\d+)", out)
+    match = re.search(DEVICE_COMPILERS[backend].release, out)
     if match is None:
-        raise LookupError(f"{nvcc} --version names no CUDA release: {out[:ERROR_TAIL]!r}")
+        raise LookupError(f"{compiler} --version names no {backend.upper()} release: {out[:ERROR_TAIL]!r}")
     return match.group(1)
 
 
-def nvcc_linker_flag(flag: str) -> str:
-    """A ``-Wl,`` linker flag spelled for nvcc, which rejects ``-Wl,`` and forwards ``-Xlinker=`` instead."""
-    return "-Xlinker=" + flag.removeprefix("-Wl,")
-
-
-def linked_library_dir(compiler: str, flags: list[str], source_name: str, library: str) -> str:
+def linked_library_dir(compiler: str, flags: Sequence[str], source_name: str, library: str) -> str:
     """The first ``-L`` directory holding ``lib<library>.so`` on ``compiler``'s own verbose link of a probe library
     against ``-l<library>``: the file ``-l<library>`` resolves, so a directory with only a versioned soname is not
     it."""
@@ -485,84 +515,36 @@ def linked_library_dir(compiler: str, flags: list[str], source_name: str, librar
 
 
 @functools.lru_cache(maxsize=None, typed=True)
-def cudart_dir(nvcc: str) -> str:
-    """The directory ``nvcc`` links ``libcudart`` from, read off its own verbose link of a probe library."""
-    return linked_library_dir(nvcc, ["-Xcompiler=-fPIC", nvcc_linker_flag(AS_NEEDED)], "probe.cu", "cudart")
+def device_runtime_dir(backend: Backend, compiler: str) -> str:
+    """The directory ``compiler`` links its device runtime from, read off its own verbose link of a probe library."""
+    kind = DEVICE_COMPILERS[backend]
+    return linked_library_dir(compiler, kind.probe_flags, kind.probe_source, kind.library)
 
 
-def discover_toolchains_of[T](exe: str, make: Callable[[str], T]) -> list[T]:
-    """``make(path)`` of every ``exe`` on PATH. One whose release or runtime cannot be found is skipped, warned."""
-    found: list[T] = []
-    for path in path_executables(exe):
+def discover_device_toolchains(backend: Backend) -> list[DeviceToolchain]:
+    """Every working compiler of ``backend`` on PATH, one toolchain per distinct compiler. One whose release or runtime
+    cannot be found is skipped, warned."""
+    return list(device_toolchains_on(backend, os.environ.get("PATH", "")))
+
+
+# keyed on PATH, so a compiler that fails its probe is probed once per process, not once per kernel build
+@functools.lru_cache(maxsize=None, typed=True)
+def device_toolchains_on(backend: Backend, search_path: str) -> tuple[DeviceToolchain, ...]:
+    found: list[DeviceToolchain] = []
+    for path in path_executables(DEVICE_COMPILERS[backend].exe):
         try:
-            found.append(make(path))
+            release, directory = device_release(backend, path), device_runtime_dir(backend, path)
         except (LookupError, OSError, subprocess.SubprocessError) as e:
             warnings.warn(f"skipping {path}: {e}")
-    return found
+            continue
+        found.append(DeviceToolchain(backend, path, release, directory))
+    return tuple(found)
 
 
-def discover_cuda_toolchains() -> list[CudaToolchain]:
-    """Every working nvcc on PATH, one toolchain per distinct compiler."""
-    return list(cuda_toolchains_on(os.environ.get("PATH", "")))
-
-
-# keyed on PATH, so an nvcc that fails its probe is probed once per process, not once per kernel build
-@functools.lru_cache(maxsize=None, typed=True)
-def cuda_toolchains_on(search_path: str) -> tuple[CudaToolchain, ...]:
-    make = lambda nvcc: CudaToolchain(nvcc, nvcc_release(nvcc), cudart_dir(nvcc))  # noqa: E731
-    return tuple(discover_toolchains_of("nvcc", make))
-
-
-def cudart_link_flags(directory: str) -> list[str]:
-    """Link ``libcudart`` from ``directory`` and find it there again at load time."""
-    return [f"-L{directory}", "-lcudart", f"-Wl,-rpath,{directory}", NEW_DTAGS]
-
-
-@dataclass(frozen=True, slots=True)
-class HipToolchain:
-    """One hipcc found on PATH, with its HIP release and the directory its ``libamdhip64`` lives in."""
-
-    hipcc: str
-    release: str
-    runtime_dir: str
-
-    @property
-    def name(self) -> str:
-        return f"hipcc-{self.release}"
-
-
-@functools.lru_cache(maxsize=None, typed=True)
-def hipcc_release(hipcc: str) -> str:
-    """``major.minor`` of the HIP release ``hipcc`` belongs to."""
-    done = sealed_probe([hipcc, "--version"])
-    out = "" if done is None else done.stdout
-    match = re.search(r"HIP version: (\d+\.\d+)", out)
-    if match is None:
-        raise LookupError(f"{hipcc} --version names no HIP release: {out[:ERROR_TAIL]!r}")
-    return match.group(1)
-
-
-@functools.lru_cache(maxsize=None, typed=True)
-def hip_runtime_dir(hipcc: str) -> str:
-    """The directory ``hipcc`` links ``libamdhip64`` from, read off its own verbose link of a host-only probe."""
-    return linked_library_dir(hipcc, ["-fPIC", AS_NEEDED, "-x", "c++"], "probe.cpp", "amdhip64")
-
-
-def discover_hip_toolchains() -> list[HipToolchain]:
-    """Every working hipcc on PATH, one toolchain per distinct compiler."""
-    return list(hip_toolchains_on(os.environ.get("PATH", "")))
-
-
-# keyed on PATH, as cuda_toolchains_on
-@functools.lru_cache(maxsize=None, typed=True)
-def hip_toolchains_on(search_path: str) -> tuple[HipToolchain, ...]:
-    make = lambda hipcc: HipToolchain(hipcc, hipcc_release(hipcc), hip_runtime_dir(hipcc))  # noqa: E731
-    return tuple(discover_toolchains_of("hipcc", make))
-
-
-def hip_link_flags(directory: str) -> list[str]:
-    """Link ``libamdhip64`` from ``directory`` and find it there again at load time."""
-    return [f"-L{directory}", "-lamdhip64", f"-Wl,-rpath,{directory}", NEW_DTAGS]
+def device_link_flags(backend: Backend, compiler: str) -> list[str]:
+    """Link the device runtime ``compiler`` links, and find it there again at load time."""
+    directory = device_runtime_dir(backend, compiler)
+    return [f"-L{directory}", f"-l{DEVICE_COMPILERS[backend].library}", f"-Wl,-rpath,{directory}", NEW_DTAGS]
 
 
 def needed_libraries(shared: Path) -> list[str]:

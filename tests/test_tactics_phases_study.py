@@ -21,11 +21,12 @@ from hpcagent_bench.vocabulary import PACKETS
 
 from tactics import wire
 from tactics.answer_models import Device
+from tactics.build.toolchain import Backend
 from tactics.paths import REPO_ROOT
 from tactics.run_settings import RunSettings
 from tactics.server import kind_phases, kinds_offered
-from tactics.stages.categories import MOVES, Backend
-from tactics.stages.moves import MOVE_SHAPES
+from tactics.stages.categories import MOVES
+from tactics.stages.moves import SPECS
 from tactics.stages.phases import AUTO_PHASE_ORDER, PhaseName
 
 GUIDES_DIR = REPO_ROOT / "plugin" / "tactics" / "guides"
@@ -457,7 +458,7 @@ def test_every_tactics_study_packet_disables_numerics_and_communication_moves(
 
 def kinds_named(text: str) -> set[str]:
     """The move kinds ``text`` names in backticks or at the start of a line, as the skill page does."""
-    return {kind for kind in MOVE_SHAPES if f"`{kind}`" in text or f"\n{kind}(" in text}
+    return {kind for kind in SPECS if f"`{kind}`" in text or f"\n{kind}(" in text}
 
 
 # Reproducer (never remove): the arm 2 and arm 3 pages and list_move_kinds offered the kinds of phases the arm does

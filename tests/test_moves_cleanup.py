@@ -31,6 +31,7 @@ from tactics.stages.moves import (
     plan_tile_doall,
     plan_tile_for,
     plan_untile_for,
+    region_rewrite,
     schedule_text,
 )
 
@@ -89,9 +90,9 @@ def ghost_call() -> tuple[dace.SDFG, SDFGState, nodes.Tasklet, nodes.MapEntry]:
 # Reproducer (item 2): the exact-type match lost the trial row, and `StopIteration` escaped `CRASHES`.
 def test_a_lost_call_row_is_refused_not_lost() -> None:
     _, state, ghost, entry = ghost_call()
-    row: Row = (ghost, state)
+    row = Row(ghost, state)
 
-    result = plan_lib_move_at_doall(row, (entry, state), Place.AFTER)
+    result = plan_lib_move_at_doall(row, Row(entry, state), Place.AFTER)
 
     assert isinstance(result, Refused)
     assert result.refusal is Refusal.UNKNOWN_LABEL
@@ -108,9 +109,9 @@ def duplicated_calls() -> tuple[dace.SDFG, SDFGState, nodes.Tasklet, nodes.Taskl
 # Reproducer (item 2, second half): with the label twice in the trial the probe silently took the first twin.
 def test_a_duplicated_call_label_is_refused() -> None:
     _, state, first, _, entry = duplicated_calls()
-    row: Row = (first, state)
+    row = Row(first, state)
 
-    result = plan_lib_move_at_doall(row, (entry, state), Place.AFTER)
+    result = plan_lib_move_at_doall(row, Row(entry, state), Place.AFTER)
 
     assert isinstance(result, Refused)
     assert result.refusal is Refusal.UNKNOWN_LABEL
@@ -184,10 +185,10 @@ def copy_setup() -> tuple[dace.SDFG, SDFGState, nodes.Tasklet, nodes.MapEntry]:
 # `lib-after` planned before an intervening `split-doall` crashed on a half-split program.
 def test_a_stale_lib_after_is_refused_and_changes_nothing() -> None:
     sdfg, state, call, entry = copy_setup()
-    row: Row = (call, state)
-    plan = plan_lib_move_at_doall(row, (entry, state), Place.AFTER)
+    row = Row(call, state)
+    plan = plan_lib_move_at_doall(row, Row(entry, state), Place.AFTER)
     assert isinstance(plan, Rewrite)
-    split = plan_split_doall((entry, state), {"i": "2"})
+    split = plan_split_doall(Row(entry, state), {"i": "2"})
     assert isinstance(split, Rewrite)
     split.commit()
 
@@ -201,7 +202,7 @@ def test_a_stale_lib_after_is_refused_and_changes_nothing() -> None:
 
 def test_tile_sizes_must_name_every_dimension() -> None:
     _, state, entry = one_map()
-    row: Row = (entry, state)
+    row = Row(entry, state)
 
     refused = plan_tile_doall(row, (4, 4))
 
@@ -281,7 +282,7 @@ def test_fission_splits_a_map_with_two_outputs() -> None:
     state.add_edge(exit, "OUT_C", state.add_write("C"), None, dace.Memlet(f"C[0:{N}]"))
     state.add_edge(exit, "OUT_D", state.add_write("D"), None, dace.Memlet(f"D[0:{N}]"))
 
-    assert isinstance(plan_map_fission((entry, state)), Rewrite)
+    assert isinstance(plan_map_fission(Row(entry, state)), Rewrite)
 
 
 def nested_maps() -> tuple[dace.SDFG, SDFGState, nodes.MapEntry]:
@@ -347,7 +348,7 @@ def tile_loop_setup() -> tuple[dace.SDFG, Row]:
     """A `for` loop over `counted`, used both to pin the tile-size refusal and to tile once for untile tests."""
     sdfg = counted.to_sdfg(simplify=True)
     (loop,) = [b for b in sdfg.nodes() if isinstance(b, LoopRegion)]
-    row: Row = (loop, None)
+    row = Row(loop)
     return sdfg, row
 
 
@@ -364,14 +365,14 @@ def tiled_loop() -> tuple[dace.SDFG, Row, Rewrite]:
     """The tile loop of `counted` tiled once, with its `untile-for` plan: the commit path under test."""
     sdfg, _ = tile_loop_setup()
     (loop,) = [b for b in sdfg.nodes() if isinstance(b, LoopRegion)]
-    tiled = plan_tile_for((loop, None), (4,))
+    tiled = plan_tile_for(Row(loop), (4,))
     assert isinstance(tiled, Rewrite)
     tiled.commit()
     probed = [
         (row, plan)
         for region in sdfg.all_control_flow_regions(recursive=True)
         if isinstance(region, LoopRegion)
-        for row in [(region, None)]
+        for row in [Row(region)]
         for plan in [plan_untile_for(row)]
     ]
     (row, plan) = next((row, plan) for row, plan in probed if isinstance(plan, Rewrite))
@@ -392,3 +393,15 @@ def test_an_untile_refused_in_place_is_a_refusal(monkeypatch: pytest.MonkeyPatch
 
     assert isinstance(result, Refused)
     assert structure(sdfg) == before
+
+
+def test_a_region_rewrite_that_did_nothing_never_counts_as_applied() -> None:
+    sdfg = one_map()[0]
+    refusal = Refused("stale", Refusal.UNKNOWN_LABEL)
+
+    assert region_rewrite("refused", sdfg, lambda: refusal).commit() is refusal
+    # a DaCe pass answers None or 0 for a change it did not count
+    assert [region_rewrite("done", sdfg, lambda: done).commit() for done in (None, 0, True)] == [None] * 3
+    for failed in (False, "a plain reason"):
+        with pytest.raises(RuntimeError, match="changed nothing"):
+            region_rewrite("failed", sdfg, lambda: failed).commit()

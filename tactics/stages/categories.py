@@ -10,6 +10,7 @@ from typing import Self
 import pydantic
 
 from tactics.answer_models import Device, Legality, Reach
+from tactics.build.toolchain import Backend
 from tactics.records import Name, Record
 
 
@@ -95,13 +96,6 @@ class MoveName(Name):
     DEFINE_SCOPE = "define-scope"
     UNSET_SCOPE = "unset-scope"
     WRITE_KERNEL = "write-kernel"
-
-
-class Backend(Name):
-    """A GPU backend."""
-
-    CUDA = "cuda"
-    HIP = "hip"
 
 
 class MoveTraits(Record):

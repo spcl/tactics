@@ -15,7 +15,6 @@ from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import dace
 import numpy as np
@@ -46,24 +45,21 @@ from tactics.build.arena import (
     read_output,
     run_oracle,
 )
-from tactics.build.flags import FpMode, cuda_base_flags, hip_base_flags
+from tactics.build.flags import DEVICE_BASE_FLAGS, FpMode
 from tactics.build.grading import Expected, grade_kernel
 from tactics.build.isolation import Failure, Result, error_result, run_isolated, run_spawned
 from tactics.build.sdfg import (
     BuildOptions,
     build_archive,
-    build_cuda_archive,
-    build_hip_archive,
+    build_device_archive,
     force_register_arrays,
     new_gpu_codegen,
     program_compiler,
 )
 from tactics.build.toolchain import (
+    Backend,
     SymbolValue,
-    cudart_dir,
-    cudart_link_flags,
-    hip_link_flags,
-    hip_runtime_dir,
+    device_link_flags,
     openmp_link_flags,
     parse_params,
     raw_signature,
@@ -72,7 +68,6 @@ from tactics.corpus.translate import Prepared
 from tactics.ir.accumulation import accumulation_lengths
 from tactics.ir.extract import INT64, Boundary
 from tactics.records import CRASHES
-from tactics.stages.categories import Backend
 from tactics.stages.expand import gpu_backend, pin_pure_without_library
 from tactics.stages.moves import MAX_BLOCK_DIMS  # the one definition lives in moves
 from tactics.stages.placement import kernel_device
@@ -206,8 +201,7 @@ def build_cpu_library(
 
 
 def build_gpu_archive(
-    archive_fn: Callable[..., Any],
-    default_flags: Callable[[], list[str]],
+    backend: Backend,
     units: Sequence[Path],
     compiler: str,
     flags: list[str] | None,
@@ -215,10 +209,10 @@ def build_gpu_archive(
     link: Sequence[str],
     includes: Sequence[str] = (),
 ) -> None:
-    """Build ``archive`` from ``units`` with ``archive_fn`` (a GPU archive builder), falling back to
-    ``default_flags`` when the sweep passes none."""
-    chosen = flags if flags is not None else default_flags()
-    archive_fn(units, archive, archive.with_suffix(".so"), compiler, [*chosen, *includes], link)
+    """Build ``archive`` from ``units`` with ``backend``'s ``compiler``, at the backend's own flags when the sweep
+    passes none."""
+    chosen = flags if flags is not None else DEVICE_BASE_FLAGS[backend]()
+    build_device_archive(units, archive, archive.with_suffix(".so"), compiler, [*chosen, *includes], link, backend)
 
 
 def process_runtime_libraries() -> list[str]:
@@ -232,27 +226,22 @@ def cpu_runtime_libraries(compiler: str) -> list[str]:
     return process_runtime_libraries()
 
 
-def cuda_runtime_libraries(compiler: str) -> list[str]:
-    """libomp, and the ``libcudart`` the kernel's own nvcc links."""
-    return [*process_runtime_libraries(), *cudart_link_flags(cudart_dir(compiler))]
-
-
-def hip_runtime_libraries(compiler: str) -> list[str]:
-    """libomp, and the ``libamdhip64`` of the kernel's own hipcc."""
-    return [*process_runtime_libraries(), *hip_link_flags(hip_runtime_dir(compiler))]
+def gpu_runtime_libraries(backend: Backend, compiler: str) -> list[str]:
+    """libomp, and the device runtime the kernel's own nvcc or hipcc links."""
+    return [*process_runtime_libraries(), *device_link_flags(backend, compiler)]
 
 
 #: A kernel archive builder: the units, the compiler, the sweep's flags (``None``: the backend default), the
 #: archive, the vendor libraries it calls and their headers.
 BuildLibrary = Callable[[Sequence[Path], str, list[str] | None, Path, Sequence[str], Sequence[str]], None]
 
-build_cuda_library: BuildLibrary = functools.partial(
-    build_gpu_archive, build_cuda_archive, lambda: cuda_base_flags(cpf.CUDA_BUILD_FLAGS)
-)
-build_hip_library: BuildLibrary = functools.partial(build_gpu_archive, build_hip_archive, hip_base_flags)
-
 #: The runtimes a program linking a kernel's library, built by one compiler, must link after its objects.
 RuntimeLibraries = Callable[[str], list[str]]
+
+build_cuda_library: BuildLibrary = functools.partial(build_gpu_archive, Backend.CUDA)
+build_hip_library: BuildLibrary = functools.partial(build_gpu_archive, Backend.HIP)
+cuda_runtime_libraries: RuntimeLibraries = functools.partial(gpu_runtime_libraries, Backend.CUDA)
+hip_runtime_libraries: RuntimeLibraries = functools.partial(gpu_runtime_libraries, Backend.HIP)
 
 
 class KernelNumbers(Result):

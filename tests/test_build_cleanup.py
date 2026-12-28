@@ -20,7 +20,7 @@ from tactics.build import arena, isolation, pipelines, toolchain
 from tactics.build.grading import output_precision
 from tactics.build.isolation import Failure, Result, one_spawned_child, run_spawned
 from tactics.build.pass_moves import argument_text, llvm_outline, made_move
-from tactics.build.pipelines import PipelineError, run_step
+from tactics.build.pipelines import PipelineError, PipelineIr, run_step
 from tactics.build.sdfg import BuiltSDFG
 
 
@@ -247,7 +247,7 @@ def test_argument_text_accepts_ints_and_integral_floats() -> None:
 
 # Reproducer: argument_text silently truncated floats (pass_moves.py)
 def test_made_move_refuses_non_integral_float_arguments() -> None:
-    refused = made_move("mlir", "tile", {"tile_sizes": [8.5]})
+    refused = made_move(PipelineIr.MLIR, "tile", {"tile_sizes": [8.5]})
     assert isinstance(refused, str) and "tile" in refused and "non-integral 8.5" in refused
 
 

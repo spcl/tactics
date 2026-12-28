@@ -56,7 +56,8 @@ from tactics.build.isolation import (
     bind_children_memory,
     restrict_cpus,
 )
-from tactics.build.toolchain import SymbolValue
+from tactics.build.pipelines import PipelineIr
+from tactics.build.toolchain import Backend, SymbolValue
 from tactics.corpus.bench import CORPUS_DATATYPE, CorpusKernel, corpus_kernel, preset_sizes
 from tactics.records import CRASHES, KernelStatus, MoveStatus, Name, Record
 from tactics.run_settings import RunSettings
@@ -72,7 +73,7 @@ from tactics.session import (
     Stopped,
 )
 from tactics.stages.canonicalize import Targets
-from tactics.stages.categories import MOVES, Backend, Group, switched_off
+from tactics.stages.categories import MOVES, Group, switched_off
 from tactics.stages.expand import gpu_backend
 from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.moves import (
@@ -266,12 +267,12 @@ def unmeasured(session: Session, measure: Measure = Measure.CORRECTNESS) -> None
 
 def set_llvm_pipeline(session: Session, passes: str) -> MoveResult:
     """The session's LLVM pipeline set to ``passes``."""
-    return session.set_pipeline("llvm", passes)
+    return session.set_pipeline(PipelineIr.LLVM, passes)
 
 
 def set_mlir_pipeline(session: Session, pipeline: str) -> MoveResult:
     """The session's MLIR pipeline set to ``pipeline``."""
-    return session.set_pipeline("mlir", pipeline)
+    return session.set_pipeline(PipelineIr.MLIR, pipeline)
 
 
 def request_named_transformation(

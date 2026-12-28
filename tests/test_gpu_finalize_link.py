@@ -12,6 +12,7 @@ from dace.libraries.standard.nodes.external_call import external_calls
 from helpers import dace_gpu_backend
 from hpcagent_bench import languages_build as languages
 
+from tactics.build import toolchain
 from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.session import Session
 from tactics.stages import kernel as kernel_stage
@@ -32,8 +33,7 @@ def gpu_backend(api: str, monkeypatch: pytest.MonkeyPatch, bench_api: str = "") 
     monkeypatch.setenv("DACE_compiler_cuda_backend", bench_api or api)  # the bench reads the variable, DaCe its config
     monkeypatch.setenv("HPCAGENT_BENCH_SM", "sm_80")
     monkeypatch.setenv("HPCAGENT_BENCH_GFX", "gfx90a")
-    monkeypatch.setattr(kernel_stage, "cudart_dir", lambda nvcc: RUNTIME_DIR)
-    monkeypatch.setattr(kernel_stage, "hip_runtime_dir", lambda hipcc: RUNTIME_DIR)
+    monkeypatch.setattr(toolchain, "device_runtime_dir", lambda backend, compiler: RUNTIME_DIR)
     languages.gpu_backend.cache_clear()  # the bench decides its backend once per process
     try:
         with dace_gpu_backend(api):

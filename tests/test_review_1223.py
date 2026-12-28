@@ -18,8 +18,10 @@ from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowRegion, ReturnBlock
 from helpers import two_kernels
 
+from tactics.answer_models import Move
 from tactics.build.grading import Expected
 from tactics.build.toolchain import entry
+from tactics.ir.introspect import Row
 from tactics.server import TOOL_PHASES, kind_phases
 from tactics.session import Session
 from tactics.stages import variants
@@ -169,7 +171,7 @@ def test_a_call_joining_an_earlier_state_waits_for_the_readers_of_what_it_overwr
     second.add_edge(second.add_read("A"), None, copy, CopyLibraryNode.INPUT_CONNECTOR_NAME, dace.Memlet("A[0:8]"))
     second.add_edge(copy, CopyLibraryNode.OUTPUT_CONNECTOR_NAME, second.add_write("B"), None, dace.Memlet("B[0:8]"))
 
-    plan = plan_move("lib-into", [(copy, second), (first, None)])
+    plan = plan_move(Move(kind="lib-into", labels=()), [Row(copy, second), Row(first)])
     assert isinstance(plan, Rewrite), plan
     plan.commit()
 

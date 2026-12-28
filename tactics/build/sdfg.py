@@ -32,17 +32,15 @@ from tactics.build.toolchain import (
     DEFAULT_FLAGS,
     LIBOMP,
     NO_LOST_WRITES_FLAG,
+    Backend,
     Family,
     Param,
     SymbolValue,
     archive_commands,
     bind_argument,
     compiler_family,
-    cudart_dir,
-    cudart_link_flags,
+    device_link_flags,
     ensure_dir,
-    hip_link_flags,
-    hip_runtime_dir,
     lib_linkable,
     object_paths,
     openmp_compile_flags,
@@ -293,33 +291,15 @@ def build_device_archive(
     compiler: str,
     flags: Sequence[str],
     libraries: Sequence[str],
-    runtime_probe: Callable[[str], Sequence[str]],
+    backend: Backend,
 ) -> None:
     """Compile each device unit with ``compiler`` (nvcc or hipcc), archive the objects, and link ``shared`` with the
-    host compiler against ``libraries`` and the device runtime ``runtime_probe`` maps the compiler to."""
+    host compiler against ``libraries`` and the device runtime ``compiler`` links."""
     ensure_dir(archive.parent)
     objs = object_paths(archive.parent, sources)
     for source, obj in zip(sources, objs):
         run([compiler, *[f for f in flags if f != "-shared"], "-c", str(source), "-o", str(obj)])
-    archive_and_link(objs, archive, shared, DEFAULT_COMPILER, [*libraries, *runtime_probe(compiler)])
-
-
-def build_cuda_archive(
-    sources: Sequence[Path], archive: Path, shared: Path, nvcc: str, flags: Sequence[str], libraries: Sequence[str]
-) -> None:
-    """:func:`build_device_archive` with ``nvcc`` and the ``libcudart`` it links."""
-    build_device_archive(
-        sources, archive, shared, nvcc, flags, libraries, lambda tool: cudart_link_flags(cudart_dir(tool))
-    )
-
-
-def build_hip_archive(
-    sources: Sequence[Path], archive: Path, shared: Path, hipcc: str, flags: Sequence[str], libraries: Sequence[str]
-) -> None:
-    """:func:`build_device_archive` with ``hipcc`` and the ``libamdhip64`` of its ROCm."""
-    build_device_archive(
-        sources, archive, shared, hipcc, flags, libraries, lambda tool: hip_link_flags(hip_runtime_dir(tool))
-    )
+    archive_and_link(objs, archive, shared, DEFAULT_COMPILER, [*libraries, *device_link_flags(backend, compiler)])
 
 
 def program_compiler() -> str:

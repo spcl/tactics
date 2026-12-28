@@ -9,22 +9,21 @@ from dace.libraries.comm.nodes import Waitall
 from dace.sdfg import nodes
 
 from tactics.ir.comm import CommClass, Place, comm_class
+from tactics.ir.introspect import Row
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.lib_motion import accessed, plan_lib_motion
 from tactics.stages.moves import SPLIT_DOALL
 
 
-def canonical_halo() -> tuple[dace.SDFG, tuple[nodes.Node, dace.SDFGState]]:
+def canonical_halo() -> tuple[dace.SDFG, Row]:
     session = Session(halo_in_place.to_sdfg(simplify=True))
     session.canonicalize()
-    (wait,) = [(n, s) for n, s in session.sdfg.all_nodes_recursive() if isinstance(n, Waitall)]
+    (wait,) = [Row(n, s) for n, s in session.sdfg.all_nodes_recursive() if isinstance(n, Waitall)]
     return session.sdfg, wait
 
 
-def neighbors(
-    sdfg: dace.SDFG, wait: tuple[nodes.Node, dace.SDFGState]
-) -> tuple[list[dace.SDFGState], list[dace.SDFGState]]:
+def neighbors(sdfg: dace.SDFG, wait: Row) -> tuple[list[dace.SDFGState], list[dace.SDFGState]]:
     """The states before the wait that read ``ap`` and run no communication, and the states after it that read ``ap``."""
     order = [s for s in sdfg.bfs_nodes(sdfg.start_block) if isinstance(s, dace.SDFGState)]
     at = order.index(wait[1])
@@ -47,12 +46,12 @@ def test_the_wait_crosses_the_interior_update_but_not_the_boundary_one_and_names
     sdfg, wait = canonical_halo()
     interior, _ = neighbors(sdfg, wait)
     assert interior, "the interior update runs between the starts and the wait"
-    plan = plan_lib_motion(wait, (interior[0], None), Place.BEFORE)
+    plan = plan_lib_motion(wait, Row(interior[0]), Place.BEFORE)
     assert not isinstance(plan, str), plan
 
     _, boundary = neighbors(sdfg, wait)
     assert boundary, "the boundary update reads the ghost cells after the wait"
-    refused = plan_lib_motion(wait, (boundary[-1], None), Place.AFTER)
+    refused = plan_lib_motion(wait, Row(boundary[-1]), Place.AFTER)
     assert isinstance(refused, str) and "reads ap[" in refused and "(the call: ap[" in refused, refused
 
 

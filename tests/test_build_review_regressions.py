@@ -35,7 +35,7 @@ def test_hip_runtime_found_off_the_link_line_past_a_directory_with_only_a_versio
         directory.mkdir(parents=True)
         (directory / name).touch()
     hipcc = fake_tool(tmp_path / "bin", "hipcc", f'echo "ld -L{versioned} -L{runtime} -lamdhip64" >&2')
-    assert toolchain.hip_runtime_dir(hipcc) == str(runtime.resolve())
+    assert toolchain.device_runtime_dir(toolchain.Backend.HIP, hipcc) == str(runtime.resolve())
 
 
 def test_discovery_skips_an_nvcc_that_cannot_link_cudart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -47,7 +47,7 @@ def test_discovery_skips_an_nvcc_that_cannot_link_cudart(tmp_path: Path, monkeyp
     )
     monkeypatch.setenv("PATH", str(tmp_path))
     with pytest.warns(UserWarning, match="cannot find -lcudart"):
-        assert toolchain.discover_cuda_toolchains() == []
+        assert toolchain.discover_device_toolchains(toolchain.Backend.CUDA) == []
 
 
 # Reproducer (never remove): a failed probe raised past the lru_cache, so a GH200 judge image whose pip nvcc cannot link
@@ -62,9 +62,9 @@ def test_an_nvcc_that_fails_its_probe_is_probed_once_per_path(tmp_path: Path, mo
     )
     monkeypatch.setenv("PATH", str(tmp_path))
     with pytest.warns(UserWarning, match="cannot find -lcudart"):
-        toolchain.discover_cuda_toolchains()
+        toolchain.discover_device_toolchains(toolchain.Backend.CUDA)
 
-    assert toolchain.discover_cuda_toolchains() == []
+    assert toolchain.discover_device_toolchains(toolchain.Backend.CUDA) == []
     assert log.read_text().splitlines() == ["link"]
 
 

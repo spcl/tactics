@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from tactics.build.pass_moves import PassMove, ir_text, made_move, mlir_outline
+from tactics.build.pipelines import PipelineIr
 from tactics.records import MoveStatus, Refusal
 from tactics.session import Session
 from tactics.stages.performance import Reference
@@ -78,7 +79,7 @@ def test_the_mlir_outline_lists_every_loop_in_preorder_with_its_depth_and_bounds
 
 
 def test_an_argument_the_move_does_not_take_is_refused_with_the_ones_it_takes() -> None:
-    refused = made_move("mlir", "tile", {"factor": 4})
+    refused = made_move(PipelineIr.MLIR, "tile", {"factor": 4})
 
     assert refused == "tile takes ['tile_sizes']; not ['factor']."
 
@@ -86,7 +87,7 @@ def test_an_argument_the_move_does_not_take_is_refused_with_the_ones_it_takes() 
 def test_an_argument_that_would_close_the_option_and_append_a_pass_is_refused() -> None:
     # Reproducer (never remove): a string argument went into the option text as it was, so a brace ended the option
     # and the agent appended any pass it liked, outside the named moves.
-    refused = made_move("mlir", "fuse", {"mode": "greedy},affine-loop-tile{tile-sizes=1"})
+    refused = made_move(PipelineIr.MLIR, "fuse", {"mode": "greedy},affine-loop-tile{tile-sizes=1"})
 
     assert isinstance(refused, str) and refused.startswith("fuse refuses its arguments: an argument is one word")
 
@@ -101,9 +102,9 @@ def test_the_ir_of_two_folders_compares_equal_without_the_module_id_opt_writes(t
 
 
 def test_a_list_argument_fills_its_pass_option_and_a_knob_its_opt_flag() -> None:
-    tile = made_move("mlir", "tile", {"tile_sizes": [8, 16]})
-    vectorize = made_move("llvm", "vectorize", {"width": 4, "interleave": 2})
-    distribute = made_move("llvm", "distribute", {})
+    tile = made_move(PipelineIr.MLIR, "tile", {"tile_sizes": [8, 16]})
+    vectorize = made_move(PipelineIr.LLVM, "vectorize", {"width": 4, "interleave": 2})
+    distribute = made_move(PipelineIr.LLVM, "distribute", {})
 
     assert isinstance(tile, PassMove) and tile.text() == "affine-loop-tile{tile-sizes=8,16}"
     assert isinstance(vectorize, PassMove) and vectorize.text() == "loop-vectorize"

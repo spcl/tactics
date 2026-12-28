@@ -28,7 +28,7 @@ from tactics.records import MoveStatus, Refusal
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.early_exit import loop_exit_refusal
-from tactics.stages.moves import MOVE_SHAPES
+from tactics.stages.moves import SPECS
 from tactics.stages.performance import Reference
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -381,8 +381,8 @@ LEAVING = {
 #: Every move kind that takes a loop, or moves a row past one.
 LOOP_KINDS = sorted(
     kind
-    for kind, shape in MOVE_SHAPES.items()
-    if kind != EXIT and (any(LoopRegion in (t if isinstance(t, tuple) else (t,)) for t in shape) or "lib-" in kind)
+    for kind, spec in SPECS.items()
+    if kind != EXIT and (any(LoopRegion in (t if isinstance(t, tuple) else (t,)) for t in spec.shape) or "lib-" in kind)
 )
 
 
@@ -398,7 +398,7 @@ def attempts(sut: Session) -> Iterator[tuple[str, tuple[str, ...], dict[str, obj
     for kind in LOOP_KINDS:
         if kind == "persistent-kernel":
             continue  # takes a kernel: test_a_persistent_kernel_and_an_exit_exclude_each_other
-        slots = [[label for label, (obj, _) in rows.items() if isinstance(obj, wanted)] for wanted in MOVE_SHAPES[kind]]
+        slots = [[label for label, (obj, _) in rows.items() if isinstance(obj, wanted)] for wanted in SPECS[kind].shape]
         for chosen in itertools.product(*slots):
             if len(set(chosen)) == len(chosen):
                 for extra in extras.get(kind, [{}]):

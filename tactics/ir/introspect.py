@@ -16,7 +16,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Any, Literal, NamedTuple, cast
 
 import dace
 import sympy
@@ -294,8 +294,28 @@ def render_range(rng: tuple[Any, Any, Any]) -> str:
     return text if step == 1 else f"{text}:{step}"
 
 
-#: A tree row: the block or node a label names, and the state holding it (``None`` for a block).
-Row = tuple[Any, SDFGState | None]
+class Row(NamedTuple):
+    """A tree row: the block or node a label names, and the state holding it (``None`` for a block). Each accessor
+    raises ``TypeError`` on a row of another kind."""
+
+    obj: ControlFlowBlock | nodes.MapEntry | nodes.CodeNode
+    state: SDFGState | None = None
+
+    def doall(self) -> tuple[nodes.MapEntry, SDFGState]:
+        if not isinstance(self.obj, nodes.MapEntry) or self.state is None:
+            raise TypeError(f"{tree_label(self.obj)!r} is a {type(self.obj).__name__}, not a doall of a state")
+        return self.obj, self.state
+
+    def loop(self) -> LoopRegion:
+        if not isinstance(self.obj, LoopRegion):
+            raise TypeError(f"{tree_label(self.obj)!r} is a {type(self.obj).__name__}, not a for loop")
+        return self.obj
+
+    def call(self) -> tuple[nodes.CodeNode, SDFGState]:
+        """A library call, or a one-element copy as the tasklet DaCe makes it."""
+        if not isinstance(self.obj, nodes.CodeNode) or self.state is None:
+            raise TypeError(f"{tree_label(self.obj)!r} is a {type(self.obj).__name__}, not a call of a state")
+        return self.obj, self.state
 
 
 def enclosing_rows(obj: nodes.Node | ControlFlowBlock, state: SDFGState | None) -> list[str]:
@@ -318,16 +338,16 @@ def enclosing_rows(obj: nodes.Node | ControlFlowBlock, state: SDFGState | None) 
 
 
 def tree_rows(sdfg: dace.SDFG) -> dict[str, Row]:
-    """Every label a tree row can print -> ``(block or node, its state)``, the state ``None`` for a block. Covers
-    conditional branches, maps and library nodes, nested SDFGs included."""
+    """Every label a tree row can print -> its :class:`Row`. Covers conditional branches, maps and library
+    nodes, nested SDFGs included."""
     rows: dict[str, Row] = {}
     # a ConditionalBlock's nodes() are its branches, so the recursive walk reaches them
     for cfg in sdfg.all_control_flow_regions(recursive=True):
         for block in cfg.nodes():
-            rows[block.label] = (block, None)
+            rows[block.label] = Row(block)
             if isinstance(block, SDFGState):
                 kernels = (n for n in block.nodes() if isinstance(n, nodes.MapEntry) or is_call(block, n))
-                rows.update((tree_label(n), (n, block)) for n in kernels)
+                rows.update((tree_label(n), Row(n, block)) for n in kernels)
     return rows
 
 

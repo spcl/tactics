@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import dace
+import networkx as nx
 from dace import symbolic
 from dace.libraries.comm.nodes.node import CommNode
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
@@ -53,6 +54,12 @@ def in_order(graph: AbstractControlFlowRegion | SDFGState) -> list[Any]:
                 heapq.heappush(ready, rank[id(edge.dst)])
     seen = {id(n) for n in ordered}
     return ordered + [n for n in all_nodes if id(n) not in seen]
+
+
+def reaching(graph: AbstractControlFlowRegion | SDFGState, start: Any, forward: bool) -> OrderedSet[Any]:
+    """The nodes of ``graph`` that ``start`` reaches (``forward``) or that reach it, without it, in node order."""
+    found = nx.descendants(graph.nx, start) if forward else nx.ancestors(graph.nx, start)
+    return OrderedSet(n for n in graph.nodes() if n in found)
 
 
 # no top-level nested SDFG

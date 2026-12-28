@@ -21,6 +21,7 @@ from hpcagent_bench import flags as bench_flags
 
 from tactics import session as session_module
 from tactics.build import flags
+from tactics.build.toolchain import Backend
 from tactics.records import KernelStatus
 from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
@@ -295,9 +296,9 @@ def test_a_gpu_sweep_reports_its_device_compiler_configuration_without_a_cost_mo
     assert config is not None, "a sweep with a winner has its config"
     # Reproducer (never remove): both arches sat in one dict, so a CUDA node ran rocminfo for the HIP one (0.3.0, ault25)
     if get_gpu_backend() == "cuda":
-        compiler, fp_modes, arch = "nvcc-", flags.CUDA_FP, "-arch=native"
+        compiler, fp_modes, arch = "nvcc-", flags.DEVICE_FP[Backend.CUDA], "-arch=native"
     else:
-        compiler, fp_modes, arch = "hipcc-", flags.HIP_FP, f"--offload-arch={bench_flags.detect_gfx()}"
+        compiler, fp_modes, arch = "hipcc-", flags.DEVICE_FP[Backend.HIP], f"--offload-arch={bench_flags.detect_gfx()}"
     assert config.compiler.startswith(compiler) and config.cost_model == flags.CostModel.NONE
     assert config.fp_mode in fp_modes and arch in config.flags
     ext = session.kernel(name)

@@ -92,7 +92,7 @@ from dace.transformation.transformation import PatternTransformation
 from networkx.utils import UnionFind
 from ordered_set import OrderedSet
 
-from tactics.answer_models import DEFAULT_ISA, PROBE_PIPELINE_DEPTH, PROBE_UNROLL, Device, Legality, MoveKind
+from tactics.answer_models import PROBE_PIPELINE_DEPTH, PROBE_UNROLL, Device, Legality, Move, MoveKind
 from tactics.build.flags import FpMode
 from tactics.ir.comm import Place, comm_class
 from tactics.ir.extract import detached_twin, find_state_of_node, state_twin
@@ -237,68 +237,6 @@ RUN_ROW = (LoopRegion, SDFGState, nodes.MapEntry)
 #: Where a call moves to: a block, or a doall whose state splits next to it.
 ANCHOR_ROW = (ControlFlowBlock, nodes.MapEntry)
 
-#: Every move kind, with the tree rows it takes in order.
-MOVE_SHAPES: dict[str, tuple[type | tuple[type, ...], ...]] = {
-    MoveName.FOR_FUSION: (LoopRegion, LoopRegion),
-    MoveName.FOR_FISSION: (LoopRegion,),
-    MoveName.DOALL_FUSION: (nodes.MapEntry, nodes.MapEntry),
-    MoveName.DOALL_FISSION: (nodes.MapEntry,),
-    MoveName.SPLIT_DOALL: (nodes.MapEntry,),
-    MoveName.SUBGRAPH_FISSION: (nodes.MapEntry, ControlFlowBlock),
-    MoveName.INTERCHANGE_FOR_DOALL: (LoopRegion, nodes.MapEntry),
-    MoveName.INTERCHANGE_DOALL_FOR: (nodes.MapEntry, LoopRegion),
-    MoveName.INTERCHANGE_DOALL_DOALL: (nodes.MapEntry, nodes.MapEntry),
-    MoveName.INTERCHANGE_FOR_FOR: (LoopRegion, LoopRegion),
-    MoveName.INLINE_LIBRARY: (nodes.LibraryNode,),
-    MoveName.SET_LIBRARY_IMPLEMENTATION: (nodes.LibraryNode,),
-    MoveName.TILE_DOALL: (nodes.MapEntry,),
-    MoveName.UNTILE_DOALL: (nodes.MapEntry, nodes.MapEntry),
-    MoveName.FLATTEN_DOALLS: (nodes.MapEntry, nodes.MapEntry),
-    MoveName.UNFLATTEN_DOALL: (nodes.MapEntry,),
-    MoveName.DOALL_TO_FOR: (nodes.MapEntry,),
-    MoveName.SNAPSHOT_READS: (nodes.MapEntry,),
-    MoveName.TILE_FOR: (LoopRegion,),
-    MoveName.UNTILE_FOR: (LoopRegion,),
-    MoveName.UNROLL_FOR: (LoopRegion,),
-    MoveName.UNROLL_DOALL: (nodes.MapEntry,),
-    MoveName.HOIST_INVARIANT_CODE: (LOOP_ROW,),
-    MoveName.SINK_INVARIANT_CODE: (LOOP_ROW,),
-    MoveName.HOIST_INVARIANT_GUARD: (LOOP_ROW,),
-    MoveName.DROP_IMPLIED_GUARD: (nodes.MapEntry,),
-    MoveName.SINK_INVARIANT_GUARD: (ConditionalBlock,),
-    VECTORIZE_DOALL: (nodes.MapEntry,),
-    LIB_BEFORE: (nodes.CodeNode, ANCHOR_ROW),
-    LIB_AFTER: (nodes.CodeNode, ANCHOR_ROW),
-    LIB_INTO: (nodes.CodeNode, SDFGState),
-    SPLIT_BLOCKING: (nodes.CodeNode,),
-    MoveName.PROPAGATE_CONFIG: (),
-    MoveName.SPECIALIZE_SYMBOL: (),
-    MoveName.EARLY_EXIT: (LoopRegion,),
-    MoveName.EXIT_ON_CONVERGENCE: (LoopRegion,),
-    MoveName.COMPRESS_INDICES: (),
-    MoveName.COMPRESS_INDICES_ASSUMED: (),
-    MoveName.SET_FP_MODE: (),
-    MoveName.CHANGE_PRECISION: (),
-    MoveName.PERSISTENT_KERNEL: (RUN_ROW,),
-    MoveName.RUN_ON_CPU: (),
-    MoveName.RUN_ON_GPU: (),
-    MoveName.RUN_ON_CPU_PERSISTENT: (),
-    MoveName.RUN_ON_GPU_PERSISTENT: (),
-    RELAYOUT: (),
-    COMPLEX_TO_REAL: (),
-    LIFT_TRANSIENT: (nodes.MapEntry,),
-    PRIVATIZE_TRANSIENT: (),
-    SET_LIFETIME: (),
-    MoveName.ROLLBACK: (),
-    MoveName.STAGE_LOADS_SHARED: (nodes.MapEntry,),
-    MoveName.COPY_TO_TMA: (nodes.MapEntry,),
-    MoveName.SET_PIPELINE_DEPTH: (LoopRegion,),
-    MoveName.SKEW_WAVEFRONT: (LoopRegion,),
-    MoveName.FOR_TO_DOALL: (LoopRegion,),
-    MoveName.SET_SCHEDULE_CPU: (nodes.MapEntry,),
-    MoveName.SET_SCHEDULE_GPU: (nodes.MapEntry,),
-}
-
 #: The move kinds that rewrite a GPU kernel's offloaded body, inside a scope placed on the GPU.
 DEVICE_KINDS = frozenset({MoveName.STAGE_LOADS_SHARED, MoveName.COPY_TO_TMA, MoveName.SET_PIPELINE_DEPTH})
 
@@ -320,14 +258,12 @@ MIN_TEAM_SIZE = 1
 MIN_QUEUE_CHUNK = 0
 #: How many tile extents ``skew-wavefront`` takes: along the skewed loop, and along the diagonal.
 SKEW_TILE_DIMS = 2
-#: Kinds sized in vector lanes (``lanes``) and in a GPU thread block (``block``). Other sized kinds take ``tile_sizes``.
-LANED = frozenset({VECTORIZE_DOALL})
-BLOCKED = frozenset({MoveName.STAGE_LOADS_SHARED, MoveName.SET_SCHEDULE_GPU})
 
 
 def size_argument(kind: str) -> str:
     """The name of the sizes argument ``kind`` takes: ``lanes``, ``block`` or ``tile_sizes``."""
-    return "lanes" if kind in LANED else "block" if kind in BLOCKED else "tile_sizes"
+    taken = [name.rstrip("?") for name in SPECS[kind].args]
+    return next((name for name in ("lanes", "block") if name in taken), "tile_sizes")
 
 
 class SizeArguments(TypedDict, total=False):
@@ -340,10 +276,11 @@ class SizeArguments(TypedDict, total=False):
 
 def size_arguments(kind: str, sizes: Sequence[int]) -> SizeArguments:
     """``sizes`` as the keyword argument ``kind`` takes."""
-    if kind in LANED:
-        return {"lanes": tuple(sizes)}
-    if kind in BLOCKED:
-        return {"block": tuple(sizes)}
+    match size_argument(kind):
+        case "lanes":
+            return {"lanes": tuple(sizes)}
+        case "block":
+            return {"block": tuple(sizes)}
     return {"tile_sizes": tuple(sizes)}
 
 
@@ -359,41 +296,6 @@ def chosen_sizes(
     return given[wanted]
 
 
-#: The move kinds that take ``max_iterations``: the largest trip count the agent accepts to unroll.
-UNROLLS = frozenset({MoveName.UNROLL_FOR, MoveName.UNROLL_DOALL})
-
-#: Kind -> the ``apply_move`` arguments it takes besides its labels, in the names ``apply_move`` validates (sizes by
-#: :func:`size_argument`). ``?`` marks one the kind may leave out. A test keeps the keys those of :data:`MOVE_SHAPES`
-#: and every name a parameter of ``Session.apply_move``.
-MOVE_ARGS: dict[str, tuple[str, ...]] = {
-    **dict.fromkeys(MOVE_SHAPES, ()),
-    **{kind: (size_argument(kind),) for kind in (MoveName.TILE_DOALL, MoveName.TILE_FOR, MoveName.STAGE_LOADS_SHARED)},
-    MoveName.SKEW_WAVEFRONT: ("tile_sizes?",),
-    **dict.fromkeys(UNROLLS, ("max_iterations?",)),
-    VECTORIZE_DOALL: ("lanes", "isa?"),
-    MoveName.SET_LIBRARY_IMPLEMENTATION: ("implementation",),
-    MoveName.PROPAGATE_CONFIG: ("config_values",),
-    MoveName.SPECIALIZE_SYMBOL: ("symbol", "value"),
-    MoveName.EARLY_EXIT: ("condition",),
-    MoveName.EXIT_ON_CONVERGENCE: ("containers?", "tolerance?", "every?"),
-    MoveName.COMPRESS_INDICES: ("containers", "dtype"),
-    MoveName.COMPRESS_INDICES_ASSUMED: ("containers", "dtype"),
-    MoveName.CHANGE_PRECISION: ("container", "dtype"),
-    MoveName.SET_FP_MODE: ("scope", "fp_mode"),
-    RELAYOUT: ("operation",),
-    MoveName.FOR_TO_DOALL: ("force?",),
-    MoveName.SINK_INVARIANT_CODE: ("container",),
-    LIFT_TRANSIENT: ("container",),
-    PRIVATIZE_TRANSIENT: ("container",),
-    SET_LIFETIME: ("container", "lifetime"),
-    MoveName.SPLIT_DOALL: ("at",),
-    MoveName.SET_PIPELINE_DEPTH: ("depth?",),
-    MoveName.PERSISTENT_KERNEL: ("scope",),
-    MoveName.SET_SCHEDULE_CPU: ("scope", "schedule", "chunk?", "threads?"),
-    MoveName.SET_SCHEDULE_GPU: ("scope", "block?", "schedule?", "chunk?"),
-}
-
-
 def probe_sizes(kind: str, rows: Sequence[Row]) -> tuple[int, ...]:
     """The sizes :func:`legal_moves` checks a sized move with: :data:`PROBE_TILE` per dimension, and
     :data:`DEFAULT_LANES` for ``vectorize-doall``."""
@@ -401,7 +303,7 @@ def probe_sizes(kind: str, rows: Sequence[Row]) -> tuple[int, ...]:
         return (DEFAULT_LANES,)
     if kind not in SIZED:
         return ()
-    head = rows[0][0]
+    head = rows[0].obj
     dims = len(head.map.params) if isinstance(head, nodes.MapEntry) else 1
     return (PROBE_TILE,) * (min(dims, MAX_BLOCK_DIMS) if kind == MoveName.STAGE_LOADS_SHARED else dims)
 
@@ -411,7 +313,7 @@ def probe_implementation(kind: str, rows: Sequence[Row]) -> str | None:
     lists one move per implementation it may take."""
     if kind != MoveName.SET_LIBRARY_IMPLEMENTATION:
         return None
-    return next(iter(cast(nodes.LibraryNode, rows[0][0]).implementations), None)
+    return next(iter(rows[0].obj.implementations), None)
 
 
 STATE_BARRIER = Refused(
@@ -455,7 +357,7 @@ MAP_IF_REFUSED = "blocked by hoist_map_invariant_guards: {map} holds no if that 
 
 
 def check_kind(kind: str) -> str:
-    if kind not in MOVE_SHAPES:
+    if kind not in SPECS:
         # not the whole table: it names kinds this run may not offer (GPU moves on a CPU run); list_move_kinds does
         raise ValueError(f"unknown move kind {kind!r}; list_move_kinds names the kinds this run offers")
     return kind
@@ -478,20 +380,20 @@ def relink(sdfg: dace.SDFG) -> None:
 
 
 def region_rewrite(name: str, sdfg: dace.SDFG, rewrite: Callable[[], object]) -> Rewrite:
-    """A control-flow rewrite, followed by restoring the parent links and region ids it leaves stale."""
+    """A control-flow rewrite, followed by restoring the parent links and region ids it leaves stale. A ``Refused`` it
+    returns is the answer. ``False`` or a plain reason is a rewrite that did not do what planning showed it does. A DaCe
+    pass may return ``None`` or 0 for a change it made."""
 
-    def commit() -> None:
-        rewrite()
+    def commit() -> Refused | None:
+        done = rewrite()
+        if isinstance(done, Refused):
+            return done
+        if done is False or isinstance(done, str):
+            raise RuntimeError(f"{name} changed nothing, though planning accepted it: {done}")
         relink(sdfg)
+        return None
 
     return Rewrite(name, commit)
-
-
-def node_state(row: Row) -> SDFGState:
-    state = row[1]
-    if state is None:
-        raise TypeError(f"{tree_label(row[0])!r} is a control-flow block, not a node of a state")
-    return state
 
 
 def map_body(state: SDFGState, entry: nodes.MapEntry) -> nodes.NestedSDFG | None:
@@ -552,11 +454,11 @@ def fuse_body_states(loop: LoopRegion) -> int:
         merged += 1
 
 
-def plan_loop_fusion(first: Row, second: Row) -> Rewrite | str:
+def plan_loop_fusion(first: Row, second: Row) -> Rewrite | Refused:
     """The two loops become one, then the states of the merged body become one where ``StateFusion`` allows. Loops
     that each hold a map fuse even when LoopFusion would rather leave one to ``LoopToMap``: sequential, the loop keeps
     the maps' parallelism (``doall-to-for`` makes such loops on purpose)."""
-    loop_a, loop_b = first[0], second[0]
+    loop_a, loop_b = first.loop(), second.loop()
     if loop_a.parent_graph is not loop_b.parent_graph:
         return Refused(
             "loops are in different control-flow regions; fuse the enclosing loops first.", Refusal.WRONG_ROW_KIND
@@ -615,14 +517,14 @@ def dropping_dead_writes(move: Rewrite, sdfg: dace.SDFG, name: str) -> Rewrite:
     return Rewrite(move.name, commit)
 
 
-def plan_map_fusion(first: Row, second: Row) -> Rewrite | str:
+def plan_map_fusion(first: Row, second: Row) -> Rewrite | Refused:
     """Vertical through the data linking the maps in either data-flow order (in place when the first map updates
     it), else on the fly (the second map recomputes what it reads of the first), else horizontal when no data links
     the maps."""
-    state = node_state(first)
-    if node_state(second) is not state:
+    (a, state), (b, other_state) = first.doall(), second.doall()
+    if other_state is not state:
         return STATE_BARRIER
-    sdfg, a, b = state.sdfg, first[0], second[0]
+    sdfg = state.sdfg
     reasons: list[str] = []
     for producer, consumer in ((a, b), (b, a)):
         for arr in intermediates(state, producer, consumer):
@@ -777,12 +679,12 @@ def is_run_of_nests(state: SDFGState, entry: nodes.MapEntry) -> bool:
     )
 
 
-def plan_map_fission(row: Row) -> Rewrite | str:
+def plan_map_fission(row: Row) -> Rewrite | Refused:
     """Split a map by its independent output groups: a nested-SDFG body by ``MapFission``'s nested pattern, a flat
     body writing two or more outputs by its component pattern (not per tasklet, which would turn locals into
     arrays). A flat body of several nests splits per nest: a temporary one nest hands the next gets an element per
     iteration."""
-    state, entry = node_state(row), row[0]
+    entry, state = row.doall()
     body = map_body(state, entry)
     if body is not None and computations(body.sdfg) < 2:
         return Refused("the map body is one computation; there is nothing to split.", Refusal.WRONG_ROW_KIND)
@@ -837,7 +739,7 @@ def group_flat_statements(state: SDFGState, entry: nodes.MapEntry) -> None:
             nest_state_subgraph(state.sdfg, state, SubgraphView(state, group))
 
 
-def split_point(entry: nodes.MapEntry, state: SDFGState, at: Mapping[str, str] | None) -> tuple[int, Any] | str:
+def split_point(entry: nodes.MapEntry, state: SDFGState, at: Mapping[str, str] | None) -> tuple[int, Any] | Refused:
     """The dimension of ``entry`` that ``at`` names and the expression it splits at, or why ``at`` is no split."""
     label = entry.map.label
     if not at or len(at) != 1:
@@ -869,18 +771,18 @@ def split_point(entry: nodes.MapEntry, state: SDFGState, at: Mapping[str, str] |
     return dim, point
 
 
-def plan_split_doall(row: Row, at: Mapping[str, str] | None = None) -> Rewrite | str:
+def plan_split_doall(row: Row, at: Mapping[str, str] | None = None) -> Rewrite | Refused:
     """``doall i in [lo, hi]`` -> ``doall i in [lo, at)`` and, beside it in the same state, ``doall i in [at, hi]``.
     The iterations are independent, so any cut of the range is the same computation. ``at`` is clamped to the range,
     so one part may be empty. A communication row moved next to one part (``lib-after``, ``lib-before``) splits the
     state between them."""
-    state, entry = node_state(row), cast(nodes.MapEntry, row[0])
+    entry, state = row.doall()
     if state.entry_node(entry) is not None:
         return Refused(
             f"{entry.map.label} is nested in a doall; split-doall takes a top-level doall.", Refusal.WRONG_ROW_KIND
         )
     found = split_point(entry, state, at)
-    if isinstance(found, str):
+    if isinstance(found, Refused):
         return found
     dim, point = found
 
@@ -914,16 +816,16 @@ def cut_bounds(lo: Any, hi: Any, point: Any, facts: symbolic_facts.Facts) -> tup
     return first_hi, second_lo
 
 
-def plan_loop_fission(row: Row) -> Rewrite | str:
-    loop = row[0]
+def plan_loop_fission(row: Row) -> Rewrite | Refused:
+    loop = row.loop()
     if not LoopFission.can_fission(loop):
         return LOOP_FISSION_REFUSED
     return region_rewrite("LoopFission", loop.sdfg, lambda: LoopFission.fission(loop))
 
 
-def plan_subgraph_fission(entry_row: Row, cut_row: Row) -> Rewrite | str:
+def plan_subgraph_fission(entry_row: Row, cut_row: Row) -> Rewrite | Refused:
     """``map i: A; B`` -> ``map i: A; map i: B``, cut after the block ``cut`` of the map's body."""
-    state, entry, cut = node_state(entry_row), entry_row[0], cut_row[0]
+    (entry, state), cut = entry_row.doall(), cut_row.obj
     body = map_body(state, entry)
     if body is None or cut.parent_graph is not body.sdfg:
         return Refused(
@@ -981,7 +883,7 @@ def flatten_map_body(state: SDFGState, entry: nodes.MapEntry) -> list[nodes.MapE
     return [n for n in state.scope_children()[entry] if isinstance(n, nodes.MapEntry)]
 
 
-def body_swap_blocker(state: SDFGState, entry: nodes.MapEntry) -> str | None:
+def body_swap_blocker(state: SDFGState, entry: nodes.MapEntry) -> Refused | None:
     """Why the map directly inside the body of ``entry`` cannot be swapped with it, or ``None``. This inlines the body
     in ``state``, so it runs on a detached twin."""
     body = map_body(state, entry)
@@ -1000,10 +902,10 @@ def body_swap_blocker(state: SDFGState, entry: nodes.MapEntry) -> str | None:
     return None if pattern(MapInterchange, state.sdfg, where) else MAP_INTERCHANGE_REFUSED
 
 
-def plan_body_map_map(state: SDFGState, outer: nodes.MapEntry, inner_row: Row) -> Rewrite | str:
+def plan_body_map_map(state: SDFGState, outer: nodes.MapEntry, inner_row: Row) -> Rewrite | Refused:
     """``map j: {nested SDFG: map k}`` -> ``map k: map j``: the body is inlined first (and its one-iteration maps
     dropped), so the maps are directly nested. Legality is read on a copy."""
-    inner, inner_state = inner_row[0], node_state(inner_row)
+    inner, inner_state = inner_row.doall()
     body = map_body(state, outer)
     if body is None or inner_state.sdfg is not body.sdfg or len(body.sdfg.nodes()) != 1:
         return Refused(
@@ -1024,9 +926,9 @@ def plan_body_map_map(state: SDFGState, outer: nodes.MapEntry, inner_row: Row) -
     return Rewrite("MapInterchange", commit)
 
 
-def plan_map_map(outer_row: Row, inner_row: Row) -> Rewrite | str:
-    outer, inner, state = outer_row[0], inner_row[0], node_state(outer_row)
-    if node_state(inner_row) is not state:
+def plan_map_map(outer_row: Row, inner_row: Row) -> Rewrite | Refused:
+    (outer, state), (inner, inner_state) = outer_row.doall(), inner_row.doall()
+    if inner_state is not state:
         return plan_body_map_map(state, outer, inner_row)
     if state.entry_node(inner) is not outer:
         return Refused(
@@ -1039,7 +941,7 @@ def plan_map_map(outer_row: Row, inner_row: Row) -> Rewrite | str:
     return pattern(MapInterchange, state.sdfg, where) or MAP_INTERCHANGE_REFUSED
 
 
-def plan_trimmed_map_map(state: SDFGState, outer: nodes.MapEntry, inner: nodes.MapEntry) -> Rewrite | str:
+def plan_trimmed_map_map(state: SDFGState, outer: nodes.MapEntry, inner: nodes.MapEntry) -> Rewrite | Refused:
     """``map j: map k, jj in j:j`` -> ``map k: map j``: the inner map's one-iteration dimensions (the one-column map a
     fission leaves, whose range reads ``j``) are dropped first, since ``MapInterchange`` refuses a range that reads
     the outer parameter. Legality is read on a copy."""
@@ -1067,7 +969,7 @@ def plan_trimmed_map_map(state: SDFGState, outer: nodes.MapEntry, inner: nodes.M
 LANE_BODY = {"cfg_body": True, "lane_axis": True}
 
 
-def loop_map_refusal(loop: LoopRegion, inside: list[nodes.MapEntry]) -> str:
+def loop_map_refusal(loop: LoopRegion, inside: list[nodes.MapEntry]) -> Refused:
     if inside_map(loop.sdfg):
         return Refused(
             f"{loop.label} is inside a doall; move the loop of the outermost doall's body instead.",
@@ -1085,9 +987,9 @@ def loop_map_refusal(loop: LoopRegion, inside: list[nodes.MapEntry]) -> str:
     return LOOP_INTO_MAP_REFUSED
 
 
-def plan_loop_loop(outer_row: Row, inner_row: Row) -> Rewrite | str:
+def plan_loop_loop(outer_row: Row, inner_row: Row) -> Rewrite | Refused:
     """``for i: for j: B`` -> ``for j: for i: B`` (:mod:`tactics.stages.loop_interchange`)."""
-    outer, inner = cast(LoopRegion, outer_row[0]), cast(LoopRegion, inner_row[0])
+    outer, inner = outer_row.loop(), inner_row.loop()
     refused = interchange_refusal(outer, inner)
     if refused is not None:
         return refused
@@ -1100,11 +1002,11 @@ def plan_loop_loop(outer_row: Row, inner_row: Row) -> Rewrite | str:
     return region_rewrite("interchange-for-for", outer.sdfg, rewrite)
 
 
-def plan_loop_map(loop_row: Row, map_row: Row) -> Rewrite | str:
+def plan_loop_map(loop_row: Row, map_row: Row) -> Rewrite | Refused:
     """``for t: doall i: B`` -> ``doall i: for t: B``. A body of several maps over one shared axis, in several states
     or behind ifs, takes the same move (the lane analysis of ``MoveLoopIntoMap``): ``doall i: for t: {A; B; ...}``.
     ``map_row`` names one of the maps."""
-    loop, entry = loop_row[0], map_row[0]
+    loop, entry = loop_row.loop(), map_row.obj
     inside = loop_maps(loop)
     if entry not in inside:
         return Refused(f"{entry.map.label} is not a doall directly inside {loop.label}.", Refusal.WRONG_ROW_KIND)
@@ -1127,9 +1029,9 @@ def plan_loop_map(loop_row: Row, map_row: Row) -> Rewrite | str:
     return region_rewrite(move.name, sdfg, lambda: (move.commit(), propagate_memlets_sdfg(sdfg)))
 
 
-def plan_map_loop(entry_row: Row, loop_row: Row) -> Rewrite | str:
+def plan_map_loop(entry_row: Row, loop_row: Row) -> Rewrite | Refused:
     """``map i: for t: B`` -> ``for t: map i: B``, when the loop is the whole body of the map."""
-    state, entry, loop = node_state(entry_row), entry_row[0], loop_row[0]
+    (entry, state), loop = entry_row.doall(), loop_row.loop()
     body = map_body(state, entry)
     if body is None or body.sdfg.nodes() != [loop]:
         return Refused(
@@ -1165,7 +1067,7 @@ def nest_map(state: SDFGState, entry: nodes.MapEntry) -> tuple[SDFGState, nodes.
     return inner, inner_entry, inner_body
 
 
-def plan_nested_map_loop(state: SDFGState, entry: nodes.MapEntry) -> Rewrite | str:
+def plan_nested_map_loop(state: SDFGState, entry: nodes.MapEntry) -> Rewrite | Refused:
     """``map i0: map i: for t: B`` -> ``map i0: for t: map i: B`` (the point map of a tile): ``MapLoopInterchange``
     splits the state around the map it moves, which a map inside another map cannot be, so the inner map is nested
     first. Legality is read on a copy."""
@@ -1182,10 +1084,10 @@ def plan_nested_map_loop(state: SDFGState, entry: nodes.MapEntry) -> Rewrite | s
     return Rewrite("MapLoopInterchange", commit)
 
 
-def plan_sink_invariant_guard(cond_row: Row) -> Rewrite | str:
+def plan_sink_invariant_guard(cond_row: Row) -> Rewrite | Refused:
     """``if c: for i: B`` -> ``for i: if c: B``, for the one loop the branch ends in. ``if c: doall i: B`` ->
     ``doall i: if c: B``, for every doall of the branch's one state."""
-    cond = cast(ConditionalBlock, cond_row[0])
+    cond = cond_row.obj
     if ends_in_one_loop(cond):
         return region_rewrite("MoveIfIntoLoop", cond.sdfg, lambda: MoveIfIntoLoop.push(cond))
     if match_if_over_maps(cond) is not None:
@@ -1200,9 +1102,9 @@ def ends_in_one_loop(cond: ConditionalBlock) -> bool:
     return len(sinks) == 1 and isinstance(sinks[0], LoopRegion)
 
 
-def plan_hoist_invariant_guard(row: Row) -> Rewrite | str:
+def plan_hoist_invariant_guard(row: Row) -> Rewrite | Refused:
     """The invariant guard of the for loop or doall ``row`` names moves above it."""
-    if isinstance(row[0], LoopRegion):
+    if isinstance(row.obj, LoopRegion):
         return plan_loop_if(row)
     return plan_map_if(row)
 
@@ -1212,10 +1114,10 @@ def guards_of(entry: nodes.MapEntry, state: SDFGState) -> list[ImpliedGuard]:
     return [guard for guard in implied_guards(state.sdfg) if guard.guarded is entry]
 
 
-def plan_drop_implied_guard(row: Row) -> Rewrite | str:
+def plan_drop_implied_guard(row: Row) -> Rewrite | Refused:
     """``doall i: if count != 0 and flag[i]: S`` -> ``doall i: if flag[i]: S``, where the doall that counted ``count``
     added at least 1 wherever ``flag`` holds: the count conjunct never changes the outcome."""
-    entry, state = cast(tuple[nodes.MapEntry, SDFGState], row)
+    entry, state = row.doall()
     if not guards_of(entry, state):
         return Refused(
             f"{entry.map.label} has no guard conjunct its own flag implies: drop-implied-guard takes a doall guarded by "
@@ -1230,16 +1132,16 @@ def plan_drop_implied_guard(row: Row) -> Rewrite | str:
     return Rewrite("drop_implied_guard", commit)
 
 
-def plan_loop_if(loop_row: Row) -> Rewrite | str:
+def plan_loop_if(loop_row: Row) -> Rewrite | Refused:
     """``for i: if c: B`` -> ``if c: for i: B``, for a loop-invariant guard."""
-    loop = loop_row[0]
+    loop = loop_row.loop()
     if match_loop(loop.sdfg, loop) is None:
         return IF_OUT_OF_LOOP_REFUSED
     return region_rewrite("MoveLoopInvariantIfUp", loop.sdfg, lambda: MoveLoopInvariantIfUp.hoist(loop))
 
 
-def plan_inline_library(row: Row) -> Rewrite | str:
-    node, state = cast(nodes.LibraryNode, row[0]), node_state(row)
+def plan_inline_library(row: Row) -> Rewrite | Refused:
+    node, state = row.call()
     if (why := library_call_row(node)) is not None:
         return why
     if comm_class(node) is not None:
@@ -1257,8 +1159,8 @@ def plan_inline_library(row: Row) -> Rewrite | str:
     return Rewrite(f"{type(node).__name__} expansion ({implementation})", lambda: expand_library(state, node))
 
 
-def plan_set_implementation(row: Row, implementation: str | None = None) -> Rewrite | str:
-    node = cast(nodes.LibraryNode, row[0])
+def plan_set_implementation(row: Row, implementation: str | None = None) -> Rewrite | Refused:
+    node = row.obj
     if (why := library_call_row(node)) is not None:
         return why
     if implementation is None:
@@ -1278,8 +1180,8 @@ def check_tile_sizes(sizes: Sequence[int], count: int, smallest: int = MIN_TILE_
     return len(sizes) == count and all(size >= smallest for size in sizes)
 
 
-def plan_tile_doall(row: Row, tile_sizes: Sequence[int] = ()) -> Rewrite | str:
-    entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
+def plan_tile_doall(row: Row, tile_sizes: Sequence[int] = ()) -> Rewrite | Refused:
+    entry, state = row.doall()
     dims = len(entry.map.params)
     if not check_tile_sizes(tile_sizes, dims) or max(tile_sizes) < MIN_TILING_SIZE:
         return Refused(
@@ -1300,12 +1202,12 @@ def plan_tile_doall(row: Row, tile_sizes: Sequence[int] = ()) -> Rewrite | str:
     return Rewrite(move.name, commit)
 
 
-def plan_auto_vectorize(row: Row, tile_sizes: Sequence[int], isa: str) -> Rewrite | str:
+def plan_auto_vectorize(row: Row, tile_sizes: Sequence[int], isa: str) -> Rewrite | Refused:
     """Vectorize the top-level doall ``row`` for ``isa`` with ``tile_sizes`` lanes (:class:`VectorizeMap`), tried on a
     copy of the program first, so a refusal is an answer and changes nothing."""
-    entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
+    entry, state = row.doall()
     config = vectorize_config(isa, tile_sizes)
-    if isinstance(config, str):
+    if isinstance(config, Refused):
         return config
     refused = vectorize_refusal(state, entry, config)
     if refused is not None:
@@ -1315,10 +1217,10 @@ def plan_auto_vectorize(row: Row, tile_sizes: Sequence[int], isa: str) -> Rewrit
     )
 
 
-def plan_stage_loads_shared(row: Row, tile_sizes: Sequence[int] = ()) -> Rewrite | str:
+def plan_stage_loads_shared(row: Row, tile_sizes: Sequence[int] = ()) -> Rewrite | Refused:
     """A GPU kernel stages the tiles of the arrays its threads reuse through shared memory, one thread block of
     ``tile_sizes`` threads per tile."""
-    entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
+    entry, state = row.doall()
     dims = min(len(entry.map.params), MAX_BLOCK_DIMS)
     if not check_tile_sizes(tile_sizes, dims):
         return Refused(
@@ -1342,10 +1244,10 @@ def kernel_copies(state: SDFGState, entry: nodes.MapEntry) -> list[CopyLibraryNo
     return [n for n in state.scope_subgraph(entry).nodes() if isinstance(n, CopyLibraryNode)]
 
 
-def plan_copy_to_tma(row: Row) -> Rewrite | str:
+def plan_copy_to_tma(row: Row) -> Rewrite | Refused:
     """A staged GPU kernel copies its tiles between global and shared memory with the TMA unit (``MemoryEngineBulk``),
     every copy the unit takes. The others keep their block-collective copy."""
-    entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
+    entry, state = row.doall()
     copies = kernel_copies(state, entry)
     reasons = [memory_engine_bulk_reason(node, state) for node in copies]
     taken = [node for node, reason in zip(copies, reasons) if reason is None]
@@ -1374,11 +1276,11 @@ def in_gpu_kernel(loop: LoopRegion) -> bool:
     return False
 
 
-def plan_set_pipeline_depth(row: Row, depth: int = PROBE_PIPELINE_DEPTH) -> Rewrite | str:
+def plan_set_pipeline_depth(row: Row, depth: int = PROBE_PIPELINE_DEPTH) -> Rewrite | Refused:
     """A kernel loop whose iterations first copy a tile into a buffer runs as a pipeline of ``depth`` stages: the
     buffer gets ``depth`` slots, and the copies of later iterations run while an earlier tile is read. Code generation
     lowers it (DaCe's ``LowerMultipleBuffering``). The move sets the loop's ``pipeline_depth``."""
-    loop = cast(LoopRegion, row[0])
+    loop = row.loop()
     if depth < MIN_TILING_SIZE:
         return Refused(f"pass depth, the stages of {loop.label}'s pipeline: 2 or more; not {depth}.", Refusal.ARGUMENT)
     if not in_gpu_kernel(loop):
@@ -1400,10 +1302,10 @@ def plan_set_pipeline_depth(row: Row, depth: int = PROBE_PIPELINE_DEPTH) -> Rewr
     return Rewrite("LowerMultipleBuffering", commit)
 
 
-def plan_snapshot_reads(row: Row) -> Rewrite | str:
+def plan_snapshot_reads(row: Row) -> Rewrite | Refused:
     """A doall that reads a slice of an array another doall of its state writes copies the slice first, so the two
     stop touching one array and ``doall-fusion`` can merge them."""
-    entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
+    entry, state = row.doall()
     if state.entry_node(entry) is not None:
         return Refused(
             f"{entry.map.label} is inside another doall; only an outermost doall snapshots its reads.",
@@ -1418,9 +1320,9 @@ def tile_pair(outer: nodes.MapEntry, inner: nodes.MapEntry, state: SDFGState) ->
     return next((pair for pair in map_tile_pairs(state) if pair.outer is outer and pair.inner is inner), None)
 
 
-def plan_untile_doall(outer_row: Row, inner_row: Row) -> Rewrite | str:
-    outer, inner, state = cast(nodes.MapEntry, outer_row[0]), cast(nodes.MapEntry, inner_row[0]), node_state(outer_row)
-    pair = tile_pair(outer, inner, state) if node_state(inner_row) is state else None
+def plan_untile_doall(outer_row: Row, inner_row: Row) -> Rewrite | Refused:
+    (outer, state), (inner, inner_state) = outer_row.doall(), inner_row.doall()
+    pair = tile_pair(outer, inner, state) if inner_state is state else None
     if pair is None:
         return Refused(
             f"{outer.map.label} is not a tile doall whose points are {inner.map.label}: name the doall stepping over "
@@ -1505,11 +1407,11 @@ def is_perfect_but_for(state: SDFGState, outer: nodes.MapEntry, inner: nodes.Map
     )
 
 
-def plan_flatten_body(state: SDFGState, outer: nodes.MapEntry) -> Rewrite | str:
+def plan_flatten_body(state: SDFGState, outer: nodes.MapEntry) -> Rewrite | Refused:
     """``doall i: {nested SDFG: doall j: B}`` becomes ``doall (i, j): B``: the body is inlined first. Legality is read
     on a copy."""
 
-    def flattened(state: SDFGState, entry: nodes.MapEntry) -> Rewrite | str:
+    def flattened(state: SDFGState, entry: nodes.MapEntry) -> Rewrite | Refused:
         """Inline the body of ``entry`` in ``state`` and plan the two doalls, now directly nested."""
         body = map_body(state, entry)
         if body is None or not InlineSDFG.can_be_applied_to(state.sdfg, nested_sdfg=body):
@@ -1519,7 +1421,7 @@ def plan_flatten_body(state: SDFGState, outer: nodes.MapEntry) -> Rewrite | str:
         inside = flatten_map_body(state, entry)
         if len(inside) != 1:
             return Refused(f"the body of {entry.map.label} is not one doall.", Refusal.WRONG_ROW_KIND)
-        return plan_flatten_doalls((entry, state), (inside[0], state))
+        return plan_flatten_doalls(Row(entry, state), Row(inside[0], state))
 
     _, twin_state, twin_entry = detached_twin(state.sdfg, state, outer)
     tried = flattened(twin_state, twin_entry)
@@ -1535,9 +1437,9 @@ def plan_flatten_body(state: SDFGState, outer: nodes.MapEntry) -> Rewrite | str:
     return Rewrite("InlineSDFG, MapCollapse", commit)
 
 
-def plan_flatten_doalls(outer_row: Row, inner_row: Row) -> Rewrite | str:
-    outer, inner, state = outer_row[0], inner_row[0], node_state(outer_row)
-    body, inner_state = map_body(state, outer), node_state(inner_row)
+def plan_flatten_doalls(outer_row: Row, inner_row: Row) -> Rewrite | Refused:
+    (outer, state), (inner, inner_state) = outer_row.doall(), inner_row.doall()
+    body = map_body(state, outer)
     if body is not None and inner_state.sdfg is body.sdfg and body.sdfg.nodes() == [inner_state]:
         return plan_flatten_body(state, outer)
     if inner_state is not state or state.entry_node(inner) is not outer:
@@ -1562,15 +1464,16 @@ def plan_flatten_doalls(outer_row: Row, inner_row: Row) -> Rewrite | str:
     )
 
 
-def plan_unflatten_doall(row: Row) -> Rewrite | str:
-    entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
+def plan_unflatten_doall(row: Row) -> Rewrite | Refused:
+    entry, state = row.doall()
     if len(entry.map.params) < MIN_TILING_SIZE:
         return Refused(f"{entry.map.label} has one dimension; there is nothing to expand.", Refusal.WRONG_ROW_KIND)
     # every nested kernel keeps the kernel's own schedule: MapExpansion's default runs the inner ones sequentially
     options = {"inner_schedule": entry.map.schedule}
-    return pattern(MapExpansion, state.sdfg, {"map_entry": entry}, options=options) or (
-        f"blocked by MapExpansion: {entry.map.label} cannot be split into nested kernels."
-    )
+    move = pattern(MapExpansion, state.sdfg, {"map_entry": entry}, options=options)
+    if move is None:
+        raise RuntimeError(f"MapExpansion refused {entry.map.label}, which has two dimensions or more")
+    return move
 
 
 def holds_a_doall(state: SDFGState, entry: nodes.MapEntry) -> bool:
@@ -1605,10 +1508,10 @@ def drop_empty_states(region: ControlFlowRegion, blocks: Sequence[ControlFlowBlo
             region.start_block = region.node_id(successor)
 
 
-def plan_doall_to_for(row: Row) -> Rewrite | str:
+def plan_doall_to_for(row: Row) -> Rewrite | Refused:
     """``doall k: doall j: B`` becomes ``for k: doall j: B``: the outer doall runs in order and the inner doalls stay
     parallel, so its body can fuse with a sequential loop over the same range (``for-fusion``)."""
-    entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
+    entry, state = row.doall()
     if state.entry_node(entry) is not None:
         return Refused(
             f"{entry.map.label} is inside another doall; only an outermost doall becomes a loop.",
@@ -1637,8 +1540,8 @@ def plan_doall_to_for(row: Row) -> Rewrite | str:
     return region_rewrite(sequential.name, sdfg, commit)
 
 
-def plan_tile_for(row: Row, tile_sizes: Sequence[int] = ()) -> Rewrite | str:
-    loop = cast(LoopRegion, row[0])
+def plan_tile_for(row: Row, tile_sizes: Sequence[int] = ()) -> Rewrite | Refused:
+    loop = row.loop()
     if not check_tile_sizes(tile_sizes, 1, MIN_TILING_SIZE):
         return Refused(f"{loop.label} is one for loop: pass tile_sizes with one size of at least 2.", Refusal.ARGUMENT)
     if any(isinstance(jump, BreakBlock) for jump in loop_analysis.loop_jumps(loop)):
@@ -1651,8 +1554,8 @@ def plan_tile_for(row: Row, tile_sizes: Sequence[int] = ()) -> Rewrite | str:
     return region_rewrite("LoopTiling", loop.sdfg, lambda: LoopTiling.apply_to(loop.sdfg, options=options, **where))
 
 
-def plan_untile_for(row: Row) -> Rewrite | str:
-    loop = cast(LoopRegion, row[0])
+def plan_untile_for(row: Row) -> Rewrite | Refused:
+    loop = row.loop()
     pair = UntileLoops().match_tile_pair(loop)
     if pair is None:
         return Refused(
@@ -1708,7 +1611,7 @@ def loop_trips(loop: LoopRegion) -> int | None:
     return len(range(0, diff + (1 if step > 0 else -1), step))
 
 
-def unroll_refusal(label: str, trips: int | None, max_iterations: int) -> str | None:
+def unroll_refusal(label: str, trips: int | None, max_iterations: int) -> Refused | None:
     if trips is None:
         return Refused(
             f"{label} has no constant trip count: its bounds read a symbol with no value; propagate-config a value "
@@ -1723,8 +1626,8 @@ def unroll_refusal(label: str, trips: int | None, max_iterations: int) -> str | 
     return None
 
 
-def plan_unroll_for(row: Row, max_iterations: int = PROBE_UNROLL) -> Rewrite | str:
-    loop = cast(LoopRegion, row[0])
+def plan_unroll_for(row: Row, max_iterations: int = PROBE_UNROLL) -> Rewrite | Refused:
+    loop = row.loop()
     reason = unroll_refusal(loop.label, loop_trips(loop), max_iterations)
     if reason is not None:
         return reason
@@ -1740,8 +1643,8 @@ def plan_unroll_for(row: Row, max_iterations: int = PROBE_UNROLL) -> Rewrite | s
     return region_rewrite(move.name, loop.sdfg, move.commit)
 
 
-def plan_unroll_doall(row: Row, max_iterations: int = PROBE_UNROLL) -> Rewrite | str:
-    entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
+def plan_unroll_doall(row: Row, max_iterations: int = PROBE_UNROLL) -> Rewrite | Refused:
+    entry, state = row.doall()
     if state.entry_node(entry) is not None:
         return Refused(
             f"{entry.map.label} is inside another doall of its state; MapUnroll unrolls only the outer one.",
@@ -1771,9 +1674,9 @@ def plan_unroll_doall(row: Row, max_iterations: int = PROBE_UNROLL) -> Rewrite |
     return Refused(f"blocked by MapUnroll: {entry.map.label} {why}.", Refusal.WRONG_ROW_KIND)
 
 
-def plan_early_exit(row: Row, condition: str | None = None) -> Rewrite | str:
+def plan_early_exit(row: Row, condition: str | None = None) -> Rewrite | Refused:
     """``for i: B`` becomes ``for i: B; if condition: break`` (:mod:`tactics.stages.early_exit`)."""
-    loop = cast(LoopRegion, row[0])
+    loop = row.loop()
     refused = loop_exit_refusal(loop)
     if refused is not None:
         return refused
@@ -1802,9 +1705,11 @@ def convergence_exit(
     return exit_
 
 
-def plan_exit_on_convergence(row: Row, containers: Sequence[str], tolerance: float | None, every: int) -> Rewrite | str:
+def plan_exit_on_convergence(
+    row: Row, containers: Sequence[str], tolerance: float | None, every: int
+) -> Rewrite | Refused:
     """``for i: B`` leaves once an iteration changes nothing it watches (:mod:`tactics.stages.convergence`)."""
-    loop = cast(LoopRegion, row[0])
+    loop = row.loop()
     exit_ = convergence_exit(loop, containers, tolerance, every)
     refused = exit_.refusal()
     if refused is not None:
@@ -1840,10 +1745,12 @@ def loaded(root: dace.SDFG) -> dace.SDFG:
 
 
 def plan_propagate_config(
-    program: dace.SDFG, config_values: Mapping[str, Sequence[int | float]], output_dir: Path
-) -> Rewrite | str:
+    config_values: Mapping[str, Sequence[int | float]], context: PlanContext
+) -> Rewrite | Refused:
     """A new program: ``if (args == one of the value tuples) <program specialized for it> else <program>``. The
-    variants are written to ``output_dir`` when the move is committed. ConfigPropagation leaves ``program`` as it is."""
+    variants are written to ``output_dir`` when the move is committed. ConfigPropagation leaves the program as it is."""
+    program, output_dir = context.program, context.output_dir
+    assert program is not None and output_dir is not None, "propagate-config is planned on a program"
     if external_calls(program):
         return Refused(
             "the program has kernels: propagate-config specializes the program before its scopes.",
@@ -1868,9 +1775,10 @@ def plan_propagate_config(
     return Rewrite("ConfigPropagation", lambda: loaded(propagation.apply_pass(program, {})))
 
 
-def specialized_program(program: dace.SDFG, symbol: str | None, value: int | float | None) -> dace.SDFG | str:
-    """A copy of ``program`` with ``symbol`` fixed to ``value`` and the branches that decides dropped, or why not:
-    ``program`` stays as it is."""
+def plan_specialize_symbol(symbol: str | None, value: int | float | None, context: PlanContext) -> Rewrite | Refused:
+    """A new program: a copy with ``symbol`` fixed to ``value`` and the branches that decides dropped."""
+    program = context.program
+    assert program is not None, "specialize-symbol is planned on a program"
     if external_calls(program):
         return Refused(
             "the program has kernels: specialize-symbol specializes the program before its scopes.",
@@ -1889,7 +1797,7 @@ def specialized_program(program: dace.SDFG, symbol: str | None, value: int | flo
         return Refused(f"blocked by specialize_variant: {err}.", Refusal.DEPENDENCE)
     fixed = copy.deepcopy(program)
     specialize_variant(fixed, {symbol: value})
-    return fixed
+    return Rewrite("specialize_variant", lambda: fixed)
 
 
 def state_of_map(sdfg: dace.SDFG, label: str) -> tuple[SDFGState, nodes.MapEntry]:
@@ -1910,7 +1818,7 @@ def guarded_doalls(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     for state, entry in map_rows(sdfg):
         body = map_body(state, entry)
         if body is not None and any(isinstance(block, ConditionalBlock) for block in body.sdfg.nodes()):
-            yield ((entry, state),)
+            yield (Row(entry, state),)
 
 
 def map_if_trial(entry: nodes.MapEntry, state: SDFGState) -> tuple[SDFGState, nodes.MapEntry]:
@@ -1922,8 +1830,8 @@ def map_if_trial(entry: nodes.MapEntry, state: SDFGState) -> tuple[SDFGState, no
     return state_of_map(copy.deepcopy(state.sdfg.root_sdfg), entry.map.label)
 
 
-def plan_map_if(row: Row) -> Rewrite | str:
-    entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
+def plan_map_if(row: Row) -> Rewrite | Refused:
+    entry, state = row.doall()
     if next(hoist_candidates(state.sdfg, target=entry), None) is None:
         return Refused(MAP_IF_REFUSED.format(map=entry.map.label), Refusal.DEPENDENCE)
     # tried on a copy: a refused lift may still have split the doall's state off or nested it
@@ -1940,33 +1848,33 @@ def plan_map_if(row: Row) -> Rewrite | str:
     return region_rewrite("hoist_map_invariant_guards", state.sdfg, hoist)
 
 
-def plan_lib_move(row: Row, target: Row, place: Place) -> Rewrite | str:
-    if isinstance(target[0], nodes.MapEntry):
+def plan_lib_move(row: Row, target: Row, place: Place) -> Rewrite | Refused:
+    if isinstance(target.obj, nodes.MapEntry):
         return plan_lib_move_at_doall(row, target, place)
     plan = plan_lib_motion(row, target, place)
-    if isinstance(plan, str):
+    if isinstance(plan, Refused):
         return plan
-    return region_rewrite(f"lib-{place}", node_state(row).sdfg, plan)
+    return region_rewrite(f"lib-{place}", row.call()[1].sdfg, plan)
 
 
 def resolve_call(root: dace.SDFG, call: nodes.Node) -> Row | None:
     """The row of ``root`` holding what ``call`` holds: its label under its own type. ``None`` when it is gone or
     ambiguous."""
     found = [(n, s) for n, s in root.all_nodes_recursive() if n.label == call.label and isinstance(n, type(call))]
-    return cast(Row, found[0]) if len(found) == 1 else None
+    return Row(*found[0]) if len(found) == 1 else None
 
 
 def apply_lib_move_at_doall(
     home: SDFGState, entry: nodes.MapEntry, call_row: Row, place: Place
-) -> Callable[[], object] | str:
+) -> Callable[[], object] | Refused:
     """Split ``home`` at ``entry`` and move ``call_row`` next to the split: the move's commit, or why it is refused.
     Probe and commit share it: both split first, since the move is only legal on the split state."""
     block = split_at(home, entry, place is Place.AFTER)
     relink(home.sdfg)
-    call, state = call_row[0], node_state(call_row)
+    call, state = call_row.call()
     if state is home and call not in home.nodes():  # the split took the call along into the first part
         (state,) = home.parent_graph.predecessors(home)
-    return plan_lib_motion((call, state), (block, None), place)
+    return plan_lib_motion(Row(call, state), Row(block), place)
 
 
 def stale_row(label: str) -> Refused:
@@ -1974,24 +1882,24 @@ def stale_row(label: str) -> Refused:
     return Refused(f"{label} is gone; the program changed since the move was listed.", Refusal.UNKNOWN_LABEL)
 
 
-def plan_lib_move_at_doall(row: Row, target: Row, place: Place) -> Rewrite | str:
+def plan_lib_move_at_doall(row: Row, target: Row, place: Place) -> Rewrite | Refused:
     """The call ``row`` into a state of its own just before or after (``place``) the doall ``target``: the doall's
     state splits there first (``lib_motion.split_at``), then the call moves as to a block. Tried on a copy, so a
     refused move leaves the state whole."""
-    entry, home = cast(nodes.MapEntry, target[0]), node_state(target)
+    entry, home = target.doall()
     if home.entry_node(entry) is not None:
         return Refused(f"{entry.map.label} is nested in a doall; name a top-level doall.", Refusal.WRONG_ROW_KIND)
     why = split_refusal(home, entry, place is Place.AFTER)
     if why is not None:
         return why
-    call = row[0]
+    call = row.obj
     trial = copy.deepcopy(home.sdfg.root_sdfg)
     trial_home, trial_entry = state_of_map(trial, entry.map.label)
     trial_row = resolve_call(trial, call)
     if trial_row is None:
         return stale_row(call.label)
     problem = apply_lib_move_at_doall(trial_home, trial_entry, trial_row, place)
-    if isinstance(problem, str):
+    if isinstance(problem, Refused):
         return problem
 
     def commit() -> object:
@@ -2006,10 +1914,10 @@ def plan_lib_move_at_doall(row: Row, target: Row, place: Place) -> Rewrite | str
         if verify_row is None:
             return stale_row(call.label)
         problem = apply_lib_move_at_doall(verify_home, verify_entry, verify_row, place)
-        if isinstance(problem, str):
+        if isinstance(problem, Refused):
             return problem
         done = apply_lib_move_at_doall(home, entry, row, place)
-        if isinstance(done, str):
+        if isinstance(done, Refused):
             return done
         done()
         relink(home.sdfg)
@@ -2018,26 +1926,26 @@ def plan_lib_move_at_doall(row: Row, target: Row, place: Place) -> Rewrite | str
     return Rewrite(f"lib-{place}", commit)
 
 
-def plan_split_blocking_move(row: Row) -> Rewrite | str:
+def plan_split_blocking_move(row: Row) -> Rewrite | Refused:
     plan = plan_split_blocking(row)
-    if isinstance(plan, str):
+    if isinstance(plan, Refused):
         return plan
-    return region_rewrite(SPLIT_BLOCKING, node_state(row).sdfg, plan)
+    return region_rewrite(SPLIT_BLOCKING, row.call()[1].sdfg, plan)
 
 
-def blocking_rows(sdfg: dace.SDFG) -> Iterator[tuple[Row]]:
+def blocking_rows(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     """Every top-level blocking communication row that has a start-and-wait form."""
     for state in sdfg.states():
         for node in state.nodes():
             if is_call(state, node) and split_blocking_refusal(state, node) is None:
-                yield ((node, state),)
+                yield (Row(node, state),)
 
 
-def plan_skew_wavefront(row: Row, tile_sizes: Sequence[int] = (), target: Device = Device.CPU) -> Rewrite | str:
+def plan_skew_wavefront(row: Row, tile_sizes: Sequence[int] = (), target: Device = Device.CPU) -> Rewrite | Refused:
     """Skew the nest of loop ``row`` so each diagonal runs as a doall (DaCe's :class:`WavefrontSkew`, which derives
     the skew from the dependences), tiled along the diagonal where it can. ``tile_sizes``, two extents, replace the
     tiling's defaults."""
-    loop = cast(LoopRegion, row[0])
+    loop = row.loop()
     if tile_sizes and (len(tile_sizes) != SKEW_TILE_DIMS or min(tile_sizes) < MIN_TILE_SIZE):
         return Refused(
             f"{MoveName.SKEW_WAVEFRONT} takes tile_sizes as {SKEW_TILE_DIMS} positive extents (along {loop.label}, then along "
@@ -2057,11 +1965,11 @@ def plan_skew_wavefront(row: Row, tile_sizes: Sequence[int] = (), target: Device
     return region_rewrite("WavefrontSkew", sdfg, lambda: skew.commit(plan, sdfg))
 
 
-def plan_for_to_doall(row: Row, force: bool = False) -> Rewrite | str:
+def plan_for_to_doall(row: Row, force: bool = False) -> Rewrite | Refused:
     """The sequential loop ``row`` becomes a doall where DaCe's :class:`LoopToMap` proves its iterations independent.
     With ``force`` the agent vouches for the containers: conflicts between iterations on them are waived, and every
     other condition still holds (bounds, ordered side effects, symbols one iteration hands to the next)."""
-    loop = cast(LoopRegion, row[0])
+    loop = row.loop()
     lift = LoopToMap()
     lift.loop = loop
     lift.keep_small_loops_sequential = False  # the agent asked for this loop
@@ -2117,10 +2025,10 @@ def schedule_text(entry: nodes.MapEntry) -> str:
 
 def plan_set_schedule_cpu(
     row: Row, schedule: str | None, chunk: int | None, threads: int | None, in_persistent: bool = False
-) -> Rewrite | str:
+) -> Rewrite | Refused:
     """The OpenMP schedule of the outermost doall ``row``, its chunk and its team size (``None``: no clause).
     ``in_persistent``: the doall runs inside a persistent kernel, whose team shares its work out statically."""
-    entry, state = cast(tuple[nodes.MapEntry, SDFGState], row)
+    entry, state = row.doall()
     label = entry.map.label
     if in_doall(entry, state):
         return Refused(
@@ -2183,13 +2091,13 @@ def gpu_role(state: SDFGState, entry: nodes.MapEntry) -> GpuRole | None:
 
 def plan_set_schedule_gpu(
     row: Row, block: Sequence[int], schedule: str | None, chosen: Mapping[str, GpuChoice], chunk: int | None = None
-) -> GpuChoice | str:
+) -> GpuChoice | Refused:
     """The choice ``set-schedule-gpu`` makes for the doall ``row`` of a GPU kernel's body, given what the kernel's
     other doalls hold (``chosen``, by label), or why it is refused. DaCe's GPU code generator takes a kernel's thread
     block either from the kernel doall or from the doalls its threads share, never both. A dynamic doall's block size
     comes from DaCe's configuration (``compiler.cuda.dynamic_map_block_size``), and static and dynamic doalls cannot
     share a kernel."""
-    entry, state = cast(tuple[nodes.MapEntry, SDFGState], row)
+    entry, state = row.doall()
     label, role = entry.map.label, gpu_role(state, entry)
     if role is None:
         return Refused(
@@ -2212,7 +2120,7 @@ def kernel_doall_choice(
     block: Sequence[int],
     schedule: str | None,
     chosen: Mapping[str, GpuChoice],
-) -> GpuChoice | str:
+) -> GpuChoice | Refused:
     """:func:`plan_set_schedule_gpu` on a kernel doall: a thread block, unless a doall inside it shares the threads."""
     label = entry.map.label
     inner = [
@@ -2299,7 +2207,7 @@ def inner_doall_choice(
     schedule: str | None,
     chosen: Mapping[str, GpuChoice],
     chunk: int | None,
-) -> GpuChoice | str:
+) -> GpuChoice | Refused:
     """:func:`plan_set_schedule_gpu` on a doall directly inside the kernel doall: how its threads share it."""
     label = entry.map.label
     kernel = cast(nodes.MapEntry, state.entry_node(entry))
@@ -2359,22 +2267,22 @@ def set_gpu_choices(sdfg: dace.SDFG, choices: Mapping[str, Mapping[str, GpuChoic
                         node.map.omp_chunk_size = choice.chunk
 
 
-def plan_hoist_invariant_code(row: Row) -> Rewrite | str:
+def plan_hoist_invariant_code(row: Row) -> Rewrite | Refused:
     """LoopInvariantCodeMotion on the one for loop or doall ``row`` names."""
-    if isinstance(row[0], LoopRegion):
+    if isinstance(row.obj, LoopRegion):
         return plan_hoist_invariant_for(row)
     return plan_hoist_invariant_doall(row)
 
 
-def plan_sink_invariant_code(row: Row, container: str | None) -> Rewrite | str:
+def plan_sink_invariant_code(row: Row, container: str | None) -> Rewrite | Refused:
     """The statements before the for loop or doall ``row`` names that compute ``container`` move into it."""
-    obj = row[0]
+    obj = row.obj
     if container is None:
         return Refused(
             f"{MoveName.SINK_INVARIANT_CODE} takes container=, the temporary whose statements sink; list_moves names them.",
             Refusal.ARGUMENT,
         )
-    sdfg = obj.sdfg if isinstance(obj, LoopRegion) else node_state(row).sdfg
+    sdfg = obj.sdfg if isinstance(obj, LoopRegion) else row.doall()[1].sdfg
     desc = sdfg.arrays.get(container)
     if desc is None or not desc.transient:
         what = "no container" if desc is None else "an argument, not a temporary"
@@ -2384,7 +2292,7 @@ def plan_sink_invariant_code(row: Row, container: str | None) -> Rewrite | str:
         planned = plan_sink_loop(loop, container)
         rewrite = region_rewrite("sink_into_loop", sdfg, lambda: sink_into_loop(loop, container))
     else:
-        entry, state = cast(nodes.MapEntry, obj), node_state(row)
+        entry, state = row.doall()
         planned = plan_sink_map(state, entry, container)
         rewrite = region_rewrite("sink_into_map", sdfg, lambda: sink_into_map(state, entry, container))
     if isinstance(planned, str):
@@ -2394,40 +2302,40 @@ def plan_sink_invariant_code(row: Row, container: str | None) -> Rewrite | str:
 
 def sinkable_containers(row: Row) -> list[str]:
     """The temporaries whose statements can sink into the for loop or doall ``row`` names, sorted."""
-    obj = row[0]
+    obj = row.obj
     if isinstance(obj, LoopRegion):
         source = predecessor_state(obj)
         if source is None:
             return []
         names = {n.data for n in source.data_nodes() if source.in_degree(n) > 0}
         return [name for name in sorted(names) if isinstance(plan_sink_loop(obj, name), SinkPlan)]
-    entry, state = cast(nodes.MapEntry, obj), node_state(row)
+    entry, state = row.doall()
     names = {e.data.data for e in state.in_edges(entry) if e.data.data is not None}
     return [name for name in sorted(names) if isinstance(plan_sink_map(state, entry, name), SinkPlan)]
 
 
-def plan_lift_transient(row: Row, container: str | None) -> Rewrite | str:
+def plan_lift_transient(row: Row, container: str | None) -> Rewrite | Refused:
     """``lift_one`` of dace-extended's LiftTransients on ``container`` of the doall ``row``'s body."""
     refused = plan_lift(row, container)
     if refused is not None:
         return refused
     assert container is not None, "plan_lift requires one"
-    entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
+    entry, state = row.doall()
     return Rewrite("LiftTransients", lambda: lift(state, entry, container))
 
 
-def plan_hoist_invariant_for(row: Row) -> Rewrite | str:
-    loop = cast(LoopRegion, row[0])
+def plan_hoist_invariant_for(row: Row) -> Rewrite | Refused:
+    loop = row.loop()
     if not loop_has_invariant_code(loop):
         return Refused(
             f"nothing in {loop.label} is loop-invariant: every statement reads what an iteration changes.",
             Refusal.DEPENDENCE,
         )
-    return region_rewrite("LoopInvariantCodeMotion", loop.sdfg, lambda: hoist_loop_region(loop))
+    return region_rewrite("LoopInvariantCodeMotion", loop.sdfg, lambda: hoist_loop_region(loop) > 0)
 
 
-def plan_hoist_invariant_doall(row: Row) -> Rewrite | str:
-    entry, state = cast(nodes.MapEntry, row[0]), node_state(row)
+def plan_hoist_invariant_doall(row: Row) -> Rewrite | Refused:
+    entry, state = row.doall()
     # the map whose scope decides invariance: a hoist leaves the whole perfect nest or stays, as in canonical form
     root = LoopInvariantCodeMotion().variant_root(state, entry)
     if not map_has_invariant_code(state, entry, root):
@@ -2436,42 +2344,6 @@ def plan_hoist_invariant_doall(row: Row) -> Rewrite | str:
             Refusal.DEPENDENCE,
         )
     return Rewrite("LoopInvariantCodeMotion", lambda: hoist_map_scope(state, entry, root))
-
-
-PLANNERS: dict[str, Callable[..., Rewrite | str]] = {
-    MoveName.FOR_FUSION: plan_loop_fusion,
-    MoveName.FOR_FISSION: plan_loop_fission,
-    MoveName.DOALL_FUSION: plan_map_fusion,
-    MoveName.DOALL_FISSION: plan_map_fission,
-    MoveName.SUBGRAPH_FISSION: plan_subgraph_fission,
-    MoveName.INTERCHANGE_FOR_DOALL: plan_loop_map,
-    MoveName.INTERCHANGE_DOALL_FOR: plan_map_loop,
-    MoveName.INTERCHANGE_DOALL_DOALL: plan_map_map,
-    MoveName.INTERCHANGE_FOR_FOR: plan_loop_loop,
-    MoveName.INLINE_LIBRARY: plan_inline_library,
-    MoveName.SET_LIBRARY_IMPLEMENTATION: plan_set_implementation,
-    MoveName.TILE_DOALL: plan_tile_doall,
-    MoveName.UNTILE_DOALL: plan_untile_doall,
-    MoveName.FLATTEN_DOALLS: plan_flatten_doalls,
-    MoveName.UNFLATTEN_DOALL: plan_unflatten_doall,
-    MoveName.DOALL_TO_FOR: plan_doall_to_for,
-    MoveName.SNAPSHOT_READS: plan_snapshot_reads,
-    MoveName.TILE_FOR: plan_tile_for,
-    MoveName.UNTILE_FOR: plan_untile_for,
-    MoveName.UNROLL_FOR: plan_unroll_for,
-    MoveName.UNROLL_DOALL: plan_unroll_doall,
-    MoveName.HOIST_INVARIANT_CODE: plan_hoist_invariant_code,
-    MoveName.HOIST_INVARIANT_GUARD: plan_hoist_invariant_guard,
-    MoveName.DROP_IMPLIED_GUARD: plan_drop_implied_guard,
-    MoveName.SINK_INVARIANT_GUARD: plan_sink_invariant_guard,
-    LIB_BEFORE: lambda row, target: plan_lib_move(row, target, Place.BEFORE),
-    LIB_AFTER: lambda row, target: plan_lib_move(row, target, Place.AFTER),
-    LIB_INTO: lambda row, target: plan_lib_move(row, target, Place.INTO),
-    SPLIT_BLOCKING: lambda row: plan_split_blocking_move(row),
-    MoveName.STAGE_LOADS_SHARED: plan_stage_loads_shared,
-    MoveName.COPY_TO_TMA: plan_copy_to_tma,
-    MoveName.SET_PIPELINE_DEPTH: plan_set_pipeline_depth,
-}
 
 
 #: The tree keyword of each row type a move takes.
@@ -2488,365 +2360,6 @@ ROW_KEYWORDS: dict[type | tuple[type, ...], str] = {
     RUN_ROW: "for|state|doall",
     ANCHOR_ROW: "state|doall",
 }
-#: The kinds that take one row or more, each of their shape's one row kind.
-VARIADIC = frozenset({MoveName.PERSISTENT_KERNEL, *RUN_ON_KINDS})
-
-#: Kind -> (transformation, what it does). A test keeps the keys those of :data:`MOVE_SHAPES`.
-MOVE_TEXT: dict[str, tuple[str, str]] = {
-    MoveName.FOR_FUSION: ("LoopFusion", "two adjacent loops over the same range become one loop."),
-    MoveName.FOR_FISSION: ("LoopFission", "a loop of independent statement groups becomes one loop per group."),
-    MoveName.DOALL_FUSION: (
-        "MapFusionVertical / OTFMapFusion / MapFusionHorizontal",
-        "two doalls of one state become one: a producer with its consumer (recomputed there if need be), or an independent pair.",
-    ),
-    MoveName.DOALL_FISSION: (
-        "MapFission",
-        (
-            "a doall becomes one doall per independent group of outputs. Fuse back the pieces that share data "
-            "(doall-fusion)."
-        ),
-    ),
-    MoveName.SPLIT_DOALL: (
-        "split-doall",
-        "one parameter's range is cut at a point, and the two parts sit side by side in the same state.",
-    ),
-    MoveName.SUBGRAPH_FISSION: (
-        "SubgraphFission",
-        "a doall whose body holds several states becomes two doalls, cut after the named state.",
-    ),
-    MoveName.INTERCHANGE_FOR_DOALL: (
-        "MoveLoopIntoMap",
-        "for t: doall i: B becomes doall i: for t: B (the doall goes outside).",
-    ),
-    MoveName.INTERCHANGE_DOALL_FOR: (
-        "MapLoopInterchange",
-        "doall i: for t: B becomes for t: doall i: B. The loop must be the whole body of the doall.",
-    ),
-    MoveName.INTERCHANGE_DOALL_DOALL: (
-        "MapInterchange",
-        "a doall trades places with the doall directly inside it.",
-    ),
-    MoveName.INTERCHANGE_FOR_FOR: (
-        "the header swap of MinimizeAccessStrides, judged by the exact dependences of WavefrontSkew",
-        "for i: for j: B becomes for j: for i: B. The inner loop must be the whole body of the outer one.",
-    ),
-    MoveName.INLINE_LIBRARY: (
-        "LibraryNode.expand (pure, else specialize), then canonicalization",
-        "a library call becomes the plain doalls and statements that compute it.",
-    ),
-    MoveName.SET_LIBRARY_IMPLEMENTATION: (
-        "LibraryNode.implementation (implementation, one list_moves offers)",
-        "a library call is built through the named implementation.",
-    ),
-    MoveName.TILE_DOALL: (
-        "MapTiling (tile_sizes, one per dimension)",
-        "doall i: B becomes tile doalls over tiles of tile_sizes.",
-    ),
-    MoveName.UNTILE_DOALL: (
-        "UntileLoops (map tile pairs)",
-        "the inverse of tile-doall: a doall over tiles and the one over a tile's points become one.",
-    ),
-    MoveName.FLATTEN_DOALLS: ("MapCollapse", "doall i: doall j: B becomes doall (i, j): B, one parallel space."),
-    MoveName.UNFLATTEN_DOALL: (
-        "MapExpansion",
-        "the inverse of flatten-doalls: doall (i, j): B becomes doall i: doall j: B.",
-    ),
-    MoveName.DOALL_TO_FOR: (
-        "MapToForLoop",
-        "the outer doall runs in order and the doalls inside stay parallel.",
-    ),
-    MoveName.FOR_TO_DOALL: (
-        "LoopToMap (force, optional)",
-        "for i: B becomes doall i: B where DaCe proves independence (force vouches for the arrays).",
-    ),
-    MoveName.SET_SCHEDULE_CPU: (
-        "the map's OpenMP schedule (schedule, chunk and threads; in a CPU kernel only)",
-        "an outermost doall of a kernel runs under the schedule, chunk and team size.",
-    ),
-    MoveName.SET_SCHEDULE_GPU: (
-        "the kernel's thread block (gpu_block_size), or the schedule of a doall inside it (in a GPU kernel only)",
-        "block sets the threads of one block, and a doall inside it takes sequential, static, dynamic or guided.",
-    ),
-    MoveName.SNAPSHOT_READS: (
-        "a doall of its own that copies each slice (SnapshotReads)",
-        "a doall that reads a slice another doall writes copies the slice first.",
-    ),
-    MoveName.SKEW_WAVEFRONT: (
-        "WavefrontSkew (tile_sizes, optional: the extents along the loop and along the diagonal)",
-        "a wavefront nest becomes a sequential loop over diagonals, each run as a doall.",
-    ),
-    MoveName.TILE_FOR: (
-        "LoopTiling (tile_sizes, one size)",
-        "for i: B becomes a loop over tiles of the given size and a loop over one tile's points.",
-    ),
-    MoveName.UNTILE_FOR: (
-        "UntileLoops",
-        "the inverse of tile-for: a loop over tiles and the one over a tile's points become one.",
-    ),
-    MoveName.UNROLL_FOR: (
-        "LoopUnroll (max_iterations, the largest trip count you accept)",
-        "a constant-trip loop becomes one copy of its body per iteration.",
-    ),
-    MoveName.UNROLL_DOALL: (
-        "MapUnroll (max_iterations, the largest trip count you accept)",
-        "a constant-range doall becomes one copy of its body per iteration.",
-    ),
-    MoveName.HOIST_INVARIANT_GUARD: (
-        (
-            "MoveLoopInvariantIfUp on a for loop; hoist_map_invariant_guards on a doall (tried on a copy; lifts "
-            "this doall's if only)"
-        ),
-        "for i: if c: B becomes if c: for i: B, and doall i: if c: B becomes if c: doall i: B.",
-    ),
-    MoveName.DROP_IMPLIED_GUARD: (
-        "drop_implied_guard of DaCe's DropImpliedGuards, on this doall's guards only",
-        "doall i: if count != 0 and flag[i]: S becomes doall i: if flag[i]: S.",
-    ),
-    MoveName.SINK_INVARIANT_GUARD: (
-        (
-            "MoveIfIntoLoop on a branch that ends in one for loop; push_if_into_maps on a branch that is one state of "
-            "doalls"
-        ),
-        "the inverse of hoist-invariant-guard: the test runs every iteration.",
-    ),
-    MoveName.SINK_INVARIANT_CODE: (
-        "sink_into_loop or sink_into_map (container, the temporary to sink)",
-        "the statements of one temporary move into the loop or doall that reads it, which can open a fusion.",
-    ),
-    MoveName.HOIST_INVARIANT_CODE: (
-        "LoopInvariantCodeMotion on this for loop or doall",
-        "statements that use nothing the iterations change run once, before the loop or doall.",
-    ),
-    LIB_BEFORE: (
-        "a state of its own, checked against the read and write sets of every block it crosses",
-        "a library call leaves its state for a new state just before the named block.",
-    ),
-    LIB_AFTER: (
-        "a state of its own, checked against the read and write sets of every block it crosses",
-        "as lib-before, into a new state just after the named block.",
-    ),
-    SPLIT_BLOCKING: (
-        "Isend / Irecv / nonblocking collective, and Wait",
-        "a blocking communication row becomes the start operation and a Wait after it.",
-    ),
-    LIB_INTO: (
-        "the named state, ordered there by its access nodes and empty edges",
-        "a library call joins an existing state beside it, where it can fuse with what is there.",
-    ),
-    MoveName.ROLLBACK: (
-        "the session's history (the last 8 changes)",
-        "back to the program before the last move or default stage.",
-    ),
-    MoveName.PROPAGATE_CONFIG: (
-        (
-            "ConfigPropagation (config_values: for each scalar argument or free symbol, the list of values you expect "
-            "at run time)"
-        ),
-        "the program gets one body specialized for each combination of the listed values, and keeps the original for any other.",
-    ),
-    MoveName.EARLY_EXIT: (
-        (
-            "a break at the end of the loop's body (condition: a test over scalars, symbols and array elements such "
-            "as err < bound or changed[0] == 0; because: why the skipped iterations change nothing beyond the "
-            "tolerance)"
-        ),
-        (
-            "for i: B becomes for i: B, if condition: break. A reduction the condition needs (nothing changed) must "
-            "already be a scalar of the program: the move builds none."
-        ),
-    ),
-    MoveName.EXIT_ON_CONVERGENCE: (
-        (
-            "ExitOnConvergence (containers: the arrays watched, none given: all the loop carries. tolerance: the "
-            "largest change of an element that counts as none. every: compare in each every-th iteration. because: "
-            "needed when not proven)"
-        ),
-        (
-            "the loop breaks after an iteration that changed nothing watched. Proven without a tolerance when all it "
-            "carries is watched and the body reads no counter."
-        ),
-    ),
-    MoveName.SPECIALIZE_SYMBOL: (
-        "specialize_variant (symbol: a scalar argument or free symbol; value: the one value it has on every call)",
-        "the program is built for one value of the symbol and has no body for any other.",
-    ),
-    MoveName.COMPRESS_INDICES: (
-        ("compress_index_arrays (containers: read-only integer index arrays; dtype: uint8, uint16, int8 or int16)"),
-        "index arrays are read narrowed when a range check on the first call finds that every value fits, else as they were.",
-    ),
-    MoveName.COMPRESS_INDICES_ASSUMED: (
-        (
-            "narrow_index_arrays (containers: read-only integer index arrays; dtype: uint8, uint16, int8 or int16; "
-            "because: why every value fits)"
-        ),
-        "the index arrays are read narrowed, with no check and no other body.",
-    ),
-    VECTORIZE_DOALL: (
-        "VectorizeMap (lanes: per vectorized dimension, innermost last; isa)",
-        "the innermost doalls run as vector code of the given lanes, for the given isa.",
-    ),
-    MoveName.SET_FP_MODE: (
-        f"the compiler's floating-point flags of one kernel (scope; fp_mode: {', '.join(FpMode)})",
-        "the kernel is built in that mode only.",
-    ),
-    MoveName.PERSISTENT_KERNEL: (
-        "MegakernelLoops (consecutive rows inside scope, the kernel)",
-        "consecutive rows of one kernel run as one persistent kernel.",
-    ),
-    MoveName.RUN_ON_CPU: (
-        "the placement of kernels (labels: kernel names)",
-        "the kernels run on the CPU, as OpenMP code.",
-    ),
-    MoveName.RUN_ON_GPU: (
-        "the placement of kernels (labels: kernel names)",
-        "the kernels run on the GPU. Every other kernel keeps its device.",
-    ),
-    MoveName.RUN_ON_CPU_PERSISTENT: (
-        "MegakernelLoops over kernels (labels: kernel names, consecutive in one region)",
-        "the longest chain of doalls and loops in a kernel runs as one persistent kernel on the CPU.",
-    ),
-    MoveName.RUN_ON_GPU_PERSISTENT: (
-        "MegakernelLoops over kernels (labels: kernel names, consecutive in one region)",
-        "as run-on-cpu-persistent, on the GPU.",
-    ),
-    MoveName.CHANGE_PRECISION: (
-        "a new element type of one array (container; dtype: float64, float32, float16): an internal one, or an argument",
-        "the array is stored, read and written in dtype.",
-    ),
-    LIFT_TRANSIENT: (
-        "lift_one of LiftTransients (container: the temporary of the doall's body)",
-        "a temporary the doall's body allocates moves out to the program, one slab per iteration.",
-    ),
-    PRIVATIZE_TRANSIENT: (
-        "privatize_transient of PrivatizeTransients (container: the program's temporary)",
-        "the inverse of lift-transient: the temporary moves into the one doall body that uses it.",
-    ),
-    SET_LIFETIME: (
-        "set_lifetime (container; lifetime: scope, program or persistent)",
-        "the temporary is allocated per scope, once per call, or once across calls.",
-    ),
-    COMPLEX_TO_REAL: (
-        "relayout's split_complex, on every complex array",
-        "complex data is stored as real and imaginary arrays, and a complex product runs as real products.",
-    ),
-    RELAYOUT: (
-        "relayout's apply_requests (operation: one layout operation of the bench's requests on an array argument)",
-        "the program works on the argument as the operation lays it out.",
-    ),
-    MoveName.SET_PIPELINE_DEPTH: (
-        "LoopRegion.pipeline_depth, lowered by LowerMultipleBuffering (depth: the stages)",
-        "a kernel loop's staged loads run as a pipeline of depth stages.",
-    ),
-    MoveName.COPY_TO_TMA: (
-        "CopyLibraryNode implementation MemoryEngineBulk",
-        "staged tile copies go through the TMA unit.",
-    ),
-    MoveName.STAGE_LOADS_SHARED: (
-        "StageLoadsThroughSharedMemory (block: the thread block)",
-        "a GPU kernel runs one thread block per tile, staging reused tiles in shared memory.",
-    ),
-}
-
-
-def move_kinds() -> list[MoveKind]:
-    """Every move kind, in :data:`MOVE_SHAPES` order."""
-    return [
-        MoveKind(
-            kind=kind,
-            rows=tuple(ROW_KEYWORDS[t] for t in shape) + (("...",) if kind in VARIADIC else ()),
-            runs=MOVE_TEXT[kind][0],
-            does=MOVE_TEXT[kind][1],
-            args=MOVE_ARGS[kind],
-            category=category_of(kind),
-            device=MOVES[kind].device or "both",
-            reach=MOVES[kind].reach,
-            legality=MOVES[kind].legality,
-            inverse=INVERSE.get(kind),
-        )
-        for kind, shape in MOVE_SHAPES.items()
-    ]
-
-
-def shape_refusal(kind: str, rows: Sequence[Row]) -> str | None:
-    """Why ``rows`` cannot make a move of ``kind``: a row of the wrong kind. ``None`` when every row fits."""
-    for (obj, row_state), wanted in zip(rows, MOVE_SHAPES[kind]):
-        if not isinstance(obj, wanted):
-            expected = ", ".join(ROW_KEYWORDS[t] for t in MOVE_SHAPES[kind])
-            return Refused(
-                f"{kind} takes ({expected}); {tree_label(obj)!r} is a {type(obj).__name__}.", Refusal.WRONG_ROW_KIND
-            )
-    return None
-
-
-def plan_move(
-    kind: str,
-    rows: Sequence[Row],
-    tile_sizes: Sequence[int] = (),
-    implementation: str | None = None,
-    max_iterations: int = PROBE_UNROLL,
-    config_values: Mapping[str, Sequence[int | float]] | None = None,
-    program: dace.SDFG | None = None,
-    output_dir: Path | None = None,
-    isa: str = DEFAULT_ISA,
-    target: Device = Device.CPU,
-    force: bool = False,
-    schedule: str | None = None,
-    chunk: int | None = None,
-    threads: int | None = None,
-    container: str | None = None,
-    depth: int = PROBE_PIPELINE_DEPTH,
-    at: Mapping[str, str] | None = None,
-    in_persistent: bool = False,
-    symbol: str | None = None,
-    value: int | float | None = None,
-    condition: str | None = None,
-    containers: Sequence[str] = (),
-    tolerance: float | None = None,
-    every: int = 1,
-) -> Rewrite | str:
-    """The move ``kind`` makes of ``rows``, or why it is refused. Nothing is mutated. :data:`MOVE_ARGS` names each
-    kind's arguments."""
-    if kind == MoveName.PROPAGATE_CONFIG:
-        assert program is not None and output_dir is not None, "propagate-config is planned on a program"
-        return plan_propagate_config(program, config_values or {}, output_dir)
-    if kind == MoveName.SPECIALIZE_SYMBOL:
-        assert program is not None, "specialize-symbol is planned on a program"
-        fixed = specialized_program(program, symbol, value)
-        return fixed if isinstance(fixed, str) else Rewrite("specialize_variant", lambda: fixed)
-    refused = shape_refusal(kind, rows)
-    if refused is not None:
-        return refused
-    if kind == VECTORIZE_DOALL:
-        return plan_auto_vectorize(rows[0], tile_sizes=tile_sizes, isa=isa)
-    if kind == MoveName.SKEW_WAVEFRONT:
-        return plan_skew_wavefront(rows[0], tile_sizes=tile_sizes, target=target)
-    if kind == MoveName.FOR_TO_DOALL:
-        return plan_for_to_doall(rows[0], force=force)
-    if kind == MoveName.SINK_INVARIANT_CODE:
-        return plan_sink_invariant_code(rows[0], container=container)
-    if kind == LIFT_TRANSIENT:
-        return plan_lift_transient(rows[0], container=container)
-    if kind == MoveName.SET_PIPELINE_DEPTH:
-        return plan_set_pipeline_depth(rows[0], depth=depth)
-    if kind == MoveName.SPLIT_DOALL:
-        return plan_split_doall(rows[0], at=at)
-    if kind == MoveName.EARLY_EXIT:
-        return plan_early_exit(rows[0], condition=condition)
-    if kind == MoveName.EXIT_ON_CONVERGENCE:
-        return plan_exit_on_convergence(rows[0], containers, tolerance, every)
-    if kind == MoveName.SET_SCHEDULE_CPU:
-        return plan_set_schedule_cpu(
-            rows[0], schedule=schedule, chunk=chunk, threads=threads, in_persistent=in_persistent
-        )
-    if kind in SIZED:
-        return PLANNERS[kind](*rows, tile_sizes=tile_sizes)
-    if kind == MoveName.SET_LIBRARY_IMPLEMENTATION:
-        return PLANNERS[kind](*rows, implementation=implementation)
-    if kind in UNROLLS:
-        return PLANNERS[kind](*rows, max_iterations=max_iterations)
-    return PLANNERS[kind](*rows)
-
-
 # candidate rows per kind; plan_move judges them
 
 
@@ -2921,17 +2434,19 @@ def doalls_beside_an_exchange(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     """The top-level doalls ``split-doall`` is listed on: those with a cut from :func:`split_points`."""
     for state, entry in map_rows(sdfg):
         if state.entry_node(entry) is None and state.sdfg is sdfg and split_points(state, entry):
-            yield ((entry, state),)
+            yield (Row(entry, state),)
 
 
 def doall_rows(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
-    return (((entry, state),) for state, entry in map_rows(sdfg))
+    return ((Row(entry, state),) for state, entry in map_rows(sdfg))
 
 
 def top_doalls_where(sdfg: dace.SDFG, pred: Callable[[SDFGState, nodes.MapEntry], bool]) -> Iterator[tuple[Row, ...]]:
     """Every top-level doall of ``sdfg`` that ``pred`` takes, as one-row candidates."""
     return (
-        ((entry, state),) for state, entry in map_rows(sdfg) if state.entry_node(entry) is None and pred(state, entry)
+        (Row(entry, state),)
+        for state, entry in map_rows(sdfg)
+        if state.entry_node(entry) is None and pred(state, entry)
     )
 
 
@@ -2956,26 +2471,26 @@ def fits_probe_lanes(state: SDFGState, entry: nodes.MapEntry) -> bool:
 
 
 def for_rows(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
-    return (((loop, None),) for loop in every_region_block(sdfg, LoopRegion))
+    return ((Row(loop),) for loop in every_region_block(sdfg, LoopRegion))
 
 
 def tile_pair_rows(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     for owner in sdfg.all_sdfgs_recursive():
         for state in owner.states():
-            yield from (((pair.outer, state), (pair.inner, state)) for pair in map_tile_pairs(state))
+            yield from ((Row(pair.outer, state), Row(pair.inner, state)) for pair in map_tile_pairs(state))
 
 
 def library_rows(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     for owner in sdfg.all_sdfgs_recursive():
         for state in owner.states():
-            yield from (((n, state),) for n in state.nodes() if isinstance(n, nodes.LibraryNode))
+            yield from ((Row(n, state),) for n in state.nodes() if isinstance(n, nodes.LibraryNode))
 
 
 def loop_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     for loop in every_region_block(sdfg, LoopRegion):
         out = loop.parent_graph.out_edges(loop)
         if len(out) == 1 and isinstance(out[0].dst, LoopRegion):
-            yield (loop, None), (out[0].dst, None)
+            yield Row(loop), Row(out[0].dst)
 
 
 def map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
@@ -2998,21 +2513,21 @@ def map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
                 neighbor = next((b for b in entries[i + 1 :] if state.entry_node(b) is scope), None)
                 for b in entries[i + 1 :]:
                     if b is neighbor or frozenset((a, b)) in linked:
-                        yield (a, state), (b, state)
+                        yield Row(a, state), Row(b, state)
 
 
 def body_cuts(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     for state, entry in map_rows(sdfg):
         body = map_body(state, entry)
         if body is not None:
-            yield from (((entry, state), (block, None)) for block in in_order(body.sdfg)[:-1])
+            yield from ((Row(entry, state), Row(block)) for block in in_order(body.sdfg)[:-1])
 
 
 def map_loop_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     for state, entry in map_rows(sdfg):
         body = map_body(state, entry)
         if body is not None and isinstance(loop := body.sdfg.nodes()[0], LoopRegion):
-            yield (entry, state), (loop, None)
+            yield Row(entry, state), Row(loop)
 
 
 def loop_map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
@@ -3020,7 +2535,7 @@ def loop_map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
         inside = loop_maps(loop)
         lanes = len(inside) > 1 and lane_axis_of(loop) is not None and not inside_map(loop.sdfg)
         if len(inside) == 1 or lanes:
-            yield (loop, None), (inside[0], find_state_of_node(loop.sdfg, inside[0]))
+            yield Row(loop), Row(inside[0], find_state_of_node(loop.sdfg, inside[0]))
 
 
 def nested_map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
@@ -3031,7 +2546,7 @@ def nested_map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
                 for e in state.edges()
                 if isinstance(e.src, nodes.MapEntry) and isinstance(e.dst, nodes.MapEntry)
             )
-            yield from (((outer, state), (inner, state)) for outer, inner in pairs)
+            yield from ((Row(outer, state), Row(inner, state)) for outer, inner in pairs)
 
 
 def body_map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
@@ -3042,7 +2557,7 @@ def body_map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
             continue
         inner_state = body.sdfg.nodes()[0]
         if isinstance(inner_state, SDFGState) and len(inside := list(top_level_map_entries(inner_state))) == 1:
-            yield (entry, state), (inside[0], inner_state)
+            yield Row(entry, state), Row(inside[0], inner_state)
 
 
 def perfect_loop_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
@@ -3050,7 +2565,7 @@ def perfect_loop_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     for outer in every_region_block(sdfg, LoopRegion):
         inside = outer.nodes()
         if len(inside) == 1 and isinstance(inside[0], LoopRegion):
-            yield (outer, None), (inside[0], None)
+            yield Row(outer), Row(inside[0])
 
 
 def interchange_map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
@@ -3063,78 +2578,549 @@ def loop_guards(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     for cond in every_region_block(sdfg, ConditionalBlock):
         sinks = cond.branches[0][1].sink_nodes() if cond.branches else []
         if len(sinks) == 1 and isinstance(sinks[0], LoopRegion) or match_if_over_maps(cond) is not None:
-            yield ((cond, None),)
+            yield (Row(cond),)
 
 
 def guarded_loops(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
     """The for loops that hold a conditional as one of their top-level blocks."""
     for loop in every_region_block(sdfg, LoopRegion):
         if any(isinstance(block, ConditionalBlock) for block in loop.nodes()):
-            yield ((loop, None),)
+            yield (Row(loop),)
 
 
-CANDIDATES: dict[str, Callable[[dace.SDFG], Iterator[tuple[Row, ...]]]] = {
-    MoveName.SPLIT_DOALL: doalls_beside_an_exchange,
-    MoveName.FOR_FUSION: loop_pairs,
-    MoveName.FOR_FISSION: for_rows,
-    MoveName.DOALL_FUSION: map_pairs,
-    MoveName.DOALL_FISSION: doall_rows,
-    MoveName.SUBGRAPH_FISSION: body_cuts,
-    MoveName.INTERCHANGE_FOR_DOALL: loop_map_pairs,
-    MoveName.INTERCHANGE_DOALL_FOR: map_loop_pairs,
-    MoveName.INTERCHANGE_DOALL_DOALL: interchange_map_pairs,
-    MoveName.INTERCHANGE_FOR_FOR: perfect_loop_pairs,
-    MoveName.INLINE_LIBRARY: library_rows,
-    MoveName.SET_LIBRARY_IMPLEMENTATION: library_rows,
-    MoveName.TILE_DOALL: doall_rows,
-    MoveName.UNTILE_DOALL: tile_pair_rows,
-    MoveName.FLATTEN_DOALLS: interchange_map_pairs,
-    MoveName.UNFLATTEN_DOALL: lambda sdfg: top_doalls_where(sdfg, has_many_params),
-    MoveName.DOALL_TO_FOR: lambda sdfg: top_doalls_where(sdfg, has_one_param),
-    MoveName.SNAPSHOT_READS: lambda sdfg: top_doalls_where(sdfg, reads_another_doalls_write),
-    MoveName.TILE_FOR: for_rows,
-    MoveName.UNTILE_FOR: for_rows,
-    MoveName.UNROLL_FOR: for_rows,
-    MoveName.UNROLL_DOALL: lambda sdfg: top_doalls_where(sdfg, every_top_doall),
-    MoveName.HOIST_INVARIANT_CODE: lambda sdfg: chain(for_rows(sdfg), doall_rows(sdfg)),
-    MoveName.SINK_INVARIANT_CODE: lambda sdfg: (
-        rows for rows in chain(for_rows(sdfg), doall_rows(sdfg)) if sinkable_containers(rows[0])
+@dataclass(frozen=True, slots=True)
+class PlanContext:
+    """What a plan reads besides its rows and its :class:`~tactics.answer_models.Move`: the program a move of the whole
+    program rewrites, the folder ``propagate-config`` writes its variants to, the device the rows run on, and whether
+    they run inside a persistent kernel."""
+
+    program: dace.SDFG | None = None
+    output_dir: Path | None = None
+    target: Device = Device.CPU
+    in_persistent: bool = False
+
+
+#: The move made of these rows, or why it is refused. Nothing is mutated.
+Planner = Callable[[Sequence[Row], Move, PlanContext], Rewrite | Refused]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MoveSpec:
+    """One move kind: all of it but its row in :data:`~tactics.stages.categories.MOVES`."""
+
+    #: The transformation it runs, and what it does.
+    runs: str
+    does: str
+    #: The tree rows it takes, in order.
+    shape: tuple[type | tuple[type, ...], ...] = ()
+    #: The ``apply_move`` arguments it takes besides its labels, in the names ``apply_move`` validates. ``?`` marks one
+    #: it may leave out.
+    args: tuple[str, ...] = ()
+    #: ``None`` for a kind the session applies itself.
+    plan: Planner | None = None
+    #: The rows :func:`legal_moves` offers it on. ``None`` for a kind the session lists itself.
+    candidates: Callable[[dace.SDFG], Iterator[tuple[Row, ...]]] | None = None
+    #: Whether listing plans each candidate. Not where there is no value to probe with, where a probe costs too much, or
+    #: where the candidates are probed already: those are judged when applied.
+    probed: bool = True
+    #: Whether it takes one row or more, each of its shape's one row kind.
+    variadic: bool = False
+
+
+def on_rows(plan: Callable[..., Rewrite | Refused]) -> Planner:
+    """The planner of a kind that takes no argument besides its rows."""
+    return lambda rows, move, context: plan(*rows)
+
+
+#: Every move kind, in the order ``list_move_kinds`` prints them.
+SPECS: dict[str, MoveSpec] = {
+    MoveName.FOR_FUSION: MoveSpec(
+        shape=(LoopRegion, LoopRegion),
+        runs="LoopFusion",
+        does="two adjacent loops over the same range become one loop.",
+        plan=on_rows(plan_loop_fusion),
+        candidates=loop_pairs,
     ),
-    MoveName.HOIST_INVARIANT_GUARD: lambda sdfg: chain(guarded_loops(sdfg), guarded_doalls(sdfg)),
-    MoveName.DROP_IMPLIED_GUARD: lambda sdfg: (
-        ((guard.guarded, guard.state),)
-        for owner in sdfg.all_sdfgs_recursive()
-        for guard in {id(g.guarded): g for g in implied_guards(owner)}.values()
+    MoveName.FOR_FISSION: MoveSpec(
+        shape=(LoopRegion,),
+        runs="LoopFission",
+        does="a loop of independent statement groups becomes one loop per group.",
+        plan=on_rows(plan_loop_fission),
+        candidates=for_rows,
     ),
-    MoveName.SINK_INVARIANT_GUARD: loop_guards,
-    VECTORIZE_DOALL: lambda sdfg: top_doalls_where(sdfg, fits_probe_lanes),
-    LIB_BEFORE: movable_rows,
-    LIB_AFTER: movable_rows,
-    LIB_INTO: lambda sdfg: movable_rows(sdfg, states_only=True),
-    SPLIT_BLOCKING: lambda sdfg: blocking_rows(sdfg),
-    MoveName.PROPAGATE_CONFIG: lambda sdfg: iter([()] if configurable(sdfg) else []),
-    MoveName.SPECIALIZE_SYMBOL: lambda sdfg: iter([()] if configurable(sdfg) else []),
-    MoveName.STAGE_LOADS_SHARED: lambda sdfg: (((e, st),) for st, e in map_rows(sdfg) if is_kernel(st, e)),
-    MoveName.COPY_TO_TMA: lambda sdfg: (
-        ((e, st),) for st, e in map_rows(sdfg) if is_kernel(st, e) and kernel_copies(st, e)
+    MoveName.DOALL_FUSION: MoveSpec(
+        shape=(nodes.MapEntry, nodes.MapEntry),
+        runs="MapFusionVertical / OTFMapFusion / MapFusionHorizontal",
+        does="two doalls of one state become one: a producer with its consumer (recomputed there if need be), or an independent pair.",
+        plan=on_rows(plan_map_fusion),
+        candidates=map_pairs,
     ),
-    MoveName.SET_PIPELINE_DEPTH: lambda sdfg: (
-        row for row in for_rows(sdfg) if in_gpu_kernel(row[0][0]) and find_staged_buffers(row[0][0], row[0][0].sdfg)[0]
+    MoveName.DOALL_FISSION: MoveSpec(
+        shape=(nodes.MapEntry,),
+        runs="MapFission",
+        does="a doall becomes one doall per independent group of outputs. Fuse back the pieces that share data "
+        "(doall-fusion).",
+        plan=on_rows(plan_map_fission),
+        candidates=doall_rows,
     ),
-    MoveName.SKEW_WAVEFRONT: for_rows,
-    LIFT_TRANSIENT: lift_rows,
-    MoveName.FOR_TO_DOALL: for_rows,
-    MoveName.EARLY_EXIT: lambda sdfg: (
-        ((loop, None),) for loop in every_region_block(sdfg, LoopRegion) if loop_exit_refusal(loop) is None
+    MoveName.SPLIT_DOALL: MoveSpec(
+        shape=(nodes.MapEntry,),
+        args=("at",),
+        runs="split-doall",
+        does="one parameter's range is cut at a point, and the two parts sit side by side in the same state.",
+        plan=lambda rows, move, context: plan_split_doall(rows[0], move.at),
+        candidates=doalls_beside_an_exchange,
+        probed=False,
     ),
-    MoveName.EXIT_ON_CONVERGENCE: lambda sdfg: (
-        ((loop, None),)
-        for loop in every_region_block(sdfg, LoopRegion)
-        if convergence_exit(loop).loop_refusal() is None
+    MoveName.SUBGRAPH_FISSION: MoveSpec(
+        shape=(nodes.MapEntry, ControlFlowBlock),
+        runs="SubgraphFission",
+        does="a doall whose body holds several states becomes two doalls, cut after the named state.",
+        plan=on_rows(plan_subgraph_fission),
+        candidates=body_cuts,
     ),
-    MoveName.SET_SCHEDULE_CPU: lambda sdfg: (((e, st),) for st, e in map_rows(sdfg) if not in_doall(e, st)),
-    MoveName.SET_SCHEDULE_GPU: lambda sdfg: (((e, st),) for st, e in map_rows(sdfg) if gpu_role(st, e) is not None),
+    MoveName.INTERCHANGE_FOR_DOALL: MoveSpec(
+        shape=(LoopRegion, nodes.MapEntry),
+        runs="MoveLoopIntoMap",
+        does="for t: doall i: B becomes doall i: for t: B (the doall goes outside).",
+        plan=on_rows(plan_loop_map),
+        candidates=loop_map_pairs,
+    ),
+    MoveName.INTERCHANGE_DOALL_FOR: MoveSpec(
+        shape=(nodes.MapEntry, LoopRegion),
+        runs="MapLoopInterchange",
+        does="doall i: for t: B becomes for t: doall i: B. The loop must be the whole body of the doall.",
+        plan=on_rows(plan_map_loop),
+        candidates=map_loop_pairs,
+    ),
+    MoveName.INTERCHANGE_DOALL_DOALL: MoveSpec(
+        shape=(nodes.MapEntry, nodes.MapEntry),
+        runs="MapInterchange",
+        does="a doall trades places with the doall directly inside it.",
+        plan=on_rows(plan_map_map),
+        candidates=interchange_map_pairs,
+    ),
+    MoveName.INTERCHANGE_FOR_FOR: MoveSpec(
+        shape=(LoopRegion, LoopRegion),
+        runs="the header swap of MinimizeAccessStrides, judged by the exact dependences of WavefrontSkew",
+        does="for i: for j: B becomes for j: for i: B. The inner loop must be the whole body of the outer one.",
+        plan=on_rows(plan_loop_loop),
+        candidates=perfect_loop_pairs,
+    ),
+    MoveName.INLINE_LIBRARY: MoveSpec(
+        shape=(nodes.LibraryNode,),
+        runs="LibraryNode.expand (pure, else specialize), then canonicalization",
+        does="a library call becomes the plain doalls and statements that compute it.",
+        plan=on_rows(plan_inline_library),
+        candidates=library_rows,
+    ),
+    MoveName.SET_LIBRARY_IMPLEMENTATION: MoveSpec(
+        shape=(nodes.LibraryNode,),
+        args=("implementation",),
+        runs="LibraryNode.implementation (implementation, one list_moves offers)",
+        does="a library call is built through the named implementation.",
+        plan=lambda rows, move, context: plan_set_implementation(rows[0], move.implementation),
+        candidates=library_rows,
+    ),
+    MoveName.TILE_DOALL: MoveSpec(
+        shape=(nodes.MapEntry,),
+        args=("tile_sizes",),
+        runs="MapTiling (tile_sizes, one per dimension)",
+        does="doall i: B becomes tile doalls over tiles of tile_sizes.",
+        plan=lambda rows, move, context: plan_tile_doall(rows[0], move.tile_sizes),
+        candidates=doall_rows,
+    ),
+    MoveName.UNTILE_DOALL: MoveSpec(
+        shape=(nodes.MapEntry, nodes.MapEntry),
+        runs="UntileLoops (map tile pairs)",
+        does="the inverse of tile-doall: a doall over tiles and the one over a tile's points become one.",
+        plan=on_rows(plan_untile_doall),
+        candidates=tile_pair_rows,
+    ),
+    MoveName.FLATTEN_DOALLS: MoveSpec(
+        shape=(nodes.MapEntry, nodes.MapEntry),
+        runs="MapCollapse",
+        does="doall i: doall j: B becomes doall (i, j): B, one parallel space.",
+        plan=on_rows(plan_flatten_doalls),
+        candidates=interchange_map_pairs,
+    ),
+    MoveName.UNFLATTEN_DOALL: MoveSpec(
+        shape=(nodes.MapEntry,),
+        runs="MapExpansion",
+        does="the inverse of flatten-doalls: doall (i, j): B becomes doall i: doall j: B.",
+        plan=on_rows(plan_unflatten_doall),
+        candidates=lambda sdfg: top_doalls_where(sdfg, has_many_params),
+    ),
+    MoveName.DOALL_TO_FOR: MoveSpec(
+        shape=(nodes.MapEntry,),
+        runs="MapToForLoop",
+        does="the outer doall runs in order and the doalls inside stay parallel.",
+        plan=on_rows(plan_doall_to_for),
+        candidates=lambda sdfg: top_doalls_where(sdfg, has_one_param),
+    ),
+    MoveName.SNAPSHOT_READS: MoveSpec(
+        shape=(nodes.MapEntry,),
+        runs="a doall of its own that copies each slice (SnapshotReads)",
+        does="a doall that reads a slice another doall writes copies the slice first.",
+        plan=on_rows(plan_snapshot_reads),
+        candidates=lambda sdfg: top_doalls_where(sdfg, reads_another_doalls_write),
+    ),
+    MoveName.TILE_FOR: MoveSpec(
+        shape=(LoopRegion,),
+        args=("tile_sizes",),
+        runs="LoopTiling (tile_sizes, one size)",
+        does="for i: B becomes a loop over tiles of the given size and a loop over one tile's points.",
+        plan=lambda rows, move, context: plan_tile_for(rows[0], move.tile_sizes),
+        candidates=for_rows,
+    ),
+    MoveName.UNTILE_FOR: MoveSpec(
+        shape=(LoopRegion,),
+        runs="UntileLoops",
+        does="the inverse of tile-for: a loop over tiles and the one over a tile's points become one.",
+        plan=on_rows(plan_untile_for),
+        candidates=for_rows,
+    ),
+    MoveName.UNROLL_FOR: MoveSpec(
+        shape=(LoopRegion,),
+        args=("max_iterations?",),
+        runs="LoopUnroll (max_iterations, the largest trip count you accept)",
+        does="a constant-trip loop becomes one copy of its body per iteration.",
+        plan=lambda rows, move, context: plan_unroll_for(rows[0], move.max_iterations),
+        candidates=for_rows,
+    ),
+    MoveName.UNROLL_DOALL: MoveSpec(
+        shape=(nodes.MapEntry,),
+        args=("max_iterations?",),
+        runs="MapUnroll (max_iterations, the largest trip count you accept)",
+        does="a constant-range doall becomes one copy of its body per iteration.",
+        plan=lambda rows, move, context: plan_unroll_doall(rows[0], move.max_iterations),
+        candidates=lambda sdfg: top_doalls_where(sdfg, every_top_doall),
+    ),
+    MoveName.HOIST_INVARIANT_CODE: MoveSpec(
+        shape=(LOOP_ROW,),
+        runs="LoopInvariantCodeMotion on this for loop or doall",
+        does="statements that use nothing the iterations change run once, before the loop or doall.",
+        plan=on_rows(plan_hoist_invariant_code),
+        candidates=lambda sdfg: chain(for_rows(sdfg), doall_rows(sdfg)),
+    ),
+    MoveName.SINK_INVARIANT_CODE: MoveSpec(
+        shape=(LOOP_ROW,),
+        args=("container",),
+        runs="sink_into_loop or sink_into_map (container, the temporary to sink)",
+        does="the statements of one temporary move into the loop or doall that reads it, which can open a fusion.",
+        plan=lambda rows, move, context: plan_sink_invariant_code(rows[0], move.container),
+        candidates=lambda sdfg: (
+            rows for rows in chain(for_rows(sdfg), doall_rows(sdfg)) if sinkable_containers(rows[0])
+        ),
+        probed=False,
+    ),
+    MoveName.HOIST_INVARIANT_GUARD: MoveSpec(
+        shape=(LOOP_ROW,),
+        runs="MoveLoopInvariantIfUp on a for loop; hoist_map_invariant_guards on a doall (tried on a copy; lifts "
+        "this doall's if only)",
+        does="for i: if c: B becomes if c: for i: B, and doall i: if c: B becomes if c: doall i: B.",
+        plan=on_rows(plan_hoist_invariant_guard),
+        candidates=lambda sdfg: chain(guarded_loops(sdfg), guarded_doalls(sdfg)),
+    ),
+    MoveName.DROP_IMPLIED_GUARD: MoveSpec(
+        shape=(nodes.MapEntry,),
+        runs="drop_implied_guard of DaCe's DropImpliedGuards, on this doall's guards only",
+        does="doall i: if count != 0 and flag[i]: S becomes doall i: if flag[i]: S.",
+        plan=on_rows(plan_drop_implied_guard),
+        candidates=lambda sdfg: (
+            (Row(guard.guarded, guard.state),)
+            for owner in sdfg.all_sdfgs_recursive()
+            for guard in {id(g.guarded): g for g in implied_guards(owner)}.values()
+        ),
+    ),
+    MoveName.SINK_INVARIANT_GUARD: MoveSpec(
+        shape=(ConditionalBlock,),
+        runs="MoveIfIntoLoop on a branch that ends in one for loop; push_if_into_maps on a branch that is one state of "
+        "doalls",
+        does="the inverse of hoist-invariant-guard: the test runs every iteration.",
+        plan=on_rows(plan_sink_invariant_guard),
+        candidates=loop_guards,
+    ),
+    VECTORIZE_DOALL: MoveSpec(
+        shape=(nodes.MapEntry,),
+        args=("lanes", "isa?"),
+        runs="VectorizeMap (lanes: per vectorized dimension, innermost last; isa)",
+        does="the innermost doalls run as vector code of the given lanes, for the given isa.",
+        plan=lambda rows, move, context: plan_auto_vectorize(rows[0], move.tile_sizes, move.isa),
+        candidates=lambda sdfg: top_doalls_where(sdfg, fits_probe_lanes),
+        probed=False,
+    ),
+    LIB_BEFORE: MoveSpec(
+        shape=(nodes.CodeNode, ANCHOR_ROW),
+        runs="a state of its own, checked against the read and write sets of every block it crosses",
+        does="a library call leaves its state for a new state just before the named block.",
+        plan=lambda rows, move, context: plan_lib_move(rows[0], rows[1], Place.BEFORE),
+        candidates=movable_rows,
+    ),
+    LIB_AFTER: MoveSpec(
+        shape=(nodes.CodeNode, ANCHOR_ROW),
+        runs="a state of its own, checked against the read and write sets of every block it crosses",
+        does="as lib-before, into a new state just after the named block.",
+        plan=lambda rows, move, context: plan_lib_move(rows[0], rows[1], Place.AFTER),
+        candidates=movable_rows,
+    ),
+    LIB_INTO: MoveSpec(
+        shape=(nodes.CodeNode, SDFGState),
+        runs="the named state, ordered there by its access nodes and empty edges",
+        does="a library call joins an existing state beside it, where it can fuse with what is there.",
+        plan=lambda rows, move, context: plan_lib_move(rows[0], rows[1], Place.INTO),
+        candidates=lambda sdfg: movable_rows(sdfg, states_only=True),
+    ),
+    SPLIT_BLOCKING: MoveSpec(
+        shape=(nodes.CodeNode,),
+        runs="Isend / Irecv / nonblocking collective, and Wait",
+        does="a blocking communication row becomes the start operation and a Wait after it.",
+        plan=on_rows(plan_split_blocking_move),
+        candidates=blocking_rows,
+    ),
+    MoveName.PROPAGATE_CONFIG: MoveSpec(
+        args=("config_values",),
+        runs="ConfigPropagation (config_values: for each scalar argument or free symbol, the list of values you expect "
+        "at run time)",
+        does="the program gets one body specialized for each combination of the listed values, and keeps the original for any other.",
+        plan=lambda rows, move, context: plan_propagate_config(move.config_values, context),
+        candidates=lambda sdfg: iter([()] if configurable(sdfg) else []),
+        probed=False,
+    ),
+    MoveName.SPECIALIZE_SYMBOL: MoveSpec(
+        args=("symbol", "value"),
+        runs="specialize_variant (symbol: a scalar argument or free symbol; value: the one value it has on every call)",
+        does="the program is built for one value of the symbol and has no body for any other.",
+        plan=lambda rows, move, context: plan_specialize_symbol(move.symbol, move.value, context),
+        candidates=lambda sdfg: iter([()] if configurable(sdfg) else []),
+        probed=False,
+    ),
+    MoveName.EARLY_EXIT: MoveSpec(
+        shape=(LoopRegion,),
+        args=("condition",),
+        runs="a break at the end of the loop's body (condition: a test over scalars, symbols and array elements such "
+        "as err < bound or changed[0] == 0; because: why the skipped iterations change nothing beyond the "
+        "tolerance)",
+        does="for i: B becomes for i: B, if condition: break. A reduction the condition needs (nothing changed) must "
+        "already be a scalar of the program: the move builds none.",
+        plan=lambda rows, move, context: plan_early_exit(rows[0], move.condition),
+        candidates=lambda sdfg: (
+            (Row(loop),) for loop in every_region_block(sdfg, LoopRegion) if loop_exit_refusal(loop) is None
+        ),
+        probed=False,
+    ),
+    MoveName.EXIT_ON_CONVERGENCE: MoveSpec(
+        shape=(LoopRegion,),
+        args=("containers?", "tolerance?", "every?"),
+        runs="ExitOnConvergence (containers: the arrays watched, none given: all the loop carries. tolerance: the "
+        "largest change of an element that counts as none. every: compare in each every-th iteration. because: "
+        "needed when not proven)",
+        does="the loop breaks after an iteration that changed nothing watched. Proven without a tolerance when all it "
+        "carries is watched and the body reads no counter.",
+        plan=lambda rows, move, context: plan_exit_on_convergence(rows[0], move.containers, move.tolerance, move.every),
+        candidates=lambda sdfg: (
+            (Row(loop),)
+            for loop in every_region_block(sdfg, LoopRegion)
+            if convergence_exit(loop).loop_refusal() is None
+        ),
+        probed=False,
+    ),
+    MoveName.COMPRESS_INDICES: MoveSpec(
+        args=("containers", "dtype"),
+        runs="compress_index_arrays (containers: read-only integer index arrays; dtype: uint8, uint16, int8 or int16)",
+        does="index arrays are read narrowed when a range check on the first call finds that every value fits, else as they were.",
+    ),
+    MoveName.COMPRESS_INDICES_ASSUMED: MoveSpec(
+        args=("containers", "dtype"),
+        runs="narrow_index_arrays (containers: read-only integer index arrays; dtype: uint8, uint16, int8 or int16; "
+        "because: why every value fits)",
+        does="the index arrays are read narrowed, with no check and no other body.",
+    ),
+    MoveName.SET_FP_MODE: MoveSpec(
+        args=("scope", "fp_mode"),
+        runs=f"the compiler's floating-point flags of one kernel (scope; fp_mode: {', '.join(FpMode)})",
+        does="the kernel is built in that mode only.",
+    ),
+    MoveName.CHANGE_PRECISION: MoveSpec(
+        args=("container", "dtype"),
+        runs="a new element type of one array (container; dtype: float64, float32, float16): an internal one, or an argument",
+        does="the array is stored, read and written in dtype.",
+    ),
+    MoveName.PERSISTENT_KERNEL: MoveSpec(
+        shape=(RUN_ROW,),
+        args=("scope",),
+        runs="MegakernelLoops (consecutive rows inside scope, the kernel)",
+        does="consecutive rows of one kernel run as one persistent kernel.",
+        variadic=True,
+    ),
+    MoveName.RUN_ON_CPU: MoveSpec(
+        runs="the placement of kernels (labels: kernel names)",
+        does="the kernels run on the CPU, as OpenMP code.",
+        variadic=True,
+    ),
+    MoveName.RUN_ON_GPU: MoveSpec(
+        runs="the placement of kernels (labels: kernel names)",
+        does="the kernels run on the GPU. Every other kernel keeps its device.",
+        variadic=True,
+    ),
+    MoveName.RUN_ON_CPU_PERSISTENT: MoveSpec(
+        runs="MegakernelLoops over kernels (labels: kernel names, consecutive in one region)",
+        does="the longest chain of doalls and loops in a kernel runs as one persistent kernel on the CPU.",
+        variadic=True,
+    ),
+    MoveName.RUN_ON_GPU_PERSISTENT: MoveSpec(
+        runs="MegakernelLoops over kernels (labels: kernel names, consecutive in one region)",
+        does="as run-on-cpu-persistent, on the GPU.",
+        variadic=True,
+    ),
+    RELAYOUT: MoveSpec(
+        args=("operation",),
+        runs="relayout's apply_requests (operation: one layout operation of the bench's requests on an array argument)",
+        does="the program works on the argument as the operation lays it out.",
+    ),
+    COMPLEX_TO_REAL: MoveSpec(
+        runs="relayout's split_complex, on every complex array",
+        does="complex data is stored as real and imaginary arrays, and a complex product runs as real products.",
+    ),
+    LIFT_TRANSIENT: MoveSpec(
+        shape=(nodes.MapEntry,),
+        args=("container",),
+        runs="lift_one of LiftTransients (container: the temporary of the doall's body)",
+        does="a temporary the doall's body allocates moves out to the program, one slab per iteration.",
+        plan=lambda rows, move, context: plan_lift_transient(rows[0], move.container),
+        candidates=lift_rows,
+        probed=False,
+    ),
+    PRIVATIZE_TRANSIENT: MoveSpec(
+        args=("container",),
+        runs="privatize_transient of PrivatizeTransients (container: the program's temporary)",
+        does="the inverse of lift-transient: the temporary moves into the one doall body that uses it.",
+    ),
+    SET_LIFETIME: MoveSpec(
+        args=("container", "lifetime"),
+        runs="set_lifetime (container; lifetime: scope, program or persistent)",
+        does="the temporary is allocated per scope, once per call, or once across calls.",
+    ),
+    MoveName.ROLLBACK: MoveSpec(
+        runs="the session's history (the last 8 changes)",
+        does="back to the program before the last move or default stage.",
+    ),
+    MoveName.STAGE_LOADS_SHARED: MoveSpec(
+        shape=(nodes.MapEntry,),
+        args=("block",),
+        runs="StageLoadsThroughSharedMemory (block: the thread block)",
+        does="a GPU kernel runs one thread block per tile, staging reused tiles in shared memory.",
+        plan=lambda rows, move, context: plan_stage_loads_shared(rows[0], move.tile_sizes),
+        candidates=lambda sdfg: ((Row(e, st),) for st, e in map_rows(sdfg) if is_kernel(st, e)),
+    ),
+    MoveName.COPY_TO_TMA: MoveSpec(
+        shape=(nodes.MapEntry,),
+        runs="CopyLibraryNode implementation MemoryEngineBulk",
+        does="staged tile copies go through the TMA unit.",
+        plan=on_rows(plan_copy_to_tma),
+        candidates=lambda sdfg: (
+            (Row(e, st),) for st, e in map_rows(sdfg) if is_kernel(st, e) and kernel_copies(st, e)
+        ),
+    ),
+    MoveName.SET_PIPELINE_DEPTH: MoveSpec(
+        shape=(LoopRegion,),
+        args=("depth?",),
+        runs="LoopRegion.pipeline_depth, lowered by LowerMultipleBuffering (depth: the stages)",
+        does="a kernel loop's staged loads run as a pipeline of depth stages.",
+        plan=lambda rows, move, context: plan_set_pipeline_depth(rows[0], move.depth),
+        candidates=lambda sdfg: (
+            row
+            for row in for_rows(sdfg)
+            if in_gpu_kernel(row[0].loop()) and find_staged_buffers(row[0].loop(), row[0].obj.sdfg)[0]
+        ),
+    ),
+    MoveName.SKEW_WAVEFRONT: MoveSpec(
+        shape=(LoopRegion,),
+        args=("tile_sizes?",),
+        runs="WavefrontSkew (tile_sizes, optional: the extents along the loop and along the diagonal)",
+        does="a wavefront nest becomes a sequential loop over diagonals, each run as a doall.",
+        plan=lambda rows, move, context: plan_skew_wavefront(rows[0], move.tile_sizes, context.target),
+        candidates=for_rows,
+    ),
+    MoveName.FOR_TO_DOALL: MoveSpec(
+        shape=(LoopRegion,),
+        args=("force?",),
+        runs="LoopToMap (force, optional)",
+        does="for i: B becomes doall i: B where DaCe proves independence (force vouches for the arrays).",
+        plan=lambda rows, move, context: plan_for_to_doall(rows[0], move.force),
+        candidates=for_rows,
+    ),
+    MoveName.SET_SCHEDULE_CPU: MoveSpec(
+        shape=(nodes.MapEntry,),
+        args=("scope", "schedule", "chunk?", "threads?"),
+        runs="the map's OpenMP schedule (schedule, chunk and threads; in a CPU kernel only)",
+        does="an outermost doall of a kernel runs under the schedule, chunk and team size.",
+        plan=lambda rows, move, context: plan_set_schedule_cpu(
+            rows[0], move.schedule, move.chunk, move.threads, context.in_persistent
+        ),
+        candidates=lambda sdfg: ((Row(e, st),) for st, e in map_rows(sdfg) if not in_doall(e, st)),
+        probed=False,
+    ),
+    MoveName.SET_SCHEDULE_GPU: MoveSpec(
+        shape=(nodes.MapEntry,),
+        args=("scope", "block?", "schedule?", "chunk?"),
+        runs="the kernel's thread block (gpu_block_size), or the schedule of a doall inside it (in a GPU kernel only)",
+        does="block sets the threads of one block, and a doall inside it takes sequential, static, dynamic or guided.",
+        candidates=lambda sdfg: ((Row(e, st),) for st, e in map_rows(sdfg) if gpu_role(st, e) is not None),
+        probed=False,
+    ),
 }
+#: The kinds :func:`legal_moves` lists after the others, in this order. ``split-doall`` it lists first.
+LISTED_LAST = (
+    LIFT_TRANSIENT,
+    MoveName.FOR_TO_DOALL,
+    MoveName.EARLY_EXIT,
+    MoveName.EXIT_ON_CONVERGENCE,
+    MoveName.SET_SCHEDULE_CPU,
+    MoveName.SET_SCHEDULE_GPU,
+)
+#: Every move kind, in the order :func:`legal_moves` lists their matches.
+LISTED = OrderedSet([MoveName.SPLIT_DOALL, *(kind for kind in SPECS if kind not in LISTED_LAST), *LISTED_LAST])
+
+
+def move_kinds() -> list[MoveKind]:
+    """Every move kind, in :data:`SPECS` order."""
+    return [
+        MoveKind(
+            kind=kind,
+            rows=tuple(ROW_KEYWORDS[t] for t in spec.shape) + (("...",) if spec.variadic else ()),
+            runs=spec.runs,
+            does=spec.does,
+            args=spec.args,
+            category=category_of(kind),
+            device=MOVES[kind].device or "both",
+            reach=MOVES[kind].reach,
+            legality=MOVES[kind].legality,
+            inverse=INVERSE.get(kind),
+        )
+        for kind, spec in SPECS.items()
+    ]
+
+
+def shape_refusal(kind: str, rows: Sequence[Row]) -> Refused | None:
+    """Why ``rows`` cannot make a move of ``kind``: a row of the wrong kind. ``None`` when every row fits."""
+    shape = SPECS[kind].shape
+    for row, wanted in zip(rows, shape):
+        if not isinstance(row.obj, wanted):
+            expected = ", ".join(ROW_KEYWORDS[t] for t in shape)
+            return Refused(
+                f"{kind} takes ({expected}); {tree_label(row.obj)!r} is a {type(row.obj).__name__}.",
+                Refusal.WRONG_ROW_KIND,
+            )
+    return None
+
+
+def plan_move(move: Move, rows: Sequence[Row], context: PlanContext = PlanContext()) -> Rewrite | Refused:
+    """``move`` made of ``rows``, or why it is refused. Nothing is mutated. The labels of ``move`` are not read, and a
+    sized kind takes its sizes as ``tile_sizes`` (:func:`chosen_sizes`)."""
+    plan = SPECS[move.kind].plan
+    assert plan is not None, f"the session applies {move.kind} itself"
+    return shape_refusal(move.kind, rows) or plan(rows, move, context)
 
 
 def legal_moves(
@@ -3144,29 +3130,20 @@ def legal_moves(
 
     :raises ValueError: ``kind`` is not a move kind.
     """
-    kinds = list(CANDIDATES) if kind is None else [check_kind(kind)]
     found: OrderedSet[tuple[str, tuple[str, ...]]] = OrderedSet([])
-    for name in kinds:
-        if name not in CANDIDATES:
+    for name in list(LISTED) if kind is None else [check_kind(kind)]:
+        spec = SPECS[name]
+        if spec.candidates is None:
             continue
-        for rows in CANDIDATES[name](sdfg):
+        for rows in spec.candidates(sdfg):
             labels = tuple(tree_label(obj) for obj, scope in rows)
-            if name in (
-                MoveName.PROPAGATE_CONFIG,
-                MoveName.SPECIALIZE_SYMBOL,
-                MoveName.EARLY_EXIT,
-                MoveName.EXIT_ON_CONVERGENCE,
-                VECTORIZE_DOALL,
-                MoveName.SET_SCHEDULE_CPU,
-                MoveName.SET_SCHEDULE_GPU,
-                MoveName.SINK_INVARIANT_CODE,
-                LIFT_TRANSIENT,
-                MoveName.SPLIT_DOALL,
-            ):  # no values to probe with, or too costly, or probed by its candidates: judged when applied
+            if not spec.probed:
                 found.add((name, labels))
                 continue
             try:
-                probe = plan_move(name, rows, probe_sizes(name, rows), probe_implementation(name, rows), target=target)
+                sizes, implementation = probe_sizes(name, rows), probe_implementation(name, rows)
+                move = Move(kind=name, labels=labels, tile_sizes=sizes, implementation=implementation)
+                probe = plan_move(move, rows, PlanContext(target=target))
             except CRASHES as err:  # a check that raises on one candidate hides only that candidate
                 print(f"tactics: {name} {list(labels)} is not listed: {type(err).__name__}: {err}", file=sys.stderr)
                 continue

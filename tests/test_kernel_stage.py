@@ -588,7 +588,7 @@ from hpcagent_bench.harness.timer_audit import refused_imports
 from helpers import extern_declaration_and_call
 
 from dace.codegen.common import get_gpu_backend
-from tactics.build.toolchain import discover_cuda_toolchains, discover_hip_toolchains
+from tactics.build.toolchain import Backend, discover_device_toolchains
 from tactics.corpus.translate import prepare
 from tactics.answer_models import Device
 from tactics.stages.kernel import (build_kernel_library, schedule_kernel)
@@ -611,10 +611,10 @@ def vadd(b: dace.float64[N], c: dace.float64[N], a: dace.float64[N]):
 if __name__ == "__main__":
     out = Path(sys.argv[1])
     if get_gpu_backend() == "hip":
-        runtime = ctypes.CDLL(os.path.join(discover_hip_toolchains()[0].runtime_dir, "libamdhip64.so"))
+        runtime = ctypes.CDLL(os.path.join(discover_device_toolchains(Backend.HIP)[0].runtime_dir, "libamdhip64.so"))
         status = runtime.hipFree(ctypes.c_void_p(0))
     else:
-        runtime = ctypes.CDLL(os.path.join(discover_cuda_toolchains()[0].cudart_dir, "libcudart.so"))
+        runtime = ctypes.CDLL(os.path.join(discover_device_toolchains(Backend.CUDA)[0].runtime_dir, "libcudart.so"))
         status = runtime.cudaFree(ctypes.c_void_p(0))
     sdfg = vadd.to_sdfg(simplify=True)
     canonicalize(sdfg, Targets(gpu=True))
@@ -672,12 +672,12 @@ def test_the_cuda_archive_compiles_every_unit_into_one_library(tmp_path: Path, m
     commands: list[list[str]] = []
     linked: list[list[Path]] = []
     monkeypatch.setattr(build_sdfg, "run", commands.append)
-    monkeypatch.setattr(build_sdfg, "cudart_dir", lambda nvcc: tmp_path)
-    monkeypatch.setattr(build_sdfg, "cudart_link_flags", lambda directory: [])
+    monkeypatch.setattr(build_sdfg, "device_link_flags", lambda backend, compiler: [])
     monkeypatch.setattr(build_sdfg, "archive_and_link", lambda objs, *rest: linked.append(list(objs)))
     units = [tmp_path / "k.cu", tmp_path / "k_device.cu"]
 
-    build_sdfg.build_cuda_archive(units, tmp_path / "out" / "libk.a", tmp_path / "out" / "libk.so", "nvcc", ["-O2"], [])
+    archive, shared = tmp_path / "out" / "libk.a", tmp_path / "out" / "libk.so"
+    build_sdfg.build_device_archive(units, archive, shared, "nvcc", ["-O2"], [], toolchain.Backend.CUDA)
 
     assert [cmd[cmd.index("-c") + 1] for cmd in commands] == [str(u) for u in units]
     assert linked == [[tmp_path / "out" / "k.o", tmp_path / "out" / "k_device.o"]]

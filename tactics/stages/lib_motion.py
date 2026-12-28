@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 import dace
-import networkx as nx
 import sympy
 from dace import data, dtypes, subsets, symbolic_facts
 from dace.libraries.comm import utils as comm_utils
@@ -35,7 +34,6 @@ from dace.sdfg.state import (
 from dace.transformation.interstate.loop_to_map import control_flow_reads
 from dace.transformation.passes.analysis import loop_analysis
 from dace.transformation.passes.gpu_specialization.helpers.gpu_helpers import is_gpu_relevant_node
-from ordered_set import OrderedSet
 
 from tactics.ir.comm import (
     CommClass,
@@ -51,7 +49,6 @@ from tactics.ir.comm import (
     merged,
     motion_refusal,
     paths_between,
-    reached,
     requests_of,
     row_extents,
     starts_of,
@@ -59,7 +56,7 @@ from tactics.ir.comm import (
     written_requests,
 )
 from tactics.ir.introspect import Row
-from tactics.ir.names import is_call
+from tactics.ir.names import is_call, reaching
 from tactics.records import Refusal, Refused
 from tactics.stages.categories import MoveName
 
@@ -91,7 +88,7 @@ class Effect:
         return self.reads | self.writes
 
 
-def library_call_row(node: nodes.Node) -> str | None:
+def library_call_row(node: nodes.Node) -> Refused | None:
     """Why ``node`` is no movable library row: it is a kernel Tactics built, whose effects its memlets do not show.
     ``None`` when it may be a library call."""
     if isinstance(node, ExternalCall):
@@ -99,7 +96,7 @@ def library_call_row(node: nodes.Node) -> str | None:
     return None
 
 
-def effect_refusal(state: SDFGState, node: nodes.CodeNode) -> str | None:
+def effect_refusal(state: SDFGState, node: nodes.CodeNode) -> Refused | None:
     """Why ``node``'s memlets are not its whole effect, or ``None`` when they are."""
     sdfg = state.sdfg
     if state.entry_node(node) is not None:
@@ -196,13 +193,7 @@ def effect_of(state: SDFGState, node: nodes.CodeNode) -> Effect:
     return Effect(reads, writes, frozenset(symbols), read_extents=extents[0], write_extents=extents[1])
 
 
-def reaching(graph: Any, start: Any, forward: bool) -> OrderedSet[Any]:
-    """The nodes reachable from ``start`` (exclusive) along the graph's edges, or against them, in node order."""
-    found = nx.descendants(graph.nx, start) if forward else nx.ancestors(graph.nx, start)
-    return OrderedSet(n for n in graph.nodes() if n in found)
-
-
-def in_state_refusal(state: SDFGState, node: nodes.CodeNode, effect: Effect, earlier: bool) -> str | None:
+def in_state_refusal(state: SDFGState, node: nodes.CodeNode, effect: Effect, earlier: bool) -> Refused | None:
     """Whether ``node`` may leave ``state`` toward an earlier (``earlier``) or a later point: nothing it waits for, or
     nothing waiting for it, stays behind, and every other access that conflicts with it stays on the same side."""
     ordered = state.in_edges(node) if earlier else state.out_edges(node)
@@ -217,10 +208,10 @@ def in_state_refusal(state: SDFGState, node: nodes.CodeNode, effect: Effect, ear
         return Refused(f"what {node.label} reads is computed (or ordered) in {state.label} first.", Refusal.EFFECTS)
     if not earlier and any(state.out_degree(n) for n in outputs):
         return Refused(f"what {node.label} writes is read (or ordered) in {state.label} after it.", Refusal.EFFECTS)
-    return out_of_order(state, node, effect, {node, *inputs, *outputs} | reached(state, node, earlier))
+    return out_of_order(state, node, effect, {node, *inputs, *outputs}.union(reaching(state, node, earlier)))
 
 
-def out_of_order(state: SDFGState, node: nodes.CodeNode, effect: Effect, kept: set[nodes.Node]) -> str | None:
+def out_of_order(state: SDFGState, node: nodes.CodeNode, effect: Effect, kept: set[nodes.Node]) -> Refused | None:
     """Why an access of ``state`` outside ``kept`` (the call, its own access nodes, and the side it leaves toward)
     conflicts with the call: it writes what the call touches or reads what the call writes."""
     for other in state.data_nodes():
@@ -245,7 +236,7 @@ def accessed_beside(state: SDFGState, node: nodes.CodeNode, names: frozenset[str
 
 def loop_state_refusal(
     state: SDFGState, node: nodes.CodeNode, effect: Effect, loop: LoopRegion, earlier: bool
-) -> str | None:
+) -> Refused | None:
     """What the call's own state does every iteration of ``loop``: it may not change what the call touches, nor, when
     the call sinks after ``loop``, read what it writes."""
     written = accessed_beside(state, node, effect.touched, writes=True)
@@ -260,7 +251,7 @@ def loop_state_refusal(
     return None
 
 
-def interstate_refusal(edge_data: dace.InterstateEdge, effect: Effect, where: str) -> str | None:
+def interstate_refusal(edge_data: dace.InterstateEdge, effect: Effect, where: str) -> Refused | None:
     read = edge_data.read_symbols()
     if read & effect.writes:
         return Refused(
@@ -363,7 +354,7 @@ def overlapping(
     return sorted(found)
 
 
-def crossed_refusal(block: ControlFlowBlock, effect: Effect) -> str | None:
+def crossed_refusal(block: ControlFlowBlock, effect: Effect) -> Refused | None:
     if effect.device and block_device_work(block):
         return Refused(
             f"{block.label} issues device work, which the barrier would no longer wait for (or wait for too early).",
@@ -384,7 +375,7 @@ def crossed_refusal(block: ControlFlowBlock, effect: Effect) -> str | None:
     return None
 
 
-def loop_refusal(loop: LoopRegion, child: ControlFlowBlock, effect: Effect, earlier: bool) -> str | None:
+def loop_refusal(loop: LoopRegion, child: ControlFlowBlock, effect: Effect, earlier: bool) -> Refused | None:
     """Whether the call, in ``child`` of ``loop``, runs once before (``earlier``) or after ``loop`` with the effect of
     every iteration: it reads nothing the loop changes and nothing reads its writes ahead of it."""
     if not loop_analysis.provably_runs(loop, 1, loop.sdfg.facts()):
@@ -408,7 +399,7 @@ def loop_refusal(loop: LoopRegion, child: ControlFlowBlock, effect: Effect, earl
     return body_refusal(loop, child, effect, earlier)
 
 
-def body_refusal(loop: LoopRegion, child: ControlFlowBlock, effect: Effect, earlier: bool) -> str | None:
+def body_refusal(loop: LoopRegion, child: ControlFlowBlock, effect: Effect, earlier: bool) -> Refused | None:
     """Whether a block or transition of ``loop`` besides ``child`` (the call's) writes what the call touches, or
     reads what it writes ahead of it."""
     after = reaching(loop, child, forward=True)
@@ -432,7 +423,7 @@ def body_refusal(loop: LoopRegion, child: ControlFlowBlock, effect: Effect, earl
     return None
 
 
-def exit_chain(state: SDFGState, target: ControlFlowBlock) -> tuple[list[LoopRegion], ControlFlowBlock] | str:
+def exit_chain(state: SDFGState, target: ControlFlowBlock) -> tuple[list[LoopRegion], ControlFlowBlock] | Refused:
     """The loops the call leaves to reach ``target``'s region, innermost first, and the block of that region that
     holds it, or why ``target``'s region does not enclose the call."""
     if target.sdfg is not state.sdfg:
@@ -455,12 +446,11 @@ def exit_chain(state: SDFGState, target: ControlFlowBlock) -> tuple[list[LoopReg
     return loops, anchor
 
 
-def plan_lib_motion(row: Row, target_row: Row, place: Place) -> Callable[[], object] | str:
+def plan_lib_motion(row: Row, target_row: Row, place: Place) -> Callable[[], object] | Refused:
     """The move of the library call ``row`` into a fresh state before or after (``place``) ``target_row``'s block,
     or ``into`` that state, or why it is illegal. Nothing is mutated."""
-    node, state = row
-    target = target_row[0]
-    assert state is not None and isinstance(state, SDFGState) and is_call(state, node), "a library call row"
+    (node, state), target = row.call(), target_row.obj
+    assert is_call(state, node), "a library call row"
     why = effect_refusal(state, node) or motion_refusal(node, state, target, place)
     if why is not None:
         return why
@@ -469,7 +459,7 @@ def plan_lib_motion(row: Row, target_row: Row, place: Place) -> Callable[[], obj
     if place is Place.INTO and not isinstance(target, SDFGState):
         return Refused(f"{target.label} is not a state; a call joins only a state.", Refusal.WRONG_ROW_KIND)
     chain = exit_chain(state, target)
-    if isinstance(chain, str):
+    if isinstance(chain, Refused):
         return chain
     loops, anchor = chain
     region = target.parent_graph
@@ -484,7 +474,7 @@ def plan_lib_motion(row: Row, target_row: Row, place: Place) -> Callable[[], obj
     if place is not Place.INTO:
         return why or (lambda: move_call(state, node, target, place is Place.AFTER))
     joint = why or joint_of(cast(SDFGState, target), node, effect, earlier)
-    if isinstance(joint, str):
+    if isinstance(joint, Refused):
         return joint
     return lambda: join_call(state, node, joint)
 
@@ -509,7 +499,7 @@ def span_refusal(
     target: ControlFlowBlock,
     earlier: bool,
     place: Place,
-) -> str | None:
+) -> Refused | None:
     """Whether the call may cross every block and interstate edge of ``region`` between ``anchor`` (the block it
     leaves) and ``target``."""
     first, last = (target, anchor) if earlier else (anchor, target)
@@ -535,7 +525,7 @@ def span_refusal(
 
 def path_refusal(
     state: SDFGState, node: nodes.CodeNode, effect: Effect, loops: list[LoopRegion], earlier: bool
-) -> str | None:
+) -> Refused | None:
     """Whether the call may leave its state and the ``loops`` around it toward an earlier or a later point."""
     why = in_state_refusal(state, node, effect, earlier)
     if why is None and loops:
@@ -567,12 +557,12 @@ def read(state: SDFGState, access: nodes.AccessNode) -> bool:
     return any(not e.data.is_empty() for e in state.out_edges(access))
 
 
-def last_writer(state: SDFGState, name: str) -> nodes.AccessNode | None | str:
+def last_writer(state: SDFGState, name: str) -> nodes.AccessNode | None | Refused:
     """The access node of ``name`` that every other writer of it in ``state`` comes before. ``None`` when nothing
     writes it. Why not, when two writers are unordered."""
     writers = [a for a in state.data_nodes() if a.data == name and written(state, a)]
-    last = [w for w in writers if not reached(state, w, True) & set(writers)]
-    if len(last) > 1 or any(w is not last[0] and last[0] not in reached(state, w, True) for w in writers):
+    last = [w for w in writers if not reaching(state, w, True) & set(writers)]
+    if len(last) > 1 or any(w is not last[0] and last[0] not in reaching(state, w, True) for w in writers):
         return Refused(f"{state.label} writes {name} twice with no order between the writes.", Refusal.EFFECTS)
     return last[0] if last else None
 
@@ -586,7 +576,7 @@ def producers(state: SDFGState, access: nodes.AccessNode) -> list[nodes.Node]:
     ]
 
 
-def joint_of(target: SDFGState, node: nodes.CodeNode, effect: Effect, earlier: bool) -> Joint | str:
+def joint_of(target: SDFGState, node: nodes.CodeNode, effect: Effect, earlier: bool) -> Joint | Refused:
     """How the call joins ``target``: after every access there that conflicts with it, when it comes from a later
     point (``earlier``), else before every one, so no cycle can form. Refused for an accumulation or unordered
     writers."""
@@ -601,7 +591,7 @@ def joint_of(target: SDFGState, node: nodes.CodeNode, effect: Effect, earlier: b
     return joint_for(target, clashing, effect, earlier)
 
 
-def join_refusal(target: SDFGState, clashing: list[nodes.AccessNode], effect: Effect, earlier: bool) -> str | None:
+def join_refusal(target: SDFGState, clashing: list[nodes.AccessNode], effect: Effect, earlier: bool) -> Refused | None:
     """Why the call cannot join ``target``, whose ``clashing`` accesses conflict with it: one accumulates, two of
     them write unordered, or a barrier would come before device work."""
     for access in clashing:
@@ -612,7 +602,7 @@ def join_refusal(target: SDFGState, clashing: list[nodes.AccessNode], effect: Ef
             )
     for name in sorted({a.data for a in clashing if written(target, a)}):
         last = last_writer(target, name)
-        if isinstance(last, str):
+        if isinstance(last, Refused):
             return last
     if effect.device and not earlier and device_work(target):
         return Refused(
@@ -727,9 +717,9 @@ def movable_rows(sdfg: dace.SDFG, states_only: bool = False) -> Iterator[tuple[R
                 blocks = [b for b in region.nodes() if b is not state]
                 if states_only:
                     blocks = [b for b in blocks if isinstance(b, SDFGState)]
-                yield from (((call, state), (b, None)) for b in blocks)
+                yield from ((Row(call, state), Row(b)) for b in blocks)
                 if comm_class(call) is not None:  # a doall that shares its state: the call lands next to it
-                    yield from (((call, state), (entry, b)) for b in blocks for entry in shared_doalls(b))
+                    yield from ((Row(call, state), Row(entry, b)) for b in blocks for entry in shared_doalls(b))
 
 
 def shared_doalls(block: ControlFlowBlock) -> list[nodes.MapEntry]:
@@ -745,11 +735,11 @@ def split_part(state: SDFGState, entry: nodes.MapEntry, after: bool) -> set[node
     needs (``after``, so a call can follow it), or what neither is nor needs the doall (so a call can precede it)."""
     scope = set(state.scope_subgraph(entry, include_entry=True, include_exit=True).nodes())
     if after:
-        return scope | reached(state, entry, False)
-    return set(state.nodes()) - scope - reached(state, state.exit_node(entry), True)
+        return scope.union(reaching(state, entry, False))
+    return set(state.nodes()).difference(scope, reaching(state, state.exit_node(entry), True))
 
 
-def split_refusal(state: SDFGState, entry: nodes.MapEntry, after: bool) -> str | None:
+def split_refusal(state: SDFGState, entry: nodes.MapEntry, after: bool) -> Refused | None:
     """Why ``state`` cannot split at ``entry``: an edge out of the first part that no access node carries."""
     first = split_part(state, entry, after)
     for edge in state.edges():
@@ -796,7 +786,7 @@ def split_at(state: SDFGState, entry: nodes.MapEntry, after: bool) -> SDFGState:
 BUFFERS = ("_inbuffer", "_outbuffer")
 
 
-def split_blocking_refusal(state: SDFGState, node: nodes.Node) -> str | None:
+def split_blocking_refusal(state: SDFGState, node: nodes.Node) -> Refused | None:
     """Why the blocking row ``node`` has no start-and-wait form here. ``None`` when ``split-blocking`` applies."""
     label = node.label
     if comm_class(node) is not CommClass.BLOCKING:
@@ -820,12 +810,11 @@ def split_blocking_refusal(state: SDFGState, node: nodes.Node) -> str | None:
     return None
 
 
-def plan_split_blocking(row: Row) -> Callable[[], object] | str:
+def plan_split_blocking(row: Row) -> Callable[[], object] | Refused:
     """``Send`` -> ``Isend``, ``Recv`` -> ``Irecv``, a collective -> its ``nonblocking`` form, each writing a fresh
     request that a ``Wait`` in a new state right after reads. Nothing runs between the two, so the program is the same
     until motion separates them."""
-    node, state = row
-    assert state is not None and isinstance(state, SDFGState), "a communication row"
+    node, state = row.call()
     why = split_blocking_refusal(state, node)
     if why is not None:
         return why

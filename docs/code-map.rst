@@ -65,9 +65,9 @@ edited.
 Extending Tactics
 -----------------
 
-- **Add a move**: in ``tactics/stages/moves.py``, register the kind in ``MOVE_SHAPES``, ``PLANNERS`` (pure planning;
-  only ``Rewrite.commit`` mutates), ``CANDIDATES``, ``MOVE_ARGS``, and ``move_kinds``. Add its row (category, device,
-  reach, legality) and inverse in ``tactics/stages/categories.py``. Regenerate docs and prompt pages with ``python scripts/gen_moves_doc.py``.
+- **Add a move**: in ``tactics/stages/moves.py``, register the kind in ``SPECS``, as one ``MoveSpec``: its rows,
+  arguments and texts, its planner (pure planning; only ``Rewrite.commit`` mutates), and the rows it is offered on. Add
+  its row (category, device, reach, legality) and inverse in ``tactics/stages/categories.py``. Regenerate docs and prompt pages with ``python scripts/gen_moves_doc.py``.
 - **Add a tool**: declare a ``ToolDef`` in ``tactics/wire.py`` (``TOOLS``), map it in ``tactics/server.py`` (``CALLS``,
   plus ``TOOL_DATA`` if it builds, runs or times code or takes the agent's code), and expose it in
   ``plugin/tactics/plugin.yaml``.

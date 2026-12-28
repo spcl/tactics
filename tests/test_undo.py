@@ -3,7 +3,9 @@
 """A move can be taken back, a move that builds an invalid program is refused, and a move whose check raises is not
 listed while every other move is."""
 
+from dataclasses import replace
 from pathlib import Path
+from typing import NoReturn
 
 import dace
 import pytest
@@ -95,7 +97,7 @@ def test_a_move_that_builds_an_invalid_program_is_refused_and_undone(
     assert sut.undo().reason.startswith("nothing to roll back") and program(sut) == before
 
 
-def raising(*rows: object, **options: object) -> None:
+def raising(*rows: object, **options: object) -> NoReturn:
     raise KeyError("injected")
 
 
@@ -104,7 +106,7 @@ def test_a_move_whose_check_raises_is_not_listed_and_every_other_move_is(
 ) -> None:
     sut = session(tmp_path)
     listed = {(move.kind, move.labels) for move in sut.list_moves()}
-    monkeypatch.setitem(moves.PLANNERS, "tile-for", raising)
+    monkeypatch.setitem(moves.SPECS, "tile-for", replace(moves.SPECS["tile-for"], plan=raising))
 
     left = {(move.kind, move.labels) for move in sut.list_moves()}
 

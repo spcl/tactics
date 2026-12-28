@@ -70,6 +70,7 @@ from tactics.build.isolation import child_limit, one_spawned_child, run_limit, t
 from tactics.build.pass_moves import (
     KINDS,
     PassProgram,
+    Pipeline,
     build_pass_moves,
     ir_text,
     llvm_after,
@@ -78,12 +79,11 @@ from tactics.build.pass_moves import (
     mlir_after,
     mlir_outline,
     outline_text,
-    parsed,
     registered,
-    spec_text,
 )
 from tactics.build.pipelines import (
     PipelineError,
+    PipelineIr,
     build_llvm_pipeline,
     build_mlir_pipeline,
     pipeline_syntax_error,
@@ -199,7 +199,6 @@ from tactics.stages.moves import (
     FORCED_LOOP_TO_MAP,
     GPU_QUEUE_SCHEDULES,
     INLINE_LIBRARY,
-    MOVE_SHAPES,
     PERSISTENT_KERNEL,
     PROPAGATE_CONFIG,
     ROLLBACK,
@@ -217,11 +216,12 @@ from tactics.stages.moves import (
     SINK_INVARIANT_CODE,
     SIZED,
     SPECIALIZE_SYMBOL,
+    SPECS,
     SPLIT_DOALL,
-    VARIADIC,
     GpuChoice,
     GpuRole,
     GpuSchedule,
+    PlanContext,
     Rewrite,
     check_kind,
     chosen_sizes,
@@ -483,10 +483,12 @@ def marked_persistent(tree: str, tuning: Mapping[str, KernelTuning]) -> str:
     return "\n".join(marked(line) for line in tree.splitlines())
 
 
-#: The kind of :attr:`~tactics.session.Session.pipeline` that holds the MLIR and LLVM agent's moves (:mod:`tactics.build.pass_moves`).
-PASS_MOVES = "moves"
-#: The pass pipelines :meth:`~tactics.session.Session.set_pipeline` builds through, by the IR they run on.
-PIPELINES = {"llvm": build_llvm_pipeline, "mlir": build_mlir_pipeline, PASS_MOVES: build_pass_moves}
+#: What builds a kernel through :attr:`~tactics.session.Session.pipeline`.
+PIPELINES: dict[PipelineIr, Callable[..., None]] = {
+    PipelineIr.LLVM: build_llvm_pipeline,
+    PipelineIr.MLIR: build_mlir_pipeline,
+    PipelineIr.MOVES: build_pass_moves,
+}
 #: The compiler of a pipeline build: its IR is LLVM's, so it is clang.
 PIPELINE_COMPILER = "clang++"
 #: The FP mode a pipeline build is checked at: its passes decide the rounding, so the gate is the strict one.
@@ -861,7 +863,7 @@ FirstBuildKey = tuple[
     tuple[str, ...],
     tuple[tuple[str, SymbolValue], ...],
     str | None,
-    tuple[str, str] | None,
+    Pipeline | None,
     tuple[ScheduleEdit, ...],
     tuple[str, ...],
 ]
@@ -968,7 +970,7 @@ class Checkpoint:
     prepared: dict[str, Prepared]
     measured: Measured | None
     tuning: dict[str, KernelTuning]
-    pipeline: tuple[str, str] | None
+    pipeline: Pipeline | None
     made_by_last: tuple[int, frozenset[str]]
     schedule: tuple[ScheduleEdit, ...]
 
@@ -1172,8 +1174,8 @@ class Session:
         self.measured: Measured | None = None
         #: What moves set on each kernel, by name (:meth:`tune`). Replaced when it changes, never changed in place.
         self.tuning: dict[str, KernelTuning] = {}
-        #: The agent's own pass pipeline every CPU kernel is built through (``ir``, pipeline). ``None``: Tactics'.
-        self.pipeline: tuple[str, str] | None = None
+        #: The agent's own pass pipeline every CPU kernel is built through. ``None``: Tactics'.
+        self.pipeline: Pipeline | None = None
         # the bench task :meth:`finalize` assembles for; set by whoever started the session from a bench kernel
         self.bench: BenchTarget | None = None
         self.stopper = Stopper()
@@ -2013,33 +2015,28 @@ class Session:
         names their ``scope``: one per implementation or sinkable container, the schedule now, or the sizes a probe
         checked."""
         if kind == SET_IMPLEMENTATION:
-            node, state = rows[labels[0]]
-            node = cast(nodes.LibraryNode, node)
-            inside = state is not None and in_doall(node, state)
+            node, state = rows[labels[0]].call()
             return [
                 Move(kind=kind, labels=labels, implementation=name, current=node.implementation)
-                for name in implementations(node, self.targets.gpu, inside)
+                for name in implementations(node, self.targets.gpu, in_doall(node, state))
             ]
         if kind == SINK_INVARIANT_CODE:
             return [Move(kind=kind, labels=labels, container=name) for name in sinkable_containers(rows[labels[0]])]
         if kind == LIFT_TRANSIENT:
-            entry, state = rows[labels[0]]
-            assert state is not None, "lift-transient is listed on a doall"
+            entry, state = rows[labels[0]].doall()
             return [
                 Move(kind=kind, labels=labels, container=name)
-                for name in liftable(state, cast(nodes.MapEntry, entry), lift_facts(state.sdfg.root_sdfg))
+                for name in liftable(state, entry, lift_facts(state.sdfg.root_sdfg))
             ]
         if kind == SPLIT_DOALL:
-            entry, state = rows[labels[0]]
-            assert state is not None, "split-doall is listed on a doall"
-            return [Move(kind=kind, labels=labels, at=at) for at in split_points(state, cast(nodes.MapEntry, entry))]
+            entry, state = rows[labels[0]].doall()
+            return [Move(kind=kind, labels=labels, at=at) for at in split_points(state, entry)]
         if kind in SCOPE_KINDS:
             if self.scope_refusal(kind, scope) is not None:
                 return []
             assert scope is not None, "scope_refusal requires one"
-            entry, state = cast(nodes.MapEntry, rows[labels[0]][0]), rows[labels[0]][1]
+            entry, state = rows[labels[0]].doall()
             if self.in_persistent_run(scope, state, self.move_programs(scope)[0]):
-                assert state is not None, "a doall row has its state"
                 # the persistent kernel sets the CPU schedule, and the thread block, all a GPU kernel doall takes
                 if kind == SET_SCHEDULE_CPU or gpu_role(state, entry) is GpuRole.KERNEL:
                     return []
@@ -2097,7 +2094,7 @@ class Session:
             moves.append(Move(kind=ROLLBACK, labels=()))
         return moves
 
-    def scope_refusal(self, kind: str, scope: str | None) -> str | None:
+    def scope_refusal(self, kind: str, scope: str | None) -> Refused | None:
         """Why ``kind`` takes no row of ``scope`` (the program when ``None``), or ``None``: a schedule belongs to the
         device of the kernel it runs in."""
         if kind not in SCOPE_KINDS:
@@ -2134,7 +2131,7 @@ class Session:
                 kept[label] = choice
         self.tune(scope, gpu_choices=kept)
 
-    def staging_refusal(self, kind: str, scope: str) -> str | None:
+    def staging_refusal(self, kind: str, scope: str) -> Refused | None:
         """Why ``kind`` would clash with what the GPU kernel ``scope`` holds, or ``None``: staging sets a thread block
         of its own and adds a thread-block map, and DaCe takes a kernel's block from one place only."""
         staged = [done.move.kind for done in self.tuning_of(scope).device_moves]
@@ -2676,7 +2673,7 @@ class Session:
         placement, which is placed again. A device move (``stage-loads-shared``) rewrites the body as placed, and
         every later placement makes it again (:meth:`tune_placed`).
 
-        :param kind: A key of :data:`~tactics.stages.moves.MOVE_SHAPES`.
+        :param kind: A key of :data:`~tactics.stages.moves.SPECS`.
         :param labels: Tree labels in the order the kind takes them: first then second for a fusion, outer then inner
             for an interchange, the map then the body block to cut after for ``subgraph-fission``.
         :param tile_sizes: For ``tile-doall``, one positive size per dimension of the kernel. For ``tile-for``, one. For
@@ -2827,41 +2824,19 @@ class Session:
         rows = self.named_rows(kind, names, None if scope is None else tree_rows(target))
         if isinstance(rows, MoveResult):
             return rows
-        config = (move.config_values or None, target, self.work_dir / "config")
-        plan = plan_move(
-            kind,
-            rows,
-            move.tile_sizes,
-            move.implementation,
-            move.max_iterations,
-            *config,
-            isa=move.isa,
-            target=self.targets.canon_target,
-            force=move.force,
-            schedule=move.schedule,
-            chunk=move.chunk,
-            threads=move.threads,
-            container=move.container,
-            depth=move.depth,
-            at=move.at or None,
-            symbol=move.symbol,
-            value=move.value,
-            condition=move.condition,
-            containers=move.containers,
-            tolerance=move.tolerance,
-            every=move.every,
-            in_persistent=kind == SET_SCHEDULE_CPU and self.in_persistent_run(scope, rows[0][1], target),
-        )
+        persistent = kind == SET_SCHEDULE_CPU and self.in_persistent_run(scope, rows[0].state, target)
+        context = PlanContext(target, self.work_dir / "config", self.targets.canon_target, persistent)
+        plan = plan_move(move, rows, context)
         if kind == SET_IMPLEMENTATION and isinstance(plan, Rewrite):
-            node, state = cast(nodes.LibraryNode, rows[0][0]), rows[0][1]
-            offered = implementations(node, self.targets.gpu, state is not None and in_doall(node, state))
+            node, state = rows[0].call()
+            offered = implementations(node, self.targets.gpu, in_doall(node, state))
             if move.implementation not in offered:
                 plan = Refused(
                     f"{names[0]} takes one of {list(offered)} on this target; not {move.implementation!r}.",
                     Refusal.ARGUMENT,
                 )
         if kind == EARLY_EXIT and scope is not None and isinstance(plan, Rewrite):
-            plan = self.persistent_exit_refusal(scope, cast(LoopRegion, rows[0][0])) or plan
+            plan = self.persistent_exit_refusal(scope, rows[0].loop()) or plan
         if not isinstance(plan, Rewrite):
             return illegal(kind, names, plan)
         if plan.unproven and not move.because.strip():
@@ -2992,15 +2967,15 @@ class Session:
                 return f"take {held[0].label} into kernel {name}"
         return None
 
-    def call_refusal(self, kind: str, names: tuple[str, ...]) -> str | None:
+    def call_refusal(self, kind: str, names: tuple[str, ...]) -> Refused | None:
         """Why a call of the built-in ``kind`` changes nothing: it is switched off. ``None`` when it may go on.
 
         :raises ValueError: ``kind`` is unknown or ``names`` has the wrong count."""
-        shape = MOVE_SHAPES[check_kind(kind)]
-        if kind in VARIADIC and not names:
+        spec = SPECS[check_kind(kind)]
+        if spec.variadic and not names:
             raise ValueError(f"{kind} takes one label or more; got none")
-        if kind not in VARIADIC and len(names) != len(shape):
-            raise ValueError(f"{kind} takes {len(shape)} label(s); got {len(names)}")
+        if not spec.variadic and len(names) != len(spec.shape):
+            raise ValueError(f"{kind} takes {len(spec.shape)} label(s); got {len(names)}")
         off = switched_off(kind, self.disabled_moves)
         if off is None:
             return None
@@ -3009,7 +2984,7 @@ class Session:
         )
         return Refused(f"{what} for this run.", Refusal.CATEGORY_OFF)
 
-    def where_refusal(self, kind: str, scope: str | None) -> str | None:
+    def where_refusal(self, kind: str, scope: str | None) -> Refused | None:
         """Why ``kind`` does not apply where the call names (kernel ``scope``'s body, or the program): a move of the
         whole program inside a kernel, a schedule on the wrong device, or one that clashes with staging."""
         if scope is not None and MOVES[kind].reach is Reach.PROGRAM:
@@ -3402,13 +3377,9 @@ class Session:
                 normalize_labels(device, Namer(self.namer.counters, set(done.retired)))
                 before = tree_rows(device)
                 rows = self.named_rows(move.kind, move.labels, before)
-                plan = (
-                    rows.reason
-                    if isinstance(rows, MoveResult)
-                    else plan_move(
-                        move.kind, rows, move.block, isa=move.isa, target=self.targets.canon_target, depth=move.depth
-                    )
-                )
+                again = move.model_copy(update={"tile_sizes": move.block})
+                context = PlanContext(target=self.targets.canon_target)
+                plan = rows.reason if isinstance(rows, MoveResult) else plan_move(again, rows, context)
                 if not isinstance(plan, Rewrite):
                     raise ValueError(
                         f"{move.kind} on {', '.join(move.labels)} in {scope} does not apply after this change: {plan} "
@@ -3572,7 +3543,7 @@ class Session:
 
         :raises PipelineError: A step of the pipeline failed, with its output."""
         assert self.pipeline is not None, "a pipeline is set"
-        ir, pipeline = self.pipeline
+        pipeline, ir = self.pipeline, self.pipeline.ir
         compiler = shutil.which(PIPELINE_COMPILER) or PIPELINE_COMPILER
         out = self.work_dir / name / f"{ir}{len(list((self.work_dir / name).glob(f'{ir}*')))}"
         out.mkdir(parents=True)
@@ -3580,8 +3551,8 @@ class Session:
         shutil.copy(src.unit, unit)
         archive = out / f"lib{name}.a"
         with self.stopper.armed():
-            PIPELINES[ir]([unit], compiler, pipeline, archive, [*src.link, *cpu_runtime_libraries(compiler)])
-        return Variant(compiler, PIPELINE_FP_MODE, ir, (pipeline,), f"{ir}-pipeline"), archive
+            PIPELINES[ir]([unit], compiler, pipeline.spec, archive, [*src.link, *cpu_runtime_libraries(compiler)])
+        return Variant(compiler, PIPELINE_FP_MODE, ir, (pipeline.text(),), f"{ir}-pipeline"), archive
 
     # The kernel phase: one kernel in focus at a time (docs/phases.rst)
 
@@ -3816,7 +3787,7 @@ class Session:
             self.recorded(MoveResult(status=MoveStatus.APPLIED, kind=MoveName.WRITE_KERNEL, labels=(name,), reason=""))
         return outcome
 
-    def set_pipeline(self, ir: str, pipeline: str) -> MoveResult:
+    def set_pipeline(self, ir: PipelineIr, pipeline: str) -> MoveResult:
         """Build every kernel through the agent's own pass ``pipeline`` from now on (``ir``: ``llvm`` for ``opt
         -passes``, ``mlir`` for ``polygeist-opt --pass-pipeline``): the LLVM and MLIR agents' one setting, undone by
         ``rollback``. The pipeline's syntax is checked now. Each build is checked by the reference at ``performance``
@@ -3824,9 +3795,7 @@ class Session:
         kind = f"{ir}-pipeline"
         compiler = shutil.which(PIPELINE_COMPILER)
         reason = (
-            f"ir is one of {sorted(PIPELINES)}"
-            if ir not in PIPELINES
-            else f"no {PIPELINE_COMPILER} on this machine"
+            f"no {PIPELINE_COMPILER} on this machine"
             if compiler is None
             else pipeline_syntax_error(ir, compiler, pipeline)
         )
@@ -3835,16 +3804,16 @@ class Session:
             return illegal(kind, (), refused)
 
         def change() -> None:
-            self.pipeline = (ir, pipeline)
+            self.pipeline = Pipeline(ir, pipeline)
 
         return self.program_change(kind, f"every kernel builds through {pipeline}", change)
 
-    # The MLIR and LLVM agent (docs/design/mlir-llvm-agent.rst): passes as moves, kept as the "moves" pipeline
+    # The MLIR and LLVM agent (docs/design/mlir-llvm-agent.rst): passes as moves
 
     def pass_program(self) -> PassProgram:
         """The MLIR and LLVM moves applied so far and the agent's phase."""
-        if self.pipeline is not None and self.pipeline[0] == PASS_MOVES:
-            return parsed(self.pipeline[1])
+        if self.pipeline is not None and isinstance(self.pipeline.spec, PassProgram):
+            return self.pipeline.spec
         return PassProgram()
 
     def pass_units(self, folder: Path) -> dict[str, Path]:
@@ -3871,8 +3840,8 @@ class Session:
         compiler = shutil.which(PIPELINE_COMPILER) or PIPELINE_COMPILER
         out: dict[str, str] = {}
         for name, copy_of in self.pass_units(folder).items():
-            if program.phase == "mlir":
-                out[name] = mlir_after(copy_of, compiler, program.of("mlir")).read_text()
+            if program.phase is PipelineIr.MLIR:
+                out[name] = mlir_after(copy_of, compiler, program.of(PipelineIr.MLIR)).read_text()
             else:
                 out[name] = ir_text(llvm_after(copy_of, compiler, program))
         return out
@@ -3910,18 +3879,18 @@ class Session:
             return illegal(kind, (), Refused(f"no change: {move.text()} left every kernel as it was", Refusal.ARGUMENT))
 
         def change() -> None:
-            self.pipeline = (PASS_MOVES, spec_text(after))
+            self.pipeline = Pipeline(PipelineIr.MOVES, after)
 
         return self.program_change(f"{program.phase}-{kind}", f"{move.text()} {' '.join(move.knobs())}".strip(), change)
 
     def advance_pass_phase(self) -> MoveResult:
         """From the MLIR moves to the LLVM moves. The MLIR moves are closed after it."""
         program = self.pass_program()
-        if program.phase == "llvm":
+        if program.phase is PipelineIr.LLVM:
             return illegal("advance-pass-phase", (), Refused("the LLVM phase is the last one", Refusal.ARGUMENT))
 
         def change() -> None:
-            self.pipeline = (PASS_MOVES, spec_text(PassProgram("llvm", program.moves)))
+            self.pipeline = Pipeline(PipelineIr.MOVES, PassProgram(PipelineIr.LLVM, program.moves))
 
         return self.program_change("advance-pass-phase", "LLVM moves from now on", change)
 
@@ -3934,7 +3903,7 @@ class Session:
         parts = []
         with tempfile.TemporaryDirectory(dir=self.work_dir) as scratch:
             for name, ir in self.pass_ir(program, Path(scratch)).items():
-                if program.phase == "mlir":
+                if program.phase is PipelineIr.MLIR:
                     rows = mlir_outline(ir)
                 else:
                     path = Path(scratch) / name / "view.ll"
@@ -4210,7 +4179,12 @@ class Session:
     def remarks_at_once(self, names: Sequence[str]) -> None:
         """The compiler remarks of every kernel in ``names`` whose build has none, at most :func:`build_workers`
         compilers at once: each is a separate compile of the kernel's units, like the builds of stage 5."""
-        todo = [self.builds[name] for name in names if self.builds[name].remarks is None]
+        todo = []
+        for build in (self.builds[name] for name in names if self.builds[name].remarks is None):
+            if isinstance(build.variant.cost_model, PipelineIr):
+                build.remarks = ""  # its flags are the agent's passes, which no plain compile takes
+            else:
+                todo.append(build)
         if not todo:
             return
         with concurrent.futures.ThreadPoolExecutor(max(1, min(build_workers(), len(todo)))) as pool:

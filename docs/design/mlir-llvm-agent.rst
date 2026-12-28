@@ -18,8 +18,8 @@ each move with rollback and oracle verification.
 Architecture
 ------------
 
-- **State**: stored in ``Session.pipeline = ("moves", <JSON>)`` so existing rollback, checkpointing, and
-  ``pipeline_build`` work unchanged (``PIPELINES["moves"] = build_pass_moves``).
+- **State**: stored in ``Session.pipeline`` (``Pipeline(PipelineIr.MOVES, PassProgram)``) so existing rollback,
+  checkpointing, and ``pipeline_build`` work unchanged (``PIPELINES[PipelineIr.MOVES] = build_pass_moves``).
 - **Pipeline**: raises the kernel's CPF C++ unit via ``cgeist``, runs MLIR moves sequentially (appending
   ``canonicalize,cse`` after each move), lowers via ``MLIR_LOWERING`` (``lower-affine``, ``convert-scf-to-openmp``,
   ``convert-polygeist-to-llvm``, ``mlir-translate``), and runs each LLVM move in its own ``opt`` invocation (so per-move

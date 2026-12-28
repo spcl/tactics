@@ -17,7 +17,7 @@ from helpers import compile_linked_program, lower_nests_to_external_call
 
 from tactics.answer_models import Device
 from tactics.build import flags
-from tactics.build.toolchain import CudaToolchain, Toolchain, needed_libraries
+from tactics.build.toolchain import Backend, DeviceToolchain, Toolchain, needed_libraries
 from tactics.corpus.translate import prepare
 from tactics.ir.extract import Boundary
 from tactics.stages.canonicalize import Targets, canonicalize, fuse_and_finish
@@ -32,7 +32,7 @@ from tactics.stages.placement import default_devices, insert_copies
 from tactics.stages.variants import (
     Variant,
     device_variants,
-    enumerate_cuda_variants,
+    enumerate_device_variants,
     enumerate_variants,
     select_variant,
 )
@@ -48,8 +48,8 @@ def vadd(b: dace.float64[N], c: dace.float64[N], a: dace.float64[N]) -> None:
 
 GCC = Toolchain(name="gcc", cxx="g++")
 CLANG = Toolchain(name="clang", cxx="clang++")
-NVCC_OLDER = CudaToolchain(nvcc="nvcc-a", release="13.1", cudart_dir="lib-a")
-NVCC_NEWER = CudaToolchain(nvcc="nvcc-b", release="13.3", cudart_dir="lib-b")
+NVCC_OLDER = DeviceToolchain(Backend.CUDA, "nvcc-a", release="13.1", runtime_dir="lib-a")
+NVCC_NEWER = DeviceToolchain(Backend.CUDA, "nvcc-b", release="13.3", runtime_dir="lib-b")
 
 
 def lowered_vadd() -> tuple[dace.SDFG, ExternalCall, Boundary]:
@@ -91,7 +91,7 @@ def test_a_cost_model_the_family_has_no_knob_for_is_not_a_second_build() -> None
 
 
 def test_gpu_variants_cross_every_nvcc_with_two_fp_rungs_and_no_cost_model() -> None:
-    variants = enumerate_cuda_variants([NVCC_OLDER, NVCC_NEWER])
+    variants = enumerate_device_variants([NVCC_OLDER, NVCC_NEWER])
 
     assert [(v.toolchain, v.fp_mode) for v in variants] == [
         ("nvcc-13.1", "strict-ieee"),

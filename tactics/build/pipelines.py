@@ -8,7 +8,8 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -24,6 +25,17 @@ from tactics.build.toolchain import (
     sidecar_path,
 )
 from tactics.build.toolchain import run as toolchain_run
+from tactics.records import Name
+
+
+class PipelineIr(Name):
+    """What the agent's own passes run on: the text of an LLVM or an MLIR pipeline, or its named moves, MLIR first and
+    then LLVM (:mod:`tactics.build.pass_moves`)."""
+
+    LLVM = "llvm"
+    MLIR = "mlir"
+    MOVES = "moves"
+
 
 #: The front end's flags for IR that passes may still change: no optimization, and no ``optnone`` on functions.
 #: OpenMP comes from the compiler's own flags in :func:`emit_flags`, not from this constant.
@@ -79,9 +91,15 @@ def sibling(compiler: str, tool: str) -> str | None:
     return shutil.which(tool)
 
 
-def missing(tools: Sequence[str], compiler: str) -> list[str]:
-    """The ``tools`` this machine lacks for ``compiler``."""
-    return [tool for tool in tools if sibling(compiler, tool) is None]
+def tools(compiler: str, names: Sequence[str], needs: str) -> dict[str, str]:
+    """The tools ``names`` for ``compiler``.
+
+    :raises PipelineError: The machine lacks one, with what ``needs`` them."""
+    found = {name: path for name in names if (path := sibling(compiler, name)) is not None}
+    absent = [name for name in names if name not in found]
+    if absent:
+        raise PipelineError(f"this machine has no {absent}; {needs}")
+    return found
 
 
 def emit_flags(compiler: str) -> list[str]:
@@ -130,43 +148,55 @@ def build_llvm_pipeline(units: Sequence[Path], compiler: str, passes: str, archi
     archived(compiler, objects, archive, link)
 
 
+def lowered_to_llvm(unit: Path, moved: Path, found: Mapping[str, str]) -> Path:
+    """The affine MLIR ``moved`` of ``unit`` as LLVM IR, beside the unit, by the fixed lowering of the tools
+    ``found``."""
+    lowered, ir = sidecar_path(unit.parent, unit, ".llvm.mlir"), sidecar_path(unit.parent, unit, ".ll")
+    run_step("lowering", [found["polygeist-opt"], str(moved), *MLIR_LOWERING, "-o", str(lowered)])
+    run_step("mlir-translate", [found["mlir-translate"], "--mlir-to-llvmir", str(lowered), "-o", str(ir)])
+    return ir
+
+
 def build_mlir_pipeline(
     units: Sequence[Path], compiler: str, pipeline: str, archive: Path, link: Sequence[str]
 ) -> None:
     """``archive`` from ``units`` through cgeist, ``polygeist-opt --pass-pipeline=<pipeline>`` and the fixed lowering.
 
     :raises PipelineError: A tool is missing or a step failed, with its output."""
-    absent = missing(("cgeist", "polygeist-opt", "mlir-translate"), compiler)
-    if absent:
-        raise PipelineError(f"this machine has no {absent}; the MLIR pipeline needs Polygeist")
-    tools = {tool: sibling(compiler, tool) or tool for tool in ("cgeist", "polygeist-opt", "mlir-translate")}
+    found = tools(compiler, ("cgeist", "polygeist-opt", "mlir-translate"), "the MLIR pipeline needs Polygeist")
     objects = []
     for unit in units:
         affine, moved = sidecar_path(unit.parent, unit, ".mlir"), sidecar_path(unit.parent, unit, ".opt.mlir")
-        lowered, ir = sidecar_path(unit.parent, unit, ".llvm.mlir"), sidecar_path(unit.parent, unit, ".ll")
-        run_step("cgeist", [tools["cgeist"], str(unit), *cgeist_flags(compiler), "-o", str(affine)])
-        run_step("pipeline", [tools["polygeist-opt"], str(affine), f"--pass-pipeline={pipeline}", "-o", str(moved)])
-        run_step("lowering", [tools["polygeist-opt"], str(moved), *MLIR_LOWERING, "-o", str(lowered)])
-        run_step("mlir-translate", [tools["mlir-translate"], "--mlir-to-llvmir", str(lowered), "-o", str(ir)])
-        objects.append(compiled_ir(compiler, ir))
+        run_step("cgeist", [found["cgeist"], str(unit), *cgeist_flags(compiler), "-o", str(affine)])
+        run_step("pipeline", [found["polygeist-opt"], str(affine), f"--pass-pipeline={pipeline}", "-o", str(moved)])
+        objects.append(compiled_ir(compiler, lowered_to_llvm(unit, moved, found)))
     archived(compiler, objects, archive, link)
 
 
-#: What a pipeline's syntax is checked on: an empty module of each IR.
-EMPTY_MODULE: dict[str, str] = {"llvm": "", "mlir": "module {}\n"}
+@dataclass(frozen=True, slots=True)
+class IrTool:
+    """The tool that runs passes on one IR, its pipeline option, the option that drops its output, and an empty
+    module of the IR, on which a pipeline's syntax is checked."""
+
+    tool: str
+    option: str
+    quiet: str
+    empty: str
 
 
-def pipeline_syntax_error(ir: str, compiler: str, pipeline: str) -> str:
+IR_TOOLS: dict[PipelineIr, IrTool] = {
+    PipelineIr.LLVM: IrTool("opt", "-passes", "-disable-output", ""),
+    PipelineIr.MLIR: IrTool("polygeist-opt", "--pass-pipeline", "-o=/dev/null", "module {}\n"),
+}
+
+
+def pipeline_syntax_error(ir: PipelineIr, compiler: str, pipeline: str) -> str:
     """Empty when the tool of ``ir`` parses ``pipeline`` (run on an empty module), else the tool's message."""
-    tool = sibling(compiler, "opt" if ir == "llvm" else "polygeist-opt")
+    kind = IR_TOOLS[ir]
+    tool = sibling(compiler, kind.tool)
     if tool is None:
-        return f"this machine has no {'opt' if ir == 'llvm' else 'polygeist-opt'} for the {ir} pipeline"
-    flag = f"-passes={pipeline}" if ir == "llvm" else f"--pass-pipeline={pipeline}"
-    done = sealed_probe(
-        [tool, flag, "-disable-output" if ir == "llvm" else "-o=/dev/null"],
-        input_text=EMPTY_MODULE[ir],
-        timeout=PROBE_TIMEOUT_S,
-    )
+        return f"this machine has no {kind.tool} for the {ir} pipeline"
+    done = sealed_probe([tool, f"{kind.option}={pipeline}", kind.quiet], input_text=kind.empty, timeout=PROBE_TIMEOUT_S)
     if done is None:
         return f"the {ir} pipeline probe failed to run (missing tool or timeout)"
     return "" if done.returncode == 0 else (done.stdout + done.stderr)[-ERROR_TAIL:].strip()

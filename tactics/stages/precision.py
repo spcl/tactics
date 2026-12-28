@@ -12,7 +12,8 @@ from dace.sdfg import nodes
 from dace.sdfg.state import SDFGState
 from relayout.ops import Precision
 
-from tactics.build.flags import CUDA_FP, FpMode
+from tactics.build.flags import DEVICE_FP, FpMode
+from tactics.build.toolchain import Backend
 from tactics.records import Refusal, Refused
 from tactics.stages.fp_arena import PRECISION_TYPES, compute_halves_in_float
 
@@ -40,7 +41,7 @@ def mixed_products(sdfg: dace.SDFG) -> list[str]:
 def fp_modes(gpu: bool) -> tuple[FpMode, ...]:
     """The modes ``set-fp-mode`` offers: those every device of the target builds (nvcc and hipcc have no fast-math
     mode matching the CPU's)."""
-    return tuple(mode for mode in FpMode if not gpu or mode in CUDA_FP)
+    return tuple(mode for mode in FpMode if not gpu or mode in DEVICE_FP[Backend.CUDA])
 
 
 def bindings(sdfg: dace.SDFG, name: str) -> Iterator[tuple[SDFGState, nodes.AccessNode]]:

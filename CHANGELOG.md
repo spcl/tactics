@@ -98,6 +98,8 @@
 - **Plugin record of the columns without a model**: the journal holds every move's arguments and the scope and kernel
   tools under their own names, so it replays. It had a move's kind and labels alone.
 - **`view_tree` in C**: a body C cannot show is named in its place. The call failed, and so did every later view.
+- **Pass pipelines**: a kernel built through the agent's own passes has no compiler remarks. They held the error of a
+  compile that got the passes as flags.
 - **Grading**: every output of a kernel is graded and a wrong one is always reported. A float format the grader does not
   know raises. Random complex inputs have imaginary parts.
 - **Moves that changed results are refused**: `compress-indices` on C++ tasklets, library nodes, views, copies and doall

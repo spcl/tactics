@@ -11,6 +11,8 @@ from pathlib import Path
 import dace
 from dace.sdfg.state import LoopRegion
 
+from tactics.answer_models import Move
+from tactics.ir.introspect import Row
 from tactics.records import MoveStatus, Refused
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
@@ -60,8 +62,8 @@ def test_a_host_loop_or_a_depth_below_two_is_refused(tmp_path: Path) -> None:
     host, kernel = kernel_on(tmp_path, gpu=False)
     gpu, gpu_kernel = kernel_on(tmp_path / "gpu", gpu=True)
 
-    on_host = plan_move(SET_PIPELINE_DEPTH, [(staged_loop(host, kernel), None)], depth=2)
-    too_shallow = plan_move(SET_PIPELINE_DEPTH, [(staged_loop(gpu, gpu_kernel), None)], depth=1)
+    on_host = plan_move(Move(kind=SET_PIPELINE_DEPTH, labels=(), depth=2), [Row(staged_loop(host, kernel))])
+    too_shallow = plan_move(Move(kind=SET_PIPELINE_DEPTH, labels=(), depth=1), [Row(staged_loop(gpu, gpu_kernel))])
 
     assert isinstance(on_host, Refused) and "runs on the host" in on_host
     assert isinstance(too_shallow, Refused) and "2 or more" in too_shallow

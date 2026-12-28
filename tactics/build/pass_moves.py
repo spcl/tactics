@@ -1,8 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Step-by-step MLIR and LLVM pass moves (``docs/design/mlir-llvm-agent.rst``): stores moves as a JSON pipeline
-(:func:`spec_text`), runs MLIR moves with ``canonicalize,cse``, lowers to LLVM IR, and runs one ``opt`` per LLVM
-move."""
+"""Step-by-step MLIR and LLVM pass moves (``docs/design/mlir-llvm-agent.rst``): runs MLIR moves with
+``canonicalize,cse``, lowers to LLVM IR, and runs one ``opt`` per LLVM move."""
 
 from __future__ import annotations
 
@@ -11,24 +10,26 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 from pydantic import TypeAdapter
 
 from tactics.build.pipelines import (
-    MLIR_LOWERING,
     PipelineError,
+    PipelineIr,
     archived,
     cgeist_flags,
     compiled_ir,
-    missing,
+    lowered_to_llvm,
     pipeline_syntax_error,
     run_step,
-    sibling,
+    tools,
 )
 from tactics.build.toolchain import ERROR_TAIL, PROBE_TIMEOUT_S, sealed_probe, sidecar_path
 
 #: The tools the moves run, beside the compiler.
 TOOLS = ("cgeist", "polygeist-opt", "mlir-translate", "opt")
+NEEDS = "the MLIR and LLVM moves need Polygeist and LLVM"
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,14 +77,14 @@ LLVM_KINDS: dict[str, PassKind] = {
     "prefetch": PassKind("loop-data-prefetch", knobs=(("distance", "prefetch-distance"),)),
     "polly": PassKind("polly", knobs=(("tile_size", "polly-default-tile-size"),)),
 }
-KINDS: dict[str, dict[str, PassKind]] = {"mlir": MLIR_KINDS, "llvm": LLVM_KINDS}
+KINDS: dict[PipelineIr, dict[str, PassKind]] = {PipelineIr.MLIR: MLIR_KINDS, PipelineIr.LLVM: LLVM_KINDS}
 
 
 @dataclass(frozen=True, slots=True)
 class PassMove:
     """One applied move: its phase, kind and arguments (each a string, a list joined by ``,``)."""
 
-    ir: str
+    ir: PipelineIr
     kind: str
     arguments: tuple[tuple[str, str], ...] = ()
 
@@ -109,25 +110,26 @@ class PassMove:
 class PassProgram:
     """The moves applied so far and the phase the agent is in."""
 
-    phase: str = "mlir"
+    phase: PipelineIr = PipelineIr.MLIR
     moves: tuple[PassMove, ...] = ()
 
-    def of(self, ir: str) -> tuple[PassMove, ...]:
+    def of(self, ir: PipelineIr) -> tuple[PassMove, ...]:
         return tuple(move for move in self.moves if move.ir == ir)
 
 
-#: :class:`PassProgram` to and from the JSON pipeline string the session keeps.
 PROGRAM_JSON: TypeAdapter[PassProgram] = TypeAdapter(PassProgram)
 
 
-def spec_text(program: PassProgram) -> str:
-    """``program`` as the pipeline string the session keeps."""
-    return PROGRAM_JSON.dump_json(program).decode()
+@dataclass(frozen=True, slots=True)
+class Pipeline:
+    """The agent's own passes, which every CPU kernel is built through: a pipeline's text, or the moves of
+    :attr:`~tactics.build.pipelines.PipelineIr.MOVES`."""
 
+    ir: PipelineIr
+    spec: str | PassProgram
 
-def parsed(spec: str) -> PassProgram:
-    """The program :func:`spec_text` wrote."""
-    return PROGRAM_JSON.validate_json(spec)
+    def text(self) -> str:
+        return self.spec if isinstance(self.spec, str) else PROGRAM_JSON.dump_json(self.spec).decode()
 
 
 def integer_text(value: object) -> str:
@@ -157,7 +159,7 @@ def argument_text(value: object) -> str:
     return text
 
 
-def made_move(ir: str, kind: str, arguments: dict[str, object]) -> PassMove | str:
+def made_move(ir: PipelineIr, kind: str, arguments: dict[str, object]) -> PassMove | str:
     """The move ``kind`` of phase ``ir`` with ``arguments``, or why it is refused."""
     kinds = KINDS[ir]
     if kind not in kinds:
@@ -180,16 +182,6 @@ def mlir_pipeline(moves: Sequence[PassMove]) -> str:
     return f"builtin.module(func.func({steps or 'canonicalize,cse'}))"
 
 
-def tools(compiler: str) -> dict[str, str]:
-    """The tools the moves run.
-
-    :raises PipelineError: The machine lacks one."""
-    absent = missing(TOOLS, compiler)
-    if absent:
-        raise PipelineError(f"this machine has no {absent}; the MLIR and LLVM moves need Polygeist and LLVM")
-    return {tool: sibling(compiler, tool) or tool for tool in TOOLS}
-
-
 def front_end_flags(compiler: str) -> tuple[str, ...]:
     """``cgeist`` flags for pass moves: use ``-O2`` so index helpers inline and accesses raise to affine."""
     return tuple("-O2" if flag == "-O0" else flag for flag in cgeist_flags(compiler))
@@ -198,7 +190,7 @@ def front_end_flags(compiler: str) -> tuple[str, ...]:
 def mlir_after(unit: Path, compiler: str, moves: Sequence[PassMove]) -> Path:
     """The affine MLIR of ``unit`` after the MLIR ``moves``, beside it: always regenerated, so a rebuild never
     reuses a stale ``.mlir`` from an earlier unit or pipeline."""
-    found = tools(compiler)
+    found = tools(compiler, TOOLS, NEEDS)
     affine, moved = sidecar_path(unit.parent, unit, ".mlir"), sidecar_path(unit.parent, unit, ".moved.mlir")
     run_step("cgeist", [found["cgeist"], str(unit), *front_end_flags(compiler), "-o", str(affine)])
     run_step(
@@ -218,12 +210,9 @@ def ir_text(path: Path) -> str:
 
 def llvm_after(unit: Path, compiler: str, program: PassProgram) -> Path:
     """The LLVM IR of ``unit`` after every move of ``program``, beside it."""
-    found = tools(compiler)
-    moved = mlir_after(unit, compiler, program.of("mlir"))
-    lowered, ir = sidecar_path(unit.parent, unit, ".llvm.mlir"), sidecar_path(unit.parent, unit, ".ll")
-    run_step("lowering", [found["polygeist-opt"], str(moved), *MLIR_LOWERING, "-o", str(lowered)])
-    run_step("mlir-translate", [found["mlir-translate"], "--mlir-to-llvmir", str(lowered), "-o", str(ir)])
-    for number, move in enumerate(program.of("llvm")):
+    found = tools(compiler, TOOLS, NEEDS)
+    ir = lowered_to_llvm(unit, mlir_after(unit, compiler, program.of(PipelineIr.MLIR)), found)
+    for number, move in enumerate(program.of(PipelineIr.LLVM)):
         out = sidecar_path(unit.parent, unit, f".llvm{number}.ll")
         run_step(
             f"LLVM move {move.kind}",
@@ -233,18 +222,19 @@ def llvm_after(unit: Path, compiler: str, program: PassProgram) -> Path:
     return ir
 
 
-def build_pass_moves(units: Sequence[Path], compiler: str, spec: str, archive: Path, link: Sequence[str]) -> None:
-    """``archive`` from ``units`` through the moves of ``spec`` (:func:`spec_text`).
+def build_pass_moves(
+    units: Sequence[Path], compiler: str, program: PassProgram, archive: Path, link: Sequence[str]
+) -> None:
+    """``archive`` from ``units`` through the moves of ``program``.
 
     :raises PipelineError: A tool is missing or a step failed, with its output."""
-    program = parsed(spec)
     archived(compiler, [compiled_ir(compiler, llvm_after(unit, compiler, program)) for unit in units], archive, link)
 
 
 @lru_cache(maxsize=None, typed=True)
-def registered(compiler: str, ir: str, passes: str) -> bool:
+def registered(compiler: str, ir: PipelineIr, passes: str) -> bool:
     """Whether the tool of ``ir`` on this machine parses ``passes`` (``polly`` only with Polly loaded)."""
-    pipeline = f"builtin.module(func.func({passes}))" if ir == "mlir" else passes
+    pipeline = f"builtin.module(func.func({passes}))" if ir is PipelineIr.MLIR else passes
     return not pipeline_syntax_error(ir, compiler, pipeline)
 
 
@@ -255,9 +245,17 @@ MLIR_LOOP = re.compile(r"^(\s*)(?:%\S+\s*=\s*)?(affine\.for|scf\.for|affine\.par
 MLIR_PREFIX = {"affine.for": "for", "scf.for": "sfor", "affine.parallel": "par", "scf.parallel": "par"}
 
 
-def mlir_outline(text: str) -> list[tuple[str, int, str]]:
-    """One ``(label, depth, header)`` per loop of the MLIR ``text``, in preorder."""
-    rows: list[tuple[str, int, str]] = []
+class OutlineRow(NamedTuple):
+    """One loop of an outline: its label, the loops around it, and its bounds or header block."""
+
+    label: str
+    depth: int
+    header: str
+
+
+def mlir_outline(text: str) -> list[OutlineRow]:
+    """The loops of the MLIR ``text``, in preorder."""
+    rows: list[OutlineRow] = []
     counts: dict[str, int] = {}
     indents: list[int] = []
     for line in text.splitlines():
@@ -269,7 +267,7 @@ def mlir_outline(text: str) -> list[tuple[str, int, str]]:
             indents.pop()
         prefix = MLIR_PREFIX[found.group(2)]
         counts[prefix] = counts.get(prefix, -1) + 1
-        rows.append((f"{prefix}{counts[prefix]}", len(indents), found.group(3)))
+        rows.append(OutlineRow(f"{prefix}{counts[prefix]}", len(indents), found.group(3)))
         indents.append(indent)
     return rows
 
@@ -284,9 +282,9 @@ BLOCK = re.compile(r"^([\w.]+):")
 VECTOR = re.compile(r"<(\d+) x ")
 
 
-def llvm_outline(ir: Path, opt: str) -> list[tuple[str, int, str]]:
-    """One ``(label, depth, header)`` per loop of the LLVM ``ir``, in preorder: its header block and, when its header
-    computes on vectors, their widest lane count."""
+def llvm_outline(ir: Path, opt: str) -> list[OutlineRow]:
+    """The loops of the LLVM ``ir``, in preorder: each with its header block and, when its header computes on vectors,
+    their widest lane count."""
     done = sealed_probe([opt, "-passes=print<loops>", "-disable-output", str(ir)], timeout=PROBE_TIMEOUT_S)
     if done is None:
         raise PipelineError("print<loops> probe failed to run (missing tool or timeout)")
@@ -303,7 +301,7 @@ def llvm_outline(ir: Path, opt: str) -> list[tuple[str, int, str]]:
             block = start.group(1)
         for lanes in VECTOR.findall(line):
             widths[function, block] = max(widths.get((function, block), 1), int(lanes))
-    rows: list[tuple[str, int, str]] = []
+    rows: list[OutlineRow] = []
     for line in (done.stderr + done.stdout).splitlines():
         if heading := LOOPS_OF.search(line):
             function = heading.group(1)
@@ -311,9 +309,9 @@ def llvm_outline(ir: Path, opt: str) -> list[tuple[str, int, str]]:
             depth, header = loop.groups()
             lanes = widths.get((function, header), 1)
             vec = f" vec={lanes}" if lanes > 1 else ""
-            rows.append((f"loop{len(rows)}", int(depth) - 1, f"%{header}{vec}"))
+            rows.append(OutlineRow(f"loop{len(rows)}", int(depth) - 1, f"%{header}{vec}"))
     return rows
 
 
-def outline_text(rows: Sequence[tuple[str, int, str]]) -> str:
-    return "\n".join(f"{'  ' * depth}{label}: {header}" for label, depth, header in rows) or "(no loops)"
+def outline_text(rows: Sequence[OutlineRow]) -> str:
+    return "\n".join(f"{'  ' * row.depth}{row.label}: {row.header}" for row in rows) or "(no loops)"

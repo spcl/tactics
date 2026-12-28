@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import functools
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 
-from tactics.build.toolchain import Family
+from dace.codegen import cpf
+
+from tactics.build.toolchain import Backend, Family
 from tactics.records import Name
 
 
@@ -103,39 +105,24 @@ def flag_matrix(family: Family) -> list[Cell]:
     return list(cells.values())
 
 
-#: Device and host FP flags per mode a GPU kernel sweeps. ``--fmad`` fuses multiply-adds on the device. nvcc has
-#: no fast-math mode that matches the CPU one.
-CUDA_FP: dict[FpMode, list[str]] = {
-    FpMode.STRICT_IEEE: ["--fmad=false", "-Xcompiler=-ffp-contract=off"],
-    FpMode.CONTRACT_FMA: ["--fmad=true", "-Xcompiler=-ffp-contract=fast"],
+#: Device and host FP flags per mode a GPU kernel sweeps. On CUDA, ``--fmad`` fuses multiply-adds on the device, and
+#: nvcc has no fast-math mode that matches the CPU one. hipcc is clang, so one contraction switch covers both.
+DEVICE_FP: dict[Backend, dict[FpMode, list[str]]] = {
+    Backend.CUDA: {
+        FpMode.STRICT_IEEE: ["--fmad=false", "-Xcompiler=-ffp-contract=off"],
+        FpMode.CONTRACT_FMA: ["--fmad=true", "-Xcompiler=-ffp-contract=fast"],
+    },
+    Backend.HIP: {
+        FpMode.STRICT_IEEE: ["-ffp-contract=off"],
+        FpMode.CONTRACT_FMA: ["-ffp-contract=fast"],
+    },
 }
 
 
-def cuda_base_flags(build_flags: Sequence[str]) -> list[str]:
-    """``build_flags`` (what a CPF CUDA unit needs), then the prefix every GPU cell shares. ``NVTX_DISABLE`` keeps CUB's
-    NVTX out of the library, since its loader calls fail the judge's timer audit."""
-    return [*build_flags, "-O3", "-arch=native", "-Xcompiler=-fPIC", "-DNVTX_DISABLE", "-shared"]
-
-
-def gpu_flag_matrix(base_flags: Sequence[str], table: Mapping[FpMode, list[str]]) -> list[Cell]:
-    """The GPU cells: ``base_flags`` with each row of ``table`` (CUDA and HIP share the shape,
-    only the base and the table differ)."""
-    return [Cell(mode, CostModel.NONE, (*base_flags, *fp)) for mode, fp in table.items()]
-
-
-def cuda_flag_matrix(build_flags: Sequence[str]) -> list[Cell]:
-    """The cells of nvcc."""
-    return gpu_flag_matrix(cuda_base_flags(build_flags), CUDA_FP)
-
-
-#: What a CPF HIP unit needs (CPF names no build flags for its HIP dialect).
-HIP_BUILD_FLAGS: tuple[str, ...] = ("-std=c++20",)
-
-#: Device and host FP flags per mode a HIP kernel sweeps: hipcc is clang, so one contraction switch covers both.
-HIP_FP: dict[FpMode, list[str]] = {
-    FpMode.STRICT_IEEE: ["-ffp-contract=off"],
-    FpMode.CONTRACT_FMA: ["-ffp-contract=fast"],
-}
+def cuda_base_flags() -> list[str]:
+    """What a CPF CUDA unit needs, then the prefix every CUDA cell shares. ``NVTX_DISABLE`` keeps CUB's NVTX out of the
+    library, since its loader calls fail the judge's timer audit."""
+    return [*cpf.CUDA_BUILD_FLAGS, "-O3", "-arch=native", "-Xcompiler=-fPIC", "-DNVTX_DISABLE", "-shared"]
 
 
 @functools.lru_cache(maxsize=None, typed=True)
@@ -147,12 +134,21 @@ def hip_arch() -> str:
     return gfx
 
 
-def hip_base_flags(build_flags: Sequence[str] = HIP_BUILD_FLAGS) -> list[str]:
-    """``build_flags``, then the prefix every HIP cell shares, compiled for the bench's GFX target and never ``native``.
-    The probe needs a visible GPU (``rocminfo``), and a node without one needs ``HPCAGENT_BENCH_GFX`` set."""
-    return [*build_flags, "-O3", f"--offload-arch={hip_arch()}", "-fPIC", "-shared"]
+def hip_base_flags() -> list[str]:
+    """What a CPF HIP unit needs (CPF names no build flags for its HIP dialect), then the prefix every HIP cell shares,
+    compiled for the bench's GFX target and never ``native``. The probe needs a visible GPU (``rocminfo``), and a node
+    without one needs ``HPCAGENT_BENCH_GFX`` set."""
+    return ["-std=c++20", "-O3", f"--offload-arch={hip_arch()}", "-fPIC", "-shared"]
 
 
-def hip_flag_matrix(build_flags: Sequence[str] = HIP_BUILD_FLAGS) -> list[Cell]:
-    """The cells of hipcc."""
-    return gpu_flag_matrix(hip_base_flags(build_flags), HIP_FP)
+#: The flags every cell of a backend shares, composed when asked: HIP's probe the machine.
+DEVICE_BASE_FLAGS: dict[Backend, Callable[[], list[str]]] = {
+    Backend.CUDA: cuda_base_flags,
+    Backend.HIP: hip_base_flags,
+}
+
+
+def device_flag_matrix(backend: Backend) -> list[Cell]:
+    """The cells of nvcc or hipcc. A GPU cell has no cost model to sweep."""
+    base = DEVICE_BASE_FLAGS[backend]()
+    return [Cell(mode, CostModel.NONE, (*base, *fp)) for mode, fp in DEVICE_FP[backend].items()]

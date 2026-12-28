@@ -51,7 +51,7 @@ DEFAULT_LANES = 8
 MAX_TILE_DIMS = 3
 
 
-def tile_lanes(tile_sizes: Sequence[int]) -> tuple[int, ...] | str:
+def tile_lanes(tile_sizes: Sequence[int]) -> tuple[int, ...] | Refused:
     """The lanes per vectorized dimension, innermost last, or why ``tile_sizes`` gives none."""
     if not 1 <= len(tile_sizes) <= MAX_TILE_DIMS or any(size < 1 for size in tile_sizes):
         return Refused(
@@ -62,7 +62,7 @@ def tile_lanes(tile_sizes: Sequence[int]) -> tuple[int, ...] | str:
     return tuple(tile_sizes)
 
 
-def vectorize_config(isa: str, tile_sizes: Sequence[int]) -> VectorizeConfig | str:
+def vectorize_config(isa: str, tile_sizes: Sequence[int]) -> VectorizeConfig | Refused:
     """The vectorizer configuration for ``isa`` and ``tile_sizes``, or why there is none."""
     if isa not in ISAS:
         return Refused(f"isa takes one of {list(ISAS)}; not {isa!r}.", Refusal.ARGUMENT)
@@ -77,7 +77,11 @@ def vectorize_config(isa: str, tile_sizes: Sequence[int]) -> VectorizeConfig | s
     # which renders through the runtime header), so the kernel stays self-contained
     target = widest_function_isa() if ISAS[isa] is ISA.AUTO else ISAS[isa]
     # the tiles are expanded: the body is the ISA's tile functions over its intrinsics, as the C view prints it
-    return lanes if isinstance(lanes, str) else VectorizeConfig(widths=lanes, target_isa=target, expand_tile_nodes=True)
+    return (
+        lanes
+        if isinstance(lanes, Refused)
+        else VectorizeConfig(widths=lanes, target_isa=target, expand_tile_nodes=True)
+    )
 
 
 def shorter_than_lanes(entry: nodes.MapEntry, lanes: int) -> int | None:
@@ -88,7 +92,7 @@ def shorter_than_lanes(entry: nodes.MapEntry, lanes: int) -> int | None:
     return int(trips) if trips.is_number and int(trips) < lanes else None
 
 
-def vectorize_refusal(state: SDFGState, entry: nodes.MapEntry, config: VectorizeConfig) -> str | None:
+def vectorize_refusal(state: SDFGState, entry: nodes.MapEntry, config: VectorizeConfig) -> Refused | None:
     """Why :class:`VectorizeMap` cannot vectorize ``entry``, found on a copy of the whole program. None when it can."""
     if state.entry_node(entry) is not None:
         return Refused(

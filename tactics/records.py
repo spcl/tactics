@@ -60,7 +60,7 @@ class Refusal(Name):
 
 
 class Refused(str):
-    """A refusal's text with its class: a ``str``, so every caller of a planner's ``Rewrite | str`` reads the text."""
+    """A refusal's text with its class: a ``str``, so every caller of a planner reads it as the reason."""
 
     refusal: Refusal
 

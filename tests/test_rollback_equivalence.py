@@ -50,7 +50,7 @@ from tactics.answer_models import Move, MoveResult
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.categories import INVERSE
-from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, SIZED, config_names
+from tactics.stages.moves import ROLLBACK, SIZED, SPECS, config_names
 from tactics.stages.vectorize import VECTORIZE_DOALL
 
 #: Why the assumed precision moves of these tests keep results correct.
@@ -141,7 +141,7 @@ def uncovered_moves_after(session: Session, name: str, found: list[Outcome], out
     a kind only a move makes possible is covered one move deep. The exact inverse of ``outer`` is left out: the
     session answers it with ``rollback`` itself (its own test below)."""
     covered = {kind for _, kind, _, _ in found}
-    if MOVE_SHAPES.keys() <= covered | OWN_CASES.keys():
+    if SPECS.keys() <= covered | OWN_CASES.keys():
         return
     for move in session.list_moves():
         answered_by_rollback = move.kind == INVERSE.get(outer.kind) and move.kind not in SIZED
@@ -188,7 +188,7 @@ def test_rollback_after_any_move_gives_back_the_same_program_labels_and_tree(out
 def test_every_move_kind_is_applied_and_rolled_back_by_some_fixture(outcomes: list[Outcome]) -> None:
     covered = {kind for _, kind, _, _ in outcomes}
 
-    missing = set(MOVE_SHAPES) - covered - OWN_CASES.keys()
+    missing = set(SPECS) - covered - OWN_CASES.keys()
 
     assert not missing, f"no fixture program here applies {sorted(missing)}; add one"
     assert set(OWN_CASES.values()) <= set(globals()), "a kind's own case is missing"

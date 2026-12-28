@@ -21,7 +21,8 @@ from dace.memlet import Memlet
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion, SDFGState
 
-from tactics.answer_models import Device
+from tactics.answer_models import Device, Move
+from tactics.ir.introspect import Row
 from tactics.records import MoveStatus, Refused
 from tactics.session import Session
 from tactics.stages import feedback, performance, snapshot
@@ -109,7 +110,7 @@ def test_untile_for_refuses_rather_than_report_a_change_it_did_not_make(tmp_path
         for r in sut.sdfg.all_control_flow_regions(recursive=True)
         if isinstance(r, LoopRegion) and any(isinstance(b, LoopRegion) for b in r.nodes())
     ]
-    move = plan_move("untile-for", [(tiles, None)])
+    move = plan_move(Move(kind="untile-for", labels=()), [Row(tiles)])
     assert isinstance(move, Rewrite), move
     move.commit()
 

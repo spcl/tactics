@@ -23,8 +23,8 @@ from dace.transformation.passes.finalize.finalize import (
 )
 
 from tactics.answer_models import Device
+from tactics.build.toolchain import Backend
 from tactics.stages.canonicalize import Targets, canonicalize
-from tactics.stages.categories import Backend
 
 #: The expansions free of a vendor call, in the order tried: maps and tasklets, else a specialization into other
 #: library nodes (a matmul into a gemm), which are expanded in turn.
