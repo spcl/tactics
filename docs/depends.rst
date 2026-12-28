@@ -15,7 +15,7 @@ Kernel DAG
    exit: A <- extcall_doall10.A | program, B <- extcall_doall6.B | program
 
 - **Producers**: ``program`` (input or symbol), ``<kernel>.arg`` (kernel output) or ``host:<state>`` (host write).
-- **Granularity**: whole containers. A view counts as its root array.
+- **Granularity**: whole containers. A write replaces all of one. A view counts as its root array.
 - **Control flow**: branches merge producers. Loops repeat until stable and mark carried edges ``[carried: <loop>]``.
 - **Refusals**: ``UnsupportedProgram`` for ``Reference`` containers, unbound views, nested kernels, a missing
   ``abi_order`` or unknown control flow.
