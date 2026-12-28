@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The work and depth of a program's tree rows (DaCe's work-depth analysis) and their text, each under a time budget."""
+"""Work and depth of the tree rows, from DaCe's analysis, and their text. Each runs under a time budget."""
 
 from __future__ import annotations
 
@@ -22,9 +22,8 @@ from tactics.ir.loops import at_full_count
 WorkDepth = dict[str, tuple[sympy.Expr, sympy.Expr]]
 #: Wall-clock seconds DaCe's work-depth pass may take before the tree prints without costs.
 WORK_DEPTH_BUDGET_S = 60
-#: What the work-depth pass raises on a program it cannot cost: SymPy recursion on large nests, an unorderable NaN. An
-#: unbounded loop below the top of an SDFG (looked up among the top-level blocks), a loop inside an uncounted one (no
-#: range recorded for it), a WCR memlet whose subset is its other subset, SymPy's ``simplify`` on some sums of a tiled loop.
+#: What the work-depth pass raises on a program it cannot cost, such as SymPy recursion on large nests or an unbounded
+#: inner loop.
 WORK_DEPTH_FAILURES = (
     RecursionError,
     ValueError,
@@ -47,8 +46,8 @@ class WorkDepthTimeout(Exception):
 
 @contextlib.contextmanager
 def time_budget(seconds: int) -> Iterator[None]:
-    """Raise :class:`WorkDepthTimeout` in the body after ``seconds``. Only the main thread can be interrupted by a
-    signal, so elsewhere the body runs unbounded."""
+    """Raise :class:`WorkDepthTimeout` in the body after ``seconds``. Signals reach only the main thread, so other
+    threads run without a limit."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
@@ -72,8 +71,7 @@ SYMPY_FAILURES = (TypeError, ValueError, AttributeError, NotImplementedError, Re
 COST_DIGITS = 3
 
 
-#: What a cost reads from the program's data rather than its sizes: an array element (``neighbor_counts[i]``) or a
-#: member. A sum over such terms has one term per element once its bounds are numbers.
+#: Cost terms that read program data: an array element or a member. A sum over them has one term per element.
 DATA_TERMS: tuple[type, ...] = (sympy.Indexed, dace.symbolic.Subscript, dace.symbolic.Attr, AppliedUndef)
 
 #: Wall-clock seconds evaluating one cost at the sizes may take before it prints as its formula.
@@ -81,8 +79,8 @@ COST_BUDGET_S = 5
 
 
 def data_sums(cost: sympy.Basic) -> list[sympy.Basic]:
-    """The sums and products in ``cost`` whose terms read the program's data, outermost first (``xreplace`` takes
-    an outer one whole, so an inner one never appears in the result)."""
+    """The sums and products of ``cost`` that read program data, outermost first. ``xreplace`` then takes an outer
+    one whole."""
     return [
         term
         for term in sympy.preorder_traversal(cost)
@@ -91,8 +89,8 @@ def data_sums(cost: sympy.Basic) -> list[sympy.Basic]:
 
 
 def cost_text(expr: object, facts: dace.symbolic.Facts, sizes: Mapping[str, object]) -> str:
-    """Simplify ``expr`` under ``facts`` and evaluate at ``sizes`` to :data:`COST_DIGITS` digits, keeping unknown
-    symbols and data-dependent sums (:func:`data_sums`) symbolic to avoid combinatorial expansion."""
+    """Simplify ``expr`` under ``facts`` and evaluate it at ``sizes``. Unknown symbols and data sums
+    (:func:`data_sums`) stay symbolic, because expanding them explodes."""
     cost = sympy.sympify(expr)
     with contextlib.suppress(*SYMPY_FAILURES, WorkDepthTimeout), time_budget(COST_BUDGET_S):
         cost = dace.symbolic.simplify(cost, facts)
@@ -113,8 +111,8 @@ def cost_text(expr: object, facts: dace.symbolic.Facts, sizes: Mapping[str, obje
 
 
 def guarded_work_depth(sdfg: dace.SDFG) -> tuple[WorkDepth, str | None]:
-    """:func:`program_work_depth`, or no costs and why, when the pass raises or outlasts :data:`WORK_DEPTH_BUDGET_S`.
-    Costs only annotate the tree, so a program DaCe cannot cost still gets one."""
+    """:func:`program_work_depth`, or no costs and the reason when the pass fails or times out. The tree still
+    prints."""
     try:
         with time_budget(WORK_DEPTH_BUDGET_S):
             return program_work_depth(sdfg), None
@@ -125,8 +123,7 @@ def guarded_work_depth(sdfg: dace.SDFG) -> tuple[WorkDepth, str | None]:
 
 
 def program_work_depth(sdfg: dace.SDFG) -> WorkDepth:
-    """Work and depth of every loop, state, map and nested SDFG of ``sdfg``, by one pass of DaCe's analysis (which
-    works on a copy)."""
+    """Work and depth of every loop, state, map and nested SDFG of ``sdfg``, from one pass over a copy."""
     found: WorkDepth = {}
     # analyze_sdfg annotates its map as str -> Expr, but stores (work, depth) pairs
     work_depth.analyze_sdfg(

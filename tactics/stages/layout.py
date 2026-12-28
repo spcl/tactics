@@ -132,7 +132,7 @@ def layout_operation(op: Operation, program: dace.SDFG, distributed: frozenset[s
 def argument_operation(op: Operation, program: dace.SDFG, distributed: frozenset[str] = frozenset()) -> Operation:
     """``op``, which names an argument of ``program`` (the program before its first request), none of
     ``distributed``: the bench splits those over the ranks along their own axes, and a permutation would have to
-    permute its split too (``docs/design/comm-nodes.rst``, section 6)."""
+    permute its split too (``docs/design/comm-nodes.rst``, section 5)."""
     names = set(arguments(program))
     named = arrays_named(op, program)
     if not named <= names:

@@ -1,8 +1,7 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Generate the move reference from the registry: ``docs/moves.rst`` (one row per move kind) and the tactics skill
-page as the prompt carries it (``plugin/tactics/prompt/skill/<page>.md``): the page without its frontmatter, then the
-kinds a setup offers, one compact line each. A test regenerates them and compares, so none drifts.
+"""Generate ``docs/moves.rst`` and the prompt's skill pages (``plugin/tactics/prompt/skill/<page>.md``) from the move
+registry. A test compares them, so they cannot drift.
 
     python scripts/gen_moves_doc.py
 """
@@ -23,10 +22,8 @@ from tactics.stages.phases import PHASE_ORDER, PhaseName
 DOC = REPO_ROOT / "docs" / "moves.rst"
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
 SKILL = PLUGIN / "prompt" / "skill-source.md"
-#: The skill page as the prompt carries it: the page's file name (in :data:`PAGES_DIR`), what it switches off, whether
-#: it lists the GPU moves (a CPU packet's session offers none) and the phases its agent runs (the kinds of the others
-#: are not offered). A packet's skill overlay names the page of its ``TACTICS_DISABLED_MOVES``, target and
-#: ``TACTICS_AGENT_PHASES``. Every page leaves communication off, as a session of a one-node bench does.
+#: Page name -> what it switches off, whether it lists GPU moves and the agent's phases. A packet's skill overlay
+#: names its page. Every page leaves communication off, as a one-node session does.
 ALL_PHASES = frozenset(PhaseName) - {PhaseName.SCHEDULE}
 NO_NUMERICS = frozenset({"numerics", "communication"})
 PAGES: dict[str, tuple[frozenset[str], bool, frozenset[PhaseName]]] = {
@@ -126,10 +123,8 @@ def drop_unoffered(line: str, unoffered: OrderedSet[str]) -> str | None:
 
 
 def prompt_page(disabled: frozenset[str], gpu: bool, phases: frozenset[PhaseName]) -> str:
-    """The skill page without its frontmatter, then one ``list_move_kinds`` line per
-    kind that :func:`tactics.server.kinds_offered` offers a session with these switched-off moves, ``gpu`` target
-    and agent ``phases``. A table row of the page keeps only the offered kinds it names and is left out when it names
-    none; the text of :data:`ONLY_SPAN` stays only on the pages it is for."""
+    """The skill page, then one line per kind such a session offers. Table rows keep offered kinds only.
+    :data:`ONLY_SPAN` text stays on its own pages."""
     offered = kinds_offered(disabled, gpu, phases, PAGE_BACKEND)
     lines = [kind.line() for kind in offered]
     offered_kinds = OrderedSet(kind.kind for kind in offered)

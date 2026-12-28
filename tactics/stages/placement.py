@@ -220,7 +220,7 @@ def offload_kernel_bodies(sdfg: dace.SDFG) -> None:
                 continue
             storage, desc = state.sdfg.arrays[data].storage, body.arrays[conn]
             if isinstance(desc, dace.data.Scalar) and storage in GPU_RESIDENT_STORAGES:
-                # DaCe's offloading sees host reads of a device length-1 array, never of a device Scalar (#93)
+                # DaCe's offloading sees host reads of a device length-1 array, never of a device Scalar
                 body.arrays[conn] = dace.data.Array(desc.dtype, (1,), storage=storage)
             else:
                 desc.storage = storage

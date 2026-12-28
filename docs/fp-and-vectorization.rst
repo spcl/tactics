@@ -4,15 +4,15 @@
 FP modes and vectorization
 ==========================
 
-By default, compiler auto-vectorization handles SIMD: Stage 5 emits CPF loops and Stage 6 sweeps compiler, FP mode, and
-vectorizer cost model (``tactics/build/flags.py``). On request, ``vectorize-doall`` rewrites a single doall into
-explicit ISA SIMD tiles via DaCe (verified at whole-program level since its C++ body has no Python oracle).
+By default, the compiler vectorizes. Stage 6 tries compilers, FP modes and vectorizer cost models
+(``tactics/build/flags.py``). The move ``vectorize-doall`` instead rewrites one doall into SIMD tiles of one ISA. Its
+C++ body has no Python oracle, so only the whole program checks it.
 
 FP modes
 --------
 
-``FpMode`` defines three modes, strictest first (GPU sweeps use ``strict-ieee`` and ``contract-fma`` only; oneAPI
-sets an explicit model because it defaults to fast-math):
+``FpMode`` has three modes, strictest first. GPU sweeps use only ``strict-ieee`` and ``contract-fma``. oneAPI gets
+an explicit model in every mode, because its own default is fast math.
 
 .. list-table::
    :header-rows: 1
@@ -37,14 +37,12 @@ sets an explicit model because it defaults to fast-math):
 Grading
 -------
 
-``tactics/build/grading.py`` grades kernel outputs with HPCAgent-Bench's ``compare_arrays``, precision tolerance bands,
-and FP check knobs, including the reassociation floor ``eps_acc * sqrt(l)``. Because kernel outputs are often transients
-not named in the benchmark spec, ``tactics/ir/accumulation.py`` derives each output's accumulation length ``l`` from the
-kernel SDFG (counting self-updating write chains, falling back to the largest input array extent when uncountable). If
-the floor exceeds the tolerance band, grading defers to the whole-program check.
+``tactics/build/grading.py`` grades kernel outputs with ``compare_arrays`` of HPCAgent-Bench and its tolerance bands.
+The bands include an error floor that grows with the accumulation length. ``tactics/ir/accumulation.py`` derives that
+length from the kernel SDFG, because many kernel outputs are temporaries the bench does not know. If the floor exceeds
+the band, only the whole program grades the output.
 
 Vectorizer cost models
 ----------------------
 
-``COST_MODELS`` sweeps ``default`` (compiler default), ``cheap`` (GCC ``-fvect-cost-model=cheap``, deduplicated onto
-``default`` for other compilers), and ``no-vec`` (scalar baseline).
+``COST_MODELS`` has ``default``, ``cheap`` (GCC only) and ``no-vec``, the scalar baseline.

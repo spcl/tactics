@@ -136,6 +136,7 @@ from tactics.stages.vectorize import (
     vectorize_config,
     vectorize_refusal,
 )
+from tactics.wire import UNDO_DEPTH
 
 RUN_ON_KINDS = frozenset(
     {MoveName.RUN_ON_CPU, MoveName.RUN_ON_GPU, MoveName.RUN_ON_CPU_PERSISTENT, MoveName.RUN_ON_GPU_PERSISTENT}
@@ -1037,7 +1038,6 @@ ROW_KEYWORDS: dict[type | tuple[type, ...], str] = {
     RUN_ROW: "for|state|doall",
     ANCHOR_ROW: "state|doall",
 }
-# candidate rows per kind; plan_move judges them
 
 
 def every_region_block[B: ControlFlowBlock](sdfg: dace.SDFG, kind: type[B]) -> Iterator[B]:
@@ -1679,7 +1679,7 @@ SPECS: dict[str, MoveSpec] = {
         does="the temporary is allocated per scope, once per call, or once across calls.",
     ),
     MoveName.ROLLBACK: MoveSpec(
-        runs="the session's history (the last 8 changes)",
+        runs=f"the session's history (the last {UNDO_DEPTH} changes)",
         does="back to the program before the last move or default stage.",
     ),
     MoveName.STAGE_LOADS_SHARED: MoveSpec(

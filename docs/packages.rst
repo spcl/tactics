@@ -4,7 +4,7 @@
 Packages
 ========
 
-Tactics sits at the top of a strict dependency hierarchy. Packages may only import packages above them.
+Tactics sits at the bottom of the dependency tree. A package imports only packages above it.
 
 .. code-block:: text
 
@@ -36,7 +36,7 @@ Tactics sits at the top of a strict dependency hierarchy. Packages may only impo
 Rules
 -----
 
-- **Acyclic imports**: ``hpcagent-bench`` never imports ``dace-tactics`` (it discovers ``plugin/tactics`` via
-  ``HPCAGENT_BENCH_USER_PLUGIN_DIRS``), and ``dace-relayout`` never imports ``fp-arena``.
-- **Release order**: ``dace-extended`` -> ``dace-fortran`` -> ``dace-relayout`` -> ``fp-arena`` -> ``hpcagent-bench`` ->
-  ``dace-tactics``. Each package pins minimum (``>=``) floors to the latest releases (``helpers/release_patch.sh``).
+- **No cycles.** ``hpcagent-bench`` never imports ``dace-tactics``. It finds ``plugin/tactics`` through
+  ``HPCAGENT_BENCH_USER_PLUGIN_DIRS``. ``dace-relayout`` never imports ``fp-arena``.
+- **Release order.** ``dace-extended``, ``dace-fortran``, ``dace-relayout``, ``fp-arena``, ``hpcagent-bench``, then
+  ``dace-tactics``. Each package requires at least the latest releases (``helpers/release_patch.sh``).

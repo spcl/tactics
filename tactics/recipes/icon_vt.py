@@ -1,8 +1,9 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The ICON velocity_tendencies recipe as session moves: layout permutation, config propagation, the default moves,
-perfect nests on a GPU or tiling on a CPU, lifted and persistent temporaries, then scopes and placement. No array changes
-its element type: index-set compression and integer narrowing are not part of it."""
+"""The ICON velocity_tendencies recipe as session moves.
+
+It permutes layouts, propagates the config, runs the default moves, builds perfect nests (GPU) or tiles (CPU), lifts
+temporaries, then sets scopes and placement. No array changes its element type."""
 
 from __future__ import annotations
 
@@ -72,8 +73,7 @@ class RecipeReport:
 
 
 def program_lifetime_arrays(sdfg: SDFG) -> list[str]:
-    """The temporaries the GPU recipe keeps across calls: those of ``sdfg`` itself, and those of its nests allocated
-    once per call, registers left out."""
+    """The temporaries the GPU recipe keeps across calls, without registers."""
     names = OrderedSet(
         name
         for graph in sdfg.all_sdfgs_recursive()
@@ -86,8 +86,8 @@ def program_lifetime_arrays(sdfg: SDFG) -> list[str]:
 
 
 def run_storage_moves(session: Session, persistent: bool) -> list[RecipeStep]:
-    """Lift every temporary ``lift-transient`` lists, then, when ``persistent``, keep every temporary allocated once
-    per call across calls with ``set-lifetime``: the moves' own checks decide what is legal."""
+    """Apply every listed ``lift-transient``. With ``persistent``, also apply ``set-lifetime`` to the temporaries.
+    The moves decide what is legal."""
     steps: list[RecipeStep] = []
     lifted: list[str] = []
     while listed := session.list_moves(MoveName.LIFT_TRANSIENT):
@@ -118,8 +118,8 @@ def run_storage_moves(session: Session, persistent: bool) -> list[RecipeStep]:
 
 
 def next_perfect_nest_move(session: Session, depth: int) -> Move | None:
-    """The next move that takes a top-level doall of fewer than ``depth`` dimensions around other doalls towards one
-    doall over all of them, or ``None`` when no such doall takes one."""
+    """The next move that helps a top-level doall of fewer than ``depth`` dimensions become a perfect nest, or
+    ``None``."""
     for label, (row, state) in session.row_index().items():
         if not isinstance(row, nodes.MapEntry) or state is None or state.entry_node(row) is not None:
             continue
@@ -141,8 +141,8 @@ def next_perfect_nest_move(session: Session, depth: int) -> Move | None:
 
 
 def run_perfect_nests(session: Session, depth: int = 3) -> RecipeStep:
-    """Make each top-level doall around other doalls one doall over up to ``depth`` dimensions (levels, blocks and
-    cells, as OpenACC collapses them): a GPU kernel over the levels alone has a hundred threads."""
+    """Collapse each top-level doall nest up to ``depth`` dimensions, because a GPU kernel over one level has too few
+    threads."""
     done: list[str] = []
     while (move := next_perfect_nest_move(session, depth)) is not None:
         res = session.apply_move(move.kind, move.labels, container=move.container)
@@ -163,9 +163,9 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
         for name, order in cfg.layout_permutations.items():
             if name in session.sdfg.arrays:
                 res = session.apply_move(
-                    "relayout", (), operation={"action": "permute", "array": name, "order": list(order)}
+                    MoveName.RELAYOUT, (), operation={"action": "permute", "array": name, "order": list(order)}
                 )
-                if res.status.name == "APPLIED":
+                if res.status is MoveStatus.APPLIED:
                     applied_layouts.append(name)
                 else:
                     refused.append(f"{name}: {res.reason}")
@@ -186,7 +186,7 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
         steps.append(
             RecipeStep(
                 "config-prop",
-                "applied" if res.status.name == "APPLIED" else "skipped",
+                "applied" if res.status is MoveStatus.APPLIED else "skipped",
                 f"{res.status.name.lower()}: {res.reason}",
             )
         )
@@ -206,8 +206,8 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
                 ndim = len(obj.map.params)
                 if ndim >= len(cfg.tile_sizes):
                     sizes = list((1,) * (ndim - len(cfg.tile_sizes)) + cfg.tile_sizes)
-                    res = session.apply_move("tile-doall", (label,), tile_sizes=sizes)
-                    if res.status.name == "APPLIED":
+                    res = session.apply_move(MoveName.TILE_DOALL, (label,), tile_sizes=sizes)
+                    if res.status is MoveStatus.APPLIED:
                         tiled_labels.append(label)
         steps.append(
             RecipeStep(
@@ -224,7 +224,7 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
     steps.append(
         RecipeStep(
             "scopes-and-placement",
-            "applied" if placed.status.name == "APPLIED" else "skipped",
+            "applied" if placed.status is MoveStatus.APPLIED else "skipped",
             f"{placed.status.name.lower()}: {placed.reason}",
         )
     )

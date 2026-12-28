@@ -3,13 +3,12 @@
 
 # Samples
 
-Each sample runs as shown on a Linux checkout set up as in the
-[README](https://github.com/spcl/tactics#install-and-test). Outputs are from a CPU run.
+Set up a Linux checkout as the [README](https://github.com/spcl/tactics#install-and-test) says. Each sample then runs
+as shown. The outputs come from a CPU run. Times and the winning variant differ per machine.
 
 ## 1. A session over a DaCe program
 
-A `Session` owns one SDFG and walks it through the seven [stages](stages.rst). Every stage has a default, so the
-calls below are all a program needs.
+A `Session` owns one SDFG and takes it through the seven [stages](stages.rst). Every stage has a default.
 
 ```python
 import dace
@@ -38,11 +37,11 @@ SDFG 'scale_shift'
 `- state1  doalls=1  reads=['A'] writes=['B']
 ```
 
-The two loops are one doall: canonicalization fuses, and runs nothing after its fusion.
+Canonicalization fused the two loops into one doall.
 
 ## 2. Read the tree and apply a move
 
-Rows print collapsed. `expand` opens them, and `list_moves` names every legal move with the labels it takes.
+Rows print closed. `expand` opens them. `list_moves` names every legal move and its labels.
 
 ```python
 session.expand(["state1"])
@@ -65,14 +64,14 @@ SDFG 'scale_shift'
          : B[i] = tmp2 + 1.0
 ```
 
-The new rows get the fresh labels `doall3` and `doall4`, and `doall2` is retired. A move that does not apply
-returns its refusal and leaves the program unchanged. `session.undo()` takes back the last move. The
-[move kinds](moves.rst) page lists every kind and its arguments, and [the structure tree](ir.rst) defines the rows.
+The new rows have the new labels `doall3` and `doall4`. The label `doall2` is retired. A move that does not apply
+returns a refusal and changes nothing. `session.undo()` takes back the last move. [Move kinds](moves.rst) lists every
+move and its arguments. [The structure tree](ir.rst) defines the rows.
 
 ## 3. Kernels, placement, and variants
 
-Stage 3 cuts the program into kernels, stage 4 places each kernel on a device, and stage 6 builds and times every
-compiler configuration and links the fastest one that matches the kernel's oracle.
+Stage 3 cuts the program into kernels. Stage 4 puts each kernel on a device. Stage 6 builds and times every variant.
+It links the fastest one that matches the oracle.
 
 ```python
 print([kernel.name for kernel in session.default_scopes()])
@@ -91,26 +90,25 @@ kernel times: extcall_doall3 5.3 us
 no hints: every kernel is correct and nothing stands out.
 ```
 
-`set_scope` and `unset_scope` replace the default scopes, `place` takes a `{kernel: device}` mapping, and
-`write_kernel` swaps in hand-written kernel source checked against the oracle. See [stages](stages.rst).
+`set_scope` and `unset_scope` change the default scopes. `place` takes a `{kernel: device}` mapping. `write_kernel`
+replaces a kernel source and checks it against the oracle. See [stages](stages.rst).
 
 ## 4. A bench kernel from start to submission
 
 [examples/quickstart.py](https://github.com/spcl/tactics/blob/main/examples/quickstart.py) loads an HPCAgent-Bench
-kernel, runs every stage default, and saves the tree, kernels, generated program, sweep winners, and feedback.
+kernel and runs every default. It saves the tree, the kernels, the program, the winners and the feedback.
 
 ```bash
 python examples/quickstart.py --device cpu --out quickstart_out
 python examples/quickstart.py --device gpu --kernel jacobi_1d --out quickstart_jacobi
 ```
 
-A session started from a bench kernel can build the bench submission: `session.finalize()` returns the library to
-submit and the source the library was built from.
+A session of a bench kernel also builds the bench submission. `session.finalize()` returns the library and its source.
 
 ## 5. A reference solution
 
-A reference solution is a short script that picks moves by what they read and write, without row labels, so the
-solution survives label changes. `python -m tactics.replay` replays the script against the default pipeline.
+A reference solution is a short script. It picks moves by what they read and write, not by label. It therefore
+survives label changes. `python -m tactics.replay` compares it with the default pipeline.
 
 ```python
 from tactics.replay import Context, Script
@@ -131,7 +129,7 @@ python -m tactics.replay reference_solutions/tsvc_2_s231.py --config cpu:8:S
 
 ## 6. Tactics for an agent
 
-The same calls reach an agent as tools. Through HPCAgent-Bench, point the bench at the plugin and pick a packet:
+An agent makes the same calls as tools. For HPCAgent-Bench, point the bench at the plugin and pick a packet:
 
 ```bash
 export HPCAGENT_BENCH_USER_PLUGIN_DIRS="$PWD/plugin/tactics"
@@ -145,5 +143,5 @@ Without the bench, `tactics-mcp` serves the tools over stdio for any MCP client:
 tactics-mcp jacobi_1d --preset S --datatype float64
 ```
 
-[Phases](phases.rst) lists which tools each phase offers, and the [plugin record](plugin-record.rst) describes what
-an episode stores.
+[Phases](phases.rst) lists the tools of each phase. The [plugin record](plugin-record.rst) describes what an episode
+stores.

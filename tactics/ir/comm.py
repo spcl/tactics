@@ -56,8 +56,7 @@ REQUEST = "_request"
 
 
 def program_states(sdfg: dace.SDFG) -> list[SDFGState]:
-    """Every state of ``sdfg``, nested SDFGs included: a request forwarded through a copy in a nest, or waited on
-    there, is still the program's communication."""
+    """Every state of ``sdfg``, nested SDFGs included, because a nest may forward or await a request."""
     return [block for block in sdfg.all_control_flow_blocks(recursive=True) if isinstance(block, SDFGState)]
 
 
@@ -115,8 +114,7 @@ def with_viewed(block: ControlFlowBlock, names: set[str]) -> set[str]:
 
 
 def buffers(state: SDFGState, node: nodes.Node) -> tuple[frozenset[str], frozenset[str]]:
-    """What ``node`` sends and receives: the containers it reads and writes, its request, peer and tag left out. MPI
-    reads a peer and a tag when the call is made, so only the buffers stay in flight until the wait."""
+    """The buffers ``node`` sends and receives. MPI reads peer and tag at the call, so only buffers stay in flight."""
     sent = frozenset(
         container(state, e.src, str(e.data.data))
         for e in state.in_edges(node)
@@ -140,10 +138,8 @@ def requests_of(state: SDFGState, node: nodes.Node, written: bool) -> frozenset[
 
 
 def forwarded(sdfg: dace.SDFG, names: frozenset[str]) -> frozenset[str]:
-    """``names`` and every container a code node forwards one of them into, transitively: the frontend writes a
-    request into a scalar that a copy, or an assignment tasklet (``__out = __inp``), then stores into the request
-    array the wait reads. Any code node that reads one counts, which may add containers and is safe: more buffers
-    stay in flight."""
+    """``names`` and every container a code node forwards them into. The frontend writes a request into a scalar and a
+    copy or tasklet stores it into the request array. Every reading code node counts. Extra containers are safe."""
     flow: nx.DiGraph[str] = nx.DiGraph()
     flow.add_nodes_from(names)
     for state in program_states(sdfg):
@@ -220,9 +216,8 @@ def forwarded_stored_requests(sdfg: dace.SDFG, reached: frozenset[str]) -> list[
 
 
 def written_requests(sdfg: dace.SDFG, state: SDFGState, start: nodes.Node) -> list[StoredRequest]:
-    """Where ``start``'s request ends up, and where it is stored there: what it writes through ``_request`` (in its
-    own state), and every element a code node or a copy then stores it into, transitively, as :func:`forwarded`
-    follows it by container."""
+    """Every place ``start``'s request is stored: its ``_request`` writes, then every copy of it, as
+    :func:`forwarded` follows them."""
     reached = forwarded(sdfg, requests_of(state, start, written=True))
     return direct_stored_requests(state, start) + forwarded_stored_requests(sdfg, reached)
 
@@ -235,8 +230,8 @@ def read_requests(state: SDFGState, wait: nodes.Node) -> list[RequestRange]:
 
 
 def same_request(sdfg: dace.SDFG, written: RequestRange, read: RequestRange) -> bool:
-    """Whether a start that writes ``written`` may be the one a wait reading ``read`` completes: same container, and
-    elements that overlap or cannot be told apart."""
+    """Whether a wait reading ``read`` may complete the start writing ``written``: same container, and elements that
+    overlap or are unknown."""
     if written.container != read.container:
         return False
     if written.elements is None or read.elements is None:
@@ -273,10 +268,9 @@ class LoopEnds:
 
 
 def control_flow(sdfg: dace.SDFG) -> FlowEdges:
-    """The program's control flow over its states, every region flattened: a loop is a head that enters its body or
-    goes on after the loop (a zero-trip loop runs no body), and each end of the body steps back to the head. A branch
-    forks into each body and joins after them, or past them without an ``else``. A ``break`` goes on after its loop,
-    a ``continue`` steps to the head, and nothing follows a ``return``."""
+    """The control flow over all states, with every region flattened. A loop head enters the body or skips the loop. The
+    end of the body steps back to the head. A branch forks and joins, and skips all bodies without an ``else``.
+    ``break`` leaves the loop, ``continue`` goes to the head and nothing follows ``return``."""
     successors: FlowEdges = {}
 
     def link(source: FlowNode, target: FlowNode, step: bool) -> None:
@@ -346,9 +340,8 @@ class Completion:
 
 
 def completing(sdfg: dace.SDFG, written: list[StoredRequest]) -> dict[int, Completion]:
-    """Each state (by ``id``) holding a ``WAIT`` that reads an element of ``written``, with its :class:`Completion`:
-    once a path has stored the request in one of the containers, the wait there completes it, and a store in the
-    wait's own state that feeds the wait counts as stored."""
+    """Each state (by ``id``) with a wait that reads an element of ``written``, and its :class:`Completion`. A store
+    in the wait's own state that feeds the wait counts."""
     found: dict[int, Completion] = {}
     for state in program_states(sdfg):
         for node in state.nodes():
@@ -402,11 +395,9 @@ def collect_between(
 def paths_between(
     sdfg: dace.SDFG, start: SDFGState, wait: SDFGState, written: list[StoredRequest]
 ) -> list[tuple[SDFGState, bool]] | None:
-    """The states a path runs from ``start`` until ``wait`` completes the request it stores (``written``), each with
-    whether a loop stepped on the way (its subsets then name other elements than at ``start``). ``None`` when no
-    path reaches ``wait`` with the request stored where it reads. A path ends at any other wait that completes the
-    request first, and a wait reached before the request is stored where it reads does not complete it. A state
-    that holds both the start and the wait reaches itself."""
+    """The states between ``start`` and ``wait``, each with whether a loop stepped on the way. After a step, subsets
+    name other elements. ``None`` when no path reaches ``wait`` with the request (``written``) stored where it reads.
+    A path ends at another wait that completes the request first. ``start`` in the wait's own state gives ``[]``."""
     if start is wait:
         return []
     successors = control_flow(sdfg)
@@ -438,12 +429,8 @@ def paths_between(
 
 
 def starts_of(sdfg: dace.SDFG, state: SDFGState, wait: nodes.Node) -> list[tuple[SDFGState, nodes.Node]]:
-    """The ``START`` rows ``wait`` completes (design, section 2): those that store a request in an element ``wait``
-    reads (``Wait(req[2])`` completes only the start stored in ``req[2]``), directly or through copies, and whose
-    request reaches ``wait`` along the control flow, stored where it reads, with no other wait completing it first.
-    A start in a loop reaches a wait at the head of the next step. One before a loop reaches a wait after it through
-    a zero-trip loop. Where an element cannot be told, through a view or an unknown index, every start writing the
-    array counts, which keeps more buffers in flight and is safe."""
+    """The starts ``wait`` completes (design, section 2): their request reaches an element ``wait`` reads, and no other
+    wait completes it first. An unknown element counts every start of the array, which is safe."""
     reads = read_requests(state, wait)
     found = []
     for other in program_states(sdfg):
@@ -477,9 +464,8 @@ REDUCTIONS = (Allreduce, Reduce, ReduceScatter)
 
 
 def literal(sdfg: dace.SDFG, name: str) -> str | None:
-    """The constant that the one write of transient ``name`` stores, when that write is a tasklet without inputs
-    (the frontend's ``__out = 0`` for a literal tag, in any state once canonicalization has split them), else
-    ``None``."""
+    """The constant of transient ``name`` when its one write is a tasklet without inputs, such as a literal tag.
+    Otherwise ``None``."""
     desc = sdfg.arrays.get(name)
     if desc is None or not desc.transient:
         return None
@@ -497,8 +483,8 @@ def literal(sdfg: dace.SDFG, name: str) -> str | None:
 
 
 def operand(state: SDFGState, edge: MultiConnectorEdge) -> str:
-    """What a peer or tag connector is passed: a literal, else its container, with the element when the container
-    holds more than one. The size is the viewed container's, never the view's."""
+    """What a peer or tag connector gets: a literal, or its container with the element. The size is that of the
+    viewed container."""
     value = literal(state.sdfg, str(edge.data.data))
     if value is not None:
         return value
@@ -513,16 +499,14 @@ def operand(state: SDFGState, edge: MultiConnectorEdge) -> str:
 
 
 def shown_requests(sdfg: dace.SDFG, state: SDFGState, node: nodes.Node) -> list[str]:
-    """The requests a ``START`` row prints: the containers a copy forwards its request into (the frontend writes it
-    into a scalar first), else the one it writes."""
+    """The requests a start row prints: the containers its request is forwarded to, else the one it writes."""
     direct = requests_of(state, node, written=True)
     return sorted((forwarded(sdfg, direct) - direct) or direct)
 
 
 def comm_fields(state: SDFGState, node: nodes.Node) -> list[str]:
-    """The fields a communication row adds after its reads and writes (design, section 2): ``request=`` on a start,
-    ``completes=`` on a wait, the peer and tag of a point-to-point row, the operator of a reduction. A ``QUERY``
-    row has none."""
+    """The extra fields of a communication row (design, section 2): ``request=``, ``completes=``, peer, tag and
+    reduction operator. A query row has none."""
     kind = comm_class(node)
     if kind in (None, CommClass.QUERY):
         return []
@@ -546,8 +530,8 @@ def exchanged(state: SDFGState, node: nodes.Node) -> tuple[list[str], list[str]]
 
 
 def comm_line(state: SDFGState, node: nodes.LibraryNode) -> str:
-    """A communication row: ``COMM`` in place of ``LIBNODE``, the buffers it sends (``reads``) and receives
-    (``writes``) without its request, peer and tag, then :func:`comm_fields`. Empty lists are left out."""
+    """The line of a communication row: the sent buffers as ``reads``, the received ones as ``writes``, then
+    :func:`comm_fields`."""
     parts = [f"{node.label}  COMM {type(node).__name__} [{node.implementation or 'auto'}]"]
     if comm_class(node) is CommClass.QUERY:
         return parts[0]
@@ -611,9 +595,8 @@ class Place(Name):
 
 
 def motion_refusal(node: nodes.Node, state: SDFGState, target: ControlFlowBlock, place: Place) -> Refused | None:
-    """Why moving the communication row ``node`` to ``place`` at ``target`` changes what the
-    program communicates, before the crossed blocks are known: R4 (a fixed row stays), R2 (a row keeps its region) and
-    ``lib-into`` (a row keeps a state of its own). ``None`` for a ``QUERY``, which moves like any call."""
+    """Why the move changes the communication, before the crossed blocks are known. A fixed row stays (R4), a row
+    keeps its region (R2) and its own state (``lib-into``). A query moves freely."""
     kind = comm_class(node)
     if kind in (None, CommClass.QUERY):
         return None
@@ -648,12 +631,11 @@ def crossing_refusal(node: nodes.Node, block: ControlFlowBlock) -> Refused | Non
 
 @dataclass(frozen=True, slots=True)
 class Skeleton:
-    """The communication skeleton of one region (design, section 4): its kind (``top``, ``for``, ``while``, ``if``,
-    ``branch``, ``region``), its iteration range or condition with the loop variable renamed away, its rows other than
-    ``WAIT`` in program order (sub-regions holding rows in their place), and the completions of its blocking rows and
-    ``WAIT`` rows (:func:`completions`), sorted, since a wait may move past another. A row is its
-    :func:`row_signature`, since a move may give it a new label. ``labels`` names the signatures for a reason and is
-    not compared. Two programs communicate alike when their skeletons are equal."""
+    """The communication skeleton of one region (design, section 4). Equal skeletons communicate alike.
+
+    It holds the region kind, its range or condition, the rows other than waits in order, and the completions
+    (:func:`completions`), sorted because waits may pass each other. A row is its :func:`row_signature`, because a
+    move may relabel it. ``labels`` serves messages only."""
 
     kind: str
     extent: tuple[str, ...]
@@ -667,9 +649,8 @@ BLOCKING_FORM = {"Isend": "Send", "Irecv": "Recv"}
 
 
 def row_signature(state: SDFGState, node: nodes.Node) -> str:
-    """What a row does, without its label: its operation, what it sends and receives, its peer, tag and operator. A
-    start and the blocking row it splits from sign alike (``Isend`` as ``Send``, a collective whether or not it is
-    nonblocking), so ``split-blocking`` keeps the skeleton."""
+    """What a row does, without its label: operation, buffers, peer, tag and operator. A start signs like its blocking
+    form, so ``split-blocking`` keeps the skeleton."""
     sent, received = exchanged(state, node)
     fields = [f for f in comm_fields(state, node) if not f.startswith(("request=", "completes="))]
     name = type(node).__name__
@@ -691,8 +672,7 @@ LOOP_VARIABLE = "__loop"
 
 
 def loop_extent(loop: LoopRegion) -> tuple[str, tuple[str, ...]]:
-    """A loop's kind and its range (start, end, stride), or its condition when it is not counted, the variable
-    renamed to :data:`LOOP_VARIABLE`."""
+    """The kind of a loop and its range or condition, with the variable renamed to :data:`LOOP_VARIABLE`."""
     rename = {loop.loop_variable: LOOP_VARIABLE} if loop.loop_variable else {}
     bounds = loop_analysis.loop_range(loop)
     if loop.loop_variable and bounds is not None:
@@ -751,8 +731,7 @@ def skeleton(sdfg: dace.SDFG) -> Skeleton | None:
 
 
 def skeleton_rows(found: Skeleton | None) -> dict[tuple[str, int], tuple[tuple[str, ...], str]]:
-    """Each row of ``found``, by signature and occurrence: the regions around it (kind and extent), outermost first,
-    and its label. The occurrence tells apart rows that sign alike."""
+    """Each row of ``found`` by signature and occurrence: its surrounding regions and its label."""
     where: dict[tuple[str, int], tuple[tuple[str, ...], str]] = {}
 
     def walk(part: Skeleton, around: tuple[str, ...]) -> None:
@@ -774,8 +753,8 @@ def skeleton_rows(found: Skeleton | None) -> dict[tuple[str, int], tuple[tuple[s
 
 
 def skeleton_difference(before: Skeleton | None, after: Skeleton | None) -> str | None:
-    """How ``after`` communicates differently from ``before`` (I1), as what the change would do, naming the first row
-    whose place changed. ``None`` when they are equal."""
+    """How ``after`` communicates differently from ``before`` (I1), naming the first changed row. ``None`` when
+    equal."""
     if before == after:
         return None
     was, now = skeleton_rows(before), skeleton_rows(after)
@@ -824,11 +803,9 @@ def split_one_row(state: SDFGState, row: nodes.Node, work: list[nodes.Node]) -> 
 
 
 def isolate_communication(sdfg: dace.SDFG) -> int:
-    """Give every row other than ``QUERY`` a state of its own (section 2), in the order the data flow fixes: the work
-    the row depends on moves to a state before it, and the row to a state before the work that depends on it. Returns
-    how many states were split.
+    """Give every row but a query its own state (section 2), ordered by data flow. Return the number of splits.
 
-    :raises ValueError: A row and other work share a state with no data flow between them, so nothing orders them."""
+    :raises ValueError: A row and other work share a state without data flow, so nothing orders them."""
     split = 0
     pending = list(sdfg.states())
     while pending:

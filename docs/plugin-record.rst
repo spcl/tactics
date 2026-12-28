@@ -4,18 +4,16 @@
 Episode plugin record
 =====================
 
-Every finished episode emits ``plugin_records/tactics.json`` (archived by HPCAgent-Bench alongside each grade) recording
-the calls made, their outcomes and refusal classes, and the replayable journal.
+Every finished episode writes ``plugin_records/tactics.json``. HPCAgent-Bench stores it with each grade. It holds the
+calls, their outcomes and refusal classes, and the journal.
 
 Generation and schema
 ---------------------
 
-The judge route (``plugin/tactics/routes/tactics.py``) logs every call in ``calls-<episode>@<kernel>.jsonl`` beside the
-journal and writes ``plugin_records/tactics.json`` via ``plugin_api.keep_record`` at every ``finalize`` (non-LLM columns
-write the same schema via ``FlavorOptimizer.keep_record``). Records exceeding the bench size cap drop the
-calls that only read or measured (status ``ok``, but for ``write_kernel``, whose ``ok`` is an applied kernel) and set
-``"truncated": true``; the journal is never truncated. ``scripts/run_statistics.py`` and ``scripts/attribute_moves.py``
-read schema v3 only.
+The judge route (``plugin/tactics/routes/tactics.py``) logs every call in ``calls-<episode>@<kernel>.jsonl``. It writes
+the record at every ``finalize``. The columns without an LLM write the same schema. A record above the size cap drops
+the calls that only read or measured, and sets ``"truncated": true``. It never cuts the journal.
+``scripts/run_statistics.py`` and ``scripts/attribute_moves.py`` read schema v3 only.
 
 .. code-block:: json
 
@@ -40,16 +38,15 @@ read schema v3 only.
    * - Field
      - Meaning
    * - ``calls``
-     - Ordered call log (tool, kind, category, status, refusal class, forced flag, forced moves in the program after
-       the call, phase, cumulative tokens)
+     - The calls in order: tool, kind, category, status, refusal class, forced flag, forced moves so far, phase, tokens
    * - ``disabled_moves``
      - What the episode switched off (:doc:`move-categories`)
    * - ``agent_phases``, ``sync_mode``
      - The phases the agent ran and how streams and syncs were made
    * - ``reference``
-     - For ``tactics_reference``: whether a reference script ran (``false`` = default fallback); ``null`` otherwise
+     - For ``tactics_reference``: whether a reference script ran (``false``: the default ran). ``null`` otherwise
    * - ``journal``
-     - Replayable mutating calls with arguments; written kernel sources stored as ``sha256:<digest>``
+     - The changing calls with their arguments. Kernel sources appear as ``sha256:<digest>``
    * - ``first_write_kernel``
      - Index of the first ``write_kernel`` call, or ``null``
    * - ``final``
@@ -58,8 +55,8 @@ read schema v3 only.
 Refusal classes
 ---------------
 
-Every refused labeled call carries a ``Refusal`` enum class (``tactics/records.py``); unclassed refusals emit
-``UnclassedRefusal`` (treated as errors in tests):
+Every refused call on a label carries a ``Refusal`` class (``tactics/records.py``). A refusal without one warns
+``UnclassedRefusal``, which tests treat as an error.
 
 .. list-table::
    :header-rows: 1
@@ -86,6 +83,6 @@ Every refused labeled call carries a ``Refusal`` enum class (``tactics/records.p
 Statistics
 ----------
 
-``scripts/run_statistics.py <results.db> --setup <prefix> --out stats.csv`` extracts per-episode metrics from the newest
-record: call/applied/refused counts and refusal rate by class, build failures, wrong results, forced moves, token splits
-before/after first ``write_kernel``, and input/cached/output token columns.
+``scripts/run_statistics.py <results.db> --setup <prefix> --out stats.csv`` reads the newest record of each episode. It
+reports calls, applied and refused moves, the refusal rate by class, build failures, wrong results, forced moves and
+token counts.

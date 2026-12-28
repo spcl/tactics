@@ -90,6 +90,7 @@
 
 ### Fixed
 
+- **`set_scope`, `place`, `default_scopes`**: a refused or empty call leaves the program as it was.
 - **`change-precision` to `float16`**: statements read a half as a `float32`. Their literals were rounded to a half, and a
   kernel's arithmetic was done in halves on CPUs that have the instructions, so results depended on the CPU.
 - **Schedule moves**: a `rollback` no longer needs the bench's reference data, and an applied move keeps the serial

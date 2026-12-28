@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The compilers on PATH, the one OpenMP runtime every build links (LLVM libomp), the CUDA and HIP runtimes, and the C
-signature parsing that binds a kernel entry through ctypes. Imports no DaCe. Subprocess probes are cached."""
+"""Compilers on PATH, the OpenMP runtime (LLVM libomp), CUDA and HIP runtimes, and ctypes binding of kernel entries.
+This module imports no DaCe and caches its probes."""
 
 from __future__ import annotations
 
@@ -83,8 +83,7 @@ AS_NEEDED = "-Wl,--as-needed"
 
 CXX_STD = "c++20"
 
-#: GCC's predictive commoning loses writes of correct OpenMP loops in rare runs (GCC 12 to 16): it keeps elements the loop
-#: stores later in registers and writes them back behind the loop, another thread's among them.
+#: GCC's predictive commoning can lose writes of correct OpenMP loops.
 NO_LOST_WRITES_FLAG = "-fno-predictive-commoning"
 
 DEFAULT_FLAGS = ["-O3", "-march=native", f"-std={CXX_STD}", "-fPIC", "-shared"]
@@ -229,15 +228,13 @@ def lib_linkable(soname: str, compiler: str = DEFAULT_COMPILER) -> bool:
     return runtime_library(soname, compiler) is not None
 
 
-#: Every rpath written as DT_RUNPATH: a DT_RPATH is searched before ``LD_LIBRARY_PATH``, so the build's OpenMP runtime
-#: would load beside the one the process runs on (two runtimes, the second pinned to one core).
+#: Write every rpath as DT_RUNPATH. A DT_RPATH beats ``LD_LIBRARY_PATH`` and can load a second OpenMP runtime.
 NEW_DTAGS = "-Wl,--enable-new-dtags"
 
 
 def library_flags(soname: str, compiler: str) -> list[str]:
-    """Link ``lib<soname>`` and find it again at load time: always ``-L``, since the flags travel to links another
-    driver runs (a kernel's runtime into the program nvcc's host compiler links). ``-rpath`` only when ``compiler``
-    does not find it unaided. ``-l:<file>`` when only a versioned shared object provides it."""
+    """Flags that link ``lib<soname>`` and find it at load time. ``-L`` is always given, because another driver may
+    link. ``-rpath`` only when ``compiler`` cannot find it."""
     found = runtime_library(soname, compiler)
     if found is None:
         return [f"-l{soname}"]
@@ -687,9 +684,7 @@ def run(cmd: list[str], timeout: float | None = COMPILE_TIMEOUT_S) -> None:
 def captured(
     cmd: list[str], *, input_text: str | None = None, timeout: float | None
 ) -> subprocess.CompletedProcess[str]:
-    """``cmd``'s exit code and output, as :func:`subprocess.run` gives them, but in a process group of its own: a
-    timeout or an interrupt kills the tool's children too (a compiler driver's cc1, ld), where ``subprocess.run``
-    kills the driver only and leaves them running.
+    """:func:`subprocess.run` in an own process group, so a timeout also kills the children of a compiler driver.
 
     :raises subprocess.TimeoutExpired: ``cmd`` ran past ``timeout``."""
     stdin = subprocess.DEVNULL if input_text is None else subprocess.PIPE

@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The agent side of Tactics: submit, score and profile. The other tools come from the judge's ``POST /tactics/mcp``
-(judge_mcp in plugin.yaml); these three finalize the session's program first, so they stay here."""
+"""The agent side of submit, score and profile. These finalize the session program first. The other tools come from
+``POST /tactics/mcp`` (``judge_mcp`` in plugin.yaml)."""
 
 import dataclasses
 import os
@@ -96,7 +96,7 @@ def rendered(
 def delivering(
     deliver: Callable[[dict[str, Any]], dict[str, Any]], query: str = ""
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    """``deliver`` of the library ``finalize`` builds from the session: the program is what the moves made of it."""
+    """Run ``deliver`` on the library that ``finalize`` builds from the session."""
 
     def run(payload: dict[str, Any]) -> dict[str, Any]:
         # finalize takes no arguments: what the call adds (an instrument, say) is for ``deliver`` alone
@@ -166,8 +166,7 @@ def profile_spec(setup: Setup) -> Spec:
 
 
 def profile_run(payload: dict[str, Any]) -> dict[str, Any]:
-    """The bench's ``/profile`` body, with ``ranks`` when the agent sent it. The judge profiles on the kernel's arrays
-    as they are, so a program that works on laid-out or cast arguments has no profile."""
+    """The bench ``/profile`` body, with ``ranks`` if sent. A program with changed argument layouts has no profile."""
     if payload.get("requests"):
         return {
             "ok": False,

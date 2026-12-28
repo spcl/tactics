@@ -139,7 +139,7 @@ def unchecked_verdict(fp_mode: FpMode, reason: str) -> KernelVerdict:
     return KernelVerdict(fp_mode, float("inf"), False, float("inf"), unchecked=reason)
 
 
-#: Why a kernel whose measuring child was killed goes unchecked (issue #126): the kernel's OOM killer takes a child
+#: Why a kernel whose measuring child was killed goes unchecked: the kernel's OOM killer takes a child
 #: whose memory, bound to its slot's NUMA node, no longer fits beside what else that node holds. The kernel itself
 #: did nothing wrong.
 KILLED_REASON = (
@@ -274,7 +274,7 @@ def measure_on_cpu(
     argtypes = [p.ctype for p in parse_params(raw_signature(src.unit.read_text(), src.symbol))]
 
     def work() -> KernelNumbers:
-        # graded in place before the timed calls overwrite the outputs, so no snapshot of them is held (issue #126)
+        # graded in place before the timed calls overwrite the outputs, so no snapshot of them is held
         graded: list[KernelNumbers] = []
         _, us = call_native(
             shared,

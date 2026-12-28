@@ -4,8 +4,7 @@
 Designs
 =======
 
-Design specifications for features that are partially implemented or awaiting upstream support. Once a feature is
-complete, its documentation moves into ``docs/`` and leaves this folder.
+These pages design features that are not complete. A finished feature moves its text to ``docs/``.
 
 .. list-table::
    :header-rows: 1
@@ -16,22 +15,22 @@ complete, its documentation moves into ``docs/`` and leaves this folder.
    * - :doc:`comm-nodes`
      - MPI communication nodes and compute/communication overlap
      - Core IR, invariants, motion rules, subset checks, ``split-blocking``, ``split-doall``, and ``profile`` rank
-       support built; distributed finalize/session timing await bench B1/B4
+       support built. Distributed finalize and timing await bench B1 and B4.
    * - :doc:`bench-requests`
-     - Upstream requests to HPCAgent-Bench (B1–B16)
-     - B2 and B3 landed; remaining items open
+     - Upstream requests to HPCAgent-Bench (B1 to B16)
+     - B2 and B3 landed. The rest is open.
    * - :doc:`transformation-requests`
      - ``request_transformation``, clustering, and authored-move gating
-     - Tool, clustering, catalogue loading, and gating built; automated move authoring open
+     - Tool, clustering, catalogue and gate built. Automatic authoring is open.
    * - :doc:`mlir-llvm-agent`
      - Step-by-step MLIR/LLVM pass-move baseline (``tactics-passes``)
-     - CPU path built (``tactics/build/pass_moves.py``); GPU lowering awaits bench B16
+     - CPU path built (``tactics/build/pass_moves.py``). GPU lowering awaits bench B16.
 
 Conventions
 -----------
 
-- Keep design docs concise and focused on architecture, invariants, and open decisions.
-- Track upstream HPCAgent-Bench needs in :doc:`bench-requests` and leave local patches out.
+- Keep a design short. State the architecture, the invariants and the open decisions.
+- Record what HPCAgent-Bench must change in :doc:`bench-requests`. Do not patch it here.
 
 .. toctree::
    :hidden:

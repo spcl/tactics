@@ -1,6 +1,6 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Attribute episode speedup across moves and move categories by replaying a journal step by step (stopping at ``write_kernel``)::
+"""Attribute the speedup of an episode to moves and categories. It replays the journal up to ``write_kernel``::
 
 python scripts/attribute_moves.py --journal journal.jsonl --kernel jacobi_2d --preset S --out attribution.json
 python scripts/attribute_moves.py --db results.db --setup <setup> --episode <id> --kernel jacobi_2d --out out.json
@@ -31,8 +31,8 @@ NO_CATEGORY = "other"
 
 
 class AttributedCall(pydantic.BaseModel):
-    """One replayed call: the program's time after it, whether its outputs are correct (``None``: nothing to compare
-    with), and its speedup over the last program not found wrong. A call that leaves a wrong program has no speedup."""
+    """One replayed call: the time after it, correctness (``None``: unknown) and the speedup over the last program not
+    found wrong."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
@@ -112,9 +112,8 @@ def attribute(
     kernel: str,
     preset: str,
 ) -> Attribution:
-    """One row per replayed call and the log-share per category; the baseline is the program before the first call. The
-    next program that is not wrong takes the whole speedup since the last one, as the agent may have rolled the wrong
-    move back.
+    """One row per replayed call and the log-share per category. The baseline is the program before the first call. A
+    wrong program takes no speedup.
 
     :raises RuntimeError: The baseline computes wrong outputs, or a call does not replay."""
     before = measured(session, data, repeats)

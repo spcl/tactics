@@ -1,7 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``POST /tactics/mcp``: JSON-RPC MCP endpoint inside the judge serving ``tools/list`` and ``tools/call`` over
-``tactics.wire`` without requiring an MCP library dependency."""
+"""``POST /tactics/mcp``: a JSON-RPC MCP endpoint in the judge. It serves ``tools/list`` and ``tools/call`` from
+``tactics.wire`` and needs no MCP library."""
 
 import json
 from collections.abc import Callable, Mapping
@@ -31,7 +31,7 @@ ToolCall = Callable[[Judge, str, Mapping[str, object], str, bool], Outcome]
 
 
 class RpcAnswer(JudgeAnswer):
-    """One JSON-RPC answer; a notification's is empty."""
+    """One JSON-RPC answer. A notification gets an empty one."""
 
     jsonrpc: str = JSONRPC_VERSION
     id: int | str | None = None
@@ -40,9 +40,7 @@ class RpcAnswer(JudgeAnswer):
 
 
 def call_result(name: str, done: tuple[int, JudgeAnswer], guides: str, asks: bool = False) -> dict[str, Any]:
-    """The route's answer to ``name`` as an MCP tool result: the agent's text and rendered answer (a phase tool's with
-    the guide from the folder ``guides`` names, and the missed-move question when the packet ``asks``), or the error
-    with its cause, so a client acting on the class reads it."""
+    """The route answer to ``name`` as an MCP tool result: the rendered answer, or the error with its cause."""
     code, payload = done
     body = payload.to_json()
     if code != HTTPStatus.OK:
@@ -80,8 +78,8 @@ def packet_setting(meta: Mapping[str, object], key: str) -> str:
 
 
 def asks_for_requests(meta: Mapping[str, object]) -> bool:
-    """Whether the step into the kernels phase asks for missed moves: the packet offers ``request_transformation``
-    (``_meta.packet_tools``) and sets no ``requests_at`` gate, which asks before the step instead.
+    """Whether the step into the kernels phase asks for missed moves. The packet must offer
+    ``request_transformation`` and set no ``requests_at``.
 
     :raises ValueError: ``packet_tools`` is not a list, or ``requests_at`` not a list of at most one name."""
     tools = meta.get("packet_tools", [])
@@ -91,11 +89,9 @@ def asks_for_requests(meta: Mapping[str, object]) -> bool:
 
 
 def listed_tools(meta: Mapping[str, object]) -> list[dict[str, Any]]:
-    """The tools with the texts of the packet that asks (``_meta.tool_texts``, relative to the plugin's folder), so
-    packets sharing one judge each read their own.
+    """The tools with the texts of the asking packet (``_meta.tool_texts``), so packets can share one judge.
 
-    :raises ValueError: The file is outside the plugin's folder: the path comes from the agent's side, and a file of
-        the judge must not be read, or quoted in an error, for it.
+    :raises ValueError: The path leaves the plugin folder. The agent side sends it, so no judge file may be read.
     :raises FileNotFoundError: The file does not exist."""
     texts = packet_setting(meta, "tool_texts")
     path = (PLUGIN_ROOT / texts).resolve()

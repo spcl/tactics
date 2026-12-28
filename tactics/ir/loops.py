@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The loops a kernel sits inside: their iterators are symbols the kernel takes, defined by the loop, and a
-standalone check of the kernel needs a value for each."""
+"""The loops around a kernel. The kernel takes their iterators as symbols. A standalone check needs a value for
+each."""
 
 from __future__ import annotations
 
@@ -36,8 +36,8 @@ def has_unvalued_symbol(bounds: list[SymbolicBound], env: dict[dace.symbolic.sym
 
 
 def middle_value(loop: LoopRegion, env: dict[dace.symbolic.symbol | str, int | float]) -> int | None:
-    """The iterator value halfway through ``loop`` under ``env``, or ``None`` for a loop that is not a counted range or
-    whose bounds use a symbol ``env`` has no value for (``gmres``'s ``kk_iter``, which the program computes)."""
+    """The middle iterator value of ``loop`` under ``env``. ``None`` for a loop without a counted range, or with a
+    bound ``env`` cannot value (the program computes it)."""
     bounds = loop_analysis.loop_range(loop)
     if bounds is None or has_unvalued_symbol([*bounds], env):
         return None
@@ -47,9 +47,8 @@ def middle_value(loop: LoopRegion, env: dict[dace.symbolic.symbol | str, int | f
 
 
 def loop_symbol_values(state: SDFGState, sizes: Mapping[str, SymbolValue]) -> dict[str, int]:
-    """A value for the iterator of each loop around ``state``: the middle of its range under ``sizes`` and the
-    values already chosen for the loops outside it. A loop whose bounds need a value neither has, and so any loop
-    inside it that needs its iterator, gets none."""
+    """A value for each iterator around ``state``: the middle of its range under ``sizes`` and the outer values. A loop
+    with an unknown bound gets none, and neither does an inner loop that needs it."""
     env: dict[dace.symbolic.symbol | str, int | float] = {dace.symbolic.symbol(k): v for k, v in sizes.items()}
     values: dict[str, int] = {}
     for loop in enclosing_loops(state):
@@ -61,8 +60,8 @@ def loop_symbol_values(state: SDFGState, sizes: Mapping[str, SymbolValue]) -> di
 
 
 def at_full_count(sdfg: dace.SDFG) -> dace.SDFG:
-    """``sdfg``, or a copy of it whose every break is an empty state, which DaCe's work-depth analysis costs: a loop
-    that can leave early is then costed at all its iterations. With a break in the program it gives no cost at all."""
+    """``sdfg``, or a copy with every break replaced by an empty state. DaCe's work-depth analysis gives no cost for a
+    program with a break. The copy costs such a loop at all its iterations."""
     if not any(isinstance(block, BreakBlock) for block in sdfg.all_control_flow_blocks(recursive=True)):
         return sdfg
     full = copy.deepcopy(sdfg)

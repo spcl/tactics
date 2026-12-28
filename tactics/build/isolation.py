@@ -66,9 +66,8 @@ SEAL_KEEP_ENV = "TACTICS_SEAL_KEEP"
 
 @dataclass(slots=True)
 class ChildPlacement:
-    """Where isolated children run. The process's current CPU mask can be narrower than ``cpus``: with
-    ``OMP_PROC_BIND`` set, libomp binds the thread that starts it to the first place, often one CPU, and a child given
-    that mask runs its whole team there."""
+    """Where isolated children run. The current mask of the process can be narrower, because libomp may bind the
+    starting thread to one CPU."""
 
     cpus: set[int]
     #: The NUMA nodes their memory is bound to (empty: unbound). Only children are bound, so the long-lived session
@@ -120,10 +119,8 @@ def bind_memory(nodes: set[int]) -> None:
 
 
 def offload_env() -> dict[str, str]:
-    """The offload runtime environment (``HSA_XNACK`` and the like) the bench sets in a graded GPU child, read with
-    the bench's own call (no vendor, as its graders call it) so a timed child runs as the graded one. A GPU child
-    therefore needs the ``bench`` extra. A spawned child reads it before :func:`enter_seal`, which would seal the
-    bench module's import away."""
+    """The offload environment that the bench sets in a graded GPU child. A GPU child needs the ``bench`` extra. A
+    spawned child reads this before :func:`enter_seal`, which hides the bench import."""
     from hpcagent_bench import languages_offload
 
     return dict(languages_offload.offload_runtime_env())
@@ -200,8 +197,8 @@ def drop_openmp_registration(pid: int) -> None:
 
 
 class Result(BaseModel):
-    """What a child sends back. A subclass names its fields. An infinite or NaN float travels as ``Infinity`` or
-    ``NaN``: pydantic's default ``null`` fails the float field it came from, so the result read as malformed."""
+    """What a child sends back. A subclass names its fields. Infinite and NaN floats stay floats, because ``null``
+    would fail validation."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True, ser_json_inf_nan="constants")
 
@@ -246,9 +243,8 @@ def child_limit(seconds: float) -> Iterator[None]:
 
 @contextlib.contextmanager
 def run_limit(seconds: float) -> Iterator[None]:
-    """Every child started inside runs at most ``seconds``, never longer than an enclosing limit allows: a caller that
-    knows how long a run should take (``tactics.tune.tune_move``) stops a runaway one early. The children together get
-    ``seconds`` too: one started later gets only what remains of the one deadline."""
+    """All children started inside get ``seconds`` together and no more than an enclosing limit. ``tune_move`` uses
+    this to stop a runaway early."""
     deadline = time.monotonic() + seconds
     enclosing = RUN_DEADLINE.get()
     token = RUN_DEADLINE.set(deadline if enclosing is None else min(deadline, enclosing))
@@ -279,10 +275,10 @@ def timeout_reached(timeout_s: float | None, limit: float) -> bool:
 def run_spawned[T: Result](
     target: Callable[[Any], T], payload: Any, result: type[T], timeout: float | None = None, gpu: bool = False
 ) -> T | Failure:
-    """:func:`run_isolated` in a freshly spawned interpreter: a CUDA context does not survive a fork. ``target``
-    and ``payload`` must pickle. ``timeout`` defaults to the :func:`run_limit` in force. The child answers in JSON,
-    parsed as ``result`` as :func:`run_isolated` parses it: a child running agent code must not send a pickle. A
-    ``gpu`` child gets the offload environment (:func:`offload_env`). A CPU child gets none."""
+    """:func:`run_isolated` in a spawned interpreter, because a CUDA context does not survive a fork.
+
+    ``target`` and ``payload`` must pickle. The answer is JSON, never a pickle, because the child may run agent code.
+    A ``gpu`` child gets :func:`offload_env`."""
     timeout = child_timeout(timeout)
     shared = SPAWNED_CHILD.get()
     if shared is not None:
@@ -305,9 +301,8 @@ class RunningChild:
 
 
 class SpawnedChild:
-    """One spawned interpreter that makes the calls of :func:`run_spawned` in turn, started at the first call: a
-    spawn imports DaCe and makes a device context, seconds a call. A call that fails ends the child, as a device
-    context may not survive it. The next call starts a new one."""
+    """One spawned interpreter that serves :func:`run_spawned` calls, because a new spawn costs seconds. A failed call
+    ends it, and the next call starts a new one."""
 
     def __init__(self) -> None:
         self.running: RunningChild | None = None
@@ -420,8 +415,7 @@ def typed_answer(answer: object, result: type[Result]) -> Result:
 
 
 def spawned_calls_entry(requests: Any, answers: Any, cpus: set[int], nodes: set[int], gpu: bool) -> None:
-    """A :class:`SpawnedChild`'s body, on the CPUs Tactics chose (``cpus``) and with its memory on ``nodes``, under the
-    offload environment if ``gpu``: it answers each request in turn, until the request pipe closes or a call fails."""
+    """The body of a :class:`SpawnedChild`. It answers requests until the pipe closes or a call fails."""
     faulthandler.disable()  # a child's segfault must not dump the parent's stack
     try:
         pin_cpus(cpus)
@@ -519,9 +513,8 @@ def ended_status(pid: int) -> int | None:
 
 
 def forked_result(pid: int, r: int, timeout: float) -> bytes | Failure:
-    """What the forked child wrote to pipe ``r``, or a :class:`Failure` when it crashes, exits nonzero, hangs past
-    ``timeout`` or writes past :data:`MAX_RESULT_BYTES`. The child is reaped either way. A truncated pipe buffer is
-    refused: without an exit-status check it would decode as a success."""
+    """The bytes the forked child wrote to ``r``, or a :class:`Failure` on a crash, timeout or oversized answer. The
+    exit status is checked, so truncated output never passes. The child is always reaped."""
     start, buf, timed_out, oversized = time.perf_counter(), b"", False, False
     try:
         while True:

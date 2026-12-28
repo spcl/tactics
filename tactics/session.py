@@ -1070,6 +1070,12 @@ class Session:
         self.tuning = {kernel: tuned for kernel, tuned in self.tuning.items() if kernel not in names}
         return dropped
 
+    def unchanged[Answer](self, answer: Answer) -> Answer:
+        """``answer``, which refuses the change :meth:`atomic` is running, with the program put back as it was."""
+        assert self.checkpoint is not None, "a change runs under atomic"
+        self.restore(self.checkpoint)
+        return answer
+
     def remember(self) -> None:
         """Keep the program as it was before the change :meth:`atomic` is running, for :meth:`undo`. The last
         :data:`UNDO_DEPTH` changes are kept."""
@@ -2143,14 +2149,12 @@ class Session:
             reason = Refused(f"{kind}: this run has no GPU target.", Refusal.ARGUMENT)
             return illegal(kind, names, reason)
         with self.atomic():
-            assert self.checkpoint is not None, "run_on runs under atomic"
             kept_applied, history = len(self.applied), list(self.history)
             dropped = dropped_tuning(self.tuning, names) if len(names) > 1 else None  # several are merged into one
             outcome = self.placed_on(kind, device, names)
             if isinstance(outcome, Refused):
-                self.restore(self.checkpoint)
                 self.history[:] = history
-                return illegal(kind, names, outcome)
+                return self.unchanged(illegal(kind, names, outcome))
             del self.applied[kept_applied:]
             self.history[:] = history
             return self.recorded(
@@ -2661,7 +2665,6 @@ class Session:
         ``scope``'s body), bring it back to canonical form, name its rows, check it and record it."""
         before = skeleton(self.sdfg)
         with self.atomic():
-            assert self.checkpoint is not None, "a change runs under atomic"
             if kind in DEVICE_KINDS:
                 normalize_labels(target, self.namer)  # the lowering's own rows, which are none this move makes
             labels_now = self.labels_in(scope, target)
@@ -2671,8 +2674,7 @@ class Session:
             persistent = [b for b in target.all_control_flow_blocks(recursive=True) if b.label in ran_persistent]
             made = plan.commit()
             if isinstance(made, Refused):  # the rewrite may have stopped halfway
-                self.restore(self.checkpoint)
-                return illegal(kind, names, made)
+                return self.unchanged(illegal(kind, names, made))
             if kind == MoveName.INLINE_LIBRARY:
                 # the expansion's maps join the program in canonical form, as rows the other moves take
                 settle(cast(list[nodes.NestedSDFG], made), self.targets)
@@ -2689,7 +2691,7 @@ class Session:
                 move_cleanup(target, normalize_bodies=not self.finished)
                 # a copy the move made, or one the cleanup left, is a lib_copy row
                 explicit_copies(target)
-                # an interchange that builds a nest leaves its outer memlets whole (#24); fusions and the schedule
+                # an interchange that builds a nest leaves its outer memlets whole; fusions and the schedule
                 # inference read them
                 narrow_nested_memlets(target)
             # setting an implementation changes a property of the row, not the row: its label stays
@@ -2706,9 +2708,8 @@ class Session:
                     rewritten = self.sdfg if self.unplaced is None else self.unplaced
                     ext, device = kernel_named(rewritten, scope), self.devices().get(scope, Device.CPU)
                     if len(renamed) != len(persistent) or megakernel_refusal(ext, device, renamed) is not None:
-                        self.restore(self.checkpoint)
                         why = f"{kind} would take apart the persistent run {sorted(ran_persistent)} of {scope}: roll it back first."
-                        return illegal(kind, names, Refused(why, Refusal.WRONG_ROW_KIND))
+                        return self.unchanged(illegal(kind, names, Refused(why, Refusal.WRONG_ROW_KIND)))
                     self.tune(scope, persistent=frozenset(renamed))
                 if self.unplaced is not None and kind not in DEVICE_KINDS:
                     self.keep_valid_gpu_choices(scope)
@@ -2718,8 +2719,7 @@ class Session:
             target.validate()
             broken = None if before is None else self.comm_refusal(before)
             if broken is not None:
-                self.restore(self.checkpoint)
-                return illegal(kind, names, Refused(f"{kind} would {broken}.", Refusal.EFFECTS))
+                return self.unchanged(illegal(kind, names, Refused(f"{kind} would {broken}.", Refusal.EFFECTS)))
             forced = plan.name == FORCED_LOOP_TO_MAP
             done = MoveResult(
                 status=MoveStatus.APPLIED,
@@ -2829,17 +2829,22 @@ class Session:
 
     # Stage 3: scopes
 
-    def end_moves(self) -> None:
-        """The copies the moves took as ``lib_copy`` rows become copy edges again: a scope makes no kernel of one."""
-        if implicit_copies(self.sdfg):
-            self.bump()
+    def end_moves(self) -> bool:
+        """The copies the moves took as ``lib_copy`` rows become copy edges again: a scope makes no kernel of one.
+        Whether there was one: a call that then changes nothing else puts them back (:meth:`unchanged`)."""
+        if not implicit_copies(self.sdfg):
+            return False
+        self.bump()
+        return True
 
     @undone_on_failure
     def default_scopes(self) -> list[KernelScope]:
         """Stage 3 default (:func:`~tactics.stages.scopes.default_units`): parallel maps, loops and conditionals of
         the program by its rules, large maps split first. Returns the new kernels."""
-        self.end_moves()
+        ended = self.end_moves()
         lowered = lower_default_scopes(self.sdfg, self.targets)
+        if not lowered and ended:
+            return self.unchanged([])
         if lowered:
             self.unplaced = None
             self.bump()
@@ -2864,15 +2869,16 @@ class Session:
         :returns: ``applied`` with the new kernel's name as ``reason``, or why nothing changed.
         """
         names = tuple(labels)
-        self.end_moves()
+        ended = self.end_moves()
         rows = self.named_rows(MoveName.DEFINE_SCOPE, names)
         if isinstance(rows, MoveResult):
-            return rows
+            return self.unchanged(rows) if ended else rows
         before = self.kernels()
         lowered = lower_group_to_external_call(self.sdfg, rows)
         if isinstance(lowered, str):
             reason = lowered if isinstance(lowered, Refused) else Refused(lowered, Refusal.WRONG_ROW_KIND)
-            return illegal(MoveName.DEFINE_SCOPE, names, reason)
+            refused = illegal(MoveName.DEFINE_SCOPE, names, reason)
+            return self.unchanged(refused) if ended else refused
         self.unplaced = None
         # by identity: the new kernel may have the name of one it took in
         kept = self.kernels()
@@ -2971,18 +2977,19 @@ class Session:
 
         :param devices: Kernel name -> ``cpu`` or ``gpu``.
         """
-        if self.unplaced is None:
-            self.end_moves()
+        ended = self.unplaced is None and self.end_moves()
         chosen: dict[str, str] = {**default_devices(self.sdfg, self.targets), **(devices or {})}
         if skeleton(self.sdfg) is not None:
             on_gpu = sorted(name for name, device in (devices or {}).items() if device != Device.CPU)
             if on_gpu:
                 reason = f"a program that communicates runs on the CPU in this version; place {on_gpu[0]} on the cpu."
-                return PlaceResult(status=MoveStatus.ILLEGAL, reason=reason)
+                refused = PlaceResult(status=MoveStatus.ILLEGAL, reason=reason)
+                return self.unchanged(refused) if ended else refused
             chosen = dict.fromkeys(chosen, Device.CPU)
         refusal = check_devices(self.sdfg, self.targets, chosen)
         if refusal is not None:
-            return PlaceResult(status=MoveStatus.ILLEGAL, reason=refusal)
+            refused = PlaceResult(status=MoveStatus.ILLEGAL, reason=refusal)
+            return self.unchanged(refused) if ended else refused
         checked = {name: Device(device) for name, device in chosen.items()}
         interfaces, builds = kernel_interfaces(self.sdfg), self.builds
         if self.unplaced is not None:

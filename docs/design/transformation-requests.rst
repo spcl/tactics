@@ -7,47 +7,43 @@ Transformation requests
 Overview
 --------
 
-When no existing move expresses a desired rewrite, an agent (on packets offering ``request_transformation``) can log a
-structured transformation request without mutating the program. Requests are then clustered offline, authored into
-``authored`` user moves, gated for soundness, and loaded into future runs via ``TACTICS_CATALOGUE``.
+Sometimes no move expresses a rewrite. An agent with ``request_transformation`` can then log a request. The request
+does not change the program. Requests are later clustered, written as ``authored`` user moves, gated and loaded through
+``TACTICS_CATALOGUE``.
 
-**Status:** Request validation and logging (``tactics/stages/requests.py``), structural clustering
-(``scripts/cluster_requests.py``), catalogue loading (``tactics/stages/authored.py``), and move gating
-(``scripts/gate_authored_move.py``, ``tactics/stages/gate.py``) are built. Automated authoring of candidate moves from
-clusters remains manual.
+**Status:** Validation and logging (``tactics/stages/requests.py``), clustering (``scripts/cluster_requests.py``),
+catalogue loading (``tactics/stages/authored.py``) and gating (``scripts/gate_authored_move.py``,
+``tactics/stages/gate.py``) exist. A person still writes each move.
 
 Request validation
 ------------------
 
-A request names target tree rows, describes the transformation, and supplies at least ``MIN_EXAMPLES`` before/after
-pairs (small ``@dace.program`` Python modules or C snippets). Automated checks refuse invalid requests with a refusal
-class:
+A request names tree rows, describes the rewrite and gives at least ``MIN_EXAMPLES`` before/after pairs. A pair is a
+small ``@dace.program`` module or a C snippet. A failed check refuses the request:
 
 .. list-table::
    :header-rows: 1
 
    * - Check
      - Refusal class
-   * - Named rows exist in the current tree
+   * - The named rows exist in the current tree
      - ``unknown-label``
-   * - At least ``MIN_EXAMPLES`` before/after pairs
+   * - There are at least ``MIN_EXAMPLES`` pairs
      - ``argument``
-   * - No example leaks consecutive lines from references or printed tree bodies
+   * - No example copies consecutive lines of a reference or a printed body
      - ``argument``
-   * - Python pairs parse/define a ``@dace.program``, differ after canonicalization, and match numerically on random
-       inputs
+   * - A Python pair parses, differs after canonicalization and matches on random inputs
      - ``argument``
-   * - C pairs compile (``-fsyntax-only``) and differ beyond whitespace
+   * - A C pair compiles (``-fsyntax-only``) and differs beyond whitespace
      - ``argument``
 
-Accepted requests are stored in ``requests-<episode>@<kernel>.jsonl`` and replicated in the session journal so rebuilt
-sessions preserve them.
+Accepted requests go to ``requests-<episode>@<kernel>.jsonl`` and to the session journal, so a rebuilt session keeps
+them.
 
 Clustering and gating
 ---------------------
 
-- **Clustering** (``scripts/cluster_requests.py``): groups requests sharing a canonicalized before/after structure (up
-  to identifier renaming and floating-point constants, preserving integer literals), ranked by frequency across kernels
-  and episodes.
-- **Gating** (``scripts/gate_authored_move.py``): verifies each candidate ``move.py`` transforms its cluster's examples,
-  reaches a cleanup fixed point, matches benchmark references across all corpus matches, and passes the unit test suite.
+- **Clustering** (``scripts/cluster_requests.py``) groups requests with the same before/after structure. Names and
+  floating-point constants may differ. Integer literals must match. It ranks groups by kernels and episodes.
+- **Gating** (``scripts/gate_authored_move.py``) checks each ``move.py``. It must transform the examples, reach a fixed
+  point, match the references on all corpus matches and pass the unit tests.
