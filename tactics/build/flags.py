@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The compile-flag matrix stage 6 sweeps: FP mode crossed with vectorizer cost model, per compiler family.
-``intel`` is its own family because icx, icpx and ifx default to ``-fp-model=fast``."""
+"""The compile flags stage 6 sweeps: FP mode times vectorizer cost model, per compiler family. Intel is its own
+family because its compilers default to ``-fp-model=fast``."""
 
 from __future__ import annotations
 
@@ -24,8 +24,7 @@ class FpMode(Name):
 
 
 class CostModel(Name):
-    """The vectorizer cost models: the compiler's own, fewer vectorizations (gcc only), and no vectorization. A GPU
-    compiler has none to sweep."""
+    """The vectorizer cost models. ``cheap`` exists for gcc only. A GPU compiler has none."""
 
     DEFAULT = "default"
     CHEAP = "cheap"
@@ -105,8 +104,7 @@ def flag_matrix(family: Family) -> list[Cell]:
     return list(cells.values())
 
 
-#: Device and host FP flags per mode a GPU kernel sweeps. On CUDA, ``--fmad`` fuses multiply-adds on the device, and
-#: nvcc has no fast-math mode that matches the CPU one. hipcc is clang, so one contraction switch covers both.
+#: Device and host FP flags per GPU mode. nvcc has no fast-math mode that matches the CPU one.
 DEVICE_FP: dict[Backend, dict[FpMode, list[str]]] = {
     Backend.CUDA: {
         FpMode.STRICT_IEEE: ["--fmad=false", "-Xcompiler=-ffp-contract=off"],
@@ -120,8 +118,8 @@ DEVICE_FP: dict[Backend, dict[FpMode, list[str]]] = {
 
 
 def cuda_base_flags() -> list[str]:
-    """What a CPF CUDA unit needs, then the prefix every CUDA cell shares. ``NVTX_DISABLE`` keeps CUB's NVTX out of the
-    library, since its loader calls fail the judge's timer audit."""
+    """The CPF CUDA flags plus the shared prefix. ``NVTX_DISABLE`` keeps NVTX loader calls away from the judge's
+    timer audit."""
     return [*cpf.CUDA_BUILD_FLAGS, "-O3", "-arch=native", "-Xcompiler=-fPIC", "-DNVTX_DISABLE", "-shared"]
 
 
@@ -135,9 +133,7 @@ def hip_arch() -> str:
 
 
 def hip_base_flags() -> list[str]:
-    """What a CPF HIP unit needs (CPF names no build flags for its HIP dialect), then the prefix every HIP cell shares,
-    compiled for the bench's GFX target and never ``native``. The probe needs a visible GPU (``rocminfo``), and a node
-    without one needs ``HPCAGENT_BENCH_GFX`` set."""
+    """The shared HIP flags for the bench's GFX target. A node without a visible GPU needs ``HPCAGENT_BENCH_GFX``."""
     return ["-std=c++20", "-O3", f"--offload-arch={hip_arch()}", "-fPIC", "-shared"]
 
 

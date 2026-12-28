@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Validation and timing of a built kernel: seeded inputs, the NumPy oracle, the difference to it, and the ctypes call
-that binds its arguments once and times repeated calls (the grade itself is :mod:`tactics.build.grading`)."""
+"""Validate and time a built kernel: seeded inputs, the NumPy oracle and the timed ctypes calls.
+:mod:`tactics.build.grading` grades."""
 
 from __future__ import annotations
 
@@ -55,11 +55,9 @@ def make_inputs(
     seed: int = 0,
     bench: Sequence[Mapping[str, np.ndarray]] = (),
 ) -> dict[str, np.ndarray]:
-    """Seeded random inputs, and zeroed outputs and scratch buffers, all allocated by the caller. A bool input takes
-    both truth values. An integer input is filled as the bench fills it (:func:`index_fill`).
+    """Seeded random inputs and zeroed outputs and scratch.
 
-    :param bench: Whole-program benchmark data. Matching inputs are copied directly to preserve domain invariants
-        (such as CSR offsets and bounded index arrays)."""
+    :param bench: Benchmark data. A matching input is copied, which keeps invariants such as CSR offsets."""
     sdfg = oracle_sdfg(boundary)  # the raw nest's scratch is too small
     rng = np.random.default_rng(seed)
     arrays: dict[str, np.ndarray] = {}
@@ -105,8 +103,7 @@ def index_fill(shape: tuple[int, ...], dt: np.dtype, seed: int, stream: int, ext
 
 
 def positive_definite(array: np.ndarray) -> np.ndarray:
-    """``array`` made a positive definite matrix: a factorization of random numbers fails, and both sides of the
-    comparison would stop at a pivot of their own."""
+    """``array`` made positive definite, because a factorization of random numbers fails."""
     dominant: np.ndarray = (array @ array.conj().T + array.shape[0] * np.eye(array.shape[0])).astype(array.dtype)
     return dominant
 
@@ -168,9 +165,8 @@ def bounded_oracle(
     sizes: Mapping[str, SymbolValue],
     timeout_s: float,
 ) -> tuple[dict[str, np.ndarray], float] | Failure:
-    """:func:`run_oracle` in a forked child, which an interpreted nest cannot hold past ``timeout_s``, nor a crash take
-    the caller down: its outputs and the seconds of its call, or a :class:`Failure` when it did not finish. An oracle's
-    loops are interpreted Python: hours at a size whose compiled kernel takes a minute."""
+    """:func:`run_oracle` in a forked child, so a slow or crashing oracle cannot hurt the caller. Returns the outputs
+    and seconds, or a :class:`Failure`."""
     args = {k: shared_copy(v) for k, v in inputs.items()}
 
     def work() -> OracleDone:
@@ -210,15 +206,11 @@ def call_native(
     copy_outputs: bool = True,
     on_outputs: Callable[[Mapping[str, np.ndarray]], object] | None = None,
 ) -> tuple[dict[str, np.ndarray] | None, float]:
-    """Call the compiled entry once and snapshot its outputs, then time ``reps`` calls on the same buffers.
+    """Call the compiled entry once, then time ``reps`` calls on the same buffers.
 
-    ``order`` is the compiled signature's order, since a different order lets same-typed buffers in the wrong slot go
-    unnoticed. A read-write output is restored before every timed call (see :func:`accumulating_outputs`).
-    ``copy_inputs=False`` works on the caller's buffers. ``copy_outputs=False`` skips the snapshot.
-    ``on_outputs`` sees the outputs of the correctness call in place, before any timed call overwrites them: a caller
-    that only compares them needs no snapshot, which for a large kernel is as big as its outputs. The mapping
-    aliases the timed buffers, so the callback must copy anything it keeps.
-    """
+    ``order`` must be the order of the compiled signature, or same-typed buffers could swap unnoticed. Each timed call
+    starts with restored read-write outputs. ``copy_inputs=False`` uses the caller's buffers. ``copy_outputs=False``
+    returns no snapshot. ``on_outputs`` sees the outputs of the first call in place, so it must copy what it keeps."""
     fn = entry(so, symbol, argtypes)
     work = {k: v.copy() for k, v in inputs.items()} if copy_inputs else inputs
 
@@ -245,8 +237,8 @@ TIMED_BUDGET_S = 60.0
 
 
 def time_reps(reps: int, prepare: Callable[[], None], call: Callable[[], None]) -> float:
-    """One warm call (prepared, outside the timed region), then ``reps`` timed calls, each prepared outside its own
-    timed region. The mean call time in microseconds. ``reps`` is cut to :data:`TIMED_BUDGET_S` on the warm call."""
+    """One warm call, then ``reps`` timed calls, and the mean time in microseconds. ``prepare`` runs untimed. The warm
+    call caps ``reps`` to :data:`TIMED_BUDGET_S`."""
     prepare()
     warm = time.perf_counter()
     call()
@@ -373,8 +365,7 @@ def time_device_reps(
             memory.upload(name, host[name])
 
     def launch() -> None:
-        """One call, returned only once the device is done: a host unit written by an agent need not synchronize,
-        and an MI300A launch that returns early would time the launch alone."""
+        """One call that waits for the device, because a host unit need not synchronize."""
         fn(*args)
         memory.runtime.check(memory.runtime.call("DeviceSynchronize"), "device synchronization")
 
@@ -411,9 +402,8 @@ class DeviceResult(Result):
 
 @contextlib.contextmanager
 def output_files(names: Sequence[str]) -> Iterator[dict[str, str]]:
-    """An ``.npy`` path per output in ``names``, in a folder under the temporary directory that is removed on exit: a
-    spawned child writes its outputs there and answers in JSON, never in a pickle the parent would have to load. The
-    temporary directory is the one a sealed child keeps (``TACTICS_SEAL_KEEP``). The seal hides ``/dev/shm``."""
+    """An ``.npy`` path per output in a temporary folder. A spawned child writes there, so the parent never loads a
+    pickle. A sealed child keeps this folder (``TACTICS_SEAL_KEEP``), and the seal hides ``/dev/shm``."""
     with tempfile.TemporaryDirectory(prefix="tactics-outputs-") as folder:
         yield {name: os.path.join(folder, f"{index}.npy") for index, name in enumerate(names)}
 
@@ -429,8 +419,7 @@ def read_output(path: str, like: np.ndarray) -> np.ndarray:
 
 
 def call_device(call: DeviceCall) -> DeviceResult:
-    """The spawned child's side of a device measurement: the kernel's outputs and its time per call. Every
-    pointer argument is a device buffer, copied down once and read back once. Scalars and sizes go by value."""
+    """The child side of a device measurement. Pointer arguments are device buffers. Scalars and sizes go by value."""
     argtypes = [param.ctype for param in parse_params(call.parameters)]
     fn = entry(call.shared, call.symbol, argtypes)
     host = {k: v.copy() for k, v in call.inputs.items()}

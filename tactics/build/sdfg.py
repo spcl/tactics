@@ -51,8 +51,7 @@ from tactics.build.toolchain import (
     symbol_argument,
 )
 
-#: What keeps an LLVM optimizer's report off the warnings: a loop it left unvectorized under ``omp simd``, in every
-#: ``no-vec`` cell or around a call it cannot see into, is a slower build the sweep times, no defect of the kernel.
+#: A loop LLVM does not vectorize under ``omp simd`` is slower, not wrong, so it is no warning.
 LLVM_QUIET_FLAGS: tuple[str, ...] = ("-Wno-pass-failed",)
 
 
@@ -128,8 +127,7 @@ class BuiltSDFG:
             raise RuntimeError(f"__dace_exit_{self.name} failed (status {status})")
 
 
-#: DaCe's CUDA code generator for every GPU build: the new one, which hoists a per-thread array of symbolic size
-#: out of its kernel into global memory (``MoveArrayOutOfKernel``) instead of refusing it.
+#: DaCe's CUDA code generator. The experimental one moves a symbolic per-thread array into global memory.
 CUDA_CODEGEN = "experimental"
 
 
@@ -142,16 +140,16 @@ def new_gpu_codegen() -> AbstractContextManager[object]:
 
 
 def kernel_sdfgs(sdfg: dace.SDFG) -> Iterator[dace.SDFG]:
-    """Each host kernel's standalone SDFG, nested ones included: an ``ExternalCall`` expands it at build time. A GPU
-    kernel's arrays are device memory, and a host stack pin would survive its offloading."""
+    """The standalone SDFGs of host kernels, which expand at build time. GPU kernels are skipped, because a host stack
+    pin would survive offloading."""
     for node in external_calls(sdfg):
         if node.standalone_sdfg is not None and node.schedule not in dace.dtypes.GPU_SCHEDULES:
             yield from node.standalone_sdfg.all_sdfgs_recursive()
 
 
 def stack_candidates(sdfg: dace.SDFG, *, scope_default: bool) -> Iterator[Array]:
-    """The transient arrays of ``sdfg`` itself in unforced registers, plus, with ``scope_default``, the
-    scope-lived ones of default storage (a kernel's, which codegen puts in registers once expanded)."""
+    """The transient arrays in unforced registers. With ``scope_default`` also scope-lived arrays of default
+    storage."""
     for desc in sdfg.arrays.values():
         if type(desc) is not Array or not desc.transient:
             continue
@@ -182,11 +180,8 @@ def on_device(sdfg: dace.SDFG) -> bool:
 
 
 def force_register_arrays(sdfg: dace.SDFG, kernels: bool = True) -> int:
-    """Settle where every array headed for registers lives: unforced register arrays, scope-lived arrays inside a map
-    (DaCe's rule), and, with ``kernels``, a host kernel's scope-lived arrays. Map-scoped arrays and arrays of a
-    constant size are pinned to ``Register(force=True)``, so they stay on the stack. A host array whose size names a
-    symbol is a heap allocation, never a variable-length array of the problem's size (CloudSC's kernels held
-    megabytes of them). Returns how many."""
+    """Settle the storage of every array headed for registers, host kernels included with ``kernels``. Constant sizes
+    go on the stack. A symbolic size goes on the heap, never into a variable-length array. Returns the count."""
     pinned: int = force_map_scoped_registers(sdfg)
     for owned, scope_default in [
         *((s, False) for s in sdfg.all_sdfgs_recursive()),
@@ -319,9 +314,7 @@ def libomp_cmake_args(compiler: str) -> list[str]:
     return [f"-DOpenMP_CXX_LIB_NAMES={LIBOMP}", f"-DOpenMP_{LIBOMP}_LIBRARY={library}"]
 
 
-#: CMake names a file ``cmake_object_order_depends_target_dacestub_<program name>`` (43 characters before the name),
-#: and a file name holds at most 255 bytes. Names stay well under that, which also leaves room for the other files
-#: CMake and ninja derive from the name (``<name>.dir``, ``lib<name>.so``).
+#: CMake derives long file names from the program name, and a file name holds at most 255 bytes.
 MAX_PROGRAM_NAME = 120
 NAME_DIGEST_LENGTH = 8
 
@@ -336,8 +329,8 @@ def short_program_name(name: str) -> str:
 
 
 def build_linked_program(sdfg: dace.SDFG, build_folder: Path) -> Path:
-    """Build a program linking kernel libraries with ``libomp`` and return the library path without loading it.
-    Loading is deferred to child processes so ``libomp`` initialization does not pin the parent's affinity mask."""
+    """Build a program with kernel libraries and ``libomp`` and return the library path. A child process loads it, so
+    ``libomp`` cannot pin the parent's affinity."""
     extra = [dace.config.Config.get("compiler", "extra_cmake_args"), *libomp_cmake_args(program_compiler())]
     # DaCe folds compiler.linker.args into the one CMAKE_SHARED_LINKER_FLAGS it passes, after extra_cmake_args
     linker_args = [dace.config.Config.get("compiler", "linker", "args"), AS_NEEDED]

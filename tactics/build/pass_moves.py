@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Step-by-step MLIR and LLVM pass moves (``docs/design/mlir-llvm-agent.rst``): runs MLIR moves with
-``canonicalize,cse``, lowers to LLVM IR, and runs one ``opt`` per LLVM move."""
+"""MLIR and LLVM pass moves (``docs/design/mlir-llvm-agent.rst``). MLIR moves run with ``canonicalize,cse``. Then
+the IR lowers to LLVM and each LLVM move runs one ``opt``."""
 
 from __future__ import annotations
 
@@ -133,8 +133,7 @@ class Pipeline:
 
 
 def integer_text(value: object) -> str:
-    """``value`` as a pass option or knob spells an integer: lists truncate floats silently, so a non-integral
-    float is refused instead of becoming its floor."""
+    """``value`` as an integer option. A non-integral float is refused, not floored."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"an integer argument takes an int, not {value!r}")
     if isinstance(value, float) and not value.is_integer():
@@ -142,8 +141,7 @@ def integer_text(value: object) -> str:
     return str(int(value))
 
 
-#: What a string argument may hold: one word of a pass option or knob, so no brace or comma closes the option and
-#: appends a pass of the agent's own (the column offers named moves only).
+#: A string argument is one word, so no brace or comma can append a pass of the agent's own.
 ARGUMENT_WORD = re.compile(r"[\w.-]+")
 
 
@@ -188,8 +186,7 @@ def front_end_flags(compiler: str) -> tuple[str, ...]:
 
 
 def mlir_after(unit: Path, compiler: str, moves: Sequence[PassMove]) -> Path:
-    """The affine MLIR of ``unit`` after the MLIR ``moves``, beside it: always regenerated, so a rebuild never
-    reuses a stale ``.mlir`` from an earlier unit or pipeline."""
+    """The affine MLIR of ``unit`` after the MLIR ``moves``. It is always regenerated, so no stale file is reused."""
     found = tools(compiler, TOOLS, NEEDS)
     affine, moved = sidecar_path(unit.parent, unit, ".mlir"), sidecar_path(unit.parent, unit, ".moved.mlir")
     run_step("cgeist", [found["cgeist"], str(unit), *front_end_flags(compiler), "-o", str(affine)])
@@ -199,7 +196,7 @@ def mlir_after(unit: Path, compiler: str, moves: Sequence[PassMove]) -> Path:
     return moved
 
 
-#: The comment ``opt`` heads its output with, naming the file it read: two runs in different folders differ there only.
+#: The first comment of ``opt`` output names the input file, which differs between folders.
 MODULE_ID = re.compile(r"^; ModuleID = .*\n", re.MULTILINE)
 
 
@@ -283,8 +280,7 @@ VECTOR = re.compile(r"<(\d+) x ")
 
 
 def llvm_outline(ir: Path, opt: str) -> list[OutlineRow]:
-    """The loops of the LLVM ``ir``, in preorder: each with its header block and, when its header computes on vectors,
-    their widest lane count."""
+    """The loops of the LLVM ``ir`` in preorder, with the header block and its widest vector lane count."""
     done = sealed_probe([opt, "-passes=print<loops>", "-disable-output", str(ir)], timeout=PROBE_TIMEOUT_S)
     if done is None:
         raise PipelineError("print<loops> probe failed to run (missing tool or timeout)")

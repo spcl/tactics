@@ -1,9 +1,9 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Grade kernel outputs against Python oracles and whole programs against benchmark references using HPCAgent-Bench's
-``compare_arrays`` / ``grade_outputs`` and SDFG-derived accumulation lengths (:mod:`tactics.ir.accumulation`).
+"""Grade kernels against their oracles and whole programs against benchmark references.
 
-HPCAgent-Bench is imported lazily inside functions so importing ``tactics`` does not load it."""
+HPCAgent-Bench grades. :mod:`tactics.ir.accumulation` gives the accumulation lengths. The bench imports are local so
+that ``import tactics`` does not load it."""
 
 from __future__ import annotations
 
@@ -30,9 +30,8 @@ class Expected:
 
 
 class Grade(Result):
-    """One kernel's outputs against :class:`Expected`. ``error`` is the bench's max relative error over every output,
-    and ``detail`` says which outputs fail. ``ungradeable`` is set when no output fails and the bench refuses the band at
-    an output's length, which leaves the kernel to the whole program's check."""
+    """One kernel's outputs against :class:`Expected`. ``error`` is the maximum relative error and ``detail`` names the
+    failures. ``ungradeable`` means the bench refuses the band, so only the program check applies."""
 
     ok: bool
     error: float
@@ -41,8 +40,8 @@ class Grade(Result):
 
 
 def output_precision(array: np.ndarray) -> Precision:
-    """The bench ``Precision`` an output is graded at: its float format (a complex output's component's). fp64 for an
-    integer or bool output, which compares exactly whatever the band.
+    """The bench ``Precision`` of an output, from its float format. Integer and bool outputs take fp64 and compare
+    exactly.
 
     :raises ValueError: The bench has no such float format."""
     from hpcagent_bench.precision import Precision, precision_from_datatype
@@ -54,11 +53,9 @@ def output_precision(array: np.ndarray) -> Precision:
 
 
 def grade_kernel(expected: Expected, outputs: Mapping[str, np.ndarray]) -> Grade:
-    """``outputs`` graded against ``expected`` by the bench's rule, every one of them. A missing output, and a
-    comparison of no elements at all, fail.
+    """Grade every output by the bench rule. A missing output fails, and so does an empty comparison.
 
-    :param expected: The oracle's outputs and their accumulation lengths. An output with no length takes the bench's
-        default, its own size.
+    :param expected: The oracle's outputs and their accumulation lengths. Without a length the bench uses the size.
     :param outputs: The kernel's outputs, by name."""
     from hpcagent_bench import config
     from hpcagent_bench.frameworks.utilities import compare_arrays
@@ -120,8 +117,7 @@ def grade_program(
     rtol: float,
     atol: float,
 ) -> tuple[list[str], str]:
-    """The program outputs the bench's ``grade_outputs`` fails, with the error it measured for each. Each output is
-    graded alone.
+    """The program outputs that the bench fails, with their errors. It grades each output alone.
 
     :param rule: The kernel's grading rule (:func:`tactics.bench_data.bench_data` builds it).
     :param expected: The reference outputs, by program name.

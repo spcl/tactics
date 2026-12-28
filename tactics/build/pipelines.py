@@ -1,7 +1,8 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""LLVM and MLIR compiler-pass pipeline builds for kernels: runs ``opt -passes=...`` or ``cgeist`` + ``polygeist-opt``
-+ :data:`MLIR_LOWERING` and compiles with ``-disable-llvm-optzns`` into the standard kernel static/shared libraries."""
+"""Build kernels through an LLVM or MLIR pass pipeline into the usual static and shared libraries.
+
+``opt`` or ``polygeist-opt`` runs the passes. The back end compiles with ``-disable-llvm-optzns``."""
 
 from __future__ import annotations
 
@@ -54,8 +55,7 @@ MLIR_LOWERING: tuple[str, ...] = (
 
 @lru_cache(maxsize=None, typed=True)
 def cgeist_flags(compiler: str) -> tuple[str, ...]:
-    """cgeist's flags, with the compiler's own builtin headers (``stddef.h``): Polygeist installs no clang resource
-    directory of its own, so without them every unit that includes a C++ standard header fails.
+    """cgeist's flags plus the builtin headers of ``compiler``, because Polygeist ships none.
 
     :raises PipelineError: The compiler names no resource directory, or it holds no headers."""
     done = sealed_probe([compiler, "-print-resource-dir"])
@@ -128,9 +128,7 @@ def backend_flags(compiler: str) -> list[str]:
 
 
 def archived(compiler: str, objects: Sequence[Path], archive: Path, link: Sequence[str]) -> None:
-    """``archive`` from ``objects``, and its shared twin, which the oracle check loads: the one shared
-    :func:`tactics.build.toolchain.archive_commands`, issued through :func:`run_step`, with the toolchain's OpenMP link
-    flags."""
+    """``archive`` from ``objects`` and its shared twin, which the oracle check loads, with the OpenMP link flags."""
     archive.unlink(missing_ok=True)
     ar_cmd, link_cmd = archive_commands(
         archive, objects, archive.with_suffix(".so"), compiler, [*openmp_link_flags(compiler), *link]
