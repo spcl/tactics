@@ -48,7 +48,7 @@ reference solution.
 |---|---|---|---|
 | [1 Canonicalize](docs/stages.rst#stage-1-canonicalize) | canonical parallel form (CPF) | DaCe canonicalization with its fusion stage | |
 | [2 Moves](docs/stages.rst#stage-2-moves) | loop and dataflow rewrites | canonicalization's stages after fusion | `apply_move` |
-| [3 Scopes](docs/stages.rst#stage-3-scopes) | which regions become kernels | parallel maps; sequential/mixed loops whole | `set_scope`, `unset_scope` |
+| [3 Scopes](docs/stages.rst#stage-3-scopes) | which regions become kernels | parallel maps, other loops whole | `set_scope`, `unset_scope` |
 | [4 Placement](docs/stages.rst#stage-4-placement) | CPU vs. GPU per kernel | parallel on GPU, sequential on CPU | `apply_scope_move`, `finalize_scope` |
 | [5 Kernels](docs/stages.rst#stage-5-kernels) | kernel source code | unspecialized CPF C++ / CUDA / HIP | `write_kernel` |
 | [6 Variants](docs/stages.rst#stage-6-variants) | compiler, FP mode, cost model | fastest oracle-verified variant | `finalize` |

@@ -15,16 +15,16 @@ These pages design features that are not complete. A finished feature moves its 
    * - :doc:`comm-nodes`
      - MPI communication nodes and compute/communication overlap
      - Core IR, invariants, motion rules, subset checks, ``split-blocking``, ``split-doall``, and ``profile`` rank
-       support built; distributed finalize/session timing await bench B1/B4
+       support built. Distributed finalize and timing await bench B1 and B4.
    * - :doc:`bench-requests`
-     - Upstream requests to HPCAgent-Bench (B1–B16)
-     - B2 and B3 landed; remaining items open
+     - Upstream requests to HPCAgent-Bench (B1 to B16)
+     - B2 and B3 landed. The rest is open.
    * - :doc:`transformation-requests`
      - ``request_transformation``, clustering, and authored-move gating
-     - Tool, clustering, catalogue loading, and gating built; automated move authoring open
+     - Tool, clustering, catalogue and gate built. Automatic authoring is open.
    * - :doc:`mlir-llvm-agent`
      - Step-by-step MLIR/LLVM pass-move baseline (``tactics-passes``)
-     - CPU path built (``tactics/build/pass_moves.py``); GPU lowering awaits bench B16
+     - CPU path built (``tactics/build/pass_moves.py``). GPU lowering awaits bench B16.
 
 Conventions
 -----------

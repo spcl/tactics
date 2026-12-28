@@ -44,9 +44,9 @@ the calls that only read or measured, and sets ``"truncated": true``. It never c
    * - ``agent_phases``, ``sync_mode``
      - The phases the agent ran and how streams and syncs were made
    * - ``reference``
-     - For ``tactics_reference``: whether a reference script ran (``false`` = default fallback); ``null`` otherwise
+     - For ``tactics_reference``: whether a reference script ran (``false``: the default ran). ``null`` otherwise
    * - ``journal``
-     - Replayable mutating calls with arguments; written kernel sources stored as ``sha256:<digest>``
+     - The changing calls with their arguments. Kernel sources appear as ``sha256:<digest>``
    * - ``first_write_kernel``
      - Index of the first ``write_kernel`` call, or ``null``
    * - ``final``
