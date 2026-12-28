@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Count non-reasoning tool-call and tool-answer tokens for a Tactics call log or agent transcript.
 
-Replays calls through :func:`tactics.server.answer` (or tallies a recorded transcript directly with ``--recorded``)
-using a specified tokenizer, reporting per-call tokens and cumulative context re-send cost::
+It replays the calls through :func:`tactics.server.answer`, or counts a transcript as recorded (``--recorded``). It
+reports the tokens per call and the cost of sending them again::
 
     python scripts/answer_tokens.py --kernel pagerank --calls calls.jsonl --tokenizer tokenizer.json
     python scripts/answer_tokens.py --transcript freeform.jsonl --recorded --tokenizer o200k_base
@@ -80,8 +80,7 @@ def plugin_module(name: str) -> Any:
 
 
 def checked_arguments(tool: str, arguments: dict[str, Any]) -> dict[str, Any] | Reply:
-    """``arguments`` as the route hands them to the session, or its answer to a call whose arguments fail its tool's
-    schema (``apply_move`` with no ``kind``), which never reaches the session."""
+    """``arguments`` as the route passes them on, or the error reply when they fail the tool's schema."""
     try:
         return TOOLS[tool].args.model_validate(arguments).model_dump()
     except ValidationError as err:
@@ -89,9 +88,8 @@ def checked_arguments(tool: str, arguments: dict[str, Any]) -> dict[str, Any] | 
 
 
 def rendered_current(tool: str, reply: Reply) -> str:
-    """The answer as the route's JSON through the plugin's renderer for ``tool`` (``judge_answers.agent_answer``, with
-    the move defaults the judge passes), indented and key-sorted by the MCP server.
-    A phase tool's guide is not added: it is the same text in every format."""
+    """The answer through the plugin's renderer, as sorted JSON. Phase guides are left out, because every format has
+    them."""
     if reply.error:
         return rendered_v1(tool, reply)
     response = ToolAnswer(tool=tool, result=reply.result, performance=reply.performance).to_json()
@@ -133,8 +131,7 @@ class Counted:
 
 
 def status_of(reply: Reply) -> str:
-    """``error``, a move's own status (``applied``, ``illegal``, ...), or ``ok``: a replay whose labels went astray
-    shows as errors, not as cheaper answers."""
+    """``error``, the move status or ``ok``, so a broken replay shows as errors."""
     if reply.error:
         return "error"
     status = vars(reply.result).get("status") if isinstance(reply.result, BaseModel) else None
@@ -241,9 +238,8 @@ SHELL_RANK = {"edit": 4, "build": 3, "run": 2, "read": 1, "other": 0}
 
 
 def shell_step_kind(step: str) -> str:
-    """``read``, ``edit``, ``build``, ``run`` or ``other`` for one shell step (no ``&&``/``;``/``||``), by its first
-    word before any pipe. ``sed -n`` reads, ``sed -i`` edits, and ``cat``, ``echo``, ``printf`` or ``tee`` writing
-    into a file edit."""
+    """The kind of one shell step, by its first word before a pipe. ``sed -i`` and writes into a file count as
+    edits."""
     last = step.split("|")[0].strip()
     words = last.split()
     while words and (words[0] in WRAPPERS or "=" in words[0] or (words[0].isdigit() and len(words) > 1)):
@@ -259,9 +255,7 @@ def shell_step_kind(step: str) -> str:
 
 
 def shell_kind(command: str) -> str:
-    """``read``, ``edit``, ``build``, ``run`` or ``other`` for a shell command: the highest-cost kind of any step of
-    its first line (``make && ./k`` builds; ``cd dir && make 2>&1 | tail`` builds; a heredoc's body is not looked
-    at). Cost order is ``edit > build > run > read > other``."""
+    """The highest-ranked kind among the steps of the first line, in the order edit, build, run, read, other."""
     first = command.splitlines()[0] if command.strip() else ""
     steps = re.split(r"&&|;|\|\|", first)
     kinds = [shell_step_kind(step) for step in steps]

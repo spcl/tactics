@@ -1,6 +1,6 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Cluster recorded ``requests-*.jsonl`` transformation requests by canonicalized structural equivalence::
+"""Cluster the transformation requests of ``requests-*.jsonl`` files by canonical structure::
 
 python scripts/cluster_requests.py <run folder>... --out clusters.json
 """
