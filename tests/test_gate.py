@@ -10,13 +10,17 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
 from helpers import load_script
 
+from tactics.answer_models import ProgramReport
 from tactics.paths import REPO_ROOT
+from tactics.records import MoveStatus
+from tactics.session import Session
+from tactics.stages import gate
 from tactics.stages.authored import load_move
 from tactics.stages.gate import GATE_REPS, GATE_SEED, example_failures
 from tactics.stages.requests import Example
@@ -207,3 +211,28 @@ def test_gate_compares_what_the_move_and_after_return(tmp_path: Path, returned: 
 
     assert len(failures) == differs
     assert all("example 0" in failure and "return" in failure for failure in failures)
+
+
+# Reproducer (never remove): a failure after a refused site named the wrong site number.
+def test_a_failure_names_its_own_site_after_a_refused_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    answers = iter([MoveStatus.ILLEGAL, MoveStatus.APPLIED])
+
+    def trial() -> SimpleNamespace:
+        done = SimpleNamespace(status=next(answers), reason="no")
+        return SimpleNamespace(
+            apply_move=lambda kind, labels: done,
+            sdfg=None,
+            work_dir=str(tmp_path),
+            sizes={},
+            targets=SimpleNamespace(gpu=False),
+        )
+
+    moves = [SimpleNamespace(labels=("doall0",)), SimpleNamespace(labels=("doall1",))]
+    session = SimpleNamespace(bench=None, list_moves=lambda kind: moves, trial=trial)
+    monkeypatch.setattr(gate, "fixed_point_failure", lambda session, where: "")
+    monkeypatch.setattr(gate, "time_program", lambda *args, **kwargs: ProgramReport(error="boom"))
+
+    sites, failures = gate.site_failures(cast(Session, session), "new-move", {}, cast(gate.Reference, None))
+
+    assert sites == 2
+    assert failures[1] == "program site 1: boom"

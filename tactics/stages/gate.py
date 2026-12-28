@@ -51,10 +51,11 @@ def fixed_point_failure(session: Session, where: str) -> str:
     return "" if describe_graph(cleaned) == tree else f"{where}: the cleanup changes the program the move leaves"
 
 
-def applied_everywhere(session: Session, kind: str, where: str) -> tuple[int, list[str], list[Session]]:
-    """Every site of ``kind`` the session offers, each applied on its own trial: the count, the failures, and the
-    trials it applied on."""
-    failures, trials = [], []
+def applied_everywhere(session: Session, kind: str, where: str) -> tuple[int, list[str], dict[int, Session]]:
+    """Apply each offered site of ``kind`` on its own trial. Return the site count, the failures and the applied
+    trials by site number."""
+    failures: list[str] = []
+    trials: dict[int, Session] = {}
     moves = session.list_moves(kind)
     for index, move in enumerate(moves):
         trial = session.trial()
@@ -67,7 +68,7 @@ def applied_everywhere(session: Session, kind: str, where: str) -> tuple[int, li
         if failed:
             failures.append(failed)
             continue
-        trials.append(trial)
+        trials[index] = trial
     return len(moves), failures, trials
 
 
@@ -109,7 +110,7 @@ def example_failures(move: AuthoredMove, examples: list[Example], work_dir: Path
         if sites == 0:
             failures.append(f"{where}: {move.kind} is not offered on before")
         failures += failed
-        failures += [text for trial in trials if (text := computes_like(trial, after, where))]
+        failures += [text for trial in trials.values() if (text := computes_like(trial, after, where))]
     return failures
 
 
@@ -120,7 +121,7 @@ def site_failures(
     against the bench's reference. Returns the count of sites and the failures."""
     where = session.bench.kernel if session.bench is not None else "program"
     sites, failures, trials = applied_everywhere(session, kind, where)
-    for index, trial in enumerate(trials):
+    for index, trial in trials.items():
         out = Path(tempfile.mkdtemp(dir=trial.work_dir)) / "program"
         report = time_program(trial.sdfg, out, inputs, reference, trial.sizes, reps=GATE_REPS, gpu=trial.targets.gpu)
         if report.error or not report.correct:
