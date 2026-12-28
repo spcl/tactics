@@ -449,37 +449,3 @@ def call_device(call: DeviceCall) -> DeviceResult:
     for name, array in outputs.items():
         np.save(call.output_files[name], array, allow_pickle=False)
     return DeviceResult(time_us=time_us)
-
-
-def diff_stats(a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> tuple[float, float]:
-    """``(worst_abs, worst_scaled)`` over every array: the largest elementwise difference, and the same scaled by
-    the larger magnitude compared, floored at 1.0 so a reduction's ULP noise passes while small values stay
-    absolute. Both are ``inf`` on a non-finite difference, on a comparison of zero elements, on a shape mismatch,
-    and on an output one side lacks (a dropped or renamed output fails like :func:`~tactics.build.grading.grade_kernel`
-    fails it, instead of raising ``KeyError`` or passing over the rest)."""
-    worst_abs, worst_rel = 0.0, 0.0
-    compared = False
-    keys = (*a, *(name for name in b if name not in a))
-    for k in keys:
-        if k not in a or k not in b:
-            return float("inf"), float("inf")
-        if a[k].shape != b[k].shape:
-            return float("inf"), float("inf")
-        if not a[k].size:
-            continue
-        compared = True
-        # at least float64: bool cannot subtract and unsigned would wrap; complex keeps its magnitude
-        diff = np.abs(np.subtract(a[k], b[k], dtype=np.result_type(a[k], b[k], np.float64)))
-        d_abs = float(np.max(diff))
-        if not np.isfinite(d_abs):
-            return float("inf"), float("inf")
-        scale = np.maximum(np.maximum(np.abs(a[k]), np.abs(b[k])), 1.0)
-        with np.errstate(invalid="ignore"):  # inf/inf is nan, a failure caught below
-            d_rel = float(np.max(diff / scale))
-        if not np.isfinite(d_rel):
-            return float("inf"), float("inf")
-        worst_abs = max(worst_abs, d_abs)
-        worst_rel = max(worst_rel, d_rel)
-    if not compared:
-        return float("inf"), float("inf")
-    return worst_abs, worst_rel

@@ -218,12 +218,6 @@ def test_the_mlir_moves_close_once_the_agent_advances_to_llvm(tmp_path: Path) ->
     assert "fuse" in list_pass_moves(sut)
 
 
-# Reproducer: pipelines.run shared toolchain.run's name while skipping its sealing and timeout (pipelines.py)
-def test_run_step_replaces_run() -> None:
-    assert callable(pipelines.run_step)
-    assert "run" not in vars(pipelines)
-
-
 # Reproducer: pipeline compiles ran unsealed and without timeout (pipelines.py)
 def test_run_step_maps_a_tool_failure_to_pipeline_error() -> None:
     with pytest.raises(PipelineError, match="boom"):

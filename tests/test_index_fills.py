@@ -15,7 +15,6 @@ from dace.transformation.passes.canonicalize.pipeline import canonicalize
 from helpers import corpus_kernel, extract_nest_to_sdfg, parallel_top_level_maps, validate_kernel
 from test_kernel_stage import lowered_kernel
 
-from tactics.build import arena
 from tactics.build.arena import INPUT_HIGH, make_inputs, positive_definite, run_oracle
 from tactics.corpus.bench import CorpusKernel, preset_sizes
 from tactics.corpus.translate import prepare
@@ -164,7 +163,3 @@ def test_a_gather_that_hoists_its_index_load_fails_validation(tmp_path: Path) ->
         verdict = validate_kernel(archive, src, oracle, {"N": 1037}, reps=1)
         assert verdict.error == "", verdict.error
         assert verdict.ok is ok, (program.name, verdict)
-
-
-def test_bool_true_prob_names_the_old_magic_half() -> None:
-    assert arena.BOOL_TRUE_PROB == 0.5

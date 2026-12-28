@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 from hpcagent_bench.precision import Precision
 
-from tactics.build.arena import diff_stats
 from tactics.build.grading import Expected, grade_kernel, output_precision
 from tactics.stages.kernel import kernel_numbers
 
@@ -38,8 +37,8 @@ def sequential_and_chunked(seed: int) -> tuple[np.ndarray, np.ndarray]:
 
 def test_a_reordered_long_sum_passes_where_the_old_gate_failed_it() -> None:
     sequential, chunked = sequential_and_chunked(0)
-    _, old_scaled = diff_stats({"s": sequential}, {"s": chunked})
-    assert old_scaled > OLD_STRICT_RTOL, "the reordering drifts past the old gate"
+    drift = abs(sequential[0] - chunked[0]) / max(abs(sequential[0]), abs(chunked[0]))
+    assert drift > OLD_STRICT_RTOL, "the reordering drifts past the old gate"
 
     grade = grade_kernel(Expected({"s": sequential}, {"s": LONG}), {"s": chunked})
 
@@ -65,6 +64,48 @@ def test_a_missing_output_and_a_comparison_of_nothing_fail() -> None:
     assert not grade_kernel(Expected({"a": np.ones(3)}), {}).ok
     empty = grade_kernel(Expected({"a": np.zeros(0)}), {"a": np.zeros(0)})
     assert not empty.ok and empty.detail == "no output element to compare", empty
+
+
+# Reproducer (never remove): a renamed output raised KeyError in the comparison.
+def test_a_renamed_output_and_one_missing_beside_a_right_one_fail() -> None:
+    assert not grade_kernel(Expected({"a": np.ones(4)}), {"b": np.ones(4)}).ok
+    grade = grade_kernel(Expected({"a": np.ones(4), "b": np.ones(4)}), {"a": np.ones(4)})
+    assert not grade.ok and grade.detail == "b: missing output", grade
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+@pytest.mark.parametrize("position", [0, 3, 7])
+def test_a_non_finite_element_fails_wherever_it_is(bad: float, position: int) -> None:
+    """Builtin ``max`` keeps its left operand against a NaN, so one that is not compared first could go unseen."""
+    got = np.ones(8)
+    got[position] = bad
+    assert not grade_kernel(Expected({"a": np.ones(8)}), {"a": got}).ok
+
+
+def test_a_nan_in_a_later_output_fails() -> None:
+    got = {"first": np.ones(4), "second": np.array([1.0, 1.0, np.nan, 1.0])}
+    assert not grade_kernel(Expected({"first": np.ones(4), "second": np.ones(4)}), got).ok
+
+
+def test_an_empty_output_leaves_the_grade_to_the_one_beside_it() -> None:
+    want = {"empty": np.zeros(0), "real": np.ones(4)}
+    assert grade_kernel(Expected(want), {"empty": np.zeros(0), "real": np.ones(4)}).ok
+    assert not grade_kernel(Expected(want), {"empty": np.zeros(0), "real": np.array([1.0, 1.0, 1.25, 1.0])}).ok
+
+
+@pytest.mark.parametrize(
+    ("want", "got"),
+    [
+        (np.array([True, False]), np.array([True, True])),
+        (np.array([1, 2], np.uint32), np.array([2, 2], np.uint32)),
+        (np.ones(3, np.complex128), np.ones(3, np.complex128) + 1e-3j),
+    ],
+    ids=["bool", "unsigned-below", "complex-imaginary"],
+)
+def test_bool_unsigned_and_complex_outputs_are_graded(want: np.ndarray, got: np.ndarray) -> None:
+    """NumPy cannot subtract booleans, an unsigned ``1 - 2`` wraps, and a complex value can be wrong in one part."""
+    assert grade_kernel(Expected({"a": want}), {"a": want.copy()}).ok
+    assert not grade_kernel(Expected({"a": want}), {"a": got}).ok
 
 
 def test_an_integer_output_compares_exactly() -> None:
