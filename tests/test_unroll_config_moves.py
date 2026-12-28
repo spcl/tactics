@@ -14,13 +14,12 @@ import numpy as np
 import sympy
 from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, LoopRegion
-from helpers import make_session
+from helpers import labels_of, make_session
 
 from tactics.answer_models import Move
 from tactics.ir.names import is_copy
 from tactics.records import MoveStatus
 from tactics.replay import Script
-from tactics.session import Session
 from tactics.stages.moves import config_names, constant
 from tactics.wire import Stage
 
@@ -85,10 +84,6 @@ def repeat(a: dace.float64[N]) -> None:
 def scaled(a: dace.float64[N], s: dace.float64) -> None:
     for i in dace.map[0:N]:
         a[i] = a[i] * s + 1.0
-
-
-def labels_of(sut: Session, kind: type) -> list[str]:
-    return [label for label, (obj, _) in sut.row_index().items() if isinstance(obj, kind)]
 
 
 def count(sdfg: dace.SDFG, kind: type) -> int:

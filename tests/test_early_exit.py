@@ -21,7 +21,7 @@ from dace.config import set_temporary
 from dace.frontend.python.parser import DaceProgram
 from dace.sdfg import nodes
 from dace.sdfg.state import ContinueBlock, LoopRegion
-from helpers import run_emitted, sdfg_to_python
+from helpers import labels_of, run_emitted, sdfg_to_python
 
 from tactics.ir.introspect import tree_rows
 from tactics.records import MoveStatus, Refusal
@@ -153,12 +153,8 @@ def session(program: DaceProgram, tmp_path: Path, gpu: bool = False) -> Session:
     return sut
 
 
-def labels(sut: Session, kind: type) -> list[str]:
-    return [label for label, (obj, _) in sut.row_index().items() if isinstance(obj, kind)]
-
-
 def the_loop(sut: Session) -> str:
-    (loop,) = labels(sut, LoopRegion)
+    (loop,) = labels_of(sut, LoopRegion)
     return loop
 
 
@@ -362,7 +358,7 @@ def test_a_loop_that_skips_iterations_takes_no_exit() -> None:
 
 def test_a_row_that_is_no_loop_is_refused(tmp_path: Path) -> None:
     sut = session(conjugate_gradient, tmp_path)
-    state = labels(sut, dace.SDFGState)[0]
+    state = labels_of(sut, dace.SDFGState)[0]
 
     done = sut.apply_move(EXIT, [state], condition="rs < tol", because=BECAUSE)
 
@@ -409,7 +405,7 @@ def attempts(sut: Session) -> Iterator[tuple[str, tuple[str, ...], dict[str, obj
 def test_every_loop_move_on_a_loop_with_an_exit_is_refused_or_keeps_the_results(name: str, tmp_path: Path) -> None:
     program, which, condition = LEAVING[name]
     sut = session(program, tmp_path)
-    leave(sut, condition, labels(sut, LoopRegion)[which])
+    leave(sut, condition, labels_of(sut, LoopRegion)[which])
     want = outputs(sut.sdfg)
 
     tried = list(attempts(sut))
@@ -427,8 +423,8 @@ def test_every_loop_move_on_a_loop_with_an_exit_is_refused_or_keeps_the_results(
 # Reproducer (never remove): lib-after put a doall's copy after the break, so the last iteration skipped it.
 def test_a_call_does_not_move_past_the_break(tmp_path: Path) -> None:
     sut = session(sweeps, tmp_path)
-    leave(sut, "a[0] > -1.0", labels(sut, LoopRegion)[0])
-    (guard,) = labels(sut, dace.sdfg.state.ConditionalBlock)
+    leave(sut, "a[0] > -1.0", labels_of(sut, LoopRegion)[0])
+    (guard,) = labels_of(sut, dace.sdfg.state.ConditionalBlock)
     copies = [label for label, (obj, _) in sut.row_index().items() if isinstance(obj, nodes.LibraryNode)]
 
     refused = [sut.apply_move("lib-after", [call, guard]) for call in copies]
@@ -440,10 +436,10 @@ def test_a_call_does_not_move_past_the_break(tmp_path: Path) -> None:
 # Reproducer (never remove): one break anywhere and DaCe's work-depth analysis costed no row of the program.
 def test_a_loop_with_an_exit_is_costed_at_all_its_iterations(tmp_path: Path) -> None:
     sut = session(sweeps, tmp_path)
-    loop = labels(sut, LoopRegion)[0]
+    loop = labels_of(sut, LoopRegion)[0]
     full = sut.work_depth([loop]).splitlines()[1].removeprefix(loop)
     leave(sut, "a[0] > -1.0", loop)
-    loop = labels(sut, LoopRegion)[0]  # a move renames the rows
+    loop = labels_of(sut, LoopRegion)[0]  # a move renames the rows
 
     assert sut.work_depth([loop]).splitlines()[1].removeprefix(loop) == full
     assert f"{loop}  work=" in sut.work_depth()
@@ -466,7 +462,7 @@ def test_a_loop_over_kernels_leaves_on_the_host(tmp_path: Path) -> None:
 def kernel_loop(tmp_path: Path, gpu: bool = False) -> tuple[Session, str]:
     """:func:`sweeps`' first loop as one kernel: the session and the kernel."""
     sut = session(sweeps, tmp_path, gpu)
-    done = sut.set_scope([labels(sut, LoopRegion)[0]])
+    done = sut.set_scope([labels_of(sut, LoopRegion)[0]])
     assert done.status is MoveStatus.APPLIED, done
     return sut, str(done.reason)
 

@@ -430,6 +430,11 @@ def unfused_session_of(
     return session
 
 
+def labels_of(session: Session, kind: type) -> list[str]:
+    """The labels of the tree rows that are a ``kind``."""
+    return [label for label, (obj, _) in session.row_index().items() if isinstance(obj, kind)]
+
+
 def doall_labels(session: Session) -> list[str]:
     """The labels of every doall row of the program, nested ones included, in tree order."""
     return [label for label, (obj, _) in session.row_index().items() if isinstance(obj, nodes.MapEntry)]

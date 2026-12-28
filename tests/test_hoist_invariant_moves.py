@@ -10,6 +10,7 @@ import numpy as np
 from dace import Memlet
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
+from helpers import labels_of
 
 from tactics.records import MoveStatus
 from tactics.session import Session
@@ -64,10 +65,6 @@ def product_in_a_doall() -> dace.SDFG:
     state.add_memlet_path(scale, exit_, state.add_write("C"), src_conn="o", memlet=Memlet("C[i]"))
     sdfg.validate()
     return sdfg
-
-
-def labels_of(sut: Session, kind: type) -> list[str]:
-    return [label for label, (obj, _) in sut.row_index().items() if isinstance(obj, kind)]
 
 
 def product_runs_in(sdfg: dace.SDFG) -> str:
