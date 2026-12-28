@@ -11,7 +11,7 @@ Tactics sits at the bottom of the dependency tree. A package imports only packag
    dace-extended
     ├── dace-fortran        (2.x)
     └── dace-relayout
-         ├── fp-arena       (blocked FP layouts + precision casts)
+         ├── fp-arena       (precision casts, blocked storage)
          ├── hpcagent-bench
          └── dace-tactics   (also imports fp-arena and hpcagent-bench)
 
@@ -27,7 +27,7 @@ Tactics sits at the bottom of the dependency tree. A package imports only packag
    * - ``dace-relayout`` (``relayout``)
      - Layout transformations for DaCe and NumPy (zip/unzip, blocking, MPI layouts)
    * - ``fp-arena`` (``fp_arena``)
-     - Precision transformations, sensitivity analysis, and blocked-FP lowering
+     - Precision changes, sensitivity analysis and blocked floating-point storage
    * - ``hpcagent-bench`` (``hpcagent_bench``)
      - Benchmark corpus, reference data, timing, and grading infrastructure
    * - ``dace-tactics`` (``tactics``)

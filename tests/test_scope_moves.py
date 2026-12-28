@@ -198,6 +198,8 @@ def test_a_cpu_scope_offers_no_shared_memory_staging(tmp_path: Path) -> None:
 
 
 @pytest.mark.gpu
+# the test runs the program before the second kernel is built, so DaCe picks that kernel's block and says so
+@pytest.mark.filterwarnings("ignore:No .gpu_block_size. property specified:UserWarning:dace")
 def test_a_stencil_staging_its_reused_loads_in_shared_memory_computes_what_numpy_computes(tmp_path: Path) -> None:
     session, first, _ = placed_on_gpu(tmp_path)
     session.apply_move("stage-loads-shared", only_move(session, "stage-loads-shared", first), block=(64,), scope=first)
