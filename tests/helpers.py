@@ -53,6 +53,7 @@ from tactics.ir.extract import Boundary, CfgNest, extract_blocks, extract_map_ne
 from tactics.ir.introspect import body_lines, lowered_twin, tree_rows
 from tactics.ir.lower import lower, oracle_sdfg, widen_scratch
 from tactics.ir.names import ScopeChildren, in_order, normalize_labels, top_level_map_entries
+from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.canonicalize import FUSE_STAGE, Targets, canonicalize_stages, stage_labels_checked
 from tactics.stages.kernel import KernelSource, KernelVerdict, full_probe, measure_kernel
@@ -382,6 +383,19 @@ def make_session(program: DaceProgram, tmp_path: Path, sizes: Mapping[str, Symbo
     return Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes=sizes)
 
 
+def canonical_session_of(
+    program: DaceProgram,
+    tmp_path: Path | None = None,
+    sizes: Mapping[str, SymbolValue] | None = None,
+    targets: Targets | None = None,
+) -> Session:
+    """A canonicalized session of ``program``. Without ``tmp_path`` its work directory is a fresh one."""
+    work_dir = str(tmp_path) if tmp_path is not None else None
+    session = Session(program.to_sdfg(simplify=True), targets, work_dir=work_dir, sizes=sizes)
+    session.canonicalize()
+    return session
+
+
 def canonical_session(name: str, preset: str, gpu: bool = False) -> Session:
     """A canonicalized session of corpus kernel ``name`` at ``preset``, with the bench's sizes loaded."""
     kernel = corpus_kernel(name)
@@ -401,6 +415,29 @@ def canonicalize_unfused(session: Session) -> str:
     canonicalize_stages(session.sdfg, session.targets, labels[: labels.index(FUSE_STAGE)])
     session.bump()
     return session.describe()
+
+
+def unfused_session_of(
+    program: DaceProgram,
+    tmp_path: Path | None = None,
+    sizes: Mapping[str, SymbolValue] | None = None,
+    targets: Targets | None = None,
+) -> Session:
+    """:func:`canonical_session_of` with DaCe's fusion stage left out (:func:`canonicalize_unfused`)."""
+    work_dir = str(tmp_path) if tmp_path is not None else None
+    session = Session(program.to_sdfg(simplify=True), targets, work_dir=work_dir, sizes=sizes)
+    canonicalize_unfused(session)
+    return session
+
+
+def doall_labels(session: Session) -> list[str]:
+    """The labels of every doall row of the program, nested ones included, in tree order."""
+    return [label for label, (obj, _) in session.row_index().items() if isinstance(obj, nodes.MapEntry)]
+
+
+def doall_count(session: Session) -> int:
+    """How many doalls the program holds, nested ones included."""
+    return sum(isinstance(node, nodes.MapEntry) for node, _ in session.sdfg.all_nodes_recursive())
 
 
 def only_move(session: Session, kind: str, scope: str) -> tuple[str, ...]:
@@ -563,6 +600,25 @@ def three_stages(A: dace.float64[N], C: dace.float64[N]) -> None:
 
 
 @dace.program
+def doubled(a: dace.float64[N], b: dace.float64[N]) -> None:
+    for i in dace.map[0:N]:
+        b[i] = 2.0 * a[i] + 1.0
+
+
+@dace.program
+def scaled_sum(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
+    for i in dace.map[0:N]:
+        c[i] = 2.0 * a[i] + b[i]
+
+
+def one_kernel_session(tmp_path: Path, n: int = 256) -> tuple[Session, str]:
+    """A session of ``scaled_sum`` at ``N=n`` with its one doall as a kernel, and the kernel's name."""
+    session = make_session(scaled_sum, tmp_path, {"N": n})
+    (kernel,) = session.default_scopes()
+    return session, kernel.name
+
+
+@dace.program
 def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
     tmp = np.empty_like(A)
     for i in dace.map[0:N]:
@@ -670,3 +726,55 @@ def validate_kernel(
 ) -> KernelVerdict:
     """The kernel on seeded inputs at the strict rung, against its NumPy oracle."""
     return measure_kernel(archive, src, full_probe(prep, src.boundary, sizes), reps, FpMode.STRICT_IEEE)
+
+
+@dace.program
+def wide(a: dace.float64[N], b: dace.float64[N]) -> None:
+    for i in dace.map[0:N]:
+        b[i] = a[i] * 2.0
+
+
+def summing_doall(state: dace.SDFGState, name: str, reads: dict[str, nodes.AccessNode], written: str) -> nodes.MapEntry:
+    """A doall over eight elements storing the sum of ``reads`` (connector -> access) into ``written``."""
+    entry, exit_node = state.add_map(name, {"i": "0:8"})
+    body = state.add_tasklet(name, set(reads), {"out"}, f"out = {' + '.join(reads)}")
+    for conn, access in reads.items():
+        state.add_memlet_path(access, entry, body, dst_conn=conn, memlet=dace.Memlet(f"{access.data}[i]"))
+    target = next((n for n in state.data_nodes() if n.data == written), None) or state.add_access(written)
+    state.add_memlet_path(body, exit_node, target, src_conn="out", memlet=dace.Memlet(f"{written}[i]"))
+    return entry
+
+
+def one_map(size: int = 8) -> tuple[dace.SDFG, SDFGState, nodes.MapEntry]:
+    """One state with one map over ``size`` elements reading ``A`` and writing ``B``."""
+    sdfg = dace.SDFG("one_map")
+    sdfg.add_array("A", [size], dace.float64)
+    sdfg.add_array("B", [size], dace.float64)
+    state = sdfg.add_state("s")
+    entry, exit = state.add_map("m", {"i": f"0:{size}"})
+    entry.add_in_connector("IN_A")
+    entry.add_out_connector("OUT_A")
+    exit.add_in_connector("IN_B")
+    exit.add_out_connector("OUT_B")
+    task = state.add_tasklet("t", {"a"}, {"b"}, "b = a + 1.0")
+    state.add_edge(state.add_read("A"), None, entry, "IN_A", dace.Memlet(f"A[0:{size}]"))
+    state.add_edge(entry, "OUT_A", task, "a", dace.Memlet("A[i]"))
+    state.add_edge(task, "b", exit, "IN_B", dace.Memlet("B[i]"))
+    state.add_edge(exit, "OUT_B", state.add_write("B"), None, dace.Memlet(f"B[0:{size}]"))
+    return sdfg, state, entry
+
+
+def structure(sdfg: dace.SDFG) -> list[tuple[str, str, str]]:
+    """Every node of ``sdfg`` by state, kind and label: the shape a commit must leave unchanged on refusal."""
+    return sorted((s.label, type(n).__name__, str(n.label)) for s in sdfg.states() for n in s.nodes())
+
+
+def applied_move() -> MoveResult:
+    """The answer of an applied fusion."""
+    return MoveResult(status=MoveStatus.APPLIED, kind="doall-fusion", labels=("doall0", "doall1"), reason="MapFission")
+
+
+@dace.program
+def scatter(perm: dace.int64[N], x: dace.float64[N], out: dace.float64[N]) -> None:
+    for i in range(N):
+        out[perm[i]] = x[i] * 2.0

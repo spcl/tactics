@@ -11,14 +11,14 @@ from tactics.answer_models import Move
 from tactics.ir.names import tree_label
 from tactics.records import CRASHES, MoveStatus, Refusal, refusal_of
 from tactics.session import Session
-from tactics.stages.moves import PROPAGATE_CONFIG, SPECS, plan_move, probe_implementation, probe_sizes
+from tactics.stages.categories import MoveName
+from tactics.stages.moves import SPECS, plan_move, probe_implementation, probe_sizes
 from tactics.stages.rewrite import Rewrite
-from tactics.stages.vectorize import VECTORIZE_DOALL
 
 #: Corpus programs whose canonical forms offer loops, doalls, guards, and library calls to every kind.
 KERNELS = ("jacobi_1d", "tsvc_2_s231", "loop_level_reasoning/fuse_diamond/fuse_diamond", "gramschmidt")
 #: Kinds listed without a probe: no values to plan with, or too costly to plan per candidate.
-UNPROBED = frozenset({PROPAGATE_CONFIG, VECTORIZE_DOALL})
+UNPROBED = frozenset({MoveName.PROPAGATE_CONFIG, MoveName.VECTORIZE_DOALL})
 
 
 def canonical_program(name: str) -> dace.SDFG:

@@ -16,7 +16,8 @@ from tactics.ir.introspect import Row
 from tactics.records import MoveStatus, Refused
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
-from tactics.stages.moves import SET_PIPELINE_DEPTH, plan_move
+from tactics.stages.categories import MoveName
+from tactics.stages.moves import plan_move
 
 M, N = dace.symbol("M"), dace.symbol("N")
 TILE = 4
@@ -50,9 +51,9 @@ def staged_loop(session: Session, kernel: str) -> LoopRegion:
 
 def test_a_gpu_kernel_loop_staging_a_tile_is_pipelined_at_the_depth_passed(tmp_path: Path) -> None:
     session, kernel = kernel_on(tmp_path, gpu=True)
-    (move,) = session.list_moves(SET_PIPELINE_DEPTH, scope=kernel)
+    (move,) = session.list_moves(MoveName.SET_PIPELINE_DEPTH, scope=kernel)
 
-    done = session.apply_move(SET_PIPELINE_DEPTH, move.labels, scope=kernel, depth=3)
+    done = session.apply_move(MoveName.SET_PIPELINE_DEPTH, move.labels, scope=kernel, depth=3)
 
     assert done.status is MoveStatus.APPLIED, done.reason
     assert staged_loop(session, kernel).pipeline_depth == 3
@@ -62,9 +63,11 @@ def test_a_host_loop_or_a_depth_below_two_is_refused(tmp_path: Path) -> None:
     host, kernel = kernel_on(tmp_path, gpu=False)
     gpu, gpu_kernel = kernel_on(tmp_path / "gpu", gpu=True)
 
-    on_host = plan_move(Move(kind=SET_PIPELINE_DEPTH, labels=(), depth=2), [Row(staged_loop(host, kernel))])
-    too_shallow = plan_move(Move(kind=SET_PIPELINE_DEPTH, labels=(), depth=1), [Row(staged_loop(gpu, gpu_kernel))])
+    on_host = plan_move(Move(kind=MoveName.SET_PIPELINE_DEPTH, labels=(), depth=2), [Row(staged_loop(host, kernel))])
+    too_shallow = plan_move(
+        Move(kind=MoveName.SET_PIPELINE_DEPTH, labels=(), depth=1), [Row(staged_loop(gpu, gpu_kernel))]
+    )
 
     assert isinstance(on_host, Refused) and "runs on the host" in on_host
     assert isinstance(too_shallow, Refused) and "2 or more" in too_shallow
-    assert host.list_moves(SET_PIPELINE_DEPTH, scope=kernel) == []
+    assert host.list_moves(MoveName.SET_PIPELINE_DEPTH, scope=kernel) == []

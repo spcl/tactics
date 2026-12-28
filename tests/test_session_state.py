@@ -6,8 +6,11 @@ agent read and the fastest version. Each goes, comes back or stays with the prog
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import dace
+import numpy as np
 import pytest
 from comm_programs import residual_in_time_loop
 from dace.libraries.comm.nodes.node import CommNode
@@ -17,18 +20,21 @@ from dace.sdfg import nodes, utils
 from dace.sdfg.state import ControlFlowRegion, SDFGState
 from dace.transformation import transformation as xf
 from helpers import only_move, two_kernels, two_time_loops
+from test_apply_moves import session as fusable_session
 from test_authored_moves import session as authored_session
 from test_run_on import scoped
 from test_scope_moves import placed_on_gpu, shared_tiles
-from test_session_cleanup import session as fusable_session
 
 from tactics import session as session_module
-from tactics.answer_models import ProgramReport
+from tactics.answer_models import Performance, ProgramReport
 from tactics.build import isolation
-from tactics.ir.introspect import tree_rows
+from tactics.build.flags import FpMode
+from tactics.ir.introspect import C, tree_rows
 from tactics.records import MoveStatus, Refusal
-from tactics.session import Session
+from tactics.session import Session, arrays_equal, references_equal
 from tactics.stages.authored import AuthoredMove
+from tactics.stages.kernel import failed_verdict
+from tactics.stages.performance import Reference
 from tactics.stages.phases import PhaseName
 
 
@@ -327,3 +333,182 @@ def test_listing_inside_an_unknown_kernel_names_it_and_the_kernels(
         listing(sut, scope="nope")
     with pytest.raises(ValueError, match="no kernel is named nope; the program has no kernel yet"):
         listing(fusable_session(tmp_path / "bare"), scope="nope")
+
+
+#: Why the assumed precision moves of these tests keep results correct.
+ROUNDING = "the outputs stay within the check tolerance"
+SIZE = 16
+
+
+# Reproducer: an unknown kernel scope raised KeyError instead of answering not-found (structured/device path)
+def test_moves_with_an_unknown_scope_are_not_found(tmp_path: Path) -> None:
+    sut = fusable_session(tmp_path)
+    tree = sut.describe()
+
+    structured = sut.apply_move("tile-doall", ["doall0"], scope="no_such_kernel")
+    persistent = sut.apply_move("persistent-kernel", ["doall0"], scope="no_such_kernel")
+    mode = sut.apply_move("set-fp-mode", [], fp_mode="fast-math", scope="no_such_kernel", because=ROUNDING)
+
+    assert structured.status is MoveStatus.NOT_FOUND and "no_such_kernel" in structured.reason
+    assert persistent.status is MoveStatus.NOT_FOUND and "no_such_kernel" in persistent.reason
+    assert mode.status is MoveStatus.NOT_FOUND and "no_such_kernel" in mode.reason
+    with pytest.raises(ValueError, match="no_such_kernel"):
+        sut.list_moves(scope="no_such_kernel")
+    assert sut.describe() == tree and sut.applied == []
+
+
+# Reproducer: a missing scope stayed an argument refusal while an unknown one answers not-found
+def test_moves_without_a_scope_stay_argument_refusals(tmp_path: Path) -> None:
+    sut = fusable_session(tmp_path)
+
+    persistent = sut.apply_move("persistent-kernel", ["doall0"])
+    mode = sut.apply_move("set-fp-mode", [], fp_mode="fast-math", because=ROUNDING)
+
+    assert (persistent.status, persistent.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
+    assert (mode.status, mode.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
+
+
+# Reproducer: set_scope bypassed recorded() so rollback could not take it back (undo misbehaved)
+def test_a_defined_scope_is_undone_by_rollback(tmp_path: Path) -> None:
+    sut = fusable_session(tmp_path)
+    tree = sut.describe()
+    label = sut.list_moves("tile-doall")[0].labels[0]
+
+    done = sut.set_scope([label])
+
+    assert done.status is MoveStatus.APPLIED and len(sut.applied) == 1
+    assert sut.undo().status is MoveStatus.APPLIED
+    assert sut.describe() == tree and sut.applied == []
+
+
+# Reproducer: saved() shared KernelBuild objects so restore could not bring verdicts back
+def test_a_saved_checkpoint_keeps_its_own_build_verdicts(tmp_path: Path) -> None:
+    sut = fusable_session(tmp_path)
+    cut = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 10s (runaway kernel)", 10.0))
+    sut.builds.update({"a": cut})  # type: ignore[dict-item]
+
+    saved = sut.saved()
+
+    assert saved.builds["a"] is not cast(Any, cut)
+    cut.verdict = None
+    assert saved.builds["a"].verdict is not None
+
+
+# Reproducer: trial() shared the build and oracle caches so a check touched the session
+def test_a_trial_leaves_the_session_caches_alone(tmp_path: Path) -> None:
+    sut = fusable_session(tmp_path)
+    sut.oracles_out_of_time.add("kernel_source")
+
+    trial = sut.trial()
+
+    assert trial.oracles_out_of_time == {"kernel_source"}
+    assert trial.oracles_out_of_time is not sut.oracles_out_of_time
+    assert trial.swept == sut.swept and trial.swept is not sut.swept
+    assert trial.first_builds == sut.first_builds and trial.first_builds is not sut.first_builds
+    assert trial.builds == sut.builds and trial.builds is not sut.builds
+    trial.oracles_out_of_time.clear()
+    assert sut.oracles_out_of_time == {"kernel_source"}
+
+
+# Reproducer: a subset of the rows a move made undid the whole multi-row move
+def test_only_an_exact_inverse_match_undoes_the_last_move(tmp_path: Path) -> None:
+    sut = fusable_session(tmp_path)
+    tree = sut.describe()
+    move = sut.list_moves("tile-doall")[0]
+
+    applied = sut.apply_move(move.kind, list(move.labels), tile_sizes=[4])
+
+    assert applied.status is MoveStatus.APPLIED
+    _, made = sut.made_by_last
+    assert len(made) > 1
+    assert sut.inverse_of_last("untile-doall", tuple(sorted(made)[:1]), None, False) is None
+    undone = sut.inverse_of_last("untile-doall", tuple(sorted(made)), None, False)
+    assert undone is not None and undone.status is MoveStatus.APPLIED
+    assert sut.describe() == tree and sut.applied == []
+
+
+# Reproducer: an append outside committed() kept the rows-made-by-last-move marker
+def test_a_change_after_a_tile_clears_made_by_last(tmp_path: Path) -> None:
+    sut = fusable_session(tmp_path)
+    tile, other = sut.list_moves("tile-doall")[:2]
+    assert tile.labels[0] != other.labels[0]
+    assert sut.apply_move(tile.kind, list(tile.labels), tile_sizes=[4]).status is MoveStatus.APPLIED
+    assert len(sut.made_by_last[1]) > 0
+
+    scoped = sut.set_scope([other.labels[0]])
+
+    assert scoped.status is MoveStatus.APPLIED
+    assert sut.made_by_last == (-1, frozenset())
+
+
+# Reproducer: run_on double-checkpointed and left journal skew plus a stale made_by_last
+def test_run_on_records_one_change_and_clears_made_by_last(tmp_path: Path) -> None:
+    sut = fusable_session(tmp_path)
+    name = sut.set_scope([sut.list_moves("tile-doall")[0].labels[0]]).reason
+    tile = sut.list_moves("tile-doall")[0]
+    assert sut.apply_move(tile.kind, list(tile.labels), tile_sizes=[4]).status is MoveStatus.APPLIED
+    before = len(sut.applied)
+
+    done = sut.run_on("run-on-cpu", (name,))
+
+    assert done.status is MoveStatus.APPLIED
+    assert len(sut.applied) == before + 1 and sut.applied[-1].kind == "run-on-cpu"
+    assert sut.made_by_last == (-1, frozenset())
+
+
+# Reproducer: unknown-kernel answers disagreed in wording and list formatting
+def test_unknown_kernel_answers_agree(tmp_path: Path) -> None:
+    sut = fusable_session(tmp_path)
+    missing = "no_such_kernel"
+
+    scoped = sut.apply_move("tile-doall", ["doall0"], scope=missing)
+    persistent = sut.apply_move("persistent-kernel", ["doall0"], scope=missing)
+    mode = sut.apply_move("set-fp-mode", [], fp_mode="fast-math", scope=missing, because=ROUNDING)
+    placed = sut.apply_move("run-on-cpu", [missing])
+    unset = sut.unset_scope(missing)
+
+    for done in (scoped, persistent, mode, placed, unset):
+        assert done.status is MoveStatus.NOT_FOUND and missing in done.reason
+    assert scoped.reason == persistent.reason == mode.reason == unset.reason
+    assert "no kernel yet" in scoped.reason and "no kernel yet" in placed.reason
+
+
+# Reproducer: restore() dropped the agent's view, so reopening after a rollback showed a closed tree
+def test_restore_keeps_view_entries_made_after_the_checkpoint(tmp_path: Path) -> None:
+    sut = fusable_session(tmp_path)
+    first, second, *_ = sut.row_index()
+    sut.expanded[first] = True
+    sut.languages[first] = C
+
+    saved = sut.saved()
+
+    sut.expanded[second] = True
+    sut.languages[second] = C
+    sut.restore(saved)
+
+    assert sut.expanded == {first: True, second: True} and sut.languages == {first: C, second: C}
+
+
+# Reproducer: performance() keyed its cache on dict identity so equal inputs remeasured
+def test_performance_reuses_equal_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sut = fusable_session(tmp_path)
+    sentinel = Performance.model_construct()
+    calls: list[int] = []
+
+    def fake(self: Session, *args: Any, **kwargs: Any) -> Performance:
+        calls.append(1)
+        return sentinel
+
+    monkeypatch.setattr(Session, "measure", fake)
+    inputs = {"A": np.zeros(SIZE), "C": np.zeros(SIZE)}
+    reference = Reference({"C": np.zeros(SIZE)}, 1e-12, 1e-12)
+
+    first = sut.performance(dict(inputs), reference)
+    same = sut.performance(
+        {name: values.copy() for name, values in inputs.items()},
+        Reference({"C": np.zeros(SIZE)}, 1e-12, 1e-12),
+    )
+
+    assert first is sentinel and same is sentinel and calls == [1]
+    assert arrays_equal(inputs, {name: values.copy() for name, values in inputs.items()})
+    assert references_equal(reference, Reference({"C": np.zeros(SIZE)}, 1e-12, 1e-12))

@@ -27,16 +27,13 @@ from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.passes.sdfg.split_complex import complex_arrays, split_complex, with_copies
 from relayout.passes.single_node import unapplied
 
-from tactics.stages.categories import MoveName
 from tactics.stages.expand import gpu_backend
 from tactics.stages.finalize import BenchTarget
 from tactics.stages.fp_arena import cast_array
 
 __all__ = [
-    "COMPLEX_TO_REAL",
     "LAYOUT_ACTIONS",
     "LOCAL_ACTIONS",
-    "RELAYOUT",
     "ArgumentLayout",
     "complex_arguments",
     "argument_layouts",
@@ -54,10 +51,6 @@ __all__ = [
     "unzipped",
 ]
 
-#: The move kind, on no row, that lays an argument out. It takes ``operation``.
-RELAYOUT = MoveName.RELAYOUT
-#: The move kind, on no row, that stores every complex array as real parts.
-COMPLEX_TO_REAL = MoveName.COMPLEX_TO_REAL
 
 #: The operations the move takes: every single-node operation relayout rewrites a program's digits for, except ``zip``
 #: and ``unzip``, which change the argument list (``format``, ``distribute``, ``replicate`` and ``place`` are the

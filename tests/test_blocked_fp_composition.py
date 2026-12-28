@@ -7,38 +7,15 @@ covered alongside."""
 
 from __future__ import annotations
 
-import json
-
 import dace
 import pytest
+from blocked_fp_programs import TILE, native, snapshot, specifications
 from fp_arena import BlockedLoweringError
-from fp_arena.corpus.heat3d import heat3d_kernel
 from relayout.passes.sdfg.unzip_array import unzip_array
 from relayout.passes.sdfg.zip_arrays import zip_arrays
 
 from tactics.stages import blocked_fp
 from tactics.stages.blocked_fp import BlockedArraySpec, lower_blocked_fp
-
-TILE = (4, 2, 2)
-
-
-def specifications() -> dict[str, BlockedArraySpec]:
-    """Both Heat3D interfaces as one request of the default policy."""
-    return {
-        name: BlockedArraySpec(name, tile=TILE, scale_policy="linear", compute_dtype="float64") for name in ("A", "B")
-    }
-
-
-def native() -> dace.SDFG:
-    """The Heat3D kernel in its simplified native form, named for the case it serves."""
-    sdfg = heat3d_kernel.to_sdfg(simplify=True)
-    sdfg.name = "blocked_fp_composition"
-    return sdfg
-
-
-def snapshot(sdfg: dace.SDFG) -> str:
-    """The serialized SDFG, sorted so equal graphs compare equal however they were built."""
-    return json.dumps(sdfg.to_json(), sort_keys=True)
 
 
 # Reproducer: the rename-only bridge skipped the zip/unzip record pass and still passed every contract (blocked-fp phase B rejection).
@@ -68,7 +45,7 @@ def test_the_record_path_runs_and_returns_actual_names(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(blocked_fp, "zip_arrays", spying_zip)
     monkeypatch.setattr(blocked_fp, "unzip_array", spying_unzip)
-    result = lower_blocked_fp(native(), specifications())
+    result = lower_blocked_fp(native("blocked_fp_composition"), specifications())
     assert zips, "the record pass runs: the values and scale sources fuse into one record per argument"
     assert unzips, "the record pass runs: each record splits back into the independent SoA pair"
     actual_names = {name for _, _, returned in unzips for name in returned}
@@ -88,7 +65,7 @@ def test_the_record_path_runs_and_returns_actual_names(monkeypatch: pytest.Monke
 def test_cross_source_aliases_are_refused_atomically() -> None:
     """One request naming two sources whose internal names alias is refused before any mutation: the caller's
     serialized graph never changes."""
-    program = native()
+    program = native("blocked_fp_composition")
     before = snapshot(program)
     request = {
         "A": BlockedArraySpec("A", tile=TILE, compute_dtype="float64"),
@@ -103,7 +80,7 @@ def test_cross_source_aliases_are_refused_atomically() -> None:
 def test_empty_requests_follow_the_arena_refusal() -> None:
     """An empty request follows FP-Arena's public refusal: it never returns an unprepared native graph, and the
     caller's serialized graph never changes."""
-    program = native()
+    program = native("blocked_fp_composition")
     before = snapshot(program)
     with pytest.raises(BlockedLoweringError):
         lower_blocked_fp(program, {})

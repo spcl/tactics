@@ -81,17 +81,12 @@ from tactics.session import (
     Stopped,
 )
 from tactics.stages.canonicalize import Targets
-from tactics.stages.categories import MOVES, Group, switched_off
+from tactics.stages.categories import MOVES, Group, MoveName, switched_off
 from tactics.stages.expand import gpu_backend
 from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.moves import (
     DEVICE_KINDS,
-    PERSISTENT_KERNEL,
-    ROLLBACK,
     RUN_ON_KINDS,
-    SET_FP_MODE,
-    SET_SCHEDULE_CPU,
-    SET_SCHEDULE_GPU,
     move_kinds,
 )
 from tactics.stages.performance import Reference
@@ -348,7 +343,7 @@ def wants_check(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
     if tool == "apply_schedule_move":
         return (
             timed
-            and arguments.get("kind") != ROLLBACK
+            and arguments.get("kind") != MoveName.ROLLBACK
             and arguments.get("verify", StressMode.STRESS) != StressMode.NONE
         )
     return tool == "apply_moves" and timed and arguments.get("verify", VerifyMode.BATCH) != VerifyMode.NONE
@@ -617,7 +612,9 @@ STAGE_PHASES: dict[str, PhaseName] = {
 }
 #: The move kinds of the scopes phase: where kernels run (``run-on-*``) and how their doalls are scheduled. Every other move with a
 #: ``scope`` is the scoped phase's.
-SCOPES_PHASE_KINDS = frozenset({SET_SCHEDULE_CPU, SET_SCHEDULE_GPU, PERSISTENT_KERNEL, *RUN_ON_KINDS})
+SCOPES_PHASE_KINDS = frozenset(
+    {MoveName.SET_SCHEDULE_CPU, MoveName.SET_SCHEDULE_GPU, MoveName.PERSISTENT_KERNEL, *RUN_ON_KINDS}
+)
 
 
 def kind_phases(kind: str) -> frozenset[PhaseName]:
@@ -627,12 +624,12 @@ def kind_phases(kind: str) -> frozenset[PhaseName]:
     those."""
     if kind in SCOPES_PHASE_KINDS:
         return frozenset({PhaseName.SCOPES})
-    if kind in DEVICE_KINDS or kind == SET_FP_MODE:
+    if kind in DEVICE_KINDS or kind == MoveName.SET_FP_MODE:
         return frozenset({PhaseName.SCOPED})
     # a user kind has no row of the table
     if kind in MOVES and MOVES[kind].reach is Reach.PROGRAM:
         return frozenset({PhaseName.STRUCTURED})
-    if kind == ROLLBACK:
+    if kind == MoveName.ROLLBACK:
         return frozenset({PhaseName.STRUCTURED, PhaseName.SCOPES, PhaseName.SCOPED})
     return frozenset({PhaseName.STRUCTURED, PhaseName.SCOPED})
 
@@ -684,7 +681,7 @@ def phase_refusal(session: Session, tool: str, arguments: Mapping[str, Any]) -> 
         return "labels are the rows of one kernel: name it (scope)" if arguments.get("labels") else None
     if tool in ("list_moves", "apply_move", "tune_move"):
         return move_phase_refusal(phase, kind, scoped)
-    if tool == "apply_scope_move" and kind not in SCOPES_PHASE_KINDS and kind != ROLLBACK:
+    if tool == "apply_scope_move" and kind not in SCOPES_PHASE_KINDS and kind != MoveName.ROLLBACK:
         if PhaseName.SCOPED not in session.agent_phases:
             names = ", ".join(p.value for p in session.agent_phases)
             return f"the phase scopes applies {sorted(SCOPES_PHASE_KINDS)}; this agent runs the phases {names}"
@@ -696,7 +693,7 @@ def move_phase_refusal(phase: PhaseName, kind: str, scoped: bool) -> str | None:
     """Why a move of ``kind``, inside a kernel (``scoped``) or on the whole program, is not one of ``phase``."""
     if phase is PhaseName.STRUCTURED and scoped:
         return "moves inside a kernel (scope) belong to the phase scoped, after scopes"
-    if phase is PhaseName.SCOPED and not scoped and kind != ROLLBACK:
+    if phase is PhaseName.SCOPED and not scoped and kind != MoveName.ROLLBACK:
         return "in the phase scoped every move names its kernel (scope); the whole program's are the phase structured's"
     if phase is PhaseName.SCOPED and kind in SCOPES_PHASE_KINDS:
         return f"{kind} belongs to the phase scopes"

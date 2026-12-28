@@ -14,11 +14,13 @@ import numpy as np
 import pytest
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.sdfg.nodes import MapEntry
-from helpers import chain, only_move, two_kernels
+from helpers import chain, one_map, only_move, two_kernels
 
-from tactics.records import MoveStatus, Refusal
+from tactics.records import MoveStatus, Refusal, Refused
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
+from tactics.stages.gpu_schedule import GpuChoice, kernel_doall_choice
+from tactics.stages.moves import schedule_text
 from tactics.stages.performance import Reference
 from tactics.stages.placement import has_device_memory
 
@@ -447,3 +449,35 @@ def test_a_triangular_nest_computes_the_reference_under_each_cpu_schedule_on_fou
     assert done.status is MoveStatus.APPLIED, done
     reference = Reference({"s": np.tril(a).sum(axis=1)}, 1e-12, 1e-12)
     assert session.performance({"a": a, "s": np.zeros(size)}, reference).structured.correct is True
+
+
+# Reproducer (item 1): an over-long `block` was silently accepted on low-rank kernels
+# (`*(1,) * negative` is `()`), so the kernel ran with a block wider than itself.
+def test_an_over_long_block_is_refused_on_a_low_rank_kernel() -> None:
+    _, state, entry = one_map()
+
+    result = kernel_doall_choice(entry, state, (4, 4), None, {})
+
+    assert isinstance(result, Refused)
+    assert result.refusal is Refusal.ARGUMENT
+
+
+def test_a_short_block_pads_with_ones() -> None:
+    _, state, entry = one_map()
+
+    assert kernel_doall_choice(entry, state, (4,), None, {}) == GpuChoice(block=(4,))
+
+
+def test_schedule_text_names_the_openmp_schedule() -> None:
+    _, _, entry = one_map()
+
+    assert schedule_text(entry) == "default"
+
+
+# Reproducer (item 23): `schedule_text` raised `StopIteration` on a schedule outside `CPU_SCHEDULES`.
+def test_schedule_text_refuses_an_unknown_schedule() -> None:
+    _, _, entry = one_map()
+    setattr(entry.map, "_omp_schedule", "bogus")  # bypasses the property guard, as stale state can
+
+    with pytest.raises(ValueError, match="has schedule bogus, which set-schedule-cpu does not take; it takes"):
+        schedule_text(entry)

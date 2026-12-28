@@ -61,11 +61,6 @@ from tactics.records import Refusal, Refused
 from tactics.stages.categories import MoveName
 from tactics.stages.rewrite import Rewrite, region_rewrite, relink, state_of_map
 
-LIB_BEFORE = MoveName.LIB_BEFORE
-LIB_AFTER = MoveName.LIB_AFTER
-LIB_INTO = MoveName.LIB_INTO
-#: Turns a blocking communication row into a start and a wait in the state after it.
-SPLIT_BLOCKING = MoveName.SPLIT_BLOCKING
 #: The barriers that wait on the host, outside any kernel, for the device work issued before them.
 HOST_SYNCS = frozenset({SyncScope.DEVICE, SyncScope.STREAM})
 
@@ -978,7 +973,7 @@ def plan_split_blocking_move(row: Row) -> Rewrite | Refused:
     plan = plan_split_blocking(row)
     if isinstance(plan, Refused):
         return plan
-    return region_rewrite(SPLIT_BLOCKING, row.call()[1].sdfg, plan)
+    return region_rewrite(MoveName.SPLIT_BLOCKING, row.call()[1].sdfg, plan)
 
 
 def blocking_rows(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:

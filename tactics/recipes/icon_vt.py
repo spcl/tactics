@@ -19,8 +19,7 @@ from tactics.ir.introspect import tree_rows
 from tactics.records import MoveStatus
 from tactics.session import Session
 from tactics.stages.categories import MoveName
-from tactics.stages.moves import PROPAGATE_CONFIG, config_names, holds_a_doall
-from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
+from tactics.stages.moves import config_names, holds_a_doall
 from tactics.wire import Stage
 
 __all__ = [
@@ -91,11 +90,13 @@ def run_storage_moves(session: Session, persistent: bool) -> list[RecipeStep]:
     per call across calls with ``set-lifetime``: the moves' own checks decide what is legal."""
     steps: list[RecipeStep] = []
     lifted: list[str] = []
-    while listed := session.list_moves(LIFT_TRANSIENT):
+    while listed := session.list_moves(MoveName.LIFT_TRANSIENT):
         move = listed[0]
-        res = session.apply_move(LIFT_TRANSIENT, move.labels, container=move.container)
+        res = session.apply_move(MoveName.LIFT_TRANSIENT, move.labels, container=move.container)
         if res.status is not MoveStatus.APPLIED:
-            raise RuntimeError(f"listed {LIFT_TRANSIENT} {move.labels} {move.container} did not apply: {res.reason}")
+            raise RuntimeError(
+                f"listed {MoveName.LIFT_TRANSIENT} {move.labels} {move.container} did not apply: {res.reason}"
+            )
         lifted.append(f"{move.container}@{move.labels[0]}")
     steps.append(
         RecipeStep("lift-transients", "applied" if lifted else "skipped", f"lifted {lifted}" if lifted else "none")
@@ -104,11 +105,13 @@ def run_storage_moves(session: Session, persistent: bool) -> list[RecipeStep]:
         return steps
     wanted = program_lifetime_arrays(session.sdfg)
     kept: list[str] = []
-    for move in session.list_moves(SET_LIFETIME):
+    for move in session.list_moves(MoveName.SET_LIFETIME):
         if move.lifetime == "persistent" and move.container in wanted:
-            res = session.apply_move(SET_LIFETIME, (), container=move.container, lifetime="persistent")
+            res = session.apply_move(MoveName.SET_LIFETIME, (), container=move.container, lifetime="persistent")
             if res.status is not MoveStatus.APPLIED:
-                raise RuntimeError(f"listed {SET_LIFETIME} {move.container} persistent did not apply: {res.reason}")
+                raise RuntimeError(
+                    f"listed {MoveName.SET_LIFETIME} {move.container} persistent did not apply: {res.reason}"
+                )
             kept.append(str(move.container))
     steps.append(RecipeStep("set-lifetime", "applied" if kept else "skipped", f"persistent: {sorted(kept)}"))
     return steps
@@ -176,7 +179,9 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
 
     present_cfg = {name: val for name, val in cfg.config_values.items() if name in config_names(session.sdfg)}
     if present_cfg:
-        res = session.apply_move(PROPAGATE_CONFIG, (), config_values={name: [val] for name, val in present_cfg.items()})
+        res = session.apply_move(
+            MoveName.PROPAGATE_CONFIG, (), config_values={name: [val] for name, val in present_cfg.items()}
+        )
         steps.append(
             RecipeStep(
                 "config-prop",

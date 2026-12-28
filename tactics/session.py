@@ -145,8 +145,6 @@ from tactics.stages.kernel import (
     use_kernel_library,
 )
 from tactics.stages.layout import (
-    COMPLEX_TO_REAL,
-    RELAYOUT,
     argument_layouts,
     argument_operation,
     complex_arguments,
@@ -163,32 +161,12 @@ from tactics.stages.layout import (
 )
 from tactics.stages.lib_motion import in_flight_refusal
 from tactics.stages.moves import (
-    CHANGE_PRECISION,
-    COMPRESS_INDICES,
-    COMPRESS_INDICES_ASSUMED,
     DEVICE_KINDS,
-    EARLY_EXIT,
     FORCED_LOOP_TO_MAP,
-    INLINE_LIBRARY,
-    PERSISTENT_KERNEL,
-    PROPAGATE_CONFIG,
-    ROLLBACK,
-    RUN_ON_CPU,
-    RUN_ON_CPU_PERSISTENT,
-    RUN_ON_GPU,
-    RUN_ON_GPU_PERSISTENT,
     RUN_ON_KINDS,
     SCOPE_KINDS,
-    SET_FP_MODE,
-    SET_IMPLEMENTATION,
-    SET_PIPELINE_DEPTH,
-    SET_SCHEDULE_CPU,
-    SET_SCHEDULE_GPU,
-    SINK_INVARIANT_CODE,
     SIZED,
-    SPECIALIZE_SYMBOL,
     SPECS,
-    SPLIT_DOALL,
     PlanContext,
     check_kind,
     chosen_sizes,
@@ -251,9 +229,6 @@ from tactics.stages.scopes import (
     node_boundary,
 )
 from tactics.stages.storage import (
-    LIFT_TRANSIENT,
-    PRIVATIZE_TRANSIENT,
-    SET_LIFETIME,
     change_lifetime,
     lifetime_options,
     lifetime_refusal,
@@ -264,7 +239,6 @@ from tactics.stages.storage import (
 )
 from tactics.stages.stress import SerialRuns
 from tactics.stages.variants import Variant, VariantCell, build_workers, device_variants, select_variant
-from tactics.stages.vectorize import VECTORIZE_DOALL
 from tactics.wire import ROLLBACK_SLOWDOWN, UNDO_DEPTH, Measure, Stage, VerifyMode
 
 #: Characters of a failed build's error text a caller gets back.
@@ -591,10 +565,10 @@ class KernelTuning:
 
     def moves(self) -> list[str]:
         """The moves that made it, as an answer names them."""
-        made = [f"{SET_SCHEDULE_GPU} {label}" for label in self.gpu_choices]
+        made = [f"{MoveName.SET_SCHEDULE_GPU} {label}" for label in self.gpu_choices]
         made += [f"{done.move.kind} {' '.join(done.move.labels)}" for done in self.device_moves]
-        made += [f"{SET_FP_MODE} {self.fp_mode}"] if self.fp_mode is not None else []
-        return made + ([f"{PERSISTENT_KERNEL} {' '.join(sorted(self.persistent))}"] if self.persistent else [])
+        made += [f"{MoveName.SET_FP_MODE} {self.fp_mode}"] if self.fp_mode is not None else []
+        return made + ([f"{MoveName.PERSISTENT_KERNEL} {' '.join(sorted(self.persistent))}"] if self.persistent else [])
 
 
 def dropped_tuning(tuning: Mapping[str, KernelTuning], names: Iterable[str]) -> str | None:
@@ -1143,12 +1117,16 @@ class Session:
         it changes nothing."""
         if not self.history:
             reason = f"nothing to roll back: no change was made, or the last {UNDO_DEPTH} are taken back; unchanged."
-            return self.justified(MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=(), reason=reason))
+            return self.justified(
+                MoveResult(status=MoveStatus.APPLIED, kind=MoveName.ROLLBACK, labels=(), reason=reason)
+            )
         saved = self.history.pop()
         undone = self.applied[min(len(saved.applied), len(self.applied) - 1)]
         self.take_back(saved)
         return self.justified(
-            MoveResult(status=MoveStatus.APPLIED, kind=ROLLBACK, labels=undone.labels, reason=f"undid {undone.kind}")
+            MoveResult(
+                status=MoveStatus.APPLIED, kind=MoveName.ROLLBACK, labels=undone.labels, reason=f"undid {undone.kind}"
+            )
         )
 
     def request_transformation(
@@ -1757,8 +1735,8 @@ class Session:
         moves += self.authored_moves(kind, structured)
         if scope is not None:  # an answer carries the fields set, so a move of the program sets no scope
             moves = [move.model_copy(update={"scope": scope}) for move in moves]
-        if kind in (None, PERSISTENT_KERNEL) and scope is not None:
-            moves += [Move(kind=PERSISTENT_KERNEL, labels=run, scope=scope) for run in self.runs_of(scope)]
+        if kind in (None, MoveName.PERSISTENT_KERNEL) and scope is not None:
+            moves += [Move(kind=MoveName.PERSISTENT_KERNEL, labels=run, scope=scope) for run in self.runs_of(scope)]
         moves += self.program_moves(kind, scope)
         moves = self.unstaged(moves, scope)
         return [
@@ -1810,21 +1788,21 @@ class Session:
         """The moves :meth:`list_moves` offers for one legal match of ``kind`` on ``labels`` (rows of ``rows``), which
         names their ``scope``: one per implementation or sinkable container, the schedule now, or the sizes a probe
         checked."""
-        if kind == SET_IMPLEMENTATION:
+        if kind == MoveName.SET_LIBRARY_IMPLEMENTATION:
             node, state = rows[labels[0]].call()
             return [
                 Move(kind=kind, labels=labels, implementation=name, current=node.implementation)
                 for name in implementations(node, self.targets.gpu, in_doall(node, state))
             ]
-        if kind == SINK_INVARIANT_CODE:
+        if kind == MoveName.SINK_INVARIANT_CODE:
             return [Move(kind=kind, labels=labels, container=name) for name in sinkable_containers(rows[labels[0]])]
-        if kind == LIFT_TRANSIENT:
+        if kind == MoveName.LIFT_TRANSIENT:
             entry, state = rows[labels[0]].doall()
             return [
                 Move(kind=kind, labels=labels, container=name)
                 for name in liftable(state, entry, lift_facts(state.sdfg.root_sdfg))
             ]
-        if kind == SPLIT_DOALL:
+        if kind == MoveName.SPLIT_DOALL:
             entry, state = rows[labels[0]].doall()
             return [Move(kind=kind, labels=labels, at=at) for at in split_points(state, entry)]
         if kind in SCOPE_KINDS:
@@ -1834,12 +1812,12 @@ class Session:
             entry, state = rows[labels[0]].doall()
             if self.in_persistent_run(scope, state, self.move_programs(scope)[0]):
                 # the persistent kernel sets the CPU schedule, and the thread block, all a GPU kernel doall takes
-                if kind == SET_SCHEDULE_CPU or gpu_role(state, entry) is GpuRole.KERNEL:
+                if kind == MoveName.SET_SCHEDULE_CPU or gpu_role(state, entry) is GpuRole.KERNEL:
                     return []
             held = self.tuning_of(scope).gpu_choices.get(labels[0], GpuChoice())
-            current = schedule_text(entry) if kind == SET_SCHEDULE_CPU else held.text()
+            current = schedule_text(entry) if kind == MoveName.SET_SCHEDULE_CPU else held.text()
             return [Move(kind=kind, labels=labels, current=current)]
-        sized = kind in SIZED or kind == VECTORIZE_DOALL
+        sized = kind in SIZED or kind == MoveName.VECTORIZE_DOALL
         sizes = probe_sizes(kind, [rows[label] for label in labels]) if sized else ()
         return [Move.model_validate({"kind": kind, "labels": labels, size_argument(kind): sizes})]
 
@@ -1849,15 +1827,15 @@ class Session:
         moves: list[Move] = []
         # moves on the whole program close with its first kernel, as the program's own rows do
         program_wide = scope is None and not external_calls(self.sdfg)
-        if kind in (None, SET_FP_MODE) and scope is not None:
+        if kind in (None, MoveName.SET_FP_MODE) and scope is not None:
             moves += [
-                Move(kind=SET_FP_MODE, labels=(), fp_mode=mode, scope=scope)
+                Move(kind=MoveName.SET_FP_MODE, labels=(), fp_mode=mode, scope=scope)
                 for mode in fp_modes(self.targets.gpu)
                 if mode != self.mode_of(scope)
             ]
-        if kind in (None, CHANGE_PRECISION) and program_wide:
+        if kind in (None, MoveName.CHANGE_PRECISION) and program_wide:
             moves += [
-                Move(kind=CHANGE_PRECISION, labels=(), container=name, dtype="float32")
+                Move(kind=MoveName.CHANGE_PRECISION, labels=(), container=name, dtype="float32")
                 for name in precision_candidates(self.sdfg)
                 if self.sdfg.arrays[name].transient or self.castable(name, "float32")
             ]
@@ -1865,29 +1843,30 @@ class Session:
         if indices and program_wide:
             moves += [
                 Move(kind=compress, labels=(), containers=indices, dtype="uint16")
-                for compress in (COMPRESS_INDICES, COMPRESS_INDICES_ASSUMED)
+                for compress in (MoveName.COMPRESS_INDICES, MoveName.COMPRESS_INDICES_ASSUMED)
                 if kind in (None, compress)
             ]
-        if kind in (None, PRIVATIZE_TRANSIENT) and program_wide:
+        if kind in (None, MoveName.PRIVATIZE_TRANSIENT) and program_wide:
             moves += [
-                Move(kind=PRIVATIZE_TRANSIENT, labels=(), container=name) for name in privatize_candidates(self.sdfg)
+                Move(kind=MoveName.PRIVATIZE_TRANSIENT, labels=(), container=name)
+                for name in privatize_candidates(self.sdfg)
             ]
-        if kind in (None, SET_LIFETIME) and program_wide:
+        if kind in (None, MoveName.SET_LIFETIME) and program_wide:
             moves += [
-                Move(kind=SET_LIFETIME, labels=(), container=name, lifetime=lifetime)
+                Move(kind=MoveName.SET_LIFETIME, labels=(), container=name, lifetime=lifetime)
                 for name, lifetime in lifetime_options(self.sdfg)
             ]
-        if kind in (None, RELAYOUT) and program_wide and self.relayout_refusal() is None:
+        if kind in (None, MoveName.RELAYOUT) and program_wide and self.relayout_refusal() is None:
             unlaid = self.unlaid if self.unlaid is not None else self.sdfg
             for listed in transposes(unlaid, self.distributed):
                 op = layout_operation(parse_operation(dict(listed), "operation"), unlaid, self.distributed)
                 if self.undeliverable((*self.layout, op)) is None:
-                    moves.append(Move(kind=RELAYOUT, labels=(), operation=listed))
+                    moves.append(Move(kind=MoveName.RELAYOUT, labels=(), operation=listed))
                     break
-        if kind in (None, COMPLEX_TO_REAL) and program_wide and complex_arrays(self.sdfg):
-            moves.append(Move(kind=COMPLEX_TO_REAL, labels=()))
-        if kind in (None, ROLLBACK) and not external_calls(self.sdfg):  # moves close at the first kernel
-            moves.append(Move(kind=ROLLBACK, labels=()))
+        if kind in (None, MoveName.COMPLEX_TO_REAL) and program_wide and complex_arrays(self.sdfg):
+            moves.append(Move(kind=MoveName.COMPLEX_TO_REAL, labels=()))
+        if kind in (None, MoveName.ROLLBACK) and not external_calls(self.sdfg):  # moves close at the first kernel
+            moves.append(Move(kind=MoveName.ROLLBACK, labels=()))
         return moves
 
     def scope_refusal(self, kind: str, scope: str | None) -> Refused | None:
@@ -1900,9 +1879,9 @@ class Session:
                 f"{kind} sets the schedule of a doall inside a kernel: name its scope (list_kernels).", Refusal.ARGUMENT
             )
         device = kernel_device(self.kernel(scope))
-        if kind == SET_SCHEDULE_CPU and device is not Device.CPU:
+        if kind == MoveName.SET_SCHEDULE_CPU and device is not Device.CPU:
             return Refused(f"{scope} runs on the GPU; set-schedule-cpu sets OpenMP schedules.", Refusal.ARGUMENT)
-        if kind == SET_SCHEDULE_GPU and device is not Device.GPU:
+        if kind == MoveName.SET_SCHEDULE_GPU and device is not Device.GPU:
             return Refused(
                 f"{scope} runs on the CPU; set-schedule-gpu takes a kernel placed on the GPU (run-on-gpu).",
                 Refusal.ARGUMENT,
@@ -1931,7 +1910,7 @@ class Session:
         """Why ``kind`` would clash with what the GPU kernel ``scope`` holds, or ``None``: staging sets a thread block
         of its own and adds a thread-block map, and DaCe takes a kernel's block from one place only."""
         staged = [done.move.kind for done in self.tuning_of(scope).device_moves]
-        if kind == SET_SCHEDULE_GPU and staged:
+        if kind == MoveName.SET_SCHEDULE_GPU and staged:
             return Refused(
                 f"{scope} stages loads through shared memory ({', '.join(staged)}), which sets a thread block of its "
                 "own; take one or the other (roll the staging back to set a GPU schedule).",
@@ -1952,7 +1931,7 @@ class Session:
     ) -> MoveResult:
         """``set-schedule-gpu`` on the doall ``names`` of the GPU kernel ``scope``: the choice is kept per kernel and
         set on its placed body, now and after every later placement, which resets thread blocks and schedules."""
-        kind = SET_SCHEDULE_GPU
+        kind = MoveName.SET_SCHEDULE_GPU
         structured = self.move_programs(scope)[0]
         rows = self.named_rows(kind, names, tree_rows(structured))
         if isinstance(rows, MoveResult):
@@ -2064,33 +2043,33 @@ class Session:
         kernels = self.kernels()
         if scope is None:
             reason = Refused(f"persistent-kernel takes scope, one of the kernels {sorted(kernels)}.", Refusal.ARGUMENT)
-            return illegal(PERSISTENT_KERNEL, names, reason)
+            return illegal(MoveName.PERSISTENT_KERNEL, names, reason)
         held = sorted(self.persistent_of(scope))
         if held:
             reason = Refused(
                 f"{scope} runs {held} as one persistent kernel already; roll it back and apply a longer list.",
                 Refusal.ARGUMENT,
             )
-            return illegal(PERSISTENT_KERNEL, names, reason)
-        rows = self.named_rows(PERSISTENT_KERNEL, names, tree_rows(self.move_programs(scope)[0]))
+            return illegal(MoveName.PERSISTENT_KERNEL, names, reason)
+        rows = self.named_rows(MoveName.PERSISTENT_KERNEL, names, tree_rows(self.move_programs(scope)[0]))
         if isinstance(rows, MoveResult):
             return rows
         blocks = run_blocks(rows)
         if isinstance(blocks, Refused):
-            return illegal(PERSISTENT_KERNEL, names, blocks)
+            return illegal(MoveName.PERSISTENT_KERNEL, names, blocks)
         own_schedule = self.own_schedule_refusal(scope, blocks)
         if own_schedule is not None:
-            return illegal(PERSISTENT_KERNEL, names, own_schedule)
+            return illegal(MoveName.PERSISTENT_KERNEL, names, own_schedule)
         ext = kernels[scope]
         blocked = megakernel_refusal(ext, kernel_device(ext), blocks)
         if blocked is not None:
-            return illegal(PERSISTENT_KERNEL, names, blocked)
+            return illegal(MoveName.PERSISTENT_KERNEL, names, blocked)
 
         def change() -> None:
             self.tune(scope, persistent=frozenset(blocks))
 
         done = f"{', '.join(blocks)} of {scope} run as one persistent kernel"
-        return self.program_change(PERSISTENT_KERNEL, done, change)
+        return self.program_change(MoveName.PERSISTENT_KERNEL, done, change)
 
     def list_scope_moves(self, kind: str | None = None, scope: str | None = None) -> list[Move]:
         """The moves of the scopes phase legal now, of ``kind`` or every kind: where kernels run (``run-on-*``, every
@@ -2099,13 +2078,15 @@ class Session:
         :raises ValueError: ``scope`` names no kernel."""
         self.check_scope(scope)
         inside = (
-            [m for m in self.list_moves(kind, scope) if m.kind in {*SCOPE_KINDS, PERSISTENT_KERNEL}] if scope else []
+            [m for m in self.list_moves(kind, scope) if m.kind in {*SCOPE_KINDS, MoveName.PERSISTENT_KERNEL}]
+            if scope
+            else []
         )
         devices = self.devices()
         targets = (
-            RUN_ON_CPU,
-            RUN_ON_CPU_PERSISTENT,
-            *((RUN_ON_GPU, RUN_ON_GPU_PERSISTENT) if self.targets.gpu else ()),
+            MoveName.RUN_ON_CPU,
+            MoveName.RUN_ON_CPU_PERSISTENT,
+            *((MoveName.RUN_ON_GPU, MoveName.RUN_ON_GPU_PERSISTENT) if self.targets.gpu else ()),
         )
         groups = [(name,) for name in devices if scope in (None, name)] + [
             run for run in self.consecutive_kernels() if scope is None or scope in run
@@ -2121,7 +2102,7 @@ class Session:
     def runs_on(self, kind: str, group: tuple[str, ...]) -> bool:
         """Whether the run-on ``kind`` is offered for the kernels ``group``: only a ``-persistent`` kind merges
         several, and on one kernel it needs a run of blocks to make persistent."""
-        if kind not in (RUN_ON_CPU_PERSISTENT, RUN_ON_GPU_PERSISTENT):
+        if kind not in (MoveName.RUN_ON_CPU_PERSISTENT, MoveName.RUN_ON_GPU_PERSISTENT):
             return len(group) == 1
         return len(group) > 1 or any(self.runs_of(name) for name in group)
 
@@ -2153,7 +2134,7 @@ class Session:
         ``-persistent`` kind first merges them into one kernel (when several) and runs its longest run of blocks with
         doalls as one persistent kernel. One change for ``rollback``. Refused, with nothing changed, when a name is no
         kernel, the GPU is no target, or the kernels cannot run as one."""
-        device = Device.GPU if kind in (RUN_ON_GPU, RUN_ON_GPU_PERSISTENT) else Device.CPU
+        device = Device.GPU if kind in (MoveName.RUN_ON_GPU, MoveName.RUN_ON_GPU_PERSISTENT) else Device.CPU
         kernels = self.kernels()
         unknown = sorted(set(names) - kernels.keys())
         if unknown:
@@ -2179,7 +2160,7 @@ class Session:
     def placed_on(self, kind: str, device: Device, names: tuple[str, ...]) -> str | Refused:
         """:meth:`run_on`'s change, without its bookkeeping: what it did, or why it refuses."""
         placed = self.devices() if self.unplaced is not None else {}
-        if kind in (RUN_ON_CPU_PERSISTENT, RUN_ON_GPU_PERSISTENT):
+        if kind in (MoveName.RUN_ON_CPU_PERSISTENT, MoveName.RUN_ON_GPU_PERSISTENT):
             merged = self.merged_persistent(device, names)
             if isinstance(merged, Refused):
                 return merged
@@ -2241,31 +2222,31 @@ class Session:
         offered = fp_modes(self.targets.gpu)
         if scope is None:
             reason = Refused(f"set-fp-mode takes scope, one of the kernels {kernels}.", Refusal.ARGUMENT)
-            return illegal(SET_FP_MODE, (), reason)
+            return illegal(MoveName.SET_FP_MODE, (), reason)
         if fp_mode is None or fp_mode not in offered:
             reason = Refused(
                 f"set-fp-mode takes one of {list(offered)} on this target; not {fp_mode!r}.", Refusal.ARGUMENT
             )
-            return illegal(SET_FP_MODE, (), reason)
+            return illegal(MoveName.SET_FP_MODE, (), reason)
         mode = FpMode(fp_mode)
 
         def change() -> None:
             self.tune(scope, fp_mode=mode)
 
-        return self.program_change(SET_FP_MODE, f"{scope} builds in {mode}", change, PRECISION_WARNING)
+        return self.program_change(MoveName.SET_FP_MODE, f"{scope} builds in {mode}", change, PRECISION_WARNING)
 
     def change_precision(self, container: str | None, dtype: str | None) -> MoveResult:
         """Store the array ``container`` as ``dtype``: an internal one in place, an argument by a ``cast`` request
         (:meth:`request`). Refused with the reason :func:`~tactics.stages.precision.precision_refusal` gives."""
         refused = precision_refusal(self.sdfg, container, dtype, self.targets.gpu)
         if refused is not None:
-            return illegal(CHANGE_PRECISION, (), refused)
+            return illegal(MoveName.CHANGE_PRECISION, (), refused)
         assert container is not None and dtype is not None, "precision_refusal requires both"
         stored, precision = f"{container} stored as {dtype}", DTYPES[dtype]
         if not self.sdfg.arrays[container].transient:
             cast_to = Cast(array=container, to=precision)
             done = self.request(
-                CHANGE_PRECISION,
+                MoveName.CHANGE_PRECISION,
                 stored,
                 lambda unlaid: argument_operation(cast_to, unlaid, self.distributed),
                 PRECISION_WARNING,
@@ -2275,11 +2256,13 @@ class Session:
             def rewrite() -> None:
                 set_precision(self.sdfg, container, precision)
 
-            done = self.program_rewrite(CHANGE_PRECISION, stored, rewrite, PRECISION_WARNING)
+            done = self.program_rewrite(MoveName.CHANGE_PRECISION, stored, rewrite, PRECISION_WARNING)
         mixed = mixed_products(self.sdfg) if done.status is MoveStatus.APPLIED else []
         if not mixed:
             return done
-        build = f"arrays of two types now meet in {', '.join(mixed)}, which does not build before {INLINE_LIBRARY}"
+        build = (
+            f"arrays of two types now meet in {', '.join(mixed)}, which does not build before {MoveName.INLINE_LIBRARY}"
+        )
         return done.model_copy(update={"warning": f"{done.warning}; {build}"})
 
     def castable(self, name: str, dtype: str) -> bool:
@@ -2295,44 +2278,48 @@ class Session:
             return illegal(kind, (), refused)
         assert dtype is not None, "compression_refusal requires dtype"
         target_dtype = NARROW_DTYPES[dtype]
-        narrow = compress_index_arrays if kind == COMPRESS_INDICES else narrow_index_arrays
+        narrow = compress_index_arrays if kind == MoveName.COMPRESS_INDICES else narrow_index_arrays
 
         def rewrite() -> None:
             narrow(self.sdfg, containers, target_dtype)
 
-        how = "first-call range check" if kind == COMPRESS_INDICES else "no check"
+        how = "first-call range check" if kind == MoveName.COMPRESS_INDICES else "no check"
         return self.program_rewrite(kind, f"{', '.join(containers)} as {dtype} ({how})", rewrite)
 
     def privatize_transient(self, container: str | None) -> MoveResult:
         """Move the program's temporary ``container`` into the one doall body that uses it."""
         refused = privatization_refusal(self.sdfg, container)
         if refused is not None:
-            return illegal(PRIVATIZE_TRANSIENT, (), refused)
+            return illegal(MoveName.PRIVATIZE_TRANSIENT, (), refused)
         assert container is not None, "privatization_refusal requires one"
 
         def rewrite() -> None:
             privatize_transient(self.sdfg, container)
 
-        return self.program_rewrite(PRIVATIZE_TRANSIENT, f"{container} moved into the doall that uses it", rewrite)
+        return self.program_rewrite(
+            MoveName.PRIVATIZE_TRANSIENT, f"{container} moved into the doall that uses it", rewrite
+        )
 
     def set_lifetime(self, container: str | None, lifetime: str | None) -> MoveResult:
         """Allocate the temporary ``container`` per ``lifetime``. Refused with :func:`lifetime_refusal`'s reason."""
         refused = lifetime_refusal(self.sdfg, container, lifetime)
         if refused is not None:
-            return illegal(SET_LIFETIME, (), refused)
+            return illegal(MoveName.SET_LIFETIME, (), refused)
         assert container is not None and lifetime is not None, "lifetime_refusal requires both"
 
         def rewrite() -> None:
             change_lifetime(self.sdfg, container, lifetime)
 
-        return self.program_rewrite(SET_LIFETIME, f"{container} has lifetime {lifetime}", rewrite)
+        return self.program_rewrite(MoveName.SET_LIFETIME, f"{container} has lifetime {lifetime}", rewrite)
 
     def complex_to_real(self) -> MoveResult:
         """Store every complex array as a real and an imaginary array, the program computing in real arithmetic and
         every complex product as real ones (:func:`~tactics.stages.layout.planar`). Before any other change than a
         relayout, a complex argument the judge takes an ``unzip`` of is passed as its two parts."""
         if not complex_arrays(self.sdfg):
-            return illegal(COMPLEX_TO_REAL, (), Refused("the program holds no complex array.", Refusal.ARGUMENT))
+            return illegal(
+                MoveName.COMPLEX_TO_REAL, (), Refused("the program holds no complex array.", Refusal.ARGUMENT)
+            )
         unlaid = self.unlaid if self.unlaid is not None else self.sdfg
         passed: list[Unzip] = []
         if self.bench is not None and self.relayout_refusal() is None:
@@ -2342,7 +2329,7 @@ class Session:
         try:
             split = planar(self.sdfg, passed)
         except ValueError as err:  # relayout's refusal, naming what has no split form
-            return illegal(COMPLEX_TO_REAL, (), Refused(str(err), Refusal.ARGUMENT))
+            return illegal(MoveName.COMPLEX_TO_REAL, (), Refused(str(err), Refusal.ARGUMENT))
 
         def rewrite() -> None:
             if passed:
@@ -2350,7 +2337,7 @@ class Session:
             self.sdfg = split
 
         parts = f"; the call passes {[op.array for op in passed]} as two arrays each" if passed else ""
-        return self.program_rewrite(COMPLEX_TO_REAL, f"complex data stored as real parts{parts}", rewrite)
+        return self.program_rewrite(MoveName.COMPLEX_TO_REAL, f"complex data stored as real parts{parts}", rewrite)
 
     def relayout_refusal(self) -> str | None:
         """Why no argument can be laid out or cast now, or None: the requests come first, before every other
@@ -2358,7 +2345,7 @@ class Session:
         # each request added one layout operation and one applied move, ahead of every other move: laying the
         # arguments out again from the program before the first one would drop the rest. complex-to-real adds one move
         # and as many operations as arguments it splits, so nothing follows it
-        split = [move.kind for move in self.applied if move.kind == COMPLEX_TO_REAL]
+        split = [move.kind for move in self.applied if move.kind == MoveName.COMPLEX_TO_REAL]
         others = split or sorted({move.kind for move in self.applied[len(self.layout) :]})
         if others:
             return Refused(
@@ -2381,12 +2368,12 @@ class Session:
             op = local_operation(operation)
             laid = laid_out(self.sdfg, (op,))
         except ValueError as err:  # relayout's refusal, naming what it cannot lay out
-            return illegal(RELAYOUT, (), Refused(str(err), Refusal.ARGUMENT))
+            return illegal(MoveName.RELAYOUT, (), Refused(str(err), Refusal.ARGUMENT))
 
         def rewrite() -> None:
             self.sdfg = laid
 
-        return self.program_rewrite(RELAYOUT, f"relayout {op.action.value} (internal)", rewrite)
+        return self.program_rewrite(MoveName.RELAYOUT, f"relayout {op.action.value} (internal)", rewrite)
 
     def relayout(self, operation: Mapping[str, object]) -> MoveResult:
         """Lay one argument out by ``operation`` (one relayout operation, as the bench's ``requests`` take it) as a
@@ -2395,11 +2382,13 @@ class Session:
         try:
             op = parse_operation(dict(operation), "operation")
         except ValueError as err:
-            return illegal(RELAYOUT, (), Refused(str(err), Refusal.ARGUMENT))
+            return illegal(MoveName.RELAYOUT, (), Refused(str(err), Refusal.ARGUMENT))
         if names_locals(op, self.sdfg):
             return self.relayout_local(op)
         return self.request(
-            RELAYOUT, f"relayout {op.action.value}", lambda unlaid: layout_operation(op, unlaid, self.distributed)
+            MoveName.RELAYOUT,
+            f"relayout {op.action.value}",
+            lambda unlaid: layout_operation(op, unlaid, self.distributed),
         )
 
     def request(
@@ -2555,7 +2544,7 @@ class Session:
         missing = self.unknown_scope(kind, names, scope)
         if missing is not None:
             return missing
-        if kind == ROLLBACK:
+        if kind == MoveName.ROLLBACK:
             return self.undo()
         if kind in RUN_ON_KINDS:
             return self.run_on(kind, names)
@@ -2571,7 +2560,7 @@ class Session:
         refusal = self.where_refusal(kind, scope)
         if refusal is not None:
             return illegal(kind, names, refusal)
-        if kind == SET_SCHEDULE_GPU:
+        if kind == MoveName.SET_SCHEDULE_GPU:
             assert scope is not None, "scope_refusal requires one"
             return self.set_gpu_schedule(names, scope, sizes, move.schedule, move.chunk)
         return self.commit_structured(move.model_copy(update={"tile_sizes": tuple(sizes)}))
@@ -2620,10 +2609,10 @@ class Session:
         rows = self.named_rows(kind, names, None if scope is None else tree_rows(target))
         if isinstance(rows, MoveResult):
             return rows
-        persistent = kind == SET_SCHEDULE_CPU and self.in_persistent_run(scope, rows[0].state, target)
+        persistent = kind == MoveName.SET_SCHEDULE_CPU and self.in_persistent_run(scope, rows[0].state, target)
         context = PlanContext(target, self.work_dir / "config", self.targets.canon_target, persistent)
         plan = plan_move(move, rows, context)
-        if kind == SET_IMPLEMENTATION and isinstance(plan, Rewrite):
+        if kind == MoveName.SET_LIBRARY_IMPLEMENTATION and isinstance(plan, Rewrite):
             node, state = rows[0].call()
             offered = implementations(node, self.targets.gpu, in_doall(node, state))
             if move.implementation not in offered:
@@ -2631,7 +2620,7 @@ class Session:
                     f"{names[0]} takes one of {list(offered)} on this target; not {move.implementation!r}.",
                     Refusal.ARGUMENT,
                 )
-        if kind == EARLY_EXIT and scope is not None and isinstance(plan, Rewrite):
+        if kind == MoveName.EARLY_EXIT and scope is not None and isinstance(plan, Rewrite):
             plan = self.persistent_exit_refusal(scope, rows[0].loop()) or plan
         if not isinstance(plan, Rewrite):
             return illegal(kind, names, plan)
@@ -2652,7 +2641,7 @@ class Session:
         """Why ``loop`` of kernel ``scope`` takes no early exit: it runs inside the kernel's persistent run or is
         pipelined, and neither takes a break."""
         tuning = self.tuning_of(scope)
-        pipelined = (done.move.labels for done in tuning.device_moves if done.move.kind == SET_PIPELINE_DEPTH)
+        pipelined = (done.move.labels for done in tuning.device_moves if done.move.kind == MoveName.SET_PIPELINE_DEPTH)
         held = tuning.persistent.union(*pipelined)
         block: ControlFlowBlock | None = loop
         while block is not None and not isinstance(block, dace.SDFG):
@@ -2684,10 +2673,10 @@ class Session:
             if isinstance(made, Refused):  # the rewrite may have stopped halfway
                 self.restore(self.checkpoint)
                 return illegal(kind, names, made)
-            if kind == INLINE_LIBRARY:
+            if kind == MoveName.INLINE_LIBRARY:
                 # the expansion's maps join the program in canonical form, as rows the other moves take
                 settle(cast(list[nodes.NestedSDFG], made), self.targets)
-            if kind in (PROPAGATE_CONFIG, SPECIALIZE_SYMBOL):
+            if kind in (MoveName.PROPAGATE_CONFIG, MoveName.SPECIALIZE_SYMBOL):
                 # a new program whose branches call nests; the inlining below makes their blocks rows
                 target = cast(dace.SDFG, made)
                 self.sdfg = target
@@ -2704,7 +2693,7 @@ class Session:
                 # inference read them
                 narrow_nested_memlets(target)
             # setting an implementation changes a property of the row, not the row: its label stays
-            consumed = () if kind == SET_IMPLEMENTATION else names
+            consumed = () if kind == MoveName.SET_LIBRARY_IMPLEMENTATION else names
             if scope is None:
                 self.unplaced = None
             else:
@@ -2786,7 +2775,7 @@ class Session:
         if scope is not None and MOVES[kind].reach is Reach.PROGRAM:
             return Refused(f"{kind} acts on the whole program, not a kernel's body: name no scope.", Refusal.ARGUMENT)
         refusal = self.scope_refusal(kind, scope)
-        if refusal is not None or scope is None or (kind != SET_SCHEDULE_GPU and kind not in DEVICE_KINDS):
+        if refusal is not None or scope is None or (kind != MoveName.SET_SCHEDULE_GPU and kind not in DEVICE_KINDS):
             return refusal
         return self.staging_refusal(kind, scope)
 

@@ -20,14 +20,16 @@ from comm_rank_programs import (
     two_exchanges,
 )
 from dace.frontend.python.parser import DaceProgram
-from dace.libraries.comm.nodes import Irecv, Isend, Waitall
+from dace.libraries.comm.nodes import Irecv, Isend, Send, Waitall
 from dace.sdfg import nodes
+from helpers import canonical_session_of, structure
 
+from tactics.ir import comm
 from tactics.ir.comm import isolation_refusal, skeleton, skeleton_difference
 from tactics.ir.introspect import describe_graph
 from tactics.records import MoveStatus
-from tactics.session import Session
-from tactics.stages.lib_motion import SPLIT_BLOCKING, in_flight_refusal
+from tactics.stages.categories import MoveName
+from tactics.stages.lib_motion import in_flight_refusal, started
 
 N = 16
 
@@ -44,15 +46,9 @@ FIXTURES: dict[str, DaceProgram] = {
 }
 
 
-def canonical(program: DaceProgram) -> Session:
-    session = Session(program.to_sdfg(simplify=True))
-    session.canonicalize()
-    return session
-
-
 @pytest.mark.parametrize("name", sorted(FIXTURES))
 def test_every_canonical_fixture_keeps_the_invariants(name: str) -> None:
-    sdfg = canonical(FIXTURES[name]).sdfg
+    sdfg = canonical_session_of(FIXTURES[name]).sdfg
 
     assert skeleton(sdfg) is not None, f"{name} communicates"
     assert isolation_refusal(sdfg) is None
@@ -61,7 +57,7 @@ def test_every_canonical_fixture_keeps_the_invariants(name: str) -> None:
 
 def test_a_tiling_of_the_loop_around_a_reduction_is_undone() -> None:
     """I1: tiling the time loop puts the Allreduce in two loops where it was in one."""
-    session = canonical(residual_in_time_loop)
+    session = canonical_session_of(residual_in_time_loop)
     tree = describe_graph(session.sdfg)
 
     result = session.apply_move("tile-for", ["for0"], tile_sizes=(4,))
@@ -72,7 +68,7 @@ def test_a_tiling_of_the_loop_around_a_reduction_is_undone() -> None:
 
 
 def test_a_row_that_leaves_its_loop_changes_the_skeleton() -> None:
-    sdfg = canonical(residual_in_time_loop).sdfg
+    sdfg = canonical_session_of(residual_in_time_loop).sdfg
     before = skeleton(sdfg)
     (loop,) = [b for b in sdfg.nodes() if isinstance(b, dace.sdfg.state.LoopRegion)]
     (state,) = [s for s in loop.nodes() if any(isinstance(n, nodes.LibraryNode) for n in s.nodes())]
@@ -161,12 +157,74 @@ def test_a_wait_counts_its_own_starts_out_of_what_runs_between() -> None:
 def test_splitting_every_blocking_row_keeps_the_skeleton(program: DaceProgram) -> None:
     """A start and its wait, next to each other where the blocking row was, communicate as that row did (I1):
     ``split-blocking`` is always legal, and a skeleton that saw a new row in the start refused it."""
-    session = canonical(program)
+    session = canonical_session_of(program)
     before = skeleton(session.sdfg)
 
-    while splits := session.list_moves(SPLIT_BLOCKING):
-        result = session.apply_move(SPLIT_BLOCKING, list(splits[0].labels))
+    while splits := session.list_moves(MoveName.SPLIT_BLOCKING):
+        result = session.apply_move(MoveName.SPLIT_BLOCKING, list(splits[0].labels))
         assert result.status is MoveStatus.APPLIED, result
 
     assert session.history, "a blocking row was split"
     assert skeleton_difference(before, skeleton(session.sdfg)) is None
+
+
+# Reproducer (never remove): split-blocking lost the communicator of a Send, and the program no longer validated.
+def test_a_started_send_keeps_its_communicator() -> None:
+    sdfg = dace.SDFG("sending")
+    for name, dtype in (("buf", dace.float64), ("to", dace.int32), ("tag", dace.int32)):
+        sdfg.add_array(name, [1], dtype)
+    sdfg.add_array("comm", [1], dace.dtypes.opaque("MPI_Comm"))
+    state = sdfg.add_state()
+    send = Send("send")
+    send.add_in_connector("_comm")
+    state.add_node(send)
+    for conn, name in (("_buffer", "buf"), ("_dest", "to"), ("_tag", "tag"), ("_comm", "comm")):
+        state.add_edge(state.add_read(name), None, send, conn, dace.Memlet(f"{name}[0]"))
+
+    start = started(state, send)
+
+    assert {edge.dst_conn for edge in state.in_edges(start)} <= set(start.in_connectors)
+    assert "_comm" in start.in_connectors
+
+
+# Reproducer: skeleton_rows collapsed duplicate signatures, hiding a removed row (tactics/ir/comm.py)
+def test_skeleton_difference_sees_one_of_two_identical_rows_removed() -> None:
+    before = comm.Skeleton("top", (), ("send", "send"), (), labels=(("send", "r0"), ("send", "r1")))
+    after = comm.Skeleton("top", (), ("send",), (), labels=(("send", "r0"),))
+
+    assert comm.skeleton_rows(before)[("send", 1)] == (("top",), "r1")
+    assert comm.skeleton_difference(before, after) == "remove r1"
+
+
+# Reproducer: sdfg.states() misses nested SDFG bodies while isolation_refusal recurses (tactics/ir/comm.py)
+def test_program_states_reaches_states_of_nested_sdfgs() -> None:
+    outer = dace.SDFG("outer_states")
+    outer.add_array("a", [4], dace.float64)
+    state = outer.add_state(is_start_block=True)
+    inner = dace.SDFG("inner_states")
+    inner.add_array("a", [4], dace.float64)
+    nested = inner.add_state("nested_body", is_start_block=True)
+    state.add_nested_sdfg(inner, set(), set())
+
+    assert {block.label for block in comm.program_states(outer)} >= {state.label, nested.label}
+
+
+WIDTH = 8
+
+
+# Reproducer (item 12): `started` was not idempotent: starting an already-started row hit the `Send`/`Recv`
+# assert instead of returning the start.
+def test_started_returns_an_already_started_row() -> None:
+    sdfg = dace.SDFG("send")
+    sdfg.add_array("A", [WIDTH], dace.float64)
+    state = sdfg.add_state("s")
+    send = Send("snd")
+    state.add_node(send)
+    state.add_edge(state.add_read("A"), None, send, "_buffer", dace.Memlet(f"A[0:{WIDTH}]"))
+
+    start = started(state, send)
+
+    assert isinstance(start, Isend)
+    settled = structure(sdfg)
+    assert started(state, start) is start
+    assert structure(sdfg) == settled

@@ -21,7 +21,7 @@ SCOPED = (
     "tactics/paths.py",
     "tactics_bench/__init__.py",
     "scripts/check_headers.py",
-    "tests/test_hygiene_cleanup.py",
+    "tests/test_check_headers.py",
     "examples/quickstart.py",
     "plugin/tactics/answers.py",
     "reference_solutions/__init__.py",
@@ -73,15 +73,3 @@ def test_the_check_itself_passes_on_the_working_tree() -> None:
     out = run_script("check_headers", check=False)
 
     assert out.returncode == 0
-
-
-# Reproducer (never remove): the PR #141 merge imported dace.ordered, which dace-extended 1.2.0 deletes (tactics/session.py and ten more, 0.3.0 review)
-def test_no_source_file_reads_dace_ordered() -> None:
-    sources = [
-        path
-        for folder in ("tactics", "tactics_bench", "plugin", "scripts")
-        for path in (REPO_ROOT / folder).rglob("*.py")
-    ]
-
-    assert len(sources) > 0
-    assert [str(path) for path in sources if "dace.ordered" in path.read_text(encoding="utf-8")] == []

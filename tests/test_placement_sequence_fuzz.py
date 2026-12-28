@@ -28,8 +28,7 @@ import numpy as np
 import pytest
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
 from dace.libraries.standard.nodes.external_call import ExternalCall, call_site, external_calls
-from dace.sdfg import nodes
-from helpers import random_block_run, state_of
+from helpers import canonical_session_of, doall_labels, random_block_run, state_of
 from test_fusion_fuzz import load_program
 
 from tactics.answer_models import Device, MoveResult
@@ -71,9 +70,7 @@ METHODS: dict[str, Callable[..., object]] = {
 def fresh(seed: int, tmp_path: Path, gpu: bool, work: str = "work") -> Session:
     """A canonicalized session on the seed's program; the source lives in ``tmp_path``, whose path the SDFG records."""
     program, _ = load_program(tmp_path, seed + 1700)
-    session = Session(program.to_sdfg(simplify=True), targets=Targets(gpu=gpu), work_dir=str(tmp_path / work))
-    session.canonicalize()
-    return session
+    return canonical_session_of(program, tmp_path / work, targets=Targets(gpu=gpu))
 
 
 def program(session: Session) -> dace.SDFG:
@@ -83,11 +80,6 @@ def program(session: Session) -> dace.SDFG:
 
 def kernels(session: Session) -> list[str]:
     return [ext.name for ext in external_calls(program(session))]
-
-
-def doalls(session: Session) -> list[str]:
-    session.describe()
-    return [label for label, (obj, _) in session.row_index().items() if isinstance(obj, nodes.MapEntry)]
 
 
 def snapshot(session: Session) -> Snapshot:
@@ -115,7 +107,7 @@ def random_call(session: Session, rng: np.random.Generator, gated: bool = False)
         case 0:
             return "set_scope", (random_block_run(session, rng),)
         case 1:
-            maps = doalls(session)
+            maps = doall_labels(session)
             return "set_scope", ([maps[int(rng.integers(len(maps)))]] if maps else ["no_such_row"],)
         case 2:
             names = kernels(session)

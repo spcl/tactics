@@ -18,10 +18,8 @@ from dace.transformation.passes.vectorization.enums import ISA
 from dace.transformation.passes.vectorization.vectorize_multi_dim import VectorizeMap
 
 from tactics.records import Refusal, Refused
-from tactics.stages.categories import MoveName
 
 __all__ = [
-    "VECTORIZE_DOALL",
     "DEFAULT_LANES",
     "ISAS",
     "MAX_TILE_DIMS",
@@ -31,8 +29,6 @@ __all__ = [
     "vectorize_refusal",
 ]
 
-#: The move kind. It takes ``tile_sizes`` (lanes per vectorized dimension) and ``isa``.
-VECTORIZE_DOALL = MoveName.VECTORIZE_DOALL
 #: The ISA names the move takes, by DaCe's tile-op ISA.
 ISAS: dict[str, ISA] = {
     "auto": ISA.AUTO,

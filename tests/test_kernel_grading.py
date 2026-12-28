@@ -10,6 +10,7 @@ from hpcagent_bench.precision import Precision
 
 from tactics.build.arena import diff_stats
 from tactics.build.grading import Expected, grade_kernel, output_precision
+from tactics.stages.kernel import kernel_numbers
 
 #: A long reduction, the length a reordered fp64 sum drifts past 1e-14 at.
 LONG = 1_000_000
@@ -113,3 +114,17 @@ def test_an_output_in_a_format_the_bench_does_not_know_is_refused() -> None:
     """Reproducer (never remove): an unknown float format was graded in the fp64 band."""
     with pytest.raises(ValueError, match="longdouble|float128"):
         output_precision(np.zeros(2, dtype=np.longdouble))
+
+
+def test_output_precision_grades_integer_outputs_at_fp64() -> None:
+    from hpcagent_bench.precision import Precision
+
+    assert output_precision(np.zeros(3, dtype=np.int32)) == Precision.FP64
+
+
+# Reproducer (never remove): an output the kernel leaves undefined, which the oracle leaves out, made the difference inf.
+def test_an_output_the_oracle_leaves_out_is_no_difference_and_a_dropped_one_is() -> None:
+    oracle = Expected({"b": np.ones(4)}, {"b": 1})
+
+    assert kernel_numbers(oracle, {"b": np.ones(4), "tags": np.arange(4.0)}, 1.0).md_rel == 0.0
+    assert kernel_numbers(oracle, {"tags": np.arange(4.0)}, 1.0).md_rel == float("inf")

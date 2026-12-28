@@ -29,6 +29,7 @@ from helpers import (
     assert_same_values,
     canonicalize_unfused,
     listed_move,
+    scatter,
     session_and_reference,
     vertical_pair,
 )
@@ -1245,12 +1246,6 @@ def test_for_to_doall_on_a_recurrence_is_refused_with_the_compilers_reason() -> 
     assert (result.status, result.refusal) == (MoveStatus.ILLEGAL, Refusal.DEPENDENCE), result
     assert result.reason.startswith(f"blocked by LoopToMap: {loop.label}: ")
     assert digest(sut.sdfg) == before
-
-
-@dace.program
-def scatter(perm: dace.int64[N], x: dace.float64[N], out: dace.float64[N]) -> None:
-    for i in range(N):
-        out[perm[i]] = x[i] * 2.0
 
 
 def test_forced_for_to_doall_makes_a_scatter_through_a_permutation_a_doall_and_warns() -> None:

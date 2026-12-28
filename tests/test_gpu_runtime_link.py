@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 from helpers import dace_gpu_backend
-from test_build_review_regressions import fake_tool
 from test_kernel_stage import gpu_lowered_kernel, vadd
 
 from tactics.build import toolchain
@@ -49,3 +48,51 @@ def test_a_gpu_kernel_links_its_device_runtime_from_one_directory_it_finds_again
     assert other not in libraries
     rpaths = [i for i, flag in enumerate(libraries) if flag.startswith("-Wl,-rpath,")]
     assert all(libraries[i + 1] == toolchain.NEW_DTAGS for i in rpaths), "every rpath is a DT_RUNPATH"
+
+
+def fake_tool(directory: Path, name: str, body: str) -> str:
+    directory.mkdir(parents=True, exist_ok=True)
+    tool = directory / name
+    tool.write_text(f"#!/bin/sh\n{body}\n")
+    tool.chmod(0o755)
+    return str(tool)
+
+
+def test_hip_runtime_found_off_the_link_line_past_a_directory_with_only_a_versioned_soname(tmp_path: Path) -> None:
+    versioned = tmp_path / "usr" / "lib"  # first on the link line, but -lamdhip64 cannot resolve libamdhip64.so.7
+    runtime = tmp_path / "rocm" / "lib64"  # not <hipcc>/../lib
+    for directory, name in ((versioned, "libamdhip64.so.7"), (runtime, "libamdhip64.so")):
+        directory.mkdir(parents=True)
+        (directory / name).touch()
+    hipcc = fake_tool(tmp_path / "bin", "hipcc", f'echo "ld -L{versioned} -L{runtime} -lamdhip64" >&2')
+    assert toolchain.device_runtime_dir(toolchain.Backend.HIP, hipcc) == str(runtime.resolve())
+
+
+def test_discovery_skips_an_nvcc_that_cannot_link_cudart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_tool(
+        tmp_path,
+        "nvcc",
+        'case "$1" in --version) echo "Cuda compilation tools, release 13.0";; '
+        '*) echo "ld: cannot find -lcudart" >&2; exit 1;; esac',
+    )
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.warns(UserWarning, match="cannot find -lcudart"):
+        assert toolchain.discover_device_toolchains(toolchain.Backend.CUDA) == []
+
+
+# Reproducer (never remove): a failed probe raised past the lru_cache, so a GH200 judge image whose pip nvcc cannot link
+# cudart re-ran the probe link for each of 56 kernel builds (M6, 0.2.5)
+def test_an_nvcc_that_fails_its_probe_is_probed_once_per_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = tmp_path / "calls"
+    fake_tool(
+        tmp_path,
+        "nvcc",
+        f'case "$1" in --version) echo "Cuda compilation tools, release 13.0";; '
+        f'*) echo link >> {log}; echo "ld: cannot find -lcudart" >&2; exit 1;; esac',
+    )
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.warns(UserWarning, match="cannot find -lcudart"):
+        toolchain.discover_device_toolchains(toolchain.Backend.CUDA)
+
+    assert toolchain.discover_device_toolchains(toolchain.Backend.CUDA) == []
+    assert log.read_text().splitlines() == ["link"]

@@ -16,13 +16,12 @@ import pytest
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion, SDFGState
-from helpers import (
-    add_then_double as chain,
-)
+from helpers import add_then_double as chain
 from helpers import (
     assert_same_values,
     canonicalize_unfused,
     content_of,
+    doall_labels,
     parallel_top_level_maps,
     session_and_reference,
     three_stages,
@@ -96,11 +95,6 @@ def map_then_matmul(A: dace.float64[N, N], B: dace.float64[N, N], C: dace.float6
     C[:] = T @ B
 
 
-def map_labels(session: Session) -> list[str]:
-    session.describe()
-    return [label for label, (obj, _) in session.row_index().items() if isinstance(obj, nodes.MapEntry)]
-
-
 def map_state_labels(session: Session) -> list[str]:
     session.describe()
     return [
@@ -119,7 +113,7 @@ def test_two_maps_no_fusion_accepts_become_one_kernel() -> None:
     """``T`` is a program output, so vertical fusion refuses the pair; one kernel may still compute both."""
     session, reference = session_and_reference(live_intermediate)
     assert session.list_moves("doall-fusion") == [], "the fixture must offer no fusion, else it tests nothing"
-    labels = map_labels(session)
+    labels = doall_labels(session)
 
     result = session.set_scope(labels)
 
@@ -145,7 +139,7 @@ def test_maps_in_different_states_are_grouped_by_their_blocks() -> None:
 def test_a_map_running_between_the_named_maps_is_refused() -> None:
     """The middle map reads the first and feeds the last, so it would have to run inside the kernel."""
     session, _ = session_and_reference(three_stages)
-    first, _, last = map_labels(session)
+    first, _, last = doall_labels(session)
     before = session.sdfg.to_json()
 
     result = session.set_scope([first, last])
@@ -166,7 +160,7 @@ def test_blocks_that_do_not_follow_each_other_are_refused() -> None:
 
 def test_default_scopes_lowers_the_maps_left_after_a_group() -> None:
     session, reference = session_and_reference(three_stages)
-    first, second, _ = map_labels(session)
+    first, second, _ = doall_labels(session)
     grouped = session.set_scope([first, second])
     assert grouped.status is MoveStatus.APPLIED, grouped
     grouped_kernel = session.kernel(grouped.reason)
@@ -183,7 +177,7 @@ def test_a_kernels_problem_sized_scope_array_is_a_heap_allocation_not_a_stack_ar
     """``T`` lives inside the grouped kernel and has the problem's size ``N``: on the stack it would be a
     variable-length array that grows with the input until the stack overflows."""
     session, reference = session_and_reference(three_stages)
-    first, second, _ = map_labels(session)
+    first, second, _ = doall_labels(session)
     session.set_scope([first, second])
     session.default_scopes()
     (grouped,) = [ext for ext in external_calls(session.sdfg) if "T" in ext.standalone_sdfg.arrays]
@@ -270,7 +264,7 @@ def test_no_labels_is_refused() -> None:
 
 def test_labels_a_scope_consumed_are_refused() -> None:
     session, _ = session_and_reference(live_intermediate)
-    labels = map_labels(session)
+    labels = doall_labels(session)
     session.set_scope(labels)
 
     assert session.set_scope(labels).status is MoveStatus.NOT_FOUND
@@ -285,7 +279,7 @@ def test_a_grouped_kernel_builds_its_library_and_the_program_still_computes(tmp_
     reference = copy.deepcopy(sdfg)
     reference.name = f"{sdfg.name}_reference"
     session = Session(sdfg, work_dir=str(tmp_path))
-    name = session.set_scope(map_labels(session)).reason
+    name = session.set_scope(doall_labels(session)).reason
 
     info = session.optimize_kernel(name)
 
@@ -299,19 +293,19 @@ def test_unsetting_a_scope_inlines_the_kernel_back_and_the_program_still_compute
     reference = copy.deepcopy(sdfg)
     reference.name = f"{sdfg.name}_reference"
     session = Session(sdfg)
-    name = session.set_scope(map_labels(session)).reason
+    name = session.set_scope(doall_labels(session)).reason
 
     result = session.unset_scope(name)
 
     assert (result.status, result.reason) == (MoveStatus.APPLIED, name)
     assert not external_calls(session.sdfg)
-    assert len(map_labels(session)) == 2
+    assert len(doall_labels(session)) == 2
     assert_same_values(reference, session.sdfg, random_inputs("A", "T", "C"), rtol=0.0, N=SIZE)
 
 
 def test_unsetting_a_scope_brings_back_the_containers_the_kernel_kept_to_itself() -> None:
     session, reference = session_and_reference(three_stages)
-    name = session.set_scope(map_labels(session)).reason
+    name = session.set_scope(doall_labels(session)).reason
 
     result = session.unset_scope(name)
 
@@ -322,7 +316,7 @@ def test_unsetting_a_scope_brings_back_the_containers_the_kernel_kept_to_itself(
 
 def test_unsetting_no_kernel_changes_nothing() -> None:
     session = Session(live_intermediate.to_sdfg(simplify=True))
-    name = session.set_scope(map_labels(session)).reason
+    name = session.set_scope(doall_labels(session)).reason
 
     missing = session.unset_scope("extcall_9")
 

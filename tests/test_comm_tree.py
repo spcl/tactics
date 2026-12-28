@@ -5,17 +5,18 @@ buffers it sends and receives, the request a start writes, the starts a wait com
 point-to-point row, and the operator of a reduction. A collapsed state counts its communication rows apart from its
 doalls. An agent reads the exchange from these fields; without them a halo exchange is five opaque library calls."""
 
+import dace
 from comm_programs import halo_exchange, residual_in_time_loop, ring
 from dace.frontend.python.parser import DaceProgram
+from helpers import canonical_session_of
 
+from tactics.ir import comm
 from tactics.ir.introspect import describe_graph
-from tactics.session import Session
 
 
 def rows(program: DaceProgram) -> dict[str, str]:
     """The communication rows of ``program``'s canonical tree, by label, the tree drawing stripped."""
-    session = Session(program.to_sdfg(simplify=True))
-    session.canonicalize()
+    session = canonical_session_of(program)
     tree = describe_graph(session.sdfg)
     found: dict[str, str] = {}
     for line in tree.splitlines():
@@ -47,8 +48,24 @@ def test_a_reduction_prints_its_operator_and_blocking_rows_their_peers() -> None
 
 
 def test_a_collapsed_state_counts_communication_rows_apart_from_doalls() -> None:
-    session = Session(halo_exchange.to_sdfg(simplify=True))
-    session.canonicalize()
+    session = canonical_session_of(halo_exchange)
     tree = describe_graph(session.sdfg, expanded=())
     assert "comm=1" in tree and "doalls=" not in tree, tree
     assert "COMM" not in tree, "a collapsed state shows no rows"
+
+
+# Reproducer: the operand size test looked up the unresolved memlet (tactics/ir/comm.py)
+def test_operand_sizes_the_viewed_container_not_the_view() -> None:
+    sdfg = dace.SDFG("view_operand")
+    sdfg.add_array("big", [1024], dace.float64)
+    sdfg.add_view("v", [1], dace.float64)
+    state = sdfg.add_state(is_start_block=True)
+    state.add_edge(state.add_read("big"), None, state.add_access("v"), None, dace.Memlet("big[7]"))
+    view = next(node for node in state.data_nodes() if node.data == "v")
+    task = state.add_tasklet("t", {"x"}, set(), "print(x)")
+    state.add_edge(view, None, task, "x", dace.Memlet("v[0]"))
+    (edge,) = list(state.out_edges(view))
+
+    shown = comm.operand(state, edge)
+
+    assert shown.startswith("big[") and shown.endswith("]"), shown

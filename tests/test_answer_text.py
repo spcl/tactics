@@ -443,3 +443,67 @@ def test_the_answers_import_from_the_agents_view_without_dace_or_tactics(tmp_pat
     blocked = "import sys; sys.modules.update(dict.fromkeys(['dace', 'tactics'])); sys.path.insert(0, sys.argv[1])"
 
     subprocess.run([sys.executable, "-c", f"{blocked}; import agent_view.answers", str(tmp_path)], check=True)
+
+
+# Reproducer: score_answer dropped the wrapper identity its siblings keep (plugin/tactics/answers.py score_answer).
+def test_a_score_keeps_the_kernel_beside_the_text(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench_plugins.tactics import answers
+
+    answer = answers.score_answer({"speedup": 1.5, "correct": True, "kernel": "s231"})
+    assert "speedup=1.5" in answer["text"] and "kernel" not in answer["text"]
+    assert answer["kernel"] == "s231"
+
+
+#: How the judge grades: the fields of a grade no agent may read.
+GRADING = {
+    "grading_protocol": "sealed-nonce-v1",
+    "seed_nonce": 71077345,
+    "timing_reduction": "mwd-v3",
+    "baseline_policy": "fastest-v2",
+}
+
+
+@pytest.mark.parametrize("speedup", [{"speedup": 1.5}, {}], ids=["score", "raw-preview"])
+def test_a_score_shows_no_grading_protocol_nonce_or_raw_cells(
+    tactics_plugin: tuple[Plugin, ...], speedup: dict[str, float]
+) -> None:
+    """Reproducer (never remove): the agent got the grading protocol, the seed nonce and the cells' JSON beside the
+    text, and a cell's timing_reduction in the text when it differed from the grade's."""
+    from hpcagent_bench_plugins.tactics import answers
+
+    cell = {"label": "cfg0:large0", "correct": True, "native_ns": 40.0, "timing_reduction": "mw4x5"}
+    grade = {**speedup, "correct": True, "kernel": "s231", "cells": [cell], **GRADING}
+
+    answer = answers.score_answer(grade)
+
+    assert set(answer) == {"kernel", "text"}
+    assert "cfg0:large0" in answer["text"] and '"' not in answer["text"]
+    assert not [word for word in (*GRADING, *map(str, GRADING.values()), "mw4x5") if word in answer["text"]]
+
+
+def test_submit_answers_the_verdict_alone_from_a_judge_that_sends_the_whole_grade(
+    tactics_plugin: tuple[Plugin, ...],
+) -> None:
+    """Reproducer (never remove): under service.submit_feedback full, submit handed the agent the whole grade: its
+    protocol, nonce, cells and repetitions."""
+    from hpcagent_bench_plugins.tactics import answers
+
+    refused = {"ok": False, "error": "single-submission mode"}
+
+    assert answers.submit_answer({"correct": True, "request_id": "r1", "cells": [{}], "speedup": 2.0, **GRADING}) == {
+        "correct": True,
+        "request_id": "r1",
+    }
+    assert answers.submit_answer(refused) is refused
+
+
+# Reproducer: every phase guide read hit the disk (plugin/tactics/judge_answers.py guide_text).
+def test_guides_are_read_once_and_as_utf8(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench_plugins.tactics import judge_answers
+
+    judge_answers.guide_text.cache_clear()
+    first = judge_answers.guide_text("structured")
+    assert isinstance(first, str) and first
+    assert judge_answers.guide_text("structured") == first
+    assert judge_answers.guide_text.cache_info().hits >= 1
+    assert judge_answers.guide_text("no-such-phase") is None

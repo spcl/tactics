@@ -36,6 +36,7 @@ from dace.frontend.python.parser import DaceProgram
 from helpers import (
     NOT_MOVE_ARGUMENTS,
     apply_listed,
+    canonical_session_of,
     canonicalize_unfused,
     chain,
     listed_move,
@@ -49,9 +50,8 @@ from helpers import (
 from tactics.answer_models import Move, MoveResult
 from tactics.records import MoveStatus
 from tactics.session import Session
-from tactics.stages.categories import INVERSE
-from tactics.stages.moves import ROLLBACK, SIZED, SPECS, config_names
-from tactics.stages.vectorize import VECTORIZE_DOALL
+from tactics.stages.categories import INVERSE, MoveName
+from tactics.stages.moves import SIZED, SPECS, config_names
 
 #: Why the assumed precision moves of these tests keep results correct.
 ROUNDING = "the outputs stay within the check tolerance"
@@ -59,7 +59,7 @@ ROUNDING = "the outputs stay within the check tolerance"
 #: Kinds the fixture programs cannot apply as listed (they need values, a scope or a device); each has its own case
 #: below, so every kind is applied and rolled back somewhere in this file.
 OWN_CASES = {
-    ROLLBACK: "test_rollback_twice_takes_back_two_moves_and_with_nothing_kept_changes_nothing",
+    MoveName.ROLLBACK: "test_rollback_twice_takes_back_two_moves_and_with_nothing_kept_changes_nothing",
     "propagate-config": "test_rollback_after_propagate_config",
     "specialize-symbol": "test_rollback_after_specialize_symbol",
     "early-exit": "test_rollback_after_early_exit",
@@ -130,7 +130,7 @@ def applied_then_rolled_back(
     if result.status is not MoveStatus.APPLIED:
         return False, ""
     inside()
-    session.apply_move(ROLLBACK, [])
+    session.apply_move(MoveName.ROLLBACK, [])
     after = state_of(session)
     parts = ("SDFG", "row labels", "tree text", "kernels")
     return True, ", ".join(part for part, a, b in zip(parts, before, after, strict=True) if a != b)
@@ -199,7 +199,7 @@ def differs_after_rollback(session: Session, apply: Callable[[], MoveResult]) ->
     before = state_of(session)
     result = apply()
     assert result.status is MoveStatus.APPLIED, result
-    session.apply_move(ROLLBACK, [])
+    session.apply_move(MoveName.ROLLBACK, [])
     parts = ("SDFG", "row labels", "tree text", "kernels")
     return ", ".join(part for part, a, b in zip(parts, before, state_of(session), strict=True) if a != b)
 
@@ -230,14 +230,14 @@ def test_rollback_after_a_placement_move(tmp_path: Path, kind: str) -> None:
 def test_rollback_twice_takes_back_two_moves_and_with_nothing_kept_changes_nothing(tmp_path: Path) -> None:
     session = make_session(test_session_moves.guarded_map, tmp_path)
     start = state_of(session)
-    nothing = session.apply_move(ROLLBACK, [])
+    nothing = session.apply_move(MoveName.ROLLBACK, [])
     for move in session.list_moves()[:2]:
         session.apply_move(
             move.kind, move.labels, **{k: v for k, v in move.model_dump().items() if k not in NOT_MOVE_ARGUMENTS}
         )
 
-    session.apply_move(ROLLBACK, [])
-    session.apply_move(ROLLBACK, [])
+    session.apply_move(MoveName.ROLLBACK, [])
+    session.apply_move(MoveName.ROLLBACK, [])
 
     assert nothing.status is MoveStatus.APPLIED and "nothing to roll back" in nothing.reason
     assert state_of(session) == start
@@ -324,10 +324,10 @@ def test_rollback_after_set_fp_mode(tmp_path: Path) -> None:
 
 def test_rollback_after_vectorizing_a_doall(tmp_path: Path) -> None:
     session = vectorize_fixtures.session(tmp_path)
-    move = session.list_moves(VECTORIZE_DOALL)[0]
+    move = session.list_moves(MoveName.VECTORIZE_DOALL)[0]
 
     differs = differs_after_rollback(
-        session, lambda: session.apply_move(VECTORIZE_DOALL, move.labels, lanes=[4], isa="scalar")
+        session, lambda: session.apply_move(MoveName.VECTORIZE_DOALL, move.labels, lanes=[4], isa="scalar")
     )
 
     assert not differs, differs
@@ -394,7 +394,7 @@ def test_rollback_after_set_pipeline_depth(tmp_path: Path) -> None:
 
 
 def test_rollback_after_split_doall(tmp_path: Path) -> None:
-    session = test_split_doall.session(test_split_doall.stencil, tmp_path)
+    session = canonical_session_of(test_split_doall.stencil, tmp_path, test_split_doall.SIZES)
     label, i = test_split_doall.only_doall(session)
 
     differs = differs_after_rollback(session, lambda: session.apply_move("split-doall", [label], at={i: "2"}))

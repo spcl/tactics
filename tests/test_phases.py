@@ -8,8 +8,7 @@ phase back completely, ``goto_phase`` returns to an earlier one, and every tool 
 import dace
 import numpy as np
 from dace.libraries.standard.nodes.external_call import external_calls
-from dace.sdfg import nodes
-from helpers import canonicalize_unfused
+from helpers import canonicalize_unfused, doall_labels
 
 from tactics.answer_models import StepStatus
 from tactics.run_settings import RunSettings
@@ -36,16 +35,11 @@ def fresh(agent_phases: tuple[str, ...] = ()) -> Session:
     return sut
 
 
-def doalls(sut: Session) -> list[str]:
-    sut.describe()
-    return [label for label, (obj, _) in sut.row_index().items() if isinstance(obj, nodes.MapEntry)]
-
-
 def test_prev_phase_takes_back_the_scopes_and_the_placement_the_way_in_ran() -> None:
     sut = fresh()
     structured_tree = sut.describe()
     sut.next_phase()
-    sut.set_scope([doalls(sut)[0]])
+    sut.set_scope([doall_labels(sut)[0]])
     scoped_kernels = {ext.name for ext in external_calls(sut.sdfg)}
 
     into_scoped = sut.next_phase()
@@ -94,10 +88,10 @@ def test_a_packet_without_the_structured_phase_starts_in_scopes_after_the_defaul
 def test_a_tool_of_another_phase_is_refused_and_moves_inside_a_kernel_wait_for_the_scoped_phase() -> None:
     sut = fresh()
 
-    early_scope = answer(sut, "set_scope", {"labels": [doalls(sut)[0]]}, None)
+    early_scope = answer(sut, "set_scope", {"labels": [doall_labels(sut)[0]]}, None)
     scoped_move = answer(sut, "list_moves", {"scope": "anything"}, None)
     sut.next_phase()
-    late_move = answer(sut, "apply_move", {"kind": "doall-fusion", "labels": doalls(sut)[:2]}, None)
+    late_move = answer(sut, "apply_move", {"kind": "doall-fusion", "labels": doall_labels(sut)[:2]}, None)
 
     assert "phase scopes" in early_scope.error and "structured" in early_scope.error
     assert "scoped" in scoped_move.error
@@ -109,7 +103,7 @@ def test_a_tool_of_another_phase_is_refused_and_moves_inside_a_kernel_wait_for_t
 def test_the_scoped_phase_lists_the_moves_of_one_kernel_or_of_every_kernel() -> None:
     sut = fresh()
     sut.next_phase()
-    kernels = [sut.set_scope([label]).reason for label in doalls(sut)[:2]]
+    kernels = [sut.set_scope([label]).reason for label in doall_labels(sut)[:2]]
     sut.next_phase()
 
     def listed(**arguments: object) -> list[tuple[str | None, str, tuple[str, ...]]]:
@@ -130,7 +124,7 @@ def test_the_scoped_phase_lists_the_moves_of_one_kernel_or_of_every_kernel() -> 
 def test_apply_moves_through_the_wire_takes_a_scope_in_the_scoped_phase() -> None:
     sut = fresh()
     sut.next_phase()
-    kernel = sut.set_scope([doalls(sut)[0]]).reason
+    kernel = sut.set_scope([doall_labels(sut)[0]]).reason
     sut.next_phase()
     (tile, *_) = sut.list_moves("tile-doall", scope=kernel)
     move = {"kind": tile.kind, "labels": list(tile.labels), "scope": kernel, "tile_sizes": [4]}
@@ -173,7 +167,7 @@ def test_leaving_a_phase_summarizes_its_moves_and_the_kernels() -> None:
 def test_a_kind_of_a_phase_the_agent_does_not_run_is_refused_by_every_move_tool() -> None:
     structured = fresh(("structured",))
     everything = fresh()
-    label = doalls(structured)[0]
+    label = doall_labels(structured)[0]
 
     for kind in ("run-on-cpu", "persistent-kernel"):
         move = {"kind": kind, "labels": [label]}

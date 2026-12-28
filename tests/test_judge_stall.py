@@ -23,7 +23,7 @@ import pytest
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg import nodes
-from helpers import canonicalize_unfused
+from helpers import canonical_session_of, canonicalize_unfused, unfused_session_of
 
 from tactics import session as session_module
 from tactics.answer_models import Device
@@ -91,18 +91,6 @@ def two_loops(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N], d: dac
         d[i] = 3.0 * b[i]
 
 
-def session_of(program: dace.frontend.python.parser.DaceProgram, tmp_path: Path, sizes: int = SIZE) -> Session:
-    session = Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": sizes})
-    session.canonicalize()
-    return session
-
-
-def unfused_session_of(program: dace.frontend.python.parser.DaceProgram, tmp_path: Path) -> Session:
-    session = Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    canonicalize_unfused(session)
-    return session
-
-
 def library_rows(session: Session) -> list[str]:
     session.expand(re.findall(r"\b(state\d+)\b", session.describe()))
     return [line for line in session.describe().splitlines() if "LIBNODE" in line]
@@ -116,7 +104,7 @@ def only_kernel(session: Session) -> str:
 def test_every_library_call_has_the_fastest_implementation_from_the_start_and_the_tree_prints_it(
     tmp_path: Path,
 ) -> None:
-    sut = session_of(factor, tmp_path)
+    sut = canonical_session_of(factor, tmp_path, {"N": SIZE})
 
     (row,) = library_rows(sut)
     (move,) = list(sut.list_moves("set-library-implementation"))
@@ -126,7 +114,7 @@ def test_every_library_call_has_the_fastest_implementation_from_the_start_and_th
 
 
 def test_pure_comes_only_from_the_agent_and_the_tree_says_so(tmp_path: Path) -> None:
-    sut = session_of(factor, tmp_path)
+    sut = canonical_session_of(factor, tmp_path, {"N": SIZE})
     label = sut.list_moves("set-library-implementation")[0].labels
 
     moved = sut.apply_move("set-library-implementation", label, implementation="pure")
@@ -137,7 +125,7 @@ def test_pure_comes_only_from_the_agent_and_the_tree_says_so(tmp_path: Path) -> 
 
 def oracle_of(program: dace.frontend.python.parser.DaceProgram, tmp_path: Path) -> tuple[Boundary, Prepared]:
     """The boundary and oracle of the one kernel of ``program``."""
-    session = session_of(program, tmp_path)
+    session = canonical_session_of(program, tmp_path, {"N": SIZE})
     session.default_scopes()
     (ext,) = external_calls(session.sdfg)
     boundary = node_boundary(ext)
@@ -164,7 +152,7 @@ def test_a_library_oracle_computes_what_the_library_computes(tmp_path: Path) -> 
 
 
 def test_a_wrong_kernel_of_a_library_call_is_caught_by_its_oracle(tmp_path: Path) -> None:
-    sut = session_of(factor, tmp_path)
+    sut = canonical_session_of(factor, tmp_path, {"N": SIZE})
     sut.default_scopes()
     name = only_kernel(sut)
     source = sut.kernel_source(name)
@@ -176,7 +164,7 @@ def test_a_wrong_kernel_of_a_library_call_is_caught_by_its_oracle(tmp_path: Path
 
 
 def test_a_reduction_and_a_product_stay_library_calls_and_match_their_library_results(tmp_path: Path) -> None:
-    sut = session_of(product_total, tmp_path)
+    sut = canonical_session_of(product_total, tmp_path, {"N": SIZE})
     sut.default_scopes()
 
     evidence = sut.kernel_evidence(reps=1)
@@ -270,7 +258,7 @@ def test_an_oracle_too_slow_for_the_timed_sizes_checks_at_the_small_ones_and_tim
 # Reproducer (never remove): a retry through the session repaid the check-size oracle's whole timeout budget
 # (tactics/session.py kernel_probe, spcl/tactics#136).
 def test_a_session_does_not_repay_a_check_size_oracle_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sut = session_of(scaled, tmp_path)
+    sut = canonical_session_of(scaled, tmp_path, {"N": SIZE})
     sut.default_scopes()
     sut.check_sizes = {"N": SMALL}
     name = only_kernel(sut)
@@ -301,7 +289,7 @@ def test_a_session_does_not_repay_a_check_size_oracle_failure(tmp_path: Path, mo
 def test_a_session_still_checks_at_the_small_sizes_when_only_the_large_oracle_times_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sut = session_of(scaled, tmp_path)
+    sut = canonical_session_of(scaled, tmp_path, {"N": SIZE})
     sut.default_scopes()
     sut.check_sizes = {"N": SMALL}
     name = only_kernel(sut)
@@ -353,7 +341,7 @@ def test_a_library_oracle_is_tried_at_the_timed_sizes_and_a_loop_only_if_it_scal
 
 
 def test_an_unchanged_kernel_keeps_its_build_without_a_render(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sut = session_of(two_nests, tmp_path)
+    sut = canonical_session_of(two_nests, tmp_path, {"N": SIZE})
     sut.default_scopes()
     rendered: list[str] = []
     render = schedule_kernel
@@ -386,7 +374,7 @@ def test_a_quick_oracle_compares_at_the_timed_sizes_whatever_it_costs_to_start(t
 
 
 def test_a_kernel_wrong_at_the_small_sizes_is_wrong_whatever_it_costs_at_the_large(tmp_path: Path) -> None:
-    sut = session_of(scaled, tmp_path)
+    sut = canonical_session_of(scaled, tmp_path, {"N": SIZE})
     sut.default_scopes()
     name = only_kernel(sut)
     src = sut.default_kernel(name)
@@ -404,7 +392,7 @@ def test_a_kernel_wrong_at_the_small_sizes_is_wrong_whatever_it_costs_at_the_lar
 
 
 def test_a_kernel_whose_oracle_never_finishes_is_unchecked_not_refused(tmp_path: Path) -> None:
-    sut = session_of(scaled, tmp_path)
+    sut = canonical_session_of(scaled, tmp_path, {"N": SIZE})
     sut.default_scopes()
     name = only_kernel(sut)
     src = sut.default_kernel(name)
@@ -421,7 +409,7 @@ def test_a_kernel_whose_oracle_never_finishes_is_unchecked_not_refused(tmp_path:
 def test_a_kernel_written_while_its_oracle_cannot_finish_is_linked_and_the_outcome_says_unchecked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sut = session_of(scaled, tmp_path)
+    sut = canonical_session_of(scaled, tmp_path, {"N": SIZE})
     sut.default_scopes()
     name = only_kernel(sut)
     sut.check_sizes = {"N": SMALL}
@@ -549,7 +537,7 @@ def test_the_feedback_basis_never_sweeps_and_the_session_keeps_sweeping_for_fina
 
 
 def test_a_session_with_no_library_call_is_untouched_by_the_default_step(tmp_path: Path) -> None:
-    sut = session_of(scaled, tmp_path)
+    sut = canonical_session_of(scaled, tmp_path, {"N": SIZE})
 
     assert library_rows(sut) == []
 
@@ -559,7 +547,7 @@ def states(session: Session) -> list[str]:
 
 
 def test_a_default_after_a_placement_is_not_undone_by_the_next_placement(tmp_path: Path) -> None:
-    sut = unfused_session_of(two_nests, tmp_path)
+    sut = unfused_session_of(two_nests, tmp_path, {"N": SIZE})
     separate = sut.view(states(sut)).count("doall")
     sut.place()  # the placement itself: run_defaults would also make kernels, which default moves cannot fuse
     sut.run_defaults(Stage.MOVES)
@@ -575,7 +563,7 @@ def test_a_default_after_a_placement_is_not_undone_by_the_next_placement(tmp_pat
 
 
 def test_the_session_lists_every_change_the_program_holds_and_no_refused_one(tmp_path: Path) -> None:
-    sut = session_of(two_loops, tmp_path)
+    sut = canonical_session_of(two_loops, tmp_path, {"N": SIZE})
     assert sut.applied == []
     sut.run_defaults(Stage.MOVES)
     sut.run_defaults(Stage.SCOPES)
@@ -590,7 +578,7 @@ def test_the_session_lists_every_change_the_program_holds_and_no_refused_one(tmp
 
 
 def test_a_default_that_found_nothing_to_do_is_not_listed(tmp_path: Path) -> None:
-    sut = session_of(scaled, tmp_path)
+    sut = canonical_session_of(scaled, tmp_path, {"N": SIZE})
     sut.run_defaults(Stage.SCOPES)
     listed = len(sut.applied)
 
@@ -600,7 +588,7 @@ def test_a_default_that_found_nothing_to_do_is_not_listed(tmp_path: Path) -> Non
 
 
 def test_a_written_kernel_is_listed(tmp_path: Path) -> None:
-    sut = session_of(scaled, tmp_path)
+    sut = canonical_session_of(scaled, tmp_path, {"N": SIZE})
     sut.default_scopes()
     name = only_kernel(sut)
 
@@ -641,7 +629,7 @@ def test_a_stop_in_an_outer_section_leaves_its_cleanup_to_finish() -> None:
 
 def finalizing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, assembling: object) -> tuple[Session, list[Session]]:
     """A bench session whose assembly runs ``assembling``, and every trial it makes."""
-    sut = session_of(scaled, tmp_path)
+    sut = canonical_session_of(scaled, tmp_path, {"N": SIZE})
     sut.bench = BenchTarget("jacobi_1d", "float64", False, names={})
     sut.codegen = Codegen.FIRST
     trials: list[Session] = []

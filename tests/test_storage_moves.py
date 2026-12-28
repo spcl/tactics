@@ -17,8 +17,7 @@ from helpers import content_of
 from tactics.records import MoveStatus
 from tactics.server import answer, applied
 from tactics.session import Session
-from tactics.stages.moves import ROLLBACK
-from tactics.stages.storage import LIFT_TRANSIENT, PRIVATIZE_TRANSIENT, SET_LIFETIME
+from tactics.stages.categories import MoveName
 from tactics.wire import Stage
 
 ROWS, COLS = 5, 4
@@ -169,8 +168,8 @@ def lifted(tmp_path: Path, read_first: bool = False) -> Session:
     else:
         sdfg = transient_in_a_doall_body(read_first)
     sut = session_of(sdfg, tmp_path)
-    (move,) = sut.list_moves(LIFT_TRANSIENT)
-    result = sut.apply_move(LIFT_TRANSIENT, move.labels, container=move.container)
+    (move,) = sut.list_moves(MoveName.LIFT_TRANSIENT)
+    result = sut.apply_move(MoveName.LIFT_TRANSIENT, move.labels, container=move.container)
     assert result.status is MoveStatus.APPLIED, result
     return sut
 
@@ -191,7 +190,7 @@ def tasklets(sdfg: dace.SDFG) -> list[nodes.Tasklet]:
 def test_lift_transient_is_listed_on_the_doall_with_the_body_temporary() -> None:
     sut = Session(transient_in_a_doall_body(), sizes={"N": ROWS, "K": COLS})
 
-    listed = sut.list_moves(LIFT_TRANSIENT)
+    listed = sut.list_moves(MoveName.LIFT_TRANSIENT)
 
     assert [(move.labels, move.container) for move in listed] == [(("doall0",), "tmp")]
 
@@ -220,11 +219,11 @@ def test_after_the_default_moves_each_lift_leaves_the_other_doalls_body_temporar
     sut = Session(two_doalls_with_a_scalar_prelude_and_a_body_temporary(), work_dir=str(tmp_path), sizes=SIZES)
     sut.run_defaults(Stage.MOVES)
     reference = copy.deepcopy(sut.sdfg)
-    listed = sut.list_moves(LIFT_TRANSIENT)
+    listed = sut.list_moves(MoveName.LIFT_TRANSIENT)
 
     results = []
-    while remaining := sut.list_moves(LIFT_TRANSIENT):
-        results.append(sut.apply_move(LIFT_TRANSIENT, remaining[0].labels, container=remaining[0].container))
+    while remaining := sut.list_moves(MoveName.LIFT_TRANSIENT):
+        results.append(sut.apply_move(MoveName.LIFT_TRANSIENT, remaining[0].labels, container=remaining[0].container))
 
     assert len(listed) == 2
     assert [result.status for result in results] == [MoveStatus.APPLIED] * 2, results
@@ -237,9 +236,9 @@ def test_after_the_default_moves_each_lift_leaves_the_other_doalls_body_temporar
 
 def test_privatize_transient_moves_a_lifted_temporary_back_into_the_body(tmp_path: Path) -> None:
     sut = lifted(tmp_path)
-    (move,) = sut.list_moves(PRIVATIZE_TRANSIENT)
+    (move,) = sut.list_moves(MoveName.PRIVATIZE_TRANSIENT)
 
-    result = sut.apply_move(PRIVATIZE_TRANSIENT, (), container=move.container)
+    result = sut.apply_move(MoveName.PRIVATIZE_TRANSIENT, (), container=move.container)
 
     assert result.status is MoveStatus.APPLIED, result
     assert move.container == "tmp" and "tmp" not in sut.sdfg.arrays
@@ -253,8 +252,8 @@ def test_privatize_transient_moves_a_lifted_temporary_back_into_the_body(tmp_pat
 def test_privatize_refuses_a_temporary_whose_value_crosses_calls_of_the_body(tmp_path: Path) -> None:
     sut = lifted(tmp_path, read_first=True)
 
-    listed = sut.list_moves(PRIVATIZE_TRANSIENT)
-    result = sut.apply_move(PRIVATIZE_TRANSIENT, (), container="tmp")
+    listed = sut.list_moves(MoveName.PRIVATIZE_TRANSIENT)
+    result = sut.apply_move(MoveName.PRIVATIZE_TRANSIENT, (), container="tmp")
 
     assert listed == []
     assert result.status is MoveStatus.ILLEGAL
@@ -264,9 +263,9 @@ def test_privatize_refuses_a_temporary_whose_value_crosses_calls_of_the_body(tmp
 def test_set_lifetime_refuses_a_program_lifetime_for_a_shape_an_assigned_symbol_sizes(tmp_path: Path) -> None:
     sut = Session(temporary_sized_by_an_assigned_symbol(), work_dir=str(tmp_path), sizes={"N": ROWS})
 
-    listed = {(move.container, move.lifetime) for move in sut.list_moves(SET_LIFETIME)}
-    refused = sut.apply_move(SET_LIFETIME, (), container="tmp", lifetime="persistent")
-    scoped = sut.apply_move(SET_LIFETIME, (), container="tmp", lifetime="scope")
+    listed = {(move.container, move.lifetime) for move in sut.list_moves(MoveName.SET_LIFETIME)}
+    refused = sut.apply_move(MoveName.SET_LIFETIME, (), container="tmp", lifetime="persistent")
+    scoped = sut.apply_move(MoveName.SET_LIFETIME, (), container="tmp", lifetime="scope")
 
     assert listed == {("tmp", "scope")}
     assert refused.status is MoveStatus.ILLEGAL and "'M'" in refused.reason and "assigned" in refused.reason
@@ -277,8 +276,8 @@ def test_set_lifetime_refuses_a_program_lifetime_for_a_shape_an_assigned_symbol_
 def test_set_lifetime_refuses_the_lifetime_the_array_has(tmp_path: Path) -> None:
     sut = lifted(tmp_path)
 
-    listed = {move.lifetime for move in sut.list_moves(SET_LIFETIME) if move.container == "tmp"}
-    same = sut.apply_move(SET_LIFETIME, (), container="tmp", lifetime="program")
+    listed = {move.lifetime for move in sut.list_moves(MoveName.SET_LIFETIME) if move.container == "tmp"}
+    same = sut.apply_move(MoveName.SET_LIFETIME, (), container="tmp", lifetime="program")
 
     assert listed == {"scope", "persistent"}
     assert same.status is MoveStatus.ILLEGAL and "already has lifetime" in same.reason
@@ -287,14 +286,14 @@ def test_set_lifetime_refuses_the_lifetime_the_array_has(tmp_path: Path) -> None
 def test_each_storage_move_rolls_back_to_the_program_before_it(tmp_path: Path) -> None:
     sut = session_of(transient_in_a_doall_body(), tmp_path)
     start = content_of(sut.sdfg)
-    (move,) = sut.list_moves(LIFT_TRANSIENT)
-    sut.apply_move(LIFT_TRANSIENT, move.labels, container="tmp")
+    (move,) = sut.list_moves(MoveName.LIFT_TRANSIENT)
+    sut.apply_move(MoveName.LIFT_TRANSIENT, move.labels, container="tmp")
     after_lift = content_of(sut.sdfg)
 
-    sut.apply_move(SET_LIFETIME, (), container="tmp", lifetime="persistent")
-    sut.apply_move(ROLLBACK, ())
+    sut.apply_move(MoveName.SET_LIFETIME, (), container="tmp", lifetime="persistent")
+    sut.apply_move(MoveName.ROLLBACK, ())
     back_to_lift = content_of(sut.sdfg)
-    sut.apply_move(ROLLBACK, ())
+    sut.apply_move(MoveName.ROLLBACK, ())
 
     assert back_to_lift == after_lift
     assert content_of(sut.sdfg) == start
@@ -304,11 +303,11 @@ def test_the_storage_moves_add_no_tasklet_and_leave_every_tasklet_python(tmp_pat
     sut = session_of(transient_in_a_doall_body(), tmp_path)
     before = len(tasklets(sut.sdfg))
 
-    (move,) = sut.list_moves(LIFT_TRANSIENT)
-    sut.apply_move(LIFT_TRANSIENT, move.labels, container="tmp")
-    sut.apply_move(SET_LIFETIME, (), container="tmp", lifetime="persistent")
-    sut.apply_move(SET_LIFETIME, (), container="tmp", lifetime="scope")
-    sut.apply_move(PRIVATIZE_TRANSIENT, (), container="tmp")
+    (move,) = sut.list_moves(MoveName.LIFT_TRANSIENT)
+    sut.apply_move(MoveName.LIFT_TRANSIENT, move.labels, container="tmp")
+    sut.apply_move(MoveName.SET_LIFETIME, (), container="tmp", lifetime="persistent")
+    sut.apply_move(MoveName.SET_LIFETIME, (), container="tmp", lifetime="scope")
+    sut.apply_move(MoveName.PRIVATIZE_TRANSIENT, (), container="tmp")
 
     assert len(tasklets(sut.sdfg)) == before
     assert {t.language for t in tasklets(sut.sdfg)} == {dace.Language.Python}
@@ -316,12 +315,12 @@ def test_the_storage_moves_add_no_tasklet_and_leave_every_tasklet_python(tmp_pat
 
 def test_a_journal_of_storage_moves_replays_to_the_same_program(tmp_path: Path) -> None:
     sut = session_of(transient_in_a_doall_body(), tmp_path / "made")
-    (move,) = sut.list_moves(LIFT_TRANSIENT)
+    (move,) = sut.list_moves(MoveName.LIFT_TRANSIENT)
     calls = [
-        {"kind": LIFT_TRANSIENT, "labels": list(move.labels), "container": "tmp"},
-        {"kind": SET_LIFETIME, "labels": [], "container": "tmp", "lifetime": "persistent"},
-        {"kind": SET_LIFETIME, "labels": [], "container": "tmp", "lifetime": "scope"},
-        {"kind": PRIVATIZE_TRANSIENT, "labels": [], "container": "tmp"},
+        {"kind": MoveName.LIFT_TRANSIENT, "labels": list(move.labels), "container": "tmp"},
+        {"kind": MoveName.SET_LIFETIME, "labels": [], "container": "tmp", "lifetime": "persistent"},
+        {"kind": MoveName.SET_LIFETIME, "labels": [], "container": "tmp", "lifetime": "scope"},
+        {"kind": MoveName.PRIVATIZE_TRANSIENT, "labels": [], "container": "tmp"},
     ]
     replayed = session_of(transient_in_a_doall_body(), tmp_path / "replayed")
 

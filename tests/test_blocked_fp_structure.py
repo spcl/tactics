@@ -10,6 +10,7 @@ import json
 import dace
 import numpy as np
 import pytest
+from blocked_fp_programs import TILE, native, snapshot, specifications
 from fp_arena import (
     BlockedLoweringError,
     check_blocked_status,
@@ -19,33 +20,12 @@ from fp_arena.blocked import BlockedFormat, quantize_with_scale
 from fp_arena.blocked import decode as reference_decode
 from fp_arena.blocked import encode as reference_encode
 from fp_arena.blocked import rescale as reference_rescale
-from fp_arena.corpus.heat3d import heat3d_kernel
 from relayout.passes.sdfg.zip_arrays import zip_arrays
 
 from tactics.stages.blocked_fp import BlockedArraySpec, lower_blocked_fp
 
 N = dace.symbol("N")
 GRID = 5
-TILE = (4, 2, 2)
-
-
-def specifications(policy: str) -> dict[str, BlockedArraySpec]:
-    """Both Heat3D interfaces as one request of the policy the case runs."""
-    return {
-        name: BlockedArraySpec(name, tile=TILE, scale_policy=policy, compute_dtype="float64") for name in ("A", "B")
-    }
-
-
-def native() -> dace.SDFG:
-    """The Heat3D kernel in its simplified native form, named for the case it serves."""
-    sdfg = heat3d_kernel.to_sdfg(simplify=True)
-    sdfg.name = "blocked_fp_structure"
-    return sdfg
-
-
-def snapshot(sdfg: dace.SDFG) -> str:
-    """The serialized SDFG, sorted so equal graphs compare equal however they were built."""
-    return json.dumps(sdfg.to_json(), sort_keys=True)
 
 
 def point_program(factor: float = 2.0) -> tuple[dace.SDFG, str]:
@@ -259,7 +239,7 @@ def unrelated_record_program() -> dace.SDFG:
 def test_lowering_leaves_the_caller_unchanged() -> None:
     """The composition works on a deep copy: the caller's serialized graph never changes, and the result is a
     different, valid SDFG than the one it was given."""
-    program = native()
+    program = native("blocked_fp_structure")
     before = snapshot(program)
     result = lower_blocked_fp(program, specifications("linear"))
     assert snapshot(program) == before
@@ -270,7 +250,7 @@ def test_lowering_leaves_the_caller_unchanged() -> None:
 def test_lowering_keeps_fp64_interfaces_and_blocked_storage() -> None:
     """The lowered graph holds blocked values, scales and statuses, keeps native interfaces, and has no record.
     Its values-to-scales binding stays in the returned lowering result and does not enter SDFG serialization."""
-    result = lower_blocked_fp(native(), specifications("linear"))
+    result = lower_blocked_fp(native("blocked_fp_structure"), specifications("linear"))
     lowered = result.sdfg
     arrays = result.arrays
     assert set(arrays) == {"A", "B"}
@@ -306,7 +286,7 @@ def test_lowering_places_paired_codecs_around_arithmetic() -> None:
     own map scope. Every blocked store owns whole tiles: under one map over tiles it decodes the old tile, takes the
     new lanes, fits one scale and encodes every lane, and only that fit writes a scale. Generated C++ resolves the
     codecs without any record reaching it."""
-    result = lower_blocked_fp(native(), specifications("linear"))
+    result = lower_blocked_fp(native("blocked_fp_structure"), specifications("linear"))
     lowered = result.sdfg
     values_names = {binding.values for binding in result.arrays.values()}
     scale_of = {binding.values: binding.scales for binding in result.arrays.values()}
@@ -388,7 +368,7 @@ def test_lowering_places_paired_codecs_around_arithmetic() -> None:
 def test_invalid_requests_are_refused_without_mutation(case: dict[str, BlockedArraySpec]) -> None:
     """A request that names no argument, or asks for a tile, policy, dtype or key it cannot take, is refused
     before anything is rewritten: the caller's serialized graph never changes."""
-    program = native()
+    program = native("blocked_fp_structure")
     before = snapshot(program)
     with pytest.raises(ValueError):
         lower_blocked_fp(program, case)

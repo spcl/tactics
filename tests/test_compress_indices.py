@@ -16,12 +16,14 @@ import dace
 import numpy as np
 import pytest
 from dace.properties import CodeBlock
+from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, LoopRegion
-from helpers import dace_gpu_backend
+from helpers import dace_gpu_backend, summing_doall
 
 from tactics import Session
 from tactics.records import MoveStatus, Refusal
 from tactics.stages.canonicalize import Targets
+from tactics.stages.categories import MoveName
 from tactics.stages.compress_indices import (
     bounds_of_dtype,
     compress_index_arrays,
@@ -29,7 +31,6 @@ from tactics.stages.compress_indices import (
     index_candidates,
     narrow_index_arrays,
 )
-from tactics.stages.moves import COMPRESS_INDICES, COMPRESS_INDICES_ASSUMED
 
 N = dace.symbol("N")
 M = dace.symbol("M")
@@ -121,12 +122,16 @@ def test_both_kinds_are_listed_with_every_index_array_and_applied_then_rolled_ba
     assert index_candidates(sut.sdfg) == ["idx"]
 
     listed = [(move.kind, move.containers, move.dtype) for move in sut.list_moves()]
-    checked = sut.apply_move(COMPRESS_INDICES, [], containers=["idx"], dtype="uint16")
+    checked = sut.apply_move(MoveName.COMPRESS_INDICES, [], containers=["idx"], dtype="uint16")
     assert "idx_uint16" in sut.sdfg.arrays
     sut.apply_move("rollback", [])
-    assumed = sut.apply_move(COMPRESS_INDICES_ASSUMED, [], containers=["idx"], dtype="uint16", because=FIT)
+    assumed = sut.apply_move(MoveName.COMPRESS_INDICES_ASSUMED, [], containers=["idx"], dtype="uint16", because=FIT)
 
-    assert (COMPRESS_INDICES, ["idx"], "uint16") in listed and (COMPRESS_INDICES_ASSUMED, ["idx"], "uint16") in listed
+    assert (MoveName.COMPRESS_INDICES, ["idx"], "uint16") in listed and (
+        MoveName.COMPRESS_INDICES_ASSUMED,
+        ["idx"],
+        "uint16",
+    ) in listed
     assert checked.status is MoveStatus.APPLIED and checked.warning is None
     assert assumed.status is MoveStatus.APPLIED and assumed.warning == f"assumes: {FIT}"
     sut.apply_move("rollback", [])
@@ -138,14 +143,14 @@ def test_the_assumed_kind_without_because_is_refused_before_anything_changes(tmp
     sut = session(tmp_path)
     before = sut.sdfg.hash_sdfg()
 
-    refused = sut.apply_move(COMPRESS_INDICES_ASSUMED, [], containers=["idx"], dtype="uint8", because=because)
+    refused = sut.apply_move(MoveName.COMPRESS_INDICES_ASSUMED, [], containers=["idx"], dtype="uint8", because=because)
 
     assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
     assert "because" in refused.reason
     assert sut.sdfg.hash_sdfg() == before and sut.applied == []
 
 
-@pytest.mark.parametrize("kind", [COMPRESS_INDICES, COMPRESS_INDICES_ASSUMED])
+@pytest.mark.parametrize("kind", [MoveName.COMPRESS_INDICES, MoveName.COMPRESS_INDICES_ASSUMED])
 def test_a_float_array_is_refused_with_the_reason(tmp_path: Path, kind: str) -> None:
     sut = session(tmp_path)
     before = sut.sdfg.hash_sdfg()
@@ -307,7 +312,7 @@ def test_a_program_that_already_has_kernels_is_refused_with_the_way_back(tmp_pat
     sut.default_scopes()
     before = sut.sdfg.hash_sdfg()
 
-    refused = sut.apply_move(COMPRESS_INDICES, [], containers=["idx"], dtype="uint8")
+    refused = sut.apply_move(MoveName.COMPRESS_INDICES, [], containers=["idx"], dtype="uint8")
 
     assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.WRONG_ROW_KIND)
     assert "already has kernels" in refused.reason and "return_to_phase" in refused.reason
@@ -326,7 +331,10 @@ def test_an_array_that_lives_on_the_device_is_no_candidate() -> None:
 def test_the_narrowed_body_runs_on_the_gpu_and_the_range_check_picks_the_body(tmp_path: Path) -> None:
     with dace_gpu_backend("cuda"):
         sut = kernels_session(tmp_path, gpu=True)
-        assert sut.apply_move(COMPRESS_INDICES, [], containers=["idx"], dtype="uint8").status is MoveStatus.APPLIED
+        assert (
+            sut.apply_move(MoveName.COMPRESS_INDICES, [], containers=["idx"], dtype="uint8").status
+            is MoveStatus.APPLIED
+        )
         kernels = sut.default_scopes()
         assert [k.name for k in kernels if k.parallel], kernels
         placed = sut.apply_move("run-on-gpu", [k.name for k in kernels if k.parallel])
@@ -338,3 +346,20 @@ def test_the_narrowed_body_runs_on_the_gpu_and_the_range_check_picks_the_body(tm
 
         assert run(sut.sdfg, fits).tobytes() == reference(fits).tobytes()
         assert run(sut.sdfg, over).tobytes() == reference(over).tobytes()
+
+
+# Reproducer (never remove): an array already named like the narrow copy was taken for it and overwritten.
+def test_a_narrowed_index_array_leaves_an_array_of_the_same_name_alone() -> None:
+    sdfg = dace.SDFG("narrowed")
+    sdfg.add_array("idx", [8], dace.int64)
+    sdfg.add_array("idx_int16", [2], dace.int16)
+    sdfg.add_array("sink", [8], dace.int64)
+    state = sdfg.add_state(is_start_block=True)
+    summing_doall(state, "use", {"x": state.add_read("idx")}, "sink")
+
+    narrow_index_arrays(sdfg, ["idx"], dace.int16)
+
+    sdfg.validate()
+    accessed = {n.data for n, _ in sdfg.all_nodes_recursive() if isinstance(n, nodes.AccessNode)}
+    assert "idx_int16" not in accessed
+    assert not sdfg.arrays["idx_int16"].transient and sdfg.arrays["idx_int16"].shape == (2,)

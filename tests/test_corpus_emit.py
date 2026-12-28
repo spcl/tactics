@@ -1,5 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """Emit Python for real corpus kernels and check they compute what the kernel computes.
 
 Emission is C-style: the kernel allocates nothing, so the caller pre-allocates every buffer -- inputs,
@@ -9,6 +11,7 @@ in-place buffers. ``alloc_run`` does exactly that, driven by the emitted functio
 
 import copy
 import os
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -498,3 +501,36 @@ def test_corpus_module_path_independent_of_namespace_path() -> None:
         module_path("scientific_computing/dense_linear_algebra/gemm/gemm")
         == "hpcagent_bench.benchmarks.scientific_computing.dense_linear_algebra.gemm.gemm_dace"
     )
+
+
+def test_a_stale_generated_program_is_regenerated() -> None:
+    kernel = corpus_kernel("tsvc_2_s1112")
+    fresh = kernel.dace_file.read_text()
+    try:
+        # still marked generated (without the mark it is a hand override, never regenerated), but not the emit
+        kernel.dace_file.write_text(f"{fresh.splitlines()[0]}\n# stale\n")
+        assert corpus_kernel("tsvc_2_s1112").dace_file.read_text() == fresh
+    finally:
+        kernel.dace_file.write_text(fresh)
+
+
+def test_a_module_that_fails_to_import_is_not_cached(tmp_path: Path) -> None:
+    broken = tmp_path / "broken_dace.py"
+    broken.write_text("raise RuntimeError('half-run')\n")
+    kernel = CorpusKernel("broken", "tactics_test_broken_dace", broken, corpus_kernel("tsvc_2_s000").spec)
+
+    for _ in range(2):  # the second import runs the file again, not a half-run module
+        with pytest.raises(RuntimeError, match="half-run"):
+            kernel.module()
+    assert kernel.module_path not in sys.modules
+
+
+# Reproducer (never remove): without a program named for the kernel, the loader took the last one of the module, a
+# helper as well as the entry (tactics/corpus/bench.py program, 0.3.0 review).
+def test_a_kernel_without_its_entry_program_raises_and_names_what_there_is(tmp_path: Path) -> None:
+    helper = tmp_path / "helper_dace.py"
+    helper.write_text("import dace\n\n\n@dace.program\ndef helper(a: dace.float64[4]):\n    a[0] = 1.0\n")
+    kernel = CorpusKernel("helper", "tactics_test_helper_dace", helper, corpus_kernel("tsvc_2_s000").spec)
+
+    with pytest.raises(LookupError, match=r"no @dace.program \w+ in .*helper_dace.py, which defines \['helper'\]"):
+        kernel.program()

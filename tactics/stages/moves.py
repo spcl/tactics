@@ -95,12 +95,7 @@ from tactics.stages.interchange import (
     plan_unflatten_doall,
     plan_untile_doall,
 )
-from tactics.stages.layout import COMPLEX_TO_REAL, RELAYOUT
 from tactics.stages.lib_motion import (
-    LIB_AFTER,
-    LIB_BEFORE,
-    LIB_INTO,
-    SPLIT_BLOCKING,
     blocking_rows,
     effect_of,
     library_call_row,
@@ -126,50 +121,22 @@ from tactics.stages.sinking import (
     sink_into_loop,
     sink_into_map,
 )
-from tactics.stages.sinking import (
-    plan_loop as plan_sink_loop,
-)
-from tactics.stages.sinking import (
-    plan_map as plan_sink_map,
-)
+from tactics.stages.sinking import plan_loop as plan_sink_loop
+from tactics.stages.sinking import plan_map as plan_sink_map
 from tactics.stages.snapshot import REFUSED as SNAPSHOT_REFUSED
 from tactics.stages.snapshot import reads_another_doalls_write, snapshot, snapshot_applies
 from tactics.stages.storage import (
-    LIFT_TRANSIENT,
-    PRIVATIZE_TRANSIENT,
-    SET_LIFETIME,
     lift,
     lift_rows,
     plan_lift,
 )
 from tactics.stages.vectorize import (
     DEFAULT_LANES,
-    VECTORIZE_DOALL,
     shorter_than_lanes,
     vectorize_config,
     vectorize_refusal,
 )
 
-INLINE_LIBRARY = MoveName.INLINE_LIBRARY
-SET_IMPLEMENTATION = MoveName.SET_LIBRARY_IMPLEMENTATION
-PROPAGATE_CONFIG = MoveName.PROPAGATE_CONFIG
-SPECIALIZE_SYMBOL = MoveName.SPECIALIZE_SYMBOL
-EARLY_EXIT = MoveName.EARLY_EXIT
-COMPRESS_INDICES = MoveName.COMPRESS_INDICES
-COMPRESS_INDICES_ASSUMED = MoveName.COMPRESS_INDICES_ASSUMED
-SET_FP_MODE = MoveName.SET_FP_MODE
-PERSISTENT_KERNEL = MoveName.PERSISTENT_KERNEL
-RUN_ON_CPU = MoveName.RUN_ON_CPU
-RUN_ON_GPU = MoveName.RUN_ON_GPU
-RUN_ON_CPU_PERSISTENT = MoveName.RUN_ON_CPU_PERSISTENT
-RUN_ON_GPU_PERSISTENT = MoveName.RUN_ON_GPU_PERSISTENT
-CHANGE_PRECISION = MoveName.CHANGE_PRECISION
-ROLLBACK = MoveName.ROLLBACK
-SET_SCHEDULE_CPU = MoveName.SET_SCHEDULE_CPU
-SET_SCHEDULE_GPU = MoveName.SET_SCHEDULE_GPU
-SET_PIPELINE_DEPTH = MoveName.SET_PIPELINE_DEPTH
-SINK_INVARIANT_CODE = MoveName.SINK_INVARIANT_CODE
-SPLIT_DOALL = MoveName.SPLIT_DOALL
 RUN_ON_KINDS = frozenset(
     {MoveName.RUN_ON_CPU, MoveName.RUN_ON_GPU, MoveName.RUN_ON_CPU_PERSISTENT, MoveName.RUN_ON_GPU_PERSISTENT}
 )
@@ -250,7 +217,7 @@ def chosen_sizes(
 def probe_sizes(kind: str, rows: Sequence[Row]) -> tuple[int, ...]:
     """The sizes :func:`legal_moves` checks a sized move with: :data:`PROBE_TILE` per dimension, and
     :data:`DEFAULT_LANES` for ``vectorize-doall``."""
-    if kind == VECTORIZE_DOALL:
+    if kind == MoveName.VECTORIZE_DOALL:
         return (DEFAULT_LANES,)
     if kind not in SIZED:
         return ()
@@ -1551,7 +1518,7 @@ SPECS: dict[str, MoveSpec] = {
         plan=on_rows(plan_sink_invariant_guard),
         candidates=loop_guards,
     ),
-    VECTORIZE_DOALL: MoveSpec(
+    MoveName.VECTORIZE_DOALL: MoveSpec(
         shape=(nodes.MapEntry,),
         args=("lanes", "isa?"),
         runs="VectorizeMap (lanes: per vectorized dimension, innermost last; isa)",
@@ -1560,28 +1527,28 @@ SPECS: dict[str, MoveSpec] = {
         candidates=lambda sdfg: top_doalls_where(sdfg, fits_probe_lanes),
         probed=False,
     ),
-    LIB_BEFORE: MoveSpec(
+    MoveName.LIB_BEFORE: MoveSpec(
         shape=(nodes.CodeNode, ANCHOR_ROW),
         runs="a state of its own, checked against the read and write sets of every block it crosses",
         does="a library call leaves its state for a new state just before the named block.",
         plan=lambda rows, move, context: plan_lib_move(rows[0], rows[1], Place.BEFORE),
         candidates=movable_rows,
     ),
-    LIB_AFTER: MoveSpec(
+    MoveName.LIB_AFTER: MoveSpec(
         shape=(nodes.CodeNode, ANCHOR_ROW),
         runs="a state of its own, checked against the read and write sets of every block it crosses",
         does="as lib-before, into a new state just after the named block.",
         plan=lambda rows, move, context: plan_lib_move(rows[0], rows[1], Place.AFTER),
         candidates=movable_rows,
     ),
-    LIB_INTO: MoveSpec(
+    MoveName.LIB_INTO: MoveSpec(
         shape=(nodes.CodeNode, SDFGState),
         runs="the named state, ordered there by its access nodes and empty edges",
         does="a library call joins an existing state beside it, where it can fuse with what is there.",
         plan=lambda rows, move, context: plan_lib_move(rows[0], rows[1], Place.INTO),
         candidates=lambda sdfg: movable_rows(sdfg, states_only=True),
     ),
-    SPLIT_BLOCKING: MoveSpec(
+    MoveName.SPLIT_BLOCKING: MoveSpec(
         shape=(nodes.CodeNode,),
         runs="Isend / Irecv / nonblocking collective, and Wait",
         does="a blocking communication row becomes the start operation and a Wait after it.",
@@ -1683,16 +1650,16 @@ SPECS: dict[str, MoveSpec] = {
         does="as run-on-cpu-persistent, on the GPU.",
         variadic=True,
     ),
-    RELAYOUT: MoveSpec(
+    MoveName.RELAYOUT: MoveSpec(
         args=("operation",),
         runs="relayout's apply_requests (operation: one layout operation of the bench's requests on an array argument)",
         does="the program works on the argument as the operation lays it out.",
     ),
-    COMPLEX_TO_REAL: MoveSpec(
+    MoveName.COMPLEX_TO_REAL: MoveSpec(
         runs="relayout's split_complex, on every complex array",
         does="complex data is stored as real and imaginary arrays, and a complex product runs as real products.",
     ),
-    LIFT_TRANSIENT: MoveSpec(
+    MoveName.LIFT_TRANSIENT: MoveSpec(
         shape=(nodes.MapEntry,),
         args=("container",),
         runs="lift_one of LiftTransients (container: the temporary of the doall's body)",
@@ -1701,12 +1668,12 @@ SPECS: dict[str, MoveSpec] = {
         candidates=lift_rows,
         probed=False,
     ),
-    PRIVATIZE_TRANSIENT: MoveSpec(
+    MoveName.PRIVATIZE_TRANSIENT: MoveSpec(
         args=("container",),
         runs="privatize_transient of PrivatizeTransients (container: the program's temporary)",
         does="the inverse of lift-transient: the temporary moves into the one doall body that uses it.",
     ),
-    SET_LIFETIME: MoveSpec(
+    MoveName.SET_LIFETIME: MoveSpec(
         args=("container", "lifetime"),
         runs="set_lifetime (container; lifetime: scope, program or persistent)",
         does="the temporary is allocated per scope, once per call, or once across calls.",
@@ -1782,7 +1749,7 @@ SPECS: dict[str, MoveSpec] = {
 }
 #: The kinds :func:`legal_moves` lists after the others, in this order. ``split-doall`` it lists first.
 LISTED_LAST = (
-    LIFT_TRANSIENT,
+    MoveName.LIFT_TRANSIENT,
     MoveName.FOR_TO_DOALL,
     MoveName.EARLY_EXIT,
     MoveName.EXIT_ON_CONVERGENCE,

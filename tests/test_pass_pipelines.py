@@ -1,16 +1,14 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
-# pyright: reportInvalidTypeForm=false
 """The LLVM and MLIR baselines: every kernel built through the agent's own pass pipeline, with Tactics' entry,
 library and oracle check; the pipeline's syntax is checked when it is set, and rollback takes it back."""
 
 from pathlib import Path
 
-import dace
 import numpy as np
 import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
+from helpers import canonical_session_of, doubled
 
 from tactics.build.pipelines import PipelineIr, pipeline_syntax_error
 from tactics.pass_phase import set_pipeline
@@ -18,20 +16,11 @@ from tactics.records import MoveStatus, Refusal
 from tactics.session import Session
 from tactics.stages.performance import Reference
 
-N = dace.symbol("N", dtype=dace.int64)
 SIZE = 64
 
 
-@dace.program
-def doubled(a: dace.float64[N], b: dace.float64[N]) -> None:
-    for i in dace.map[0:N]:
-        b[i] = 2.0 * a[i] + 1.0
-
-
 def session(tmp_path: Path) -> Session:
-    sut = Session(doubled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
-    return sut
+    return canonical_session_of(doubled, tmp_path, {"N": SIZE})
 
 
 def data() -> tuple[dict[str, np.ndarray], Reference]:

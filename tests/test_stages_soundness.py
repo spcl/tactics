@@ -15,6 +15,7 @@ from dace.libraries.standard.nodes.sync import Sync, SyncScope
 from dace.memlet import Memlet
 from dace.sdfg.state import LoopRegion
 from dace.transformation.interstate.move_if_into_map import single_body_nsdfg
+from helpers import one_map
 
 from tactics.answer_models import Move
 from tactics.ir.introspect import Row
@@ -22,7 +23,7 @@ from tactics.records import Refusal, Refused
 from tactics.stages.canonicalize import Targets, canonicalize
 from tactics.stages.compress_indices import compress_index_arrays, compression_refusal, narrow_index_arrays
 from tactics.stages.moves import legal_moves, plan_move
-from tactics.stages.rewrite import Rewrite
+from tactics.stages.rewrite import Rewrite, region_rewrite
 from tactics.stages.schedule import check_happens_before
 from tactics.stages.sinking import sink_into_loop, sink_into_map
 
@@ -451,3 +452,15 @@ def test_an_array_that_bounds_a_doall_is_refused_by_the_doall() -> None:
     refused = compression_refusal(interstate_reader("range"), ["w"], "uint16")
 
     assert refused is not None and "last" in refused and "takes no cast" in refused
+
+
+def test_a_region_rewrite_that_did_nothing_never_counts_as_applied() -> None:
+    sdfg = one_map()[0]
+    refusal = Refused("stale", Refusal.UNKNOWN_LABEL)
+
+    assert region_rewrite("refused", sdfg, lambda: refusal).commit() is refusal
+    # a DaCe pass answers None or 0 for a change it did not count
+    assert [region_rewrite("done", sdfg, lambda: done).commit() for done in (None, 0, True)] == [None] * 3
+    for failed in (False, "a plain reason"):
+        with pytest.raises(RuntimeError, match="changed nothing"):
+            region_rewrite("failed", sdfg, lambda: failed).commit()

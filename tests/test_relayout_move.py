@@ -12,22 +12,22 @@ import dace
 import numpy as np
 import pytest
 from bench_run import SetConfig
-from helpers import canonical_session
+from helpers import canonical_session, canonical_session_of
 from relayout.ops import Permute, Requests, UnzipComplex, ZipComplex
 from relayout.requests import parse_operation, requests_json
 
 from tactics.answer_models import MoveResult
 from tactics.records import MoveStatus, Refusal
 from tactics.session import Codegen, Session
-from tactics.stages.categories import Category
+from tactics.stages.categories import Category, MoveName
 from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.layout import (
-    RELAYOUT,
     argument_layouts,
     argument_operation,
     complex_arguments,
     judge_refusal,
     layout_operation,
+    local_operation,
     logical_outputs,
     requests_of,
     unzipped,
@@ -66,9 +66,7 @@ def test_the_json_of_an_assembled_program_holds_its_requests_as_relayout_reads_t
 
 
 def session(tmp_path: Path) -> Session:
-    sut = Session(scaled_transpose.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes=SIZES)
-    sut.canonicalize()
-    return sut
+    return canonical_session_of(scaled_transpose, tmp_path, SIZES)
 
 
 def extents(sut: Session, name: str) -> list[int]:
@@ -88,7 +86,7 @@ def correct(sut: Session) -> bool:
 def test_a_permuted_argument_is_taken_laid_out_and_the_program_stays_correct(tmp_path: Path) -> None:
     sut = session(tmp_path)
 
-    result = sut.apply_move(RELAYOUT, [], operation=PERMUTE_A)
+    result = sut.apply_move(MoveName.RELAYOUT, [], operation=PERMUTE_A)
 
     assert (result.status, result.reason) == (MoveStatus.APPLIED, "relayout permute"), result
     assert extents(sut, "A") == [5, 6]
@@ -100,7 +98,7 @@ def test_a_laid_out_output_is_read_back_into_its_logical_shape(tmp_path: Path) -
     sut = session(tmp_path)
     pad = {"action": "pad", "array": "B", "digit": "i1", "amount": 3}
 
-    result = sut.apply_move(RELAYOUT, [], operation=pad)
+    result = sut.apply_move(MoveName.RELAYOUT, [], operation=pad)
 
     assert result.status is MoveStatus.APPLIED, result
     assert extents(sut, "B") == [5, 9]
@@ -111,8 +109,8 @@ def test_a_block_after_the_permute_names_the_digits_the_permute_left(tmp_path: P
     sut = session(tmp_path)
     block = {"action": "block", "array": "A", "digit": "i0", "factor": 4, "into": ["ib", "ii"]}
 
-    sut.apply_move(RELAYOUT, [], operation=PERMUTE_A)
-    result = sut.apply_move(RELAYOUT, [], operation=block)
+    sut.apply_move(MoveName.RELAYOUT, [], operation=PERMUTE_A)
+    result = sut.apply_move(MoveName.RELAYOUT, [], operation=block)
 
     assert result.status is MoveStatus.APPLIED, result
     # i0 (N = 6, cut into 2 blocks of 4 with dead cells) is the inner axis after the permute: M, then the blocks
@@ -163,7 +161,7 @@ def test_a_cast_and_a_permute_of_one_argument_keep_the_order_the_agent_gave(tmp_
     sut = session(tmp_path)
 
     cast_argument(sut, "A")
-    result = sut.apply_move(RELAYOUT, [], operation=PERMUTE_A)
+    result = sut.apply_move(MoveName.RELAYOUT, [], operation=PERMUTE_A)
 
     assert result.status is MoveStatus.APPLIED, result
     assert sut.sdfg.arrays["A"].dtype == dace.float32 and extents(sut, "A") == [5, 6]
@@ -174,7 +172,7 @@ def test_a_cast_and_a_permute_of_one_argument_keep_the_order_the_agent_gave(tmp_
 def test_relayout_takes_no_cast_and_names_the_move_that_does(tmp_path: Path) -> None:
     sut = session(tmp_path)
 
-    refused = sut.apply_move(RELAYOUT, [], operation=CAST_A)
+    refused = sut.apply_move(MoveName.RELAYOUT, [], operation=CAST_A)
 
     assert refused.status is MoveStatus.ILLEGAL and "change-precision" in refused.reason, refused
     assert sut.layout == ()
@@ -186,23 +184,23 @@ def test_without_numerics_an_argument_takes_a_layout_and_no_cast(tmp_path: Path)
     sut.disabled_moves = frozenset({Category.NUMERICS})
 
     refused = cast_argument(sut, "A")
-    through_relayout = sut.apply_move(RELAYOUT, [], operation=CAST_A)
+    through_relayout = sut.apply_move(MoveName.RELAYOUT, [], operation=CAST_A)
 
     assert refused.status is MoveStatus.ILLEGAL and refused.refusal is Refusal.CATEGORY_OFF, refused
     assert through_relayout.status is MoveStatus.ILLEGAL, through_relayout
     assert sut.list_moves("change-precision") == []
-    assert sut.apply_move(RELAYOUT, [], operation=PERMUTE_A).status is MoveStatus.APPLIED
+    assert sut.apply_move(MoveName.RELAYOUT, [], operation=PERMUTE_A).status is MoveStatus.APPLIED
 
 
 def test_relayout_is_listed_until_another_move_and_refused_after_it(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    assert [(m.labels, m.operation) for m in sut.list_moves(RELAYOUT)] == [((), PERMUTE_A)]
+    assert [(m.labels, m.operation) for m in sut.list_moves(MoveName.RELAYOUT)] == [((), PERMUTE_A)]
     (other, *_) = sut.list_moves("unflatten-doall")
     sut.apply_move(other.kind, other.labels)
 
-    refused = sut.apply_move(RELAYOUT, [], operation=PERMUTE_A)
+    refused = sut.apply_move(MoveName.RELAYOUT, [], operation=PERMUTE_A)
 
-    assert sut.list_moves(RELAYOUT) == []
+    assert sut.list_moves(MoveName.RELAYOUT) == []
     assert refused.status is MoveStatus.ILLEGAL and "before any other change" in refused.reason, refused
     assert sut.layout == ()
 
@@ -210,7 +208,9 @@ def test_relayout_is_listed_until_another_move_and_refused_after_it(tmp_path: Pa
 def test_an_operation_on_no_argument_is_refused_with_the_arguments(tmp_path: Path) -> None:
     sut = session(tmp_path)
 
-    refused = sut.apply_move(RELAYOUT, [], operation={"action": "permute", "array": "T", "order": ["i1", "i0"]})
+    refused = sut.apply_move(
+        MoveName.RELAYOUT, [], operation={"action": "permute", "array": "T", "order": ["i1", "i0"]}
+    )
 
     assert refused.status is MoveStatus.ILLEGAL and "['A', 'B']" in refused.reason, refused
     assert sut.layout == () and sut.unlaid is None
@@ -218,7 +218,7 @@ def test_an_operation_on_no_argument_is_refused_with_the_arguments(tmp_path: Pat
 
 def test_rollback_takes_the_layout_back_with_the_program(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    sut.apply_move(RELAYOUT, [], operation=PERMUTE_A)
+    sut.apply_move(MoveName.RELAYOUT, [], operation=PERMUTE_A)
 
     sut.apply_move("rollback", [])
 
@@ -239,12 +239,12 @@ def test_the_listed_relayout_applies_as_listed_and_none_is_listed_without_a_two_
     sut = session(tmp_path)
     flat = Session(scale.to_sdfg(simplify=True), work_dir=str(tmp_path / "flat"), sizes=SIZES)
     flat.canonicalize()
-    (listed,) = sut.list_moves(RELAYOUT)
+    (listed,) = sut.list_moves(MoveName.RELAYOUT)
 
-    result = sut.apply_move(RELAYOUT, list(listed.labels), operation=listed.operation)
+    result = sut.apply_move(MoveName.RELAYOUT, list(listed.labels), operation=listed.operation)
 
     assert result.status is MoveStatus.APPLIED, result
-    assert flat.list_moves(RELAYOUT) == []
+    assert flat.list_moves(MoveName.RELAYOUT) == []
 
 
 @pytest.mark.parametrize(
@@ -300,10 +300,10 @@ def test_a_layout_the_judge_would_refuse_is_neither_applied_nor_listed(tmp_path:
     sut.bench = BenchTarget("gemm", "float64", gpu=False, names={})
 
     run_config({"requests.allow": []})
-    refused = sut.apply_move(RELAYOUT, [], operation=PERMUTE_A)
-    listed = sut.list_moves(RELAYOUT)
+    refused = sut.apply_move(MoveName.RELAYOUT, [], operation=PERMUTE_A)
+    listed = sut.list_moves(MoveName.RELAYOUT)
     run_config({"requests.allow": ["layout"]})
-    allowed = sut.apply_move(RELAYOUT, [], operation=PERMUTE_A)
+    allowed = sut.apply_move(MoveName.RELAYOUT, [], operation=PERMUTE_A)
 
     assert refused.status is MoveStatus.ILLEGAL and "does not allow layout requests" in refused.reason, refused
     assert listed == []
@@ -369,3 +369,15 @@ def test_joined_arguments_are_named_by_their_parts_and_have_no_layout(arrays: tu
         argument_operation(join, program, frozenset({"P_im"}))
     with pytest.raises(ValueError, match="zip_complex joins arguments"):
         argument_layouts(program, (join,))
+
+
+# Reproducer: layout twins and operation checks were duplicated (stages review, layout.py).
+def test_layout_operations_refuse_what_their_actions_exclude() -> None:
+    program = dace.SDFG("p")
+    zipped = parse_operation({"action": "zip", "arrays": ["a", "b"], "into": "z"}, "operation")
+    cast_t = parse_operation({"action": "cast", "array": "t", "to": "fp32"}, "operation")
+
+    with pytest.raises(ValueError, match="takes one of"):
+        layout_operation(zipped, program)
+    with pytest.raises(ValueError, match="on an internal array"):
+        local_operation(cast_t)

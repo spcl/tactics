@@ -11,11 +11,12 @@ built kernel matches its NumPy oracle."""
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import dace
 import numpy as np
@@ -36,28 +37,41 @@ import tactics.build.sdfg as build_sdfg
 import tactics.stages.kernel as kernel_stage
 from tactics.answer_models import Device
 from tactics.build import toolchain
-from tactics.build.arena import make_inputs
+from tactics.build.arena import DeviceCall, DeviceResult, make_inputs
 from tactics.build.flags import FpMode
-from tactics.build.isolation import Result, run_isolated, run_spawned
+from tactics.build.grading import Expected
+from tactics.build.isolation import Failure, Result, run_isolated, run_spawned
 from tactics.build.toolchain import COMPILE_TIMEOUT_S, SymbolValue, needed_libraries, raw_signature, split_params
-from tactics.corpus.translate import prepare
+from tactics.corpus.translate import Prepared, prepare
 from tactics.ir.extract import Boundary
 from tactics.paths import REPO_ROOT
 from tactics.stages.canonicalize import Targets, canonicalize, fuse_and_finish
 from tactics.stages.expand import gpu_backend
 from tactics.stages.kernel import (
+    CPU_FORM,
     GPU_FORMS,
+    KILLED_REASON,
+    KernelForm,
+    KernelNumbers,
     KernelSource,
     KernelVerdict,
     Probe,
     Workload,
+    bounded_probe,
+    build_cpu_library,
+    build_cuda_library,
+    build_hip_library,
     build_kernel_library,
     checked_probe,
+    cpu_runtime_libraries,
+    cuda_runtime_libraries,
     full_probe,
     gpu_schedule,
+    hip_runtime_libraries,
     kernel_runtime_libraries,
     kernel_text,
     measure_kernel,
+    measure_on_gpu,
     schedule_kernel,
     split_kernel_text,
     unspecified_outputs,
@@ -724,3 +738,259 @@ def test_a_scatter_checks_tag_scratch_is_not_graded(nested: bool) -> None:
     oracle = {"flag": np.zeros(1, dtype=np.int64), "owner": np.zeros(4, dtype=np.int64)}
     probe = checked_probe(boundary, workload, workload, oracle)
     assert list(probe.expected.outputs) == ["flag"]
+
+
+def make_source(tmp_path: Path) -> KernelSource:
+    """A CPU kernel source whose boundary names one array; the tests stub out every build and call."""
+    unit = tmp_path / "k.cpp"
+    unit.write_text("void k(double *a) { (void)a; }\n")
+    boundary = Boundary(
+        inputs=["a"],
+        outputs=["a"],
+        symbols=[],
+        nsdfg_node=None,
+        state=None,
+        standalone_sdfg=dace.SDFG("cleanup_probe"),
+    )
+    return KernelSource(name="k", unit=unit, abi_order=["a"], boundary=boundary, device=Device.CPU)
+
+
+def make_probe() -> Probe:
+    """A probe checked at smaller sizes than its timed sizes, with an empty oracle the stubbed measures ignore."""
+    return Probe(timed=Workload(inputs={}, sizes={}), checked=Workload(inputs={}, sizes={}), oracle={})
+
+
+def stub_form(
+    measure: Callable[
+        [Path, KernelSource, dict[str, np.ndarray], Expected | None, Mapping[str, SymbolValue], int],
+        KernelNumbers | Failure,
+    ],
+) -> KernelForm:
+    """A kernel form that only measures, with ``measure``."""
+    return KernelForm(
+        language="c",
+        suffix=".c",
+        schedule=lambda boundary: boundary.standalone_sdfg,
+        build=lambda units, compiler, flags, archive, link, includes: None,
+        measure=measure,
+        runtime=lambda compiler: [],
+    )
+
+
+# Reproducer: a timeout in the timed phase discarded a successful checked comparison (kernel.py measure_kernel)
+def test_timed_failure_keeps_checked_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[Expected | None] = []
+
+    def fake_measure(
+        shared: Path,
+        src: KernelSource,
+        inputs: dict[str, np.ndarray],
+        expected: Expected | None,
+        sizes: Mapping[str, SymbolValue],
+        reps: int,
+    ) -> KernelNumbers | Failure:
+        seen.append(expected)
+        if len(seen) == 1:
+            return KernelNumbers(md_rel=0.125, within=True, time_us=5.0)
+        return Failure(error="timeout after 900s (runaway kernel)")
+
+    monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: stub_form(fake_measure))
+    verdict = measure_kernel(tmp_path / "libk.a", make_source(tmp_path), make_probe(), 1, FpMode.STRICT_IEEE)
+    assert verdict.error == "timeout after 900s (runaway kernel)"
+    assert verdict.md_rel == 0.125
+    assert verdict.within
+    assert verdict.time_us == float("inf")
+
+
+# Reproducer: a SIGKILL in the timed phase lost the checked verdict's md_rel/within (kernel.py measure_kernel)
+def test_timed_kill_keeps_checked_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[Expected | None] = []
+
+    def fake_measure(
+        shared: Path,
+        src: KernelSource,
+        inputs: dict[str, np.ndarray],
+        expected: Expected | None,
+        sizes: Mapping[str, SymbolValue],
+        reps: int,
+    ) -> KernelNumbers | Failure:
+        seen.append(expected)
+        if len(seen) == 1:
+            return KernelNumbers(md_rel=0.125, within=True, time_us=5.0)
+        return Failure(error="crashed (signal 9)", signal=signal.SIGKILL)
+
+    monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: stub_form(fake_measure))
+    verdict = measure_kernel(tmp_path / "libk.a", make_source(tmp_path), make_probe(), 1, FpMode.STRICT_IEEE)
+    assert verdict.unchecked == KILLED_REASON
+    assert not verdict.error
+    assert verdict.md_rel == 0.125
+    assert verdict.within
+
+
+# Reproducer: measure_on_gpu downloaded every output even with nothing to grade (kernel.py measure_on_gpu)
+def test_gpu_timing_without_comparison_downloads_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(kernel_stage, "raw_signature", lambda text, symbol: "void k(void)")
+    captured: list[DeviceCall] = []
+
+    def fake_spawned(
+        target: object, payload: DeviceCall, result: object, timeout: float | None = None, gpu: bool = False
+    ) -> DeviceResult | Failure:
+        captured.append(payload)
+        return DeviceResult(time_us=1.0)
+
+    monkeypatch.setattr(kernel_stage, "run_spawned", fake_spawned)
+    result = measure_on_gpu(tmp_path / "libk.so", make_source(tmp_path), {"a": np.zeros(4)}, None, {}, 1)
+    assert isinstance(result, KernelNumbers)
+    assert result.time_us == 1.0
+    assert captured[0].output_names == []
+
+
+def test_gpu_comparison_still_downloads_outputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(kernel_stage, "raw_signature", lambda text, symbol: "void k(void)")
+    captured: list[DeviceCall] = []
+
+    def fake_spawned(
+        target: object, payload: DeviceCall, result: object, timeout: float | None = None, gpu: bool = False
+    ) -> DeviceResult | Failure:
+        captured.append(payload)
+        np.save(payload.output_files["a"], np.zeros(4), allow_pickle=False)
+        return DeviceResult(time_us=1.0)
+
+    monkeypatch.setattr(kernel_stage, "run_spawned", fake_spawned)
+    expected = Expected(outputs={"a": np.zeros(4)}, lengths={})
+    result = measure_on_gpu(tmp_path / "libk.so", make_source(tmp_path), {"a": np.zeros(4)}, expected, {}, 1)
+    assert isinstance(result, KernelNumbers)
+    assert captured[0].output_names == ["a"]
+
+
+# Reproducer: one kernel form per backend for builds and runtimes (stages review, kernel.py).
+def test_each_backend_builds_and_links_through_its_one_form() -> None:
+    forms = {"cpu": CPU_FORM, **{backend.value: form for backend, form in GPU_FORMS.items()}}
+    assert {name: (form.build, form.runtime) for name, form in forms.items()} == {
+        "cpu": (build_cpu_library, cpu_runtime_libraries),
+        "cuda": (build_cuda_library, cuda_runtime_libraries),
+        "hip": (build_hip_library, hip_runtime_libraries),
+    }
+
+
+def oracle_boundary() -> Boundary:
+    sdfg = dace.SDFG("nosyms")
+    sdfg.add_array("a", [4], dace.float64)
+    sdfg.add_array("o", [4], dace.float64)
+    return Boundary(inputs=["a"], outputs=["o"], symbols=["n"], nsdfg_node=None, state=None, standalone_sdfg=sdfg)
+
+
+def oracle_prep(source: str) -> Prepared:
+    return Prepared(name="k", numpy_source=source, args=("a", "o"))
+
+
+def counting_oracle(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[dict[str, int]]:
+    calls: list[dict[str, int]] = []
+
+    def oracle(
+        prep: object, boundary: Boundary, inputs: dict[str, np.ndarray], sizes: Any, timeout: float
+    ) -> tuple[dict[str, np.ndarray], float]:
+        calls.append(dict(sizes))
+        return ({"o": np.zeros(4)}, seconds)
+
+    monkeypatch.setattr(kernel_stage, "bounded_oracle", oracle)
+    monkeypatch.setattr(kernel_stage, "make_inputs", lambda boundary, sizes, seed=0, bench=(): {})
+    return calls
+
+
+# Reproducer: the oracle regex missed while(True): (stages review, kernel.py).
+def test_bounded_probe_sees_a_while_loop_without_a_space(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = counting_oracle(monkeypatch, 1.0)
+    source = "def k(a, o):\n    while(True):\n        break\n    o[:] = a"
+
+    probe = bounded_probe(oracle_prep(source), oracle_boundary(), {"n": 100}, {"n": 4}, full=True)
+
+    assert len(calls) == 1, "a loop scales from the first run; the full size is not tried"
+    assert probe.checked.sizes == {"n": 4}
+
+
+# Reproducer: an empty symbol intersection scaled by a prod of nothing (stages review, kernel.py).
+def test_bounded_probe_skips_the_full_size_oracle_without_a_scaling_symbol(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = counting_oracle(monkeypatch, 0.001)
+    boundary = oracle_boundary()
+    boundary = Boundary(
+        inputs=boundary.inputs,
+        outputs=boundary.outputs,
+        symbols=[],
+        nsdfg_node=None,
+        state=None,
+        standalone_sdfg=boundary.standalone_sdfg,
+    )
+    source = "def k(a, o):\n    for i in range(64):\n        o[i] = a[i]"
+
+    probe = bounded_probe(oracle_prep(source), boundary, {"n": 64}, {"n": 4}, full=True)
+
+    assert len(calls) == 1, "with no shared symbol the scale is meaningless; the full size is not tried"
+    assert probe.checked.sizes == {"n": 4}
+
+
+# Reproducer (never remove): an oracle out of time at the check sizes repaid its whole budget on every retry
+# (tactics/stages/kernel.py bounded_probe, spcl/tactics#136).
+def test_a_check_size_oracle_failure_is_not_repaid(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, int]] = []
+
+    def oracle(prep: object, boundary: Boundary, inputs: dict[str, np.ndarray], sizes: Any, timeout: float) -> Failure:
+        calls.append(dict(sizes))
+        return Failure(error="oracle timed out")
+
+    monkeypatch.setattr(kernel_stage, "bounded_oracle", oracle)
+    monkeypatch.setattr(kernel_stage, "make_inputs", lambda boundary, sizes, seed=0, bench=(): {})
+    prep, boundary = oracle_prep("def k(a, o):\n    o[:] = a"), oracle_boundary()
+
+    first = bounded_probe(prep, boundary, {"n": 100}, {"n": 4}, full=True)
+    second = bounded_probe(prep, boundary, {"n": 100}, {"n": 4}, full=False, known_failure=first.unchecked)
+
+    assert len(calls) == 1, "the retry spends no oracle budget on an oracle that already failed at check sizes"
+    assert first.unchecked and second.unchecked == first.unchecked and second.oracle == {}
+    verdict = measure_kernel(Path("never-built.a"), cast("KernelSource", None), second, 1, FpMode.STRICT_IEEE)
+    assert verdict.unchecked == first.unchecked and not verdict.ok, "the kernel stays unchecked, never correct"
+
+
+def counting_form(calls: list[dict[str, int]]) -> KernelForm:
+    def measure(
+        shared: Path,
+        src: KernelSource,
+        inputs: dict[str, np.ndarray],
+        expected: Expected | None,
+        sizes: Any,
+        reps: int,
+    ) -> KernelNumbers | Failure:
+        calls.append(dict(sizes))
+        if expected is None:
+            return Failure(error="timed blew up")
+        return KernelNumbers(md_rel=0.0, within=True, time_us=1.0)
+
+    return KernelForm(
+        language="c",
+        suffix=".c",
+        schedule=lambda boundary: boundary.standalone_sdfg,
+        build=lambda *args: None,
+        measure=measure,
+        runtime=lambda compiler: [],
+    )
+
+
+def kernel_probe_source() -> tuple[KernelSource, Probe]:
+    sdfg = dace.SDFG("k")
+    boundary = Boundary(inputs=[], outputs=[], symbols=[], nsdfg_node=None, state=None, standalone_sdfg=sdfg)
+    src = KernelSource(name="k", unit=Path("k.cpp"), abi_order=[], boundary=boundary, device=Device.CPU)
+    workload = Workload(inputs={}, sizes={"n": 4})
+    return src, Probe(timed=workload, checked=workload, oracle={})
+
+
+# Reproducer: the timed probe was skipped by identity, not by sizes (stages review, kernel.py).
+def test_measure_kernel_skips_the_timed_run_at_the_checked_sizes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[dict[str, int]] = []
+    monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: counting_form(calls))
+    src, same = kernel_probe_source()
+
+    verdict = measure_kernel(tmp_path / "libk.a", src, same, 1, FpMode.STRICT_IEEE)
+
+    assert verdict.ok and len(calls) == 1

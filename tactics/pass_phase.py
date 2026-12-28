@@ -28,7 +28,7 @@ from tactics.build.pass_moves import (
 from tactics.build.pipelines import PipelineError, PipelineIr, pipeline_compiler, pipeline_syntax_error, tools
 from tactics.records import Refusal, Refused
 from tactics.session import Session, illegal
-from tactics.stages.moves import ROLLBACK
+from tactics.stages.categories import MoveName
 from tactics.stages.placement import kernel_device
 
 
@@ -116,7 +116,7 @@ def list_pass_moves(session: Session) -> str:
 def apply_pass_move(session: Session, kind: str, arguments: Mapping[str, object] | None = None) -> MoveResult:
     """Append the move ``kind`` of the agent's phase: refused when it changes no kernel's IR or a tool fails on
     it, with the tool's output. ``rollback`` takes the last move or phase switch back."""
-    if kind == ROLLBACK:
+    if kind == MoveName.ROLLBACK:
         return session.undo()
     program = pass_program(session)
     move = made_move(program.phase, kind, dict(arguments or {}))

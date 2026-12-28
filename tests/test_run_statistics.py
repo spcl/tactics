@@ -5,6 +5,7 @@ refusals by class, wasted attempts, and the tokens before and after the first ``
 
 import csv
 import pathlib
+from typing import Any
 
 from helpers import run_script
 from hpcagent_bench.anticheat import Judgement
@@ -15,7 +16,8 @@ from hpcagent_bench.harness.scoring import Score
 from hpcagent_bench.harness.task import Task
 from pydantic import JsonValue
 
-from tactics.plugin_record import SCHEMA
+from tactics.plugin_record import SCHEMA, LoggedCall, episode_record, keep_capped
+from tactics.run_settings import RunSettings
 
 KERNEL = "tsvc_2_s212"  # any real, fast-loading kernel
 SETUP = "tactics-llr"
@@ -95,3 +97,25 @@ def test_a_forced_move_a_rollback_took_back_is_not_counted(tmp_path: pathlib.Pat
 
     (row,) = csv.DictReader(out.read_text().splitlines())
     assert (row["forced"], row["wrong_after_forced"]) == ("1", "0"), "only the forced move at index 3 stays"
+
+
+def logged(index: int, tool: str, status: str) -> LoggedCall:
+    return LoggedCall(index=index, tool=tool, status=status, forced_moves=0)
+
+
+def test_a_truncated_record_keeps_every_written_kernel() -> None:
+    """Reproducer (never remove): an applied write_kernel has the status ok, so a record over the cap dropped it with
+    the reads, and first_write_kernel named a missing call."""
+    calls = [logged(0, "view_tree", "ok"), logged(1, "write_kernel", "ok"), logged(2, "apply_move", "illegal")]
+    record = episode_record("k0", calls, [], 1, RunSettings())
+    kept: list[Any] = []
+
+    def keep(data: Any) -> None:
+        if not data.get("truncated"):
+            raise ValueError("over the cap")
+        kept.append(data)
+
+    keep_capped(keep, record)
+
+    assert [call["tool"] for call in kept[0]["calls"]] == ["write_kernel", "apply_move"]
+    assert kept[0]["first_write_kernel"] == 1

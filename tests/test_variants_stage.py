@@ -7,6 +7,7 @@ cell, and that the winning ``lib<kernel>.a`` links into the parent program and c
 
 import dataclasses
 from pathlib import Path
+from typing import Any, cast
 
 import dace
 import numpy as np
@@ -20,6 +21,7 @@ from tactics.build import flags
 from tactics.build.toolchain import Backend, DeviceToolchain, Toolchain, needed_libraries
 from tactics.corpus.translate import prepare
 from tactics.ir.extract import Boundary
+from tactics.stages import variants
 from tactics.stages.canonicalize import Targets, canonicalize, fuse_and_finish
 from tactics.stages.kernel import (
     KernelVerdict,
@@ -208,3 +210,19 @@ def test_the_gpu_sweep_measures_every_device_compiler_cell_and_a_correct_cell_wi
     assert all(cell.verdict.error == "" for cell in result.cells), [c.verdict.error for c in result.cells]
     assert result.winner is not None and result.winner.verdict.ok
     assert result.library == result.winner.archive
+
+
+# Reproducer (never remove): a sweep after a stopped one built into the folders its compilers may still write.
+def test_a_sweep_builds_in_no_folder_an_earlier_one_made(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[str] = []
+
+    def stopped(src: object, variant: object, folder: Path) -> str:
+        built.append(folder.name)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(variants, "build_variant", stopped)
+    for _ in range(2):
+        with pytest.raises(KeyboardInterrupt):
+            variants.select_variant(cast(Any, None), cast(Any, None), 1, [cast(Any, "gcc")], tmp_path)
+
+    assert built == ["v0", "v1"]

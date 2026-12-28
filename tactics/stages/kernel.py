@@ -68,10 +68,11 @@ from tactics.corpus.translate import Prepared
 from tactics.ir.accumulation import accumulation_lengths
 from tactics.ir.extract import INT64, Boundary
 from tactics.records import CRASHES
+from tactics.stages.categories import MoveName
 from tactics.stages.expand import gpu_backend, pin_pure_without_library
 from tactics.stages.gpu_schedule import MAX_BLOCK_DIMS
 from tactics.stages.placement import kernel_device
-from tactics.stages.schedule import ASSIGN_STREAM, ScheduleEdit, apply_edits, check_happens_before, violations_text
+from tactics.stages.schedule import ScheduleEdit, apply_edits, check_happens_before, violations_text
 from tactics.wire import SCHEDULE_STREAMS
 
 # Suffix of a GPU kernel's device unit: ``<kernel>_device.cu`` (``.hip``) beside the host unit ``<kernel>.cu``.
@@ -510,7 +511,7 @@ def schedule_kernel(
     round_halves_in_the_language(sdfg)
     sdfg.name = ext.name  # pyright: ignore[reportAttributeAccessIssue]  # a DaCe Property, not read-only
     # DaCe's offloading pins every stream to the default one (-1); streams the agent assigned run concurrently
-    streams = SCHEDULE_STREAMS if any(edit.kind == ASSIGN_STREAM for edit in edits) else -1
+    streams = SCHEDULE_STREAMS if any(edit.kind == MoveName.ASSIGN_STREAM for edit in edits) else -1
     with new_gpu_codegen(), dace.config.set_temporary("compiler", "cuda", "max_concurrent_streams", value=streams):
         rendering = cpf.render(sdfg, language=form.language)
     out_dir.mkdir(parents=True, exist_ok=True)

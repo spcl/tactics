@@ -13,22 +13,29 @@ import re
 from pathlib import Path
 
 import dace
+import networkx as nx
 import numpy as np
 from dace import dtypes
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.code import CodeLibraryNode
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.libraries.standard.nodes.sync import Sync, SyncScope
+from dace.sdfg import nodes
 from dace.sdfg.nodes import MapEntry
-from dace.sdfg.state import LoopRegion
+from dace.sdfg.state import LoopRegion, SDFGState
+from helpers import canonical_session_of, one_map, structure, summing_doall
 
 from tactics.answer_models import Move
+from tactics.ir.comm import Place
 from tactics.ir.introspect import Row
 from tactics.ir.names import is_copy, is_copy_tasklet
-from tactics.records import MoveStatus
+from tactics.records import MoveStatus, Refusal, Refused
 from tactics.session import Session
 from tactics.stages.canonicalize import explicit_copies, structural_cleanup
+from tactics.stages.fusion import plan_split_doall
+from tactics.stages.lib_motion import block_extents, plan_lib_move_at_doall, split_at, split_part
 from tactics.stages.moves import plan_move
+from tactics.stages.rewrite import Rewrite
 
 N = dace.symbol("N", dtype=dace.int64)
 K = dace.symbol("K", dtype=dace.int64)
@@ -123,12 +130,6 @@ def copy_beside_doalls(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N
             a[i] = 0.5 * c[i]
 
 
-def session(program: DaceProgram, tmp_path: pathlib.Path) -> Session:
-    sut = Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path))
-    sut.canonicalize()
-    return sut
-
-
 def unfused(program: DaceProgram, tmp_path: pathlib.Path) -> Session:
     """A session on ``program`` before canonicalization, whose fusion joins a copy with the doall that reads it."""
     sdfg = program.to_sdfg(simplify=True)
@@ -170,7 +171,7 @@ def run(sdfg: dace.SDFG, names: str, values: list[np.ndarray], **symbols: int) -
 
 
 def test_a_copy_between_arrays_is_a_lib_copy_row_after_canonicalization(tmp_path: Path) -> None:
-    sut = session(copy_between_loops, tmp_path)
+    sut = canonical_session_of(copy_between_loops, tmp_path)
 
     (row,) = copy_rows(sut)
 
@@ -238,7 +239,7 @@ def test_a_copy_read_in_its_loop_is_not_sunk_after_it(tmp_path: Path) -> None:
 
 
 def test_a_copy_between_two_loops_moves_ahead_of_them_and_leaves_them_adjacent(tmp_path: Path) -> None:
-    sut = session(copy_between_loops, tmp_path)
+    sut = canonical_session_of(copy_between_loops, tmp_path)
     expected = run(sut.sdfg, "abcd", arrays(1, 4))
     (row,) = copy_rows(sut)
     first, _ = block_of(sut, LoopRegion)
@@ -256,7 +257,7 @@ def test_a_copy_between_two_loops_moves_ahead_of_them_and_leaves_them_adjacent(t
 
 
 def test_a_copy_of_what_a_loop_computes_is_not_moved_ahead_of_that_loop(tmp_path: Path) -> None:
-    sut = session(copy_of_the_first_loop, tmp_path)
+    sut = canonical_session_of(copy_of_the_first_loop, tmp_path)
     (row,) = copy_rows(sut)
     first, second = block_of(sut, LoopRegion)
 
@@ -268,7 +269,7 @@ def test_a_copy_of_what_a_loop_computes_is_not_moved_ahead_of_that_loop(tmp_path
 
 
 def test_a_copy_never_moves_into_a_block(tmp_path: Path) -> None:
-    sut = session(copy_between_loops, tmp_path)
+    sut = canonical_session_of(copy_between_loops, tmp_path)
     (row,) = copy_rows(sut)
     first, _ = block_of(sut, LoopRegion)
     inside = sut.row_index()[first][0].start_block.label
@@ -279,7 +280,7 @@ def test_a_copy_never_moves_into_a_block(tmp_path: Path) -> None:
 
 
 def test_a_copy_under_a_condition_does_not_leave_its_branch(tmp_path: Path) -> None:
-    sut = session(guarded_copy, tmp_path)
+    sut = canonical_session_of(guarded_copy, tmp_path)
     # the read of the condition's element is a copy too, outside the branch
     branch = [state.label for state in copy_states(sut.sdfg) if state.parent_graph is not sut.sdfg]
     (row,) = [label for label in copy_rows(sut) if (st := sut.row_index()[label][1]) is not None and st.label in branch]
@@ -291,7 +292,7 @@ def test_a_copy_under_a_condition_does_not_leave_its_branch(tmp_path: Path) -> N
 
 
 def test_a_call_named_with_its_own_state_is_refused(tmp_path: Path) -> None:
-    sut = session(copy_between_loops, tmp_path)
+    sut = canonical_session_of(copy_between_loops, tmp_path)
     (row,) = copy_rows(sut)
     holder = sut.row_index()[row][1]
     assert holder is not None
@@ -315,7 +316,7 @@ def test_a_call_with_side_effects_never_moves() -> None:
 
 
 def test_a_copy_joins_an_earlier_state_and_reads_what_that_state_writes(tmp_path: Path) -> None:
-    sut = session(copy_after_a_loop, tmp_path)
+    sut = canonical_session_of(copy_after_a_loop, tmp_path)
     expected = run(sut.sdfg, "abcd", arrays(2, 4))
     (row,) = copy_rows(sut)
     producer = next(s for s in sut.sdfg.nodes() if isinstance(s, dace.SDFGState) and s is not sut.row_index()[row][1])
@@ -333,7 +334,7 @@ def test_a_copy_joins_an_earlier_state_and_reads_what_that_state_writes(tmp_path
 
 
 def test_a_call_joins_only_a_state(tmp_path: Path) -> None:
-    sut = session(copy_after_a_loop, tmp_path)
+    sut = canonical_session_of(copy_after_a_loop, tmp_path)
     (row,) = copy_rows(sut)
     (loop,) = block_of(sut, LoopRegion)
 
@@ -470,7 +471,7 @@ def copy_reading(sdfg: dace.SDFG, name: str) -> tuple[dace.nodes.Node, dace.SDFG
 
 
 def test_a_one_element_copy_is_a_lib_copy_row_as_its_tasklet(tmp_path: Path) -> None:
-    sut = session(element_snapshot_loop, tmp_path)
+    sut = canonical_session_of(element_snapshot_loop, tmp_path)
 
     rows = copy_rows(sut)
 
@@ -483,7 +484,7 @@ def test_a_one_element_copy_is_a_lib_copy_row_as_its_tasklet(tmp_path: Path) -> 
 
 
 def test_a_loop_invariant_one_element_copy_hoists_out_of_its_loop_and_runs_once(tmp_path: Path) -> None:
-    sut = session(element_snapshot_loop, tmp_path)
+    sut = canonical_session_of(element_snapshot_loop, tmp_path)
     expected = run(sut.sdfg, "abc", arrays(0, 3))
     copy, _ = copy_reading(sut.sdfg, "a")
     (loop,) = block_of(sut, LoopRegion)
@@ -497,7 +498,7 @@ def test_a_loop_invariant_one_element_copy_hoists_out_of_its_loop_and_runs_once(
 
 
 def test_a_one_element_copy_is_a_copy_edge_again_once_scopes_are_made(tmp_path: Path) -> None:
-    sut = session(element_snapshot_loop, tmp_path)
+    sut = canonical_session_of(element_snapshot_loop, tmp_path)
 
     sut.default_scopes()
 
@@ -508,7 +509,7 @@ def test_a_one_element_copy_is_a_copy_edge_again_once_scopes_are_made(tmp_path: 
 def test_a_copy_the_split_takes_along_is_judged_in_its_new_state(tmp_path: Path) -> None:
     # Reproducer (never remove): splitting the state at the doall moved the copy into the first part, and the move then
     # looked it up in the second one, a KeyError.
-    sut = session(copy_beside_doalls, tmp_path)
+    sut = canonical_session_of(copy_beside_doalls, tmp_path)
     (row,) = copy_rows(sut)
     doalls = [name for name, (obj, _) in sut.row_index().items() if isinstance(obj, MapEntry)]
     values = arrays(3, 3)
@@ -519,3 +520,168 @@ def test_a_copy_the_split_takes_along_is_judged_in_its_new_state(tmp_path: Path)
     assert done.status is MoveStatus.APPLIED, done
     for got, want in zip(run(sut.sdfg, "abc", values), before, strict=True):
         np.testing.assert_allclose(got, want)
+
+
+# Reproducer (never remove): lib-into ordered the call after the access it overwrites and not after its readers, so
+# the copy into B ran before the doall that reads the old B.
+def test_a_call_joining_an_earlier_state_waits_for_the_readers_of_what_it_overwrites() -> None:
+    sdfg = dace.SDFG("joined")
+    for name in "ABCXT":
+        sdfg.add_array(name, [8], dace.float64)
+    first = sdfg.add_state("first", is_start_block=True)
+    summing_doall(first, "make", {"x": first.add_read("X")}, "T")
+    (made,) = [n for n in first.data_nodes() if n.data == "T"]
+    reader = summing_doall(first, "read", {"b": first.add_read("B"), "t": made}, "C")
+    second = sdfg.add_state_after(first, "second")
+    copy = CopyLibraryNode(name="lib_copy0")
+    second.add_node(copy)
+    second.add_edge(second.add_read("A"), None, copy, CopyLibraryNode.INPUT_CONNECTOR_NAME, dace.Memlet("A[0:8]"))
+    second.add_edge(copy, CopyLibraryNode.OUTPUT_CONNECTOR_NAME, second.add_write("B"), None, dace.Memlet("B[0:8]"))
+
+    plan = plan_move(Move(kind="lib-into", labels=()), [Row(copy, second), Row(first)])
+    assert isinstance(plan, Rewrite), plan
+    plan.commit()
+
+    sdfg.validate()
+    assert nx.has_path(first.nx, first.exit_node(reader), copy)
+
+
+# Reproducer (never remove): an array a transition reads counted only by its memlets, so a call writing the element
+# the transition reads crossed the block.
+def test_an_array_a_transition_reads_counts_whole() -> None:
+    sdfg = dace.SDFG("branching")
+    sdfg.add_array("a", [16], dace.int64)
+    sdfg.add_array("b", [16], dace.int64)
+    sdfg.add_symbol("k", dace.int64)
+    loop = dace.sdfg.state.LoopRegion("loop", "i < 2", "i", "i = 0", "i = i + 1")
+    sdfg.add_node(loop, is_start_block=True)
+    start = loop.add_state("start", is_start_block=True)
+    use = loop.add_state("use")
+    loop.add_edge(start, use, dace.InterstateEdge(assignments={"k": "a[0]"}))
+    use.add_nedge(use.add_read("a"), use.add_write("b"), dace.Memlet("a[5:10] -> [0:5]"))
+
+    assert block_extents(loop, {"a"}, writes=False) == {"a": None}
+
+
+WIDTH = 8
+
+
+def ghost_call() -> tuple[dace.SDFG, SDFGState, nodes.Tasklet, nodes.MapEntry]:
+    """One map with a call row retired before the probe: the trial holds no such node."""
+    sdfg, state, entry = one_map()
+    ghost = state.add_tasklet("ghost", {"_cpy_in"}, {"_cpy_out"}, "_cpy_out = _cpy_in")
+    state.remove_node(ghost)
+    return sdfg, state, ghost, entry
+
+
+# Reproducer (item 2): the exact-type match lost the trial row, and `StopIteration` escaped `CRASHES`.
+def test_a_lost_call_row_is_refused_not_lost() -> None:
+    _, state, ghost, entry = ghost_call()
+    row = Row(ghost, state)
+
+    result = plan_lib_move_at_doall(row, Row(entry, state), Place.AFTER)
+
+    assert isinstance(result, Refused)
+    assert result.refusal is Refusal.UNKNOWN_LABEL
+
+
+def duplicated_calls() -> tuple[dace.SDFG, SDFGState, nodes.Tasklet, nodes.Tasklet, nodes.MapEntry]:
+    """One map with two isolated tasklets sharing one label: the trial holds the label twice."""
+    sdfg, state, entry = one_map()
+    first = state.add_tasklet("dup", {"_cpy_in"}, {"_cpy_out"}, "_cpy_out = _cpy_in")
+    second = state.add_tasklet("dup", {"_cpy_in"}, {"_cpy_out"}, "_cpy_out = _cpy_in")
+    return sdfg, state, first, second, entry
+
+
+# Reproducer (item 2, second half): with the label twice in the trial the probe silently took the first twin.
+def test_a_duplicated_call_label_is_refused() -> None:
+    _, state, first, _, entry = duplicated_calls()
+    row = Row(first, state)
+
+    result = plan_lib_move_at_doall(row, Row(entry, state), Place.AFTER)
+
+    assert isinstance(result, Refused)
+    assert result.refusal is Refusal.UNKNOWN_LABEL
+
+
+def chained_maps(count: int = 20) -> tuple[dace.SDFG, SDFGState, nodes.MapEntry]:
+    """A linear chain of ``count`` tasklets feeding one final map: splitting at the map moves every node."""
+    sdfg = dace.SDFG("chain")
+    sdfg.add_array("A", [count + 1], dace.float64)
+    sdfg.add_array("B", [1], dace.float64)
+    state = sdfg.add_state("s")
+    prev: nodes.Node = state.add_read("A")
+    for k in range(count):
+        task = state.add_tasklet(f"t{k}", {"a"}, {"b"}, "b = a + 1.0")
+        state.add_edge(prev, None, task, "a", dace.Memlet(f"A[{k}]"))
+        prev = state.add_write("A")
+        state.add_edge(task, "b", prev, None, dace.Memlet(f"A[{k + 1}]"))
+    _, entry, _ = state.add_mapped_tasklet(
+        "last",
+        {"i": "0:1"},
+        {"a": dace.Memlet(f"A[{count}]")},
+        "b = a + 1.0",
+        {"b": dace.Memlet("B[0]")},
+        external_edges=True,
+    )
+    state.add_edge(prev, None, entry, state.in_edges(entry)[0].dst_conn, dace.Memlet(f"A[{count}]"))
+    return sdfg, state, entry
+
+
+# Reproducer (item 3): `split_part` returned a plain `set`, iterated to rebuild the state, so the journal order
+# wandered from run to run.
+def test_split_rebuilds_the_head_state_in_node_order() -> None:
+    _, state, entry = chained_maps()
+    before = list(state.nodes())
+    first = split_part(state, entry, True)
+
+    assert len(first) > 20
+    head = split_at(state, entry, True)
+
+    # the moved nodes keep the state's own order; the cut's access-node twins come after them
+    kept = [n for n in before if n in first]
+    placed = list(head.nodes())
+    assert placed[: len(kept)] == kept
+    assert all(isinstance(n, nodes.AccessNode) for n in placed[len(kept) :])
+
+
+def copy_setup() -> tuple[dace.SDFG, SDFGState, nodes.Tasklet, nodes.MapEntry]:
+    """One map with a one-element copy after it: `lib-after` splits the state at the map for the copy."""
+    sdfg = dace.SDFG("stale")
+    sdfg.add_array("A", [WIDTH], dace.float64)
+    sdfg.add_array("T", [WIDTH], dace.float64)
+    sdfg.add_array("B", [WIDTH], dace.float64)
+    state = sdfg.add_state("s")
+    entry, exit = state.add_map("m", {"i": f"0:{WIDTH}"})
+    entry.add_in_connector("IN_A")
+    entry.add_out_connector("OUT_A")
+    exit.add_in_connector("IN_T")
+    exit.add_out_connector("OUT_T")
+    inner = state.add_tasklet("mt", {"a"}, {"b"}, "b = a + 1.0")
+    state.add_edge(state.add_read("A"), None, entry, "IN_A", dace.Memlet(f"A[0:{WIDTH}]"))
+    state.add_edge(entry, "OUT_A", inner, "a", dace.Memlet("A[i]"))
+    state.add_edge(inner, "b", exit, "IN_T", dace.Memlet("T[i]"))
+    state.add_edge(exit, "OUT_T", state.add_write("T"), None, dace.Memlet(f"T[0:{WIDTH}]"))
+    call = state.add_tasklet("cp", {"_cpy_in"}, {"_cpy_out"}, "_cpy_out = _cpy_in")
+    state.add_edge(state.add_read("T"), None, call, "_cpy_in", dace.Memlet(f"T[0:{WIDTH}]"))
+    state.add_edge(call, "_cpy_out", state.add_write("B"), None, dace.Memlet(f"B[0:{WIDTH}]"))
+    return sdfg, state, call, entry
+
+
+# Reproducer (item 4): the commit split the real program before re-verifying the move, then `assert`ed; a
+# `lib-after` planned before an intervening `split-doall` crashed on a half-split program.
+def test_a_stale_lib_after_is_refused_and_changes_nothing() -> None:
+    sdfg, state, call, entry = copy_setup()
+    row = Row(call, state)
+    plan = plan_lib_move_at_doall(row, Row(entry, state), Place.AFTER)
+    assert isinstance(plan, Rewrite)
+    split = plan_split_doall(Row(entry, state), {"i": "2"})
+    assert isinstance(split, Rewrite)
+    split.commit()
+
+    before = structure(sdfg)
+    result = plan.commit()
+
+    assert isinstance(result, Refused)
+    assert result.refusal is Refusal.UNKNOWN_LABEL
+    assert structure(sdfg) == before

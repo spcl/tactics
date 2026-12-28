@@ -60,9 +60,9 @@ from tactics.server import CALLS, CHANGING, MEASURING, POLL_S, Reply, SessionPro
 from tactics.session import KernelOutcome, PlaceResult
 from tactics.settings import TacticsSettings
 from tactics.stages.authored import load_catalogue
-from tactics.stages.categories import category_of
+from tactics.stages.categories import MoveName, category_of
 from tactics.stages.finalize import Final
-from tactics.stages.moves import ROLLBACK, size_argument
+from tactics.stages.moves import size_argument
 from tactics.stages.requests import RequestResult
 from tactics.wire import CALL_REPORT, IDENTITY, MCP_PATH, ROUTE, TOOLS
 
@@ -341,7 +341,7 @@ def repeats_of(call: Call, reply: Reply) -> list[Call]:
         return [("apply_move", move if arguments.get("scope") is None else {**move, "scope": arguments["scope"]})]
     if name == "get_performance":
         restored = reply.result.rolled_back if isinstance(reply.result, Restored) else 0
-        return [("apply_move", {"kind": ROLLBACK, "labels": []})] * restored
+        return [("apply_move", {"kind": MoveName.ROLLBACK, "labels": []})] * restored
     if name == "apply_moves":
         # each move its own change, as rollback takes them back; checked when the agent applied them
         return [("apply_move", move) for move in arguments["moves"]]

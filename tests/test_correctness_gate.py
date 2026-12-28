@@ -83,3 +83,22 @@ def test_the_gate_is_elementwise_and_a_single_bad_element_survives_averaging() -
     worst_abs, worst_rel = arena.diff_stats(a, {"a": b})
     assert worst_abs == pytest.approx(1.0)
     assert worst_rel == pytest.approx(0.5)  # scaled by max(|1|, |2|, 1.0) = 2
+
+
+# Reproducer: diff_stats raised KeyError on a dropped output and ignored extras (arena.py)
+def test_diff_stats_fails_on_a_dropped_output() -> None:
+    want = {"a": np.ones(4), "b": np.ones(4)}
+    assert arena.diff_stats(want, {"a": np.ones(4)}) == (float("inf"), float("inf"))
+
+
+# Reproducer: diff_stats raised KeyError on a dropped output and ignored extras (arena.py)
+def test_diff_stats_fails_on_a_renamed_output() -> None:
+    assert arena.diff_stats({"a": np.ones(4)}, {"b": np.ones(4)}) == (float("inf"), float("inf"))
+
+
+# Reproducer: diff_stats raised KeyError on a dropped output and ignored extras (arena.py)
+def test_diff_stats_fails_on_an_extra_output() -> None:
+    assert arena.diff_stats({"a": np.ones(4)}, {"a": np.ones(4), "zzz": np.ones(4)}) == (
+        float("inf"),
+        float("inf"),
+    )

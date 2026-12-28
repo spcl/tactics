@@ -14,18 +14,23 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import dace
 import numpy as np
 import pytest
+from dace.codegen import compiler as dace_compiler
 from helpers import extract_nest_to_sdfg
 
 import tactics.build.sdfg as build_mod
 import tactics.build.toolchain as toolchain_mod
-from tactics.build.toolchain import lib_linkable, runtime_library
+from tactics.build import toolchain
+from tactics.build.sdfg import generate_program_folder
+from tactics.build.toolchain import ensure_dir, entry, lib_linkable, object_path, object_paths, runtime_library
 
 assert shutil.which("g++") is not None, "g++ not on PATH (setup_apt.sh installs it)"
 
@@ -583,3 +588,201 @@ def test_a_std_complex_pointer_binds_as_its_component() -> None:
         ("E", ctypes.POINTER(ctypes.c_float)),
         ("N", ctypes.c_int64),
     ]
+
+
+# Reproducer (never remove): the message named TOOLCHAIN_G++, which no shell can set and nothing reads.
+@pytest.mark.parametrize(
+    ("tool", "hint"), [(toolchain.DEFAULT_COMPILER, r" \(set TOOLCHAIN_CXX to its path\)"), ("opt", "")]
+)
+def test_a_missing_tool_names_the_variable_that_sets_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, hint: str
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(toolchain.ToolchainMissing, match=f"on PATH{hint}$"):
+        toolchain.resolve_command([tool, "-c"])
+
+
+STATUS_LIBRARY = """
+#include <stddef.h>
+static int handle;
+static int calls;
+void *__dace_init_ok(void) { return &handle; }
+void *__dace_init_null(void) { return NULL; }
+void __program_ok(void *h) { calls += h == &handle; }
+int __dace_exit_ok(void *h) { return h == &handle ? 3 : 0; }
+int program_calls(void) { return calls; }
+"""
+
+
+@pytest.fixture(scope="module")
+def status_library(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    folder = tmp_path_factory.mktemp("status")
+    source, so = folder / "status.c", folder / "status.so"
+    source.write_text(STATUS_LIBRARY)
+    cc = shutil.which("cc") or shutil.which("gcc")
+    assert cc is not None, "no C compiler on PATH"
+    subprocess.run([cc, "-shared", "-fPIC", str(source), "-o", str(so)], check=True)
+    return so
+
+
+class CountingCDLL(ctypes.CDLL):
+    """A library that counts its entry-point lookups."""
+
+    lookups = 0
+
+    def __getitem__(self, name: str) -> Any:  # noqa: ANN401 -- CDLL's own entry type
+        self.lookups += 1
+        return super().__getitem__(name)
+
+
+def built(so: Path, name: str) -> BuiltSDFG:
+    return BuiltSDFG(name, so, CountingCDLL(str(so)), [], [])
+
+
+def test_a_null_init_handle_raises(status_library: Path) -> None:
+    with pytest.raises(RuntimeError, match="__dace_init_null failed"):
+        built(status_library, "null").init({})
+
+
+def test_a_failing_exit_status_raises(status_library: Path) -> None:
+    program = built(status_library, "ok")
+    program.init({})
+    with pytest.raises(RuntimeError, match=r"__dace_exit_ok failed \(status 3\)"):
+        program.close()
+    assert program.handle is None, "a failed exit still drops the handle"
+
+
+def test_program_entry_is_bound_once(status_library: Path) -> None:
+    program = built(status_library, "ok")
+    lib = program.lib
+    assert isinstance(lib, CountingCDLL)
+    program.init({})
+    before = lib.lookups
+    for _ in range(3):
+        program.program({}, {})
+    assert lib.lookups - before == 1, "__program_ok is looked up and typed once, not per call"
+    program.bind({}, {})()
+    assert lib.lookups - before == 1
+    assert lib.program_calls() == 4
+
+
+def test_compile_timeout_kills_the_whole_process_group(tmp_path: Path) -> None:
+    pidfile = tmp_path / "grandchild"
+    # the timeout must outlast the shell starting up and writing the pidfile under CPU load
+    start = time.perf_counter()
+    with pytest.raises(RuntimeError, match="timed out"):
+        toolchain.run(["sh", "-c", f"sleep 30 & echo $! > {pidfile}; wait"], timeout=5)
+    assert time.perf_counter() - start < 25, "run waited for the grandchild holding its pipe"
+    grandchild = Path(f"/proc/{pidfile.read_text().strip()}/stat")
+    deadline = time.perf_counter() + 10
+    while process_state(grandchild) not in ("Z", "gone"):
+        assert time.perf_counter() < deadline, "the compiler's child outlived the timeout"
+        time.sleep(0.05)
+
+
+def process_state(stat: Path) -> str:
+    # the process may be reaped between any two reads of /proc
+    try:
+        return stat.read_text().split(")")[-1].split()[0]
+    except FileNotFoundError:
+        return "gone"
+
+
+def test_a_missing_frame_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sdfg = dace.SDFG("frameless")
+    sdfg.add_state()
+
+    def other_frame(sdfg: dace.SDFG, code_objects: object, out: str) -> str:
+        (Path(out) / "src" / "cpu").mkdir(parents=True, exist_ok=True)
+        (Path(out) / "src" / "cpu" / "other.cpp").write_text("// not the program\n")
+        return out
+
+    monkeypatch.setattr(dace_compiler, "generate_program_folder", other_frame)
+    with pytest.raises(FileNotFoundError, match=f"{sdfg.name}.cpp"):
+        generate_program_folder(sdfg, tmp_path / "out")
+
+
+# Reproducer: BuiltSDFG.init overwrote a live handle on a second call (sdfg.py)
+def test_built_init_guards_a_second_init() -> None:
+    built = BuiltSDFG("probe", Path("probe.so"), None, [], [])
+    built.handle = ctypes.c_void_p(1)
+    with pytest.raises(RuntimeError, match="twice"):
+        built.init({})
+
+
+def test_a_captured_command_that_times_out_takes_its_children_with_it(tmp_path: Path) -> None:
+    # Reproducer (never remove): subprocess.run killed only the tool on a timeout, so a compiler driver's children
+    # (cc1, ld) kept running and holding the cores after every timed-out remarks compile, probe or C example check.
+    pid_file = tmp_path / "child.pid"
+    script = f"sleep 30 & echo $! > {pid_file}; wait"
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        toolchain.captured(["sh", "-c", script], timeout=2)
+
+    child = int(pid_file.read_text())
+    for _ in range(100):  # SIGKILL lands asynchronously, and reaping by init may lag
+        try:
+            state = Path(f"/proc/{child}/stat").read_text().split()[2]
+        except (FileNotFoundError, ProcessLookupError):  # reaped, or exiting
+            break
+        if state == "Z":
+            break
+        time.sleep(0.02)
+    else:
+        pytest.fail(f"the child {child} outlived its timed-out parent")
+
+
+# Reproducer: same-stem sources in one sweep shared an object file (sdfg.py)
+def test_same_stem_sources_map_to_distinct_objects(tmp_path: Path) -> None:
+    left, right = tmp_path / "a" / "kernel.cpp", tmp_path / "b" / "kernel.cpp"
+    for unit in (left, right):
+        unit.parent.mkdir(parents=True)
+        unit.write_text("int k() { return 0; }\n")
+    first, second = object_path(tmp_path, left), object_path(tmp_path, right)
+    assert first.parent == second.parent == tmp_path
+    assert first.suffix == second.suffix == ".o"
+    assert first.stem.startswith("kernel_") and second.stem.startswith("kernel_")
+    assert first != second
+    assert object_paths(tmp_path, [left, right]) == [first, second]
+
+
+# Reproducer: same-stem sources in one sweep shared an object file (sdfg.py)
+def test_unique_stems_keep_their_plain_object_names(tmp_path: Path) -> None:
+    unit = tmp_path / "kernel.cpp"
+    unit.write_text("int k() { return 0; }\n")
+    assert object_paths(tmp_path, [unit]) == [tmp_path / "kernel.o"]
+
+
+# Reproducer: a sweep building through a planted symlink wrote outside its folder (toolchain.py)
+def test_ensure_dir_refuses_a_symlink(tmp_path: Path) -> None:
+    target = tmp_path / "real"
+    target.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(RuntimeError, match="not a real directory"):
+        ensure_dir(link)
+
+
+def library_returning(so: Path, value: int) -> None:
+    """A library at ``so`` whose ``f`` stores ``value``; an earlier one there is replaced, as a rebuild does."""
+    fresh = so.with_suffix(".new")
+    subprocess.run(
+        ["cc", "-shared", "-fPIC", "-x", "c", "-", "-o", str(fresh)],
+        input=f"void f(int *out) {{ *out = {value}; }}",
+        text=True,
+        check=True,
+    )
+    fresh.replace(so)
+
+
+# Reproducer (never remove): dlopen answered a rebuilt path with the library it had open, so the old code ran.
+def test_a_library_rebuilt_at_its_path_runs_the_new_code(tmp_path: Path) -> None:
+    so, out = tmp_path / "libkernel.so", ctypes.c_int()
+    seen = []
+    for value in (1, 2, 3):
+        library_returning(so, value)
+        entry(so, "f", [ctypes.POINTER(ctypes.c_int)])(ctypes.byref(out))
+        seen.append(out.value)
+
+    assert seen == [1, 2, 3]
+    assert [path.name for path in tmp_path.iterdir()] == ["libkernel.so"], "no name of an old build stays behind"

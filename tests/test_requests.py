@@ -1,15 +1,16 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
-# pyright: reportInvalidTypeForm=false
 """``request_transformation``: an agent names a transformation no move offers, with pairs of small programs before
 and after it. The request is checked, kept, and changes nothing in the program."""
 
+import hashlib
 import os
 from pathlib import Path
 
 import dace
-from helpers import scaled
+import numpy as np
+import pytest
+from helpers import canonical_session_of, doubled, scaled, wide
 from hpcagent_bench.categories import Language
 from hpcagent_bench.harness.agent import starting_source
 
@@ -17,23 +18,26 @@ from tactics.records import Refusal
 from tactics.run_settings import RunSettings
 from tactics.server import answer, applied, request_named_transformation
 from tactics.session import REQUESTS_QUESTION, Session
+from tactics.stages import requests as requests_module
+from tactics.stages.canonicalize import Targets
 from tactics.stages.finalize import BenchTarget
-from tactics.stages.requests import Example, RequestStatus
+from tactics.stages.requests import (
+    FLOAT_LITERAL,
+    LEAK_LINES,
+    Example,
+    RequestStatus,
+    canonical_code,
+    copied_lines,
+    drawn,
+    named_code,
+    pattern_key,
+    same_result,
+)
 from tactics.wire import MIN_EXAMPLES
-
-N = dace.symbol("N", dtype=dace.int64)
-
-
-@dace.program
-def doubled(a: dace.float64[N], b: dace.float64[N]) -> None:
-    for i in dace.map[0:N]:
-        b[i] = 2.0 * a[i] + 1.0
 
 
 def session(tmp_path: Path) -> Session:
-    sut = Session(doubled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": 64})
-    sut.canonicalize()
-    return sut
+    return canonical_session_of(doubled, tmp_path, {"N": 64})
 
 
 def division_by_reciprocal(divisors: tuple[float, ...] = (2.0, 4.0, 8.0, 0.5, 0.25)) -> list[Example]:
@@ -243,3 +247,56 @@ def test_a_session_rebuilt_from_a_journaled_request_holds_it_and_passes_the_gate
     assert kept == [True, True], "a recorded request is a change the journal repeats"
     assert rebuilt.requests == sut.requests
     assert (moved.error, rebuilt.phase) == ("", "kernels")
+
+
+# Reproducer (never remove): comments between copied lines hid the reference in a request's example.
+@pytest.mark.parametrize("mark", ["#", "//"])
+def test_comments_between_lines_do_not_hide_a_copied_reference(mark: str) -> None:
+    lines = [f"x{i} = y{i} + {i}" for i in range(LEAK_LINES)]
+
+    assert copied_lines(f"\n{mark} note\n".join(lines), "\n".join(lines))
+    assert not copied_lines("\n".join(lines[:-1]), "\n".join(lines))
+
+
+# Reproducer: scalar draws excluded 0 and negatives (stages review, requests.py).
+def test_scalar_draws_cover_zero_and_negatives() -> None:
+    float_rng = np.random.default_rng(1)
+    floats = [drawn(dace.float64, {}, float_rng) for _ in range(200)]
+    int_rng = np.random.default_rng(2)
+    ints = [drawn(dace.int32, {}, int_rng) for _ in range(200)]
+
+    assert any(f < 0 for f in floats) and any(i == 0 for i in ints)
+
+
+# Reproducer: a degenerate regex on scalar-only programs (stages review, requests.py).
+def test_pattern_key_without_names_hashes_the_code_like_a_c_pair(monkeypatch: pytest.MonkeyPatch) -> None:
+    code = "float x = 2.0;"
+    monkeypatch.setattr(requests_module, "named_code", lambda program, targets: (code, []))
+    before = "import dace\n\n@dace.program\ndef f(a: dace.float64):\n    pass\n"
+    after = "import dace\n\n@dace.program\ndef g(a: dace.float64):\n    pass\n"
+
+    key = pattern_key(Example(before=before, after=after), Targets())
+
+    text = f"{code}\n\x00\n{code}"
+    assert key == hashlib.sha256(FLOAT_LITERAL.sub("<c>", text).encode()).hexdigest()
+
+
+# Reproducer: an asymmetric None return crashed the comparison (stages review, requests.py).
+def test_same_result_matches_none_only_with_none() -> None:
+    assert same_result(None, None)
+    assert not same_result(None, np.zeros(2))
+    assert not same_result(np.zeros(2), None)
+    assert same_result(np.zeros(2), np.zeros(2))
+
+
+def test_same_result_compares_shapes_and_several_returns() -> None:
+    """Reproducer (never remove): allclose broadcasts, so a scalar matched an array of its value."""
+    assert not same_result(0.0, np.zeros(7))
+    assert same_result(0.0, np.zeros(1)), "DaCe returns a scalar as an array of one element"
+    assert same_result((np.zeros(2), 1.0), (np.zeros(2), np.ones(1)))
+    assert not same_result((np.zeros(2),), (np.zeros(2), 1.0))
+
+
+# Reproducer: named_code duplicated canonical_code (stages review, requests.py).
+def test_named_code_shares_the_render_of_canonical_code() -> None:
+    assert named_code(wide, Targets())[0] == canonical_code(wide, Targets())

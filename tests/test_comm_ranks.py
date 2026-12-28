@@ -23,8 +23,7 @@ from tactics.answer_models import Move
 from tactics.ir.comm import CommClass, comm_class
 from tactics.records import MoveStatus
 from tactics.session import Session
-from tactics.stages.lib_motion import LIB_AFTER, LIB_BEFORE, SPLIT_BLOCKING
-from tactics.stages.moves import SPLIT_DOALL
+from tactics.stages.categories import MoveName
 
 pytestmark = [pytest.mark.mpi, pytest.mark.integration]
 
@@ -54,7 +53,7 @@ def comm_moves(session: Session) -> list[Move]:
     rows = session.row_index()
     return [
         move
-        for kind in (LIB_BEFORE, LIB_AFTER)
+        for kind in (MoveName.LIB_BEFORE, MoveName.LIB_AFTER)
         for move in session.list_moves(kind)
         if isinstance(rows[move.labels[0]][0], CommNode)
     ]
@@ -67,11 +66,11 @@ def moved_programs(name: str, split: bool = False) -> tuple[dace.SDFG, list[tupl
     session.canonicalize()
     base = copy.deepcopy(session.sdfg)
     moved: list[tuple[str, dace.SDFG]] = []
-    while split and (splits := session.list_moves(SPLIT_BLOCKING)):
-        assert session.apply_move(SPLIT_BLOCKING, splits[0].labels).status is MoveStatus.APPLIED
+    while split and (splits := session.list_moves(MoveName.SPLIT_BLOCKING)):
+        assert session.apply_move(MoveName.SPLIT_BLOCKING, splits[0].labels).status is MoveStatus.APPLIED
     if split:
         assert session.history, f"{name}: no blocking row was split"
-        moved.append((SPLIT_BLOCKING, copy.deepcopy(session.sdfg)))
+        moved.append((MoveName.SPLIT_BLOCKING, copy.deepcopy(session.sdfg)))
     for move in comm_moves(session):
         result = session.apply_move(move.kind, move.labels)
         assert result.status is MoveStatus.APPLIED, (move, result.reason)
@@ -151,16 +150,18 @@ def overlapped_program(name: str) -> tuple[dace.SDFG, list[tuple[str, dace.SDFG]
     session.canonicalize()
     base = copy.deepcopy(session.sdfg)
     for _ in range(MAX_CUTS):
-        cuts = session.list_moves(SPLIT_DOALL)
+        cuts = session.list_moves(MoveName.SPLIT_DOALL)
         if not cuts:
             break
-        result = session.apply_move(SPLIT_DOALL, list(cuts[0].labels), at=cuts[0].at)
+        result = session.apply_move(MoveName.SPLIT_DOALL, list(cuts[0].labels), at=cuts[0].at)
         assert result.status is MoveStatus.APPLIED, result.reason
-    assert not session.list_moves(SPLIT_DOALL)
+    assert not session.list_moves(MoveName.SPLIT_DOALL)
     (wait,) = [label for label, (node, _) in session.row_index().items() if comm_class(node) is CommClass.WAIT]
     doalls = {label for label, (node, _) in session.row_index().items() if isinstance(node, nodes.MapEntry)}
-    moves = [m for m in session.list_moves(LIB_AFTER) if m.labels[0] == wait and m.labels[-1] in doalls]
-    assert any(session.apply_move(LIB_AFTER, list(m.labels)).status is MoveStatus.APPLIED for m in moves), moves
+    moves = [m for m in session.list_moves(MoveName.LIB_AFTER) if m.labels[0] == wait and m.labels[-1] in doalls]
+    assert any(session.apply_move(MoveName.LIB_AFTER, list(m.labels)).status is MoveStatus.APPLIED for m in moves), (
+        moves
+    )
     return base, [("overlap", copy.deepcopy(session.sdfg))]
 
 

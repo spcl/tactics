@@ -1,7 +1,5 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
-# pyright: reportInvalidTypeForm=false
 """``tune_move``: a tiling move tried at several sizes in one call, each measured; the fastest size that beats the
 program is kept, and with none the program stays, so the agent never tiles, untiles and tiles again."""
 
@@ -9,19 +7,20 @@ import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import dace
 import numpy as np
 import pytest
 from dace.sdfg import nodes
+from helpers import canonical_session_of, doubled, three_stages, unfused_session_of
 
 from tactics.answer_models import OffloadReport, Performance, ProgramReport, TunedValue, TunedValueStatus
 from tactics.build import isolation
 from tactics.build.arena import TIMED_BUDGET_S
 from tactics.build.flags import FpMode
 from tactics.records import MoveStatus
-from tactics.server import answer
+from tactics.server import TOOL_PHASES, answer, kind_phases
 from tactics.session import Session
 from tactics.stages.kernel import failed_verdict
 from tactics.stages.performance import ProgramTime, Reference
@@ -32,25 +31,17 @@ from tactics.tune import (
     fastest_beating,
     forget_stopped_verdicts,
     size_limit,
+    stopped_reason,
     tune_move,
     tuned_value,
 )
-from tactics.wire import MAX_TUNED_VALUES, UNDO_DEPTH
+from tactics.wire import MAX_TUNED_VALUES, UNDO_DEPTH, TuneMove
 
-N = dace.symbol("N", dtype=dace.int64)
 SIZE = 64
 
 
-@dace.program
-def doubled(a: dace.float64[N], b: dace.float64[N]) -> None:
-    for i in dace.map[0:N]:
-        b[i] = 2.0 * a[i] + 1.0
-
-
 def session(tmp_path: Path) -> Session:
-    sut = Session(doubled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
-    return sut
+    return canonical_session_of(doubled, tmp_path, {"N": SIZE})
 
 
 def data() -> tuple[dict[str, np.ndarray], Reference]:
@@ -430,3 +421,48 @@ def test_a_kept_tune_answers_with_the_rewritten_tree(tmp_path: Path, monkeypatch
     assert [v.status for v in reply.result.values] == ["now", "kept"]
     made = set(sut.row_index()) - before
     assert made and all(label in reply.result.tree for label in made)
+
+
+# Reproducer (never remove): tune_move offered set-schedule-gpu, which no phase of the tool applies.
+def test_every_kind_tune_move_offers_is_applied_in_a_phase_of_the_tool() -> None:
+    kinds = TuneMove.model_json_schema()["properties"]["kind"]["enum"]
+
+    assert [kind for kind in kinds if kind_phases(kind).isdisjoint(TOOL_PHASES["tune_move"])] == []
+
+
+# Reproducer: a checkpoint restored a timeout verdict forget_stopped_verdicts had dropped, so the
+# next measurement read the timeout instead of re-measuring (tactics/tune.py forget_stopped_verdicts).
+def test_forget_clears_timeout_verdicts_in_checkpoints_too() -> None:
+    def timed_out() -> Any:
+        return SimpleNamespace(verdict=SimpleNamespace(error="timeout after 10s (runaway kernel)", timeout_s=10.0))
+
+    live = {"k": timed_out()}
+    kept = {"k": timed_out()}
+    session = cast("Session", SimpleNamespace(builds=live, first_builds={}, history=[SimpleNamespace(builds=kept)]))
+    forget_stopped_verdicts(session, 10)
+
+    assert live["k"].verdict is None
+    assert kept["k"].verdict is None
+
+
+# Reproducer: stopped_reason asserted on a missing baseline time and crashed tune_move
+def test_a_stopped_size_without_a_baseline_time_names_it() -> None:
+    now = TunedValue(status=TunedValueStatus.NOW, correct=False)
+
+    reason = stopped_reason(10.0, now, budget_bound=False)
+
+    assert "no baseline time" in reason
+
+
+# Reproducer: forget_stopped_verdicts prefix-matched "timeout after 10s" past its stamp
+def test_forget_matches_the_full_limit_stamp(tmp_path: Path) -> None:
+    sut = unfused_session_of(three_stages, tmp_path, {"N": 16})
+    proper = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 10s (runaway kernel)", 10.0))
+    bare = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 10sextra"))
+    other = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 100s (runaway kernel)", 100.0))
+    sut.builds.update({"proper": proper, "bare": bare, "other": other})  # type: ignore[dict-item]
+
+    forget_stopped_verdicts(sut, 10.0)
+
+    assert proper.verdict is None
+    assert bare.verdict is not None and other.verdict is not None

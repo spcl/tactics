@@ -9,11 +9,13 @@ agent's move-by-move policy agree.
 
 import dace
 import numpy as np
+import pytest
 from dace import SDFG
 from dace.sdfg import nodes
 from helpers import fission_to_fixpoint, fusion_moves, producer_consumer_maps, sibling_maps
 
-from tactics.stages.canonicalize import Targets, canonicalize, fuse_and_finish
+from tactics.stages import canonicalize as canonicalize_module
+from tactics.stages.canonicalize import Targets, after_fusion, canonicalize, fuse_and_finish
 
 N = dace.symbol("N")
 
@@ -70,3 +72,27 @@ def test_fuse_and_finish_is_value_preserving() -> None:
     sdfg(**got, N=48)
     for k in inputs:
         np.testing.assert_array_equal(got[k], ref[k], err_msg=k)
+
+
+# Reproducer: after_fusion indexed the fuse stage with no named error (stages review, canonicalize.py).
+def test_after_fusion_without_a_fuse_stage_raises_a_named_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(canonicalize_module, "stage_labels", lambda target: ["prepare", "finish"])
+
+    with pytest.raises(RuntimeError, match="no 'fuse' stage"):
+        after_fusion(Targets())
+
+
+# Reproducer: move_cleanup duplicated structural_cleanup (stages review, canonicalize.py).
+def test_move_cleanup_is_structural_cleanup_without_copy_forwarding(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(
+        canonicalize_module,
+        "structural_cleanup",
+        lambda sdfg, forward_copies=True, normalize_bodies=True: seen.update(
+            forward_copies=forward_copies, normalize_bodies=normalize_bodies
+        ),
+    )
+
+    canonicalize_module.move_cleanup(dace.SDFG("x"), normalize_bodies=False)
+
+    assert seen == {"forward_copies": False, "normalize_bodies": False}

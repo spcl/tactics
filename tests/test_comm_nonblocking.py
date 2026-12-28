@@ -31,6 +31,7 @@ from dace.frontend.python.parser import DaceProgram
 from dace.libraries.comm.nodes.node import CommNode
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
+from helpers import canonical_session_of
 
 from tactics.ir.comm import (
     CommClass,
@@ -45,15 +46,8 @@ from tactics.ir.comm import (
 )
 from tactics.ir.introspect import Row
 from tactics.records import MoveStatus
-from tactics.session import Session
-from tactics.stages.lib_motion import LIB_INTO, accessed, in_flight_refusal, plan_lib_motion
-
-
-#: The nonblocking fixtures that follow the rules, by name.
-def canonical(program: DaceProgram) -> Session:
-    session = Session(program.to_sdfg(simplify=True))
-    session.canonicalize()
-    return session
+from tactics.stages.categories import MoveName
+from tactics.stages.lib_motion import accessed, in_flight_refusal, plan_lib_motion
 
 
 def program_order(sdfg: dace.SDFG) -> list[dace.SDFGState]:
@@ -71,7 +65,7 @@ def holds_row(state: dace.SDFGState) -> bool:
 
 
 def test_each_wait_completes_only_its_own_start_and_moves_only_past_what_does_not_touch_its_buffers() -> None:
-    sdfg = canonical(halo_waits).sdfg
+    sdfg = canonical_session_of(halo_waits).sdfg
     waits = waits_in_order(sdfg)
     assert len(waits) == 4, "one Wait per request"
     completed = [starts_of(sdfg, state, wait) for wait, state in waits]
@@ -96,7 +90,7 @@ def test_each_wait_completes_only_its_own_start_and_moves_only_past_what_does_no
 
 
 def test_one_waitall_completes_all_four_starts_and_stays_before_the_reader_of_the_ghost_cells() -> None:
-    sdfg = canonical(halo_waitall).sdfg
+    sdfg = canonical_session_of(halo_waitall).sdfg
     ((wait, state),) = waits_in_order(sdfg)
     assert len(starts_of(sdfg, state, wait)) == 4
     assert in_flight(sdfg, state, wait) == (frozenset({"a"}), frozenset({"ghost"}))
@@ -108,7 +102,7 @@ def test_one_waitall_completes_all_four_starts_and_stays_before_the_reader_of_th
 
 
 def test_a_waitall_over_a_slice_completes_only_its_starts_and_the_sends_wait_moves_earlier() -> None:
-    sdfg = canonical(halo_split_waitall).sdfg
+    sdfg = canonical_session_of(halo_split_waitall).sdfg
     waits = waits_in_order(sdfg)
     assert len(waits) == 2
     completed = [starts_of(sdfg, state, wait) for wait, state in waits]
@@ -127,7 +121,7 @@ def test_a_waitall_over_a_slice_completes_only_its_starts_and_the_sends_wait_mov
 
 
 def test_two_exchanges_waited_in_opposite_order_each_complete_and_move_by_their_own_buffers() -> None:
-    sdfg = canonical(two_exchanges).sdfg
+    sdfg = canonical_session_of(two_exchanges).sdfg
     waits = waits_in_order(sdfg)
     assert len(waits) == 2
     flights = [in_flight(sdfg, state, wait) for wait, state in waits]
@@ -150,7 +144,7 @@ def test_two_exchanges_waited_in_opposite_order_each_complete_and_move_by_their_
 
 
 def test_a_halo_exchanged_every_step_stays_in_the_loop_and_its_wait_before_the_stencil() -> None:
-    sdfg = canonical(halo_steps).sdfg
+    sdfg = canonical_session_of(halo_steps).sdfg
     found = skeleton(sdfg)
     assert found is not None
     (loop,) = [row for row in found.rows if isinstance(row, Skeleton)]
@@ -169,7 +163,7 @@ def test_a_halo_exchanged_every_step_stays_in_the_loop_and_its_wait_before_the_s
 def test_a_pre_posted_wait_completes_the_starts_before_it_and_keeps_only_the_received_rows_in_flight() -> None:
     """The wait at the head of a step completes what the prologue or the previous step started: control flow is not
     followed, so it counts every start of its requests, and only ``b`` is received."""
-    sdfg = canonical(pipelined_rows).sdfg
+    sdfg = canonical_session_of(pipelined_rows).sdfg
     waits = [(n, s) for n, s in sdfg.all_nodes_recursive() if comm_class(n) is CommClass.WAIT]
     assert len(waits) == 2, "one wait in the loop, one after it"
 
@@ -190,7 +184,7 @@ def test_a_pre_posted_wait_completes_the_starts_before_it_and_keeps_only_the_rec
 def test_a_program_that_touches_a_buffer_in_flight_is_named(program: DaceProgram, detail: str) -> None:
     """I2 on a program that breaks it from the start: the compute between the starts and the wait writes the sent
     buffer, or reads the received one, so no move may keep or create that order."""
-    sdfg = canonical(program).sdfg
+    sdfg = canonical_session_of(program).sdfg
 
     refused = in_flight_refusal(sdfg)
 
@@ -200,7 +194,7 @@ def test_a_program_that_touches_a_buffer_in_flight_is_named(program: DaceProgram
 def test_a_path_around_the_loop_compares_what_the_last_step_received_by_container() -> None:
     """From the receive of row ``i`` to the wait of the next step, the path steps the loop: the read of ``b[i - 1]``
     there is the row in flight, though the two subsets look disjoint, so the path marks it as stepped."""
-    sdfg = canonical(read_last_step_before_wait).sdfg
+    sdfg = canonical_session_of(read_last_step_before_wait).sdfg
     in_loop = [
         (n, s)
         for n, s in sdfg.all_nodes_recursive()
@@ -224,7 +218,7 @@ def test_a_path_around_the_loop_compares_what_the_last_step_received_by_containe
 def test_a_wait_completes_the_receive_a_jump_leaves_in_flight(program: DaceProgram, completed: int) -> None:
     """Reproducer (never remove): break, continue and return fell through to the block after them, so the wait after
     the loop completed nothing and moves could cross the received buffer."""
-    sdfg = canonical(program).sdfg
+    sdfg = canonical_session_of(program).sdfg
     ((wait, state),) = waits_in_order(sdfg)
 
     assert len(starts_of(sdfg, state, wait)) == completed
@@ -234,14 +228,14 @@ def test_a_request_stored_in_the_state_of_its_wait_is_complete_there() -> None:
     """The frontend stores each request in ``req`` through a copy; ``lib-into`` may join the last copy to the state of
     the ``Waitall``, which then stores the request before it reads it. The wait still completes all four starts, and
     the boundary update after it is not in flight."""
-    session = canonical(jacobi_rows)
+    session = canonical_session_of(jacobi_rows)
     rows = session.row_index()
     (wait_state,) = {
         id(s): s for n, s in session.sdfg.all_nodes_recursive() if comm_class(n) is CommClass.WAIT
     }.values()
     joins = [
         move
-        for move in session.list_moves(LIB_INTO)
+        for move in session.list_moves(MoveName.LIB_INTO)
         if rows[move.labels[-1]][0] is wait_state and not isinstance(rows[move.labels[0]][0], CommNode)
     ]
     assert joins, "a request copy may join the state of the wait"

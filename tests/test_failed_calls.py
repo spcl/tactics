@@ -11,6 +11,7 @@ from typing import Any
 import dace
 import numpy as np
 import pytest
+from helpers import canonical_session_of, without_guids
 
 from tactics import server
 from tactics import session as session_module
@@ -33,9 +34,7 @@ def nest_in_loop(a: dace.float64[N, N], b: dace.float64[N, N]) -> None:
 
 
 def session(tmp_path: Path) -> Session:
-    sut = Session(nest_in_loop.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
-    return sut
+    return canonical_session_of(nest_in_loop, tmp_path, {"N": SIZE})
 
 
 def fail(*args: Any, **kwargs: Any) -> None:
@@ -45,13 +44,6 @@ def fail(*args: Any, **kwargs: Any) -> None:
 def half_then_fail(sdfg: dace.SDFG, normalize_bodies: bool = True) -> None:
     sdfg.add_state("half_a_change")
     fail()
-
-
-def without_guids(value: object) -> object:
-    """A deep copy of an SDFG gives its memlets new guids; everything else must match."""
-    if isinstance(value, dict):
-        return {key: without_guids(item) for key, item in value.items() if key != "guid"}
-    return [without_guids(item) for item in value] if isinstance(value, list) else value
 
 
 def program(sut: Session) -> str:

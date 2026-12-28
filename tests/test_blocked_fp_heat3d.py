@@ -10,16 +10,15 @@ from dataclasses import dataclass
 import dace
 import numpy as np
 import pytest
+from blocked_fp_programs import TILE, native, specifications
 from dace.codegen.compiled_sdfg import CompiledSDFG
 from fp_arena import BlockedLoweringResult, BlockedStoreError, check_blocked_status
-from fp_arena.corpus.heat3d import heat3d_kernel
 
-from tactics.stages.blocked_fp import BlockedArraySpec, lower_blocked_fp
+from tactics.stages.blocked_fp import lower_blocked_fp
 
 N = dace.symbol("N")
 GRID = 5
 TSTEPS = 2
-TILE = (4, 2, 2)
 QUANTUM = 127
 POLICIES = ("linear", "power_of_two")
 
@@ -144,20 +143,6 @@ def error_bound(*fits: Blocked) -> float:
     return sum(0.5 * float(np.max(state.scales)) for state in fits)
 
 
-def specifications(policy: str) -> dict[str, BlockedArraySpec]:
-    """Both Heat3D interfaces as one request of the policy the case runs."""
-    return {
-        name: BlockedArraySpec(name, tile=TILE, scale_policy=policy, compute_dtype="float64") for name in ("A", "B")
-    }
-
-
-def native() -> dace.SDFG:
-    """The Heat3D kernel in its simplified native form, named for the case it serves."""
-    sdfg = heat3d_kernel.to_sdfg(simplify=True)
-    sdfg.name = "blocked_fp_heat3d"
-    return sdfg
-
-
 def invoke(
     result: BlockedLoweringResult,
     program: CompiledSDFG,
@@ -204,7 +189,7 @@ def outgrowing_fields() -> tuple[np.ndarray, np.ndarray]:
 def test_blocked_heat3d_is_the_refit_simulation_on_every_field(policy: str) -> None:
     """The program is built once per policy (a build takes half a minute) and run on every field. The grid leaves
     partial tiles in every axis, so padded lanes that reached a result would show in each comparison."""
-    result = lower_blocked_fp(native(), specifications(policy))
+    result = lower_blocked_fp(native("blocked_fp_heat3d"), specifications(policy))
     program = result.sdfg.compile()
 
     for fields in (smooth_fields, spike_fields, outgrowing_fields):

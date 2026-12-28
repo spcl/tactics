@@ -13,13 +13,16 @@ import dace
 import numpy as np
 import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
-from helpers import canonicalize_unfused
+from dace.memlet import Memlet
+from helpers import canonicalize_unfused, unfused_session_of
+from relayout.ops import Precision
 
 from tactics.answer_models import Device
 from tactics.records import MoveStatus, Refusal
 from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.performance import Reference
+from tactics.stages.precision import nested_arrays, set_precision, use_refusal
 
 #: Why the assumed precision moves of these tests keep results correct.
 ROUNDING = "the outputs stay within the check tolerance"
@@ -38,9 +41,7 @@ def staged(a: dace.float64[N], b: dace.float64[N]) -> None:
 
 
 def session(tmp_path: Path) -> Session:
-    sut = Session(staged.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    canonicalize_unfused(sut)
-    return sut
+    return unfused_session_of(staged, tmp_path, {"N": SIZE})
 
 
 def internal(sut: Session) -> str:
@@ -260,3 +261,27 @@ def test_an_array_copied_to_another_array_keeps_its_type(tmp_path: Path) -> None
 
     assert refused.status is MoveStatus.ILLEGAL and "copied to or read by" in refused.reason
     assert name not in [move.container for move in sut.list_moves("change-precision")]
+
+
+# Reproducer: two hand-rolled nest walks in precision (stages review, precision.py).
+def test_set_precision_reaches_arrays_passed_into_nests() -> None:
+    inner = dace.SDFG("inner")
+    inner.add_array("t", [4], dace.float64, transient=True)
+    istate = inner.add_state("body", is_start_block=True)
+    task = istate.add_tasklet("neg", {"a"}, {"b"}, "b = -a")
+    istate.add_edge(istate.add_read("t"), None, task, "a", Memlet(data="t", subset="0:4"))
+    istate.add_edge(task, "b", istate.add_write("t"), None, Memlet(data="t", subset="0:4"))
+    outer = dace.SDFG("outer")
+    outer.add_array("t", [4], dace.float64, transient=True)
+    ostate = outer.add_state("top", is_start_block=True)
+    nested = ostate.add_nested_sdfg(inner, {"t": None}, {"t": None})
+    ostate.add_edge(ostate.add_read("t"), None, nested, "t", Memlet(data="t", subset="0:4"))
+    ostate.add_edge(nested, "t", ostate.add_write("t"), None, Memlet(data="t", subset="0:4"))
+
+    assert use_refusal(outer, "t") == ""
+    assert list(nested_arrays(outer, "t")) == [(inner, "t")]
+
+    set_precision(outer, "t", Precision.FP32)
+
+    assert outer.arrays["t"].dtype == dace.float32
+    assert inner.arrays["t"].dtype == dace.float32

@@ -1,5 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
+# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
+# pyright: reportInvalidTypeForm=false
 """The gate of an authored move (``tactics/stages/gate.py``): on its cluster's examples, a move that does what the
 requests asked passes, a move that computes something else is caught on the numbers, and a move that never matches
 the examples is caught as not offered. Without the gate an authored move enters the catalogue on its author's word."""
@@ -16,7 +18,7 @@ from helpers import load_script
 
 from tactics.paths import REPO_ROOT
 from tactics.stages.authored import load_move
-from tactics.stages.gate import example_failures
+from tactics.stages.gate import GATE_REPS, GATE_SEED, example_failures
 from tactics.stages.requests import Example
 
 EXPAND = """
@@ -146,3 +148,62 @@ def test_a_kernel_without_a_reference_is_a_finding_of_the_gate_not_its_end(
 
     failures = json.loads(out.read_text())["site_failures"]
     assert ended.value.code == 1 and [line.split(":")[0] for line in failures] == ["k0", "k1"]
+
+
+# Reproducer: the gate timed with time_program(..., 1, False), ignoring the session GPU (stages review, gate.py).
+def test_gate_names_its_reps_and_seed() -> None:
+    assert (GATE_REPS, GATE_SEED) == (1, 0)
+
+
+RETURNING_AFTER = """
+N = dace.symbol("N")
+
+
+@dace.program
+def scaled(a: dace.float64[N, N], b: dace.float64[N, N]):
+    for i in dace.map[0:N]:
+        for j in dace.map[0:N]:
+            b[i, j] = a[i, j] * 2.0
+    return b
+"""
+
+
+RETURNING_BEFORE = """
+N = dace.symbol("N")
+
+
+@dace.program
+def scaled(a: dace.float64[N, N], b: dace.float64[N, N]):
+    for i, j in dace.map[0:N, 0:N]:
+        b[i, j] = a[i, j] * 2.0
+    return b
+"""
+
+
+EXPAND_MOVE = """
+from dace.transformation.dataflow import MapExpansion
+
+TRANSFORMATION = MapExpansion
+ROWS = ("map_entry",)
+TEXT = "a doall over several dimensions becomes one doall per dimension, nested"
+"""
+
+
+def catalogue_entry(tmp_path: Path) -> Path:
+    folder = tmp_path / "expand-doall"
+    folder.mkdir()
+    (folder / "move.py").write_text(EXPAND_MOVE)
+    return folder
+
+
+# Reproducer: computes_like ignored what the programs return (stages review, gate.py).
+@pytest.mark.parametrize("returned, differs", [("b", False), ("b + 1.0", True), ("b[0]", True), ("(b, a)", True)])
+def test_gate_compares_what_the_move_and_after_return(tmp_path: Path, returned: str, differs: bool) -> None:
+    """Reproducer (never remove): the trial dropped its return value, so every returning example failed the gate."""
+    move = load_move(catalogue_entry(tmp_path))
+    after = RETURNING_AFTER.replace("return b", f"return {returned}")
+
+    failures = example_failures(move, [Example(before=RETURNING_BEFORE, after=after)], tmp_path)
+
+    assert len(failures) == differs
+    assert all("example 0" in failure and "return" in failure for failure in failures)

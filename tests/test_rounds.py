@@ -10,9 +10,8 @@ from pathlib import Path
 import dace
 import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
-from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
-from helpers import three_stages
+from helpers import doall_labels, three_stages
 
 from tactics.answer_models import MoveResult
 from tactics.bench_data import Setup
@@ -36,14 +35,9 @@ def fresh() -> Session:
     return Session(three_stages.to_sdfg(simplify=True))
 
 
-def doalls(session: Session) -> list[str]:
-    session.describe()
-    return [label for label, (obj, _) in session.row_index().items() if isinstance(obj, nodes.MapEntry)]
-
-
 def test_placement_gives_what_no_scope_covers_its_default_scope() -> None:
     session = fresh()
-    first, *rest = doalls(session)
+    first, *rest = doall_labels(session)
     chosen = session.set_scope([first]).reason
 
     session.run_defaults(Stage.PLACEMENT)
@@ -54,7 +48,7 @@ def test_placement_gives_what_no_scope_covers_its_default_scope() -> None:
 
 def test_a_loop_holding_a_kernel_stays_in_the_program() -> None:
     session = Session(sweeps.to_sdfg(simplify=True))
-    (doall,) = doalls(session)
+    (doall,) = doall_labels(session)
     chosen = session.set_scope([doall]).reason
 
     made = session.default_scopes()
@@ -77,7 +71,7 @@ def test_moves_on_the_program_and_their_defaults_are_refused_in_the_scopes_phase
 
 def test_a_move_inside_a_kernel_stays_open_after_the_moves_close() -> None:
     session = fresh()
-    CALLS["set_scope"](session, labels=[doalls(session)[0]])
+    CALLS["set_scope"](session, labels=[doall_labels(session)[0]])
     (kernel,) = [info.name for info in session.list_kernels()]
     move = session.list_moves("set-schedule-cpu", scope=kernel)[0]
 
@@ -88,7 +82,7 @@ def test_a_move_inside_a_kernel_stays_open_after_the_moves_close() -> None:
 
 def test_placement_fixes_the_scopes() -> None:
     session = fresh()
-    labels = doalls(session)
+    labels = doall_labels(session)
     CALLS["run_defaults"](session, stage="placement")
     name = external_calls(session.sdfg)[0].name
 
@@ -123,7 +117,7 @@ def test_a_focus_names_a_kernel() -> None:
 
 def test_default_kernels_keep_their_row_names_through_placement() -> None:
     session = fresh()
-    chosen, *others = doalls(session)
+    chosen, *others = doall_labels(session)
     session.set_scope([chosen])
     (scoped,) = [ext.name for ext in external_calls(session.sdfg)]
 

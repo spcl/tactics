@@ -9,8 +9,7 @@ from pathlib import Path
 
 import dace
 import numpy as np
-from dace.frontend.python.parser import DaceProgram
-from helpers import canonicalize_unfused
+from helpers import unfused_session_of
 
 from tactics.records import MoveStatus
 from tactics.session import Session
@@ -40,12 +39,6 @@ def paired(a: dace.float64[N], b: dace.float64[N]) -> None:
         b[i] = t[i] * u[i]
 
 
-def session(program: DaceProgram, tmp_path: Path) -> Session:
-    sut = Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    canonicalize_unfused(sut)
-    return sut
-
-
 def locals_of(sut: Session) -> list[str]:
     return sorted(n for n, d in sut.sdfg.arrays.items() if d.transient and isinstance(d, dace.data.Array))
 
@@ -54,7 +47,7 @@ def locals_of(sut: Session) -> list[str]:
 
 
 def test_an_internal_array_is_permuted_in_place_and_the_program_computes_the_same(tmp_path: Path) -> None:
-    sut = session(transposed, tmp_path)
+    sut = unfused_session_of(transposed, tmp_path, {"N": SIZE})
     (t,) = locals_of(sut)
     a = np.arange(SIZE * SIZE, dtype=np.float64).reshape(SIZE, SIZE).copy()
 
@@ -68,7 +61,7 @@ def test_an_internal_array_is_permuted_in_place_and_the_program_computes_the_sam
 
 
 def test_two_internal_arrays_zip_into_an_array_of_structs_and_rollback_takes_it_back(tmp_path: Path) -> None:
-    sut = session(paired, tmp_path)
+    sut = unfused_session_of(paired, tmp_path, {"N": SIZE})
     t, u = locals_of(sut)
     before = sut.describe()
     a = np.linspace(0.5, 2.0, SIZE)
@@ -85,7 +78,7 @@ def test_two_internal_arrays_zip_into_an_array_of_structs_and_rollback_takes_it_
 
 
 def test_an_argument_layout_after_an_internal_one_is_refused(tmp_path: Path) -> None:
-    sut = session(transposed, tmp_path)
+    sut = unfused_session_of(transposed, tmp_path, {"N": SIZE})
     (t,) = locals_of(sut)
     sut.apply_move("relayout", [], operation={"action": "permute", "array": t, "order": ["i1", "i0"]})
 

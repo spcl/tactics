@@ -9,10 +9,10 @@ import dace
 from comm_programs import doall, scalar_input
 from comm_rank_programs import halo_overlap
 from dace.libraries.comm.nodes import Barrier, Irecv, Isend, Waitall
+from helpers import canonical_session_of
 
-from tactics.ir.comm import CommClass, Place, comm_class, in_flight
+from tactics.ir.comm import CommClass, Place, collect_between, comm_class, in_flight
 from tactics.ir.introspect import Row
-from tactics.session import Session
 from tactics.stages.lib_motion import accessed, plan_lib_motion
 
 N = 16
@@ -145,8 +145,7 @@ def test_a_communication_row_in_a_loop_stays_in_the_loop() -> None:
 def frontend_halo() -> tuple[dace.SDFG, Row, list[dace.SDFGState]]:
     """``halo_overlap`` as the frontend builds it, canonical: its ``Waitall`` row and the states after it that read
     a ghost cell. The frontend binds every buffer and request through a view."""
-    session = Session(halo_overlap.to_sdfg(simplify=True))
-    session.canonicalize()
+    session = canonical_session_of(halo_overlap)
     (wait,) = [Row(n, s) for n, s in session.sdfg.all_nodes_recursive() if isinstance(n, Waitall)]
     order = list(session.sdfg.bfs_nodes(wait[1]))
     readers = [s for s in order[1:] if isinstance(s, dace.SDFGState) and "ghost" in accessed(s)[0]]
@@ -179,3 +178,26 @@ def test_a_wait_completes_starts_whose_requests_an_assignment_forwards() -> None
     sent, received = in_flight(sdfg, state, wait)
 
     assert "a" in sent and received == frozenset({"ghost"})
+
+
+# Reproducer: paths_between iterated a plain set, order depended on PYTHONHASHSEED (tactics/ir/comm.py)
+def test_paths_between_collects_states_in_deterministic_label_order() -> None:
+    sdfg = dace.SDFG("deterministic_paths")
+    late = sdfg.add_state("b_state")
+    early = sdfg.add_state("a_state")
+    start = sdfg.add_state("start")
+    wait = sdfg.add_state("wait")
+    key_late: tuple[int, bool, frozenset[str]] = (id(late), False, frozenset())
+    key_early: tuple[int, bool, frozenset[str]] = (id(early), True, frozenset())
+    nodes_of = {
+        key_late: late,
+        key_early: early,
+        (id(start), False, frozenset()): start,
+        (id(wait), False, frozenset()): wait,
+    }
+
+    first = collect_between({key_late, key_early}, nodes_of, start, wait)
+    second = collect_between({key_early, key_late}, nodes_of, start, wait)
+
+    assert [state.label for state, stepped in first] == ["a_state", "b_state"]
+    assert first == second

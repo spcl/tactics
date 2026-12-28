@@ -13,14 +13,17 @@ import dace
 import numpy as np
 import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
+from dace.sdfg import nodes
+from dace.sdfg.state import LoopRegion
 
 from tactics.bench_data import Setup
+from tactics.ir.extract import Boundary
 from tactics.ir.introspect import tree_rows
 from tactics.records import MoveStatus, Refusal
 from tactics.server import started_session
 from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
-from tactics.stages.kernel import scheduled_kernel
+from tactics.stages.kernel import scheduled_kernel, with_megakernel_blocks
 from tactics.stages.performance import Reference
 from tactics.stages.scopes import node_boundary
 from tactics.wire import Stage
@@ -374,3 +377,32 @@ def test_a_kernel_whose_persistent_blocks_are_gone_is_not_built_without_them(blo
     with pytest.raises(ValueError, match="no persistent kernel any more"):
         scheduled_kernel(ext, node_boundary(ext), named)
     scheduled_kernel(ext, node_boundary(ext), frozenset(loop))
+
+
+# Reproducer: a 0-D map got a 1-D thread block (stages review, kernel.py).
+def test_with_megakernel_blocks_leaves_a_dimensionless_map_without_a_block() -> None:
+    sdfg = dace.SDFG("zerod")
+    sdfg.add_array("a", [1], dace.float64)
+    loop = LoopRegion("loop", "loop_i < 4", "loop_i", "loop_i = 0", "loop_i = loop_i + 1")
+    sdfg.add_node(loop, is_start_block=True)
+    body = loop.add_state("body", is_start_block=True)
+    (entry, _) = body.add_map("flat", {})
+    boundary = Boundary(inputs=[], outputs=[], symbols=[], nsdfg_node=None, state=None, standalone_sdfg=sdfg)
+
+    with_megakernel_blocks(boundary, {"loop"})
+
+    assert not entry.map.gpu_block_size
+
+
+# Reproducer: MAX_BLOCK_DIMS was defined twice (stages review, kernel.py).
+def test_a_megakernel_block_of_a_four_dimensional_doall_has_the_three_dimensions_a_gpu_offers() -> None:
+    sdfg = dace.SDFG("deep")
+    loop = LoopRegion("loop", "i < 4", "i", "i = 0", "i = i + 1")
+    sdfg.add_node(loop, is_start_block=True)
+    loop.add_state("body", is_start_block=True).add_map("deep", dict.fromkeys("abcd", "0:4"))
+    boundary = Boundary(inputs=[], outputs=[], symbols=[], nsdfg_node=None, state=None, standalone_sdfg=sdfg)
+
+    blocked = with_megakernel_blocks(boundary, {"loop"}).standalone_sdfg
+
+    (entry,) = [node for node, _ in blocked.all_nodes_recursive() if isinstance(node, nodes.MapEntry)]
+    assert len(entry.map.gpu_block_size) == 3

@@ -28,10 +28,10 @@ from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.recipes.icon_vt import ICON_VT_FIXED_CONFIG, run_perfect_nests, run_storage_moves
 from tactics.server import started_session
 from tactics.session import Codegen
+from tactics.stages.categories import MoveName
 from tactics.stages.compress_indices import compress_index_arrays
-from tactics.stages.moves import COMPRESS_INDICES, PROPAGATE_CONFIG, config_names
+from tactics.stages.moves import config_names
 from tactics.stages.placement import device_copies, edge_copies, library_copies
-from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
 from tactics.wire import Stage
 
 N = dace.symbol("N")
@@ -73,7 +73,7 @@ def test_apply_icon_vt_recipe_drives_session_moves_and_compresses_no_index() -> 
     assert "lift-transients" in [step.name for step in report.steps]
     assert "compress-indices" not in [step.name for step in report.steps]
     assert any(move.kind == "propagate-config" for move in session.applied)
-    assert not [move for move in session.applied if move.kind == COMPRESS_INDICES]
+    assert not [move for move in session.applied if move.kind == MoveName.COMPRESS_INDICES]
     assert session.kernels()
 
 
@@ -83,7 +83,7 @@ def test_the_recipe_lifts_a_body_temporary_and_keeps_it_across_calls_with_the_st
     steps = run_storage_moves(session, persistent=True)
 
     assert [(step.name, step.status) for step in steps] == [("lift-transients", "applied"), ("set-lifetime", "applied")]
-    assert [move.kind for move in session.applied] == [LIFT_TRANSIENT, SET_LIFETIME]
+    assert [move.kind for move in session.applied] == [MoveName.LIFT_TRANSIENT, MoveName.SET_LIFETIME]
     assert session.sdfg.arrays["tmp"].lifetime == dace.AllocationLifetime.Persistent
 
 
@@ -140,15 +140,15 @@ def test_the_recipe_lifts_all_twelve_body_temporaries_of_the_bench_vt_kernel() -
     session = Session(kernel.to_sdfg(), sizes=preset_sizes(kernel, "S"))
     names = config_names(session.sdfg)
     config = {name: [value] for name, value in {"istep": 1, "lvn_only": 0, "ldeepatmo": 0}.items() if name in names}
-    session.apply_move(PROPAGATE_CONFIG, (), config_values=config)
+    session.apply_move(MoveName.PROPAGATE_CONFIG, (), config_values=config)
     session.run_defaults(Stage.MOVES)
-    listed = session.list_moves(LIFT_TRANSIENT)
+    listed = session.list_moves(MoveName.LIFT_TRANSIENT)
 
     run_storage_moves(session, persistent=False)
 
     assert len(listed) == 12
-    assert len([move for move in session.applied if move.kind == LIFT_TRANSIENT]) == 12
-    assert session.list_moves(LIFT_TRANSIENT) == []
+    assert len([move for move in session.applied if move.kind == MoveName.LIFT_TRANSIENT]) == 12
+    assert session.list_moves(MoveName.LIFT_TRANSIENT) == []
     session.sdfg.validate()
 
 
@@ -229,7 +229,7 @@ def test_the_bench_vt_kernel_runs_on_the_gpu_and_sends_only_a_one_element_array_
     session = bench_vt.trial()
     names = config_names(session.sdfg)
     fixed = {**ICON_VT_FIXED_CONFIG, "istep": 1, "lvn_only": 0}
-    session.apply_move(PROPAGATE_CONFIG, (), config_values={n: [v] for n, v in fixed.items() if n in names})
+    session.apply_move(MoveName.PROPAGATE_CONFIG, (), config_values={n: [v] for n, v in fixed.items() if n in names})
     session.run_defaults(Stage.MOVES)
     session.default_scopes()
     session.finalize_scope()

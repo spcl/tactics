@@ -1,7 +1,5 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
-# pyright: reportInvalidTypeForm=false
 """Work and depth are not in the tree by default; ``get_work_depth`` gives them for the rows asked, at the session's
 sizes or as formulas."""
 
@@ -10,24 +8,16 @@ from pathlib import Path
 
 import dace
 import sympy
+from helpers import canonical_session_of, doubled
 
 from tactics.ir import costs
 from tactics.session import Session
 
-N = dace.symbol("N", dtype=dace.int64)
 SIZE = 100
 
 
-@dace.program
-def scaled_sum(a: dace.float64[N], b: dace.float64[N]) -> None:
-    for i in dace.map[0:N]:
-        b[i] = 2.0 * a[i] + 1.0
-
-
 def session(tmp_path: Path, sizes: dict[str, int] | None = None) -> Session:
-    sut = Session(scaled_sum.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes=sizes)
-    sut.canonicalize()
-    return sut
+    return canonical_session_of(doubled, tmp_path, sizes)
 
 
 def doall(sut: Session) -> str:

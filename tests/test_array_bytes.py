@@ -34,3 +34,21 @@ def test_the_total_has_no_bytes_when_one_transfer_has_none() -> None:
     assert unknown.transfers is not None and [t.bytes for t in unknown.transfers] == [32, None]
     assert unknown.transfer_bytes is None
     assert offload_report(sdfg, devices, (), {"n": 4}).transfer_bytes == 0, "no transfer moves no bytes"
+
+
+# Reproducer: a refused transfer analysis totalled 0 traffic (stages review, performance.py).
+def test_refused_transfers_leave_the_total_unknown_not_zero() -> None:
+    sdfg = dace.SDFG("x")
+
+    reported = offload_report(sdfg, {"extcall_0": Device.CPU}, None, {})
+
+    assert reported.transfers is None and reported.transfer_bytes is None
+
+
+# Reproducer: array_bytes was forked from the build (stages review, performance.py).
+def test_scalar_bytes_still_come_from_the_descriptor() -> None:
+    sdfg = dace.SDFG("s")
+    sdfg.add_scalar("s", dace.float64, transient=False)
+
+    assert array_bytes(sdfg, "s", {}) == 8
+    assert array_bytes(sdfg, "missing", {}) is None

@@ -4,6 +4,8 @@
 # pyright: reportGeneralTypeIssues=false
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
+import copy
+
 import dace
 import numpy as np
 import pytest
@@ -18,6 +20,7 @@ from helpers import extract_nest_to_sdfg, lower_nests_to_external_call, parallel
 from tactics.ir.extract import (
     Boundary,
     blocks_defined_symbol_dtypes,
+    export_outside_reads,
     extract_blocks,
     extract_map_nest,
     nest_defined_symbol_dtypes,
@@ -285,3 +288,19 @@ def test_a_nest_that_reduces_by_an_operator_without_identity_is_refused() -> Non
     assert isinstance(refused, str) and "no known identity" in refused
     with pytest.raises(ValueError, match=r"'s' through .*no known identity"):
         extract_map_nest(sdfg, entry, name="combine")
+
+
+# Reproducer: `&` bound tighter than `-`, so a container that left the program was re-exported (tactics/ir/extract.py)
+def test_export_outside_reads_ignores_a_container_nothing_reads_outside() -> None:
+    parent = dace.SDFG("outer_export")
+    parent.add_array("w", [4], dace.float64)
+    state = parent.add_state(is_start_block=True)
+    state.add_read("w")
+    inner = dace.SDFG("inner_export")
+    inner.add_array("w", [4], dace.float64)
+    nest = state.add_nested_sdfg(inner, set(), set())
+    before = {"w": copy.deepcopy(parent.arrays["w"]), "dead": copy.deepcopy(parent.arrays["w"])}
+
+    export_outside_reads(parent, before, nest, state)
+
+    assert "dead" not in parent.arrays and "dead" not in nest.out_connectors

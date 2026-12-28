@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from dace import SDFG
 from dace.sdfg.performance_evaluation import work_depth
-from helpers import live_and_transient
+from helpers import doall_labels, live_and_transient
 from helpers import vertical_pair_int32 as vertical_pair
 
 from tactics.ir import costs, introspect
@@ -36,10 +36,6 @@ def three_maps(A: dace.float64[N], C: dace.float64[N], D: dace.float64[N]) -> No
         C[i] = T[i] * 2.0
     for i in dace.map[0:N]:
         D[i] = A[i] - 1.0
-
-
-def map_labels(session: Session) -> list[str]:
-    return [label for label, (obj, _) in session.row_index().items() if isinstance(obj, dace.nodes.MapEntry)]
 
 
 def make_session(tmp_path: Path | None = None) -> Session:
@@ -66,16 +62,16 @@ def test_a_move_retires_the_labels_it_took_and_names_the_fused_row_afresh() -> N
 
 def test_a_row_no_move_touched_keeps_its_label() -> None:
     s = Session(three_maps.to_sdfg(simplify=True))
-    first, second, third = map_labels(s)
+    first, second, third = doall_labels(s)
 
     s.apply_move("doall-fusion", [first, second])
 
-    assert third in map_labels(s)
+    assert third in doall_labels(s)
 
 
 def test_default_scopes_names_kernels_with_their_boundary_sets() -> None:
     s = make_session()
-    labels = map_labels(s)
+    labels = doall_labels(s)
     kernels = s.default_scopes()
     assert [k.name for k in kernels] == [f"extcall_{label}" for label in labels]
     producer = next(k for k in kernels if k.writes == ("T",))
@@ -85,7 +81,7 @@ def test_default_scopes_names_kernels_with_their_boundary_sets() -> None:
 def test_a_move_that_drops_a_kernel_leaves_the_next_kernels_name() -> None:
     """The build cache keys on the name, which a positional name would change for every kernel behind the move."""
     untouched, moved = Session(three_maps.to_sdfg(simplify=True)), Session(three_maps.to_sdfg(simplify=True))
-    first, second, third = map_labels(moved)
+    first, second, third = doall_labels(moved)
     moved.apply_move("doall-fusion", [first, second])
 
     before, after = [[k.name for k in s.default_scopes()] for s in (untouched, moved)]

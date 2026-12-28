@@ -175,3 +175,11 @@ def test_a_parallel_reduction_accumulates_over_the_range_its_output_does_not_kee
     """A WCR out of a map: a full sum takes the whole range, a row sum only the columns."""
     assert lengths(map_sum, {"N": LONG}, ["out"]) == {"out": LONG}
     assert lengths(map_row_sums, {"M": ROWS, "K": DEPTH}, ["out"]) == {"out": DEPTH}
+
+
+# Reproducer: math.ceil(float(value)) loses precision past 2**53 (tactics/ir/accumulation.py)
+def test_corners_stay_exact_past_float_precision() -> None:
+    big = 2**60
+
+    assert corners("N + 1", {"N": (big, big)}) == (big + 1, big + 1)
+    assert corners("N + 3", {"N": (big, big)}) == (big + 3, big + 3)

@@ -10,8 +10,7 @@ from typing import cast
 import dace
 import pydantic
 import pytest
-from dace.sdfg import nodes
-from helpers import dace_gpu_backend, vertical_pair
+from helpers import dace_gpu_backend, doall_count, vertical_pair
 from hpcagent_bench import config
 
 from tactics.answer_models import Device, Legality, Move, MoveKind, Reach
@@ -33,14 +32,14 @@ from tactics.stages.categories import (
     MoveTraits,
     category_of,
 )
-from tactics.stages.moves import ROLLBACK, RUN_ON_KINDS, SPECS
+from tactics.stages.moves import RUN_ON_KINDS, SPECS
 from tactics.stages.phases import PhaseName
 from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
 
 #: What no run switches off.
-ALWAYS_ON = {ROLLBACK, *RUN_ON_KINDS}
+ALWAYS_ON = {MoveName.ROLLBACK, *RUN_ON_KINDS}
 GPU_MOVES = {kind for kind, row in MOVES.items() if row.device is Device.GPU}
 CUDA_MOVES = {kind for kind, row in MOVES.items() if row.backend == "cuda"}
 FUSIONS = ("for-fusion", "doall-fusion", "snapshot-reads")
@@ -61,21 +60,16 @@ def unfused(disabled: tuple[str, ...] = ()) -> Session:
     return Session(vertical_pair.to_sdfg(simplify=True), settings=RunSettings.model_validate({"disabled": disabled}))
 
 
-def doalls(sut: Session) -> int:
-    assert sut.sdfg is not None, "a session holds its program"
-    return sum(isinstance(node, nodes.MapEntry) for node, _ in sut.sdfg.all_nodes_recursive())
-
-
 def listed(sut: Session) -> set[str]:
     return {kind.kind for kind in cast(list[MoveKind], CALLS["list_move_kinds"](sut))}
 
 
 def test_every_move_kind_has_exactly_one_row() -> None:
     assert sorted(MOVES) == sorted(SPECS)
-    assert [kind for kind in MOVES if category_of(kind) is None] == [ROLLBACK]
+    assert [kind for kind in MOVES if category_of(kind) is None] == [MoveName.ROLLBACK]
     assert {kind for kind, row in MOVES.items() if row.always_on} == ALWAYS_ON
     assert {category_of(kind) for kind in MOVES} - {None} == set(Category)
-    assert MOVES["doall-fusion"].legality is Legality.CHECKED and MOVES[ROLLBACK].legality is Legality.CHECKED
+    assert MOVES["doall-fusion"].legality is Legality.CHECKED and MOVES[MoveName.ROLLBACK].legality is Legality.CHECKED
     assert MOVES["change-precision"].legality is Legality.ASSUMED
 
 
@@ -107,7 +101,7 @@ def test_all_stands_for_every_category_and_the_authored_moves() -> None:
     )
 
 
-@pytest.mark.parametrize("name", ["fusion", "precision", "run-on-cpu", ROLLBACK])
+@pytest.mark.parametrize("name", ["fusion", "precision", "run-on-cpu", MoveName.ROLLBACK])
 def test_a_name_that_switches_nothing_off_refuses_the_session(name: str) -> None:
     with pytest.raises(ValueError, match="no move category or kind"):
         unfused((name,))
@@ -128,7 +122,7 @@ def test_a_run_without_fusion_lists_none_refuses_one_by_name_and_fuses_nothing_b
     assert offered.isdisjoint(FUSIONS)
     assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.CATEGORY_OFF)
     assert named in refused.reason
-    assert doalls(sut) == 2, "the default stage fused nothing"
+    assert doall_count(sut) == 2, "the default stage fused nothing"
 
 
 def test_the_default_moves_fuse_the_pair_when_fusion_is_on() -> None:
@@ -136,7 +130,7 @@ def test_the_default_moves_fuse_the_pair_when_fusion_is_on() -> None:
 
     sut.run_defaults(Stage.MOVES)
 
-    assert doalls(sut) == 1
+    assert doall_count(sut) == 1
 
 
 def test_a_run_without_numerics_lists_none_and_refuses_one_by_name() -> None:

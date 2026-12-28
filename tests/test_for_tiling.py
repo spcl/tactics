@@ -10,11 +10,18 @@ from pathlib import Path
 
 import dace
 import numpy as np
+import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
 from dace.sdfg.state import LoopRegion
+from dace.transformation.passes.canonicalize.untile_loops import UntileLoops
+from helpers import structure
 
-from tactics.records import MoveStatus
+from tactics.answer_models import Move
+from tactics.ir.introspect import Row
+from tactics.records import MoveStatus, Refusal, Refused
 from tactics.session import Session
+from tactics.stages.moves import plan_move, plan_tile_for, plan_untile_for
+from tactics.stages.rewrite import Rewrite
 
 #: Why the assumed precision moves of these tests keep results correct.
 ROUNDING = "the outputs stay within the check tolerance"
@@ -111,3 +118,81 @@ def test_an_untiled_for_loop_offers_no_untiling(tmp_path: Path) -> None:
     sut = session(tmp_path)
 
     assert sut.list_moves("untile-for") == []
+
+
+def test_untile_for_refuses_rather_than_report_a_change_it_did_not_make(tmp_path: Path) -> None:
+    sut = Session(running_sum.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
+    (tile,) = sut.list_moves("tile-for")
+    assert sut.apply_move("tile-for", tile.labels, tile_sizes=[8]).status is MoveStatus.APPLIED
+    (tiles,) = [
+        r
+        for r in sut.sdfg.all_control_flow_regions(recursive=True)
+        if isinstance(r, LoopRegion) and any(isinstance(b, LoopRegion) for b in r.nodes())
+    ]
+    move = plan_move(Move(kind="untile-for", labels=()), [Row(tiles)])
+    assert isinstance(move, Rewrite), move
+    move.commit()
+
+    refused = move.commit()
+
+    assert isinstance(refused, Refused) and "no longer untiles" in refused, refused
+
+
+WIDTH = 8
+
+
+@dace.program
+def counted(A: dace.float64[WIDTH]) -> None:
+    for i in range(WIDTH):
+        A[i] += 1.0
+
+
+def tile_loop_setup() -> tuple[dace.SDFG, Row]:
+    """A `for` loop over `counted`, used both to pin the tile-size refusal and to tile once for untile tests."""
+    sdfg = counted.to_sdfg(simplify=True)
+    (loop,) = [b for b in sdfg.nodes() if isinstance(b, LoopRegion)]
+    row = Row(loop)
+    return sdfg, row
+
+
+def test_a_loop_tile_size_must_tile() -> None:
+    _, row = tile_loop_setup()
+
+    refused = plan_tile_for(row, ())
+
+    assert isinstance(refused, Refused)
+    assert refused.refusal is Refusal.ARGUMENT
+
+
+def tiled_loop() -> tuple[dace.SDFG, Row, Rewrite]:
+    """The tile loop of `counted` tiled once, with its `untile-for` plan: the commit path under test."""
+    sdfg, _ = tile_loop_setup()
+    (loop,) = [b for b in sdfg.nodes() if isinstance(b, LoopRegion)]
+    tiled = plan_tile_for(Row(loop), (4,))
+    assert isinstance(tiled, Rewrite)
+    tiled.commit()
+    probed = [
+        (row, plan)
+        for region in sdfg.all_control_flow_regions(recursive=True)
+        if isinstance(region, LoopRegion)
+        for row in [Row(region)]
+        for plan in [plan_untile_for(row)]
+    ]
+    (row, plan) = next((row, plan) for row, plan in probed if isinstance(plan, Rewrite))
+    return sdfg, row, plan
+
+
+# Reproducer (item 6): `plan_untile_for` probed on a parentless copy, then the commit raised when the program
+# refused; the refusal is now an answer, and the program is untouched.
+def test_an_untile_refused_in_place_is_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    sdfg, _, plan = tiled_loop()
+    before = structure(sdfg)
+
+    def refused_in_place(self: UntileLoops, loop: object, sdfg: dace.SDFG) -> bool:
+        return False
+
+    monkeypatch.setattr(UntileLoops, "untile_loop", refused_in_place)
+    result = plan.commit()
+
+    assert isinstance(result, Refused)
+    assert structure(sdfg) == before

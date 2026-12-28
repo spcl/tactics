@@ -5,8 +5,10 @@
 """Stage 7: the rule table that turns validation, times and compiler remarks into a few
 hints, most important first, and the report a session builds from real builds."""
 
+import subprocess
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Never
 
 import dace
 import numpy as np
@@ -15,9 +17,21 @@ import pytest
 from tactics.answer_models import Device
 from tactics.build.flags import FpMode
 from tactics.session import Session
-from tactics.stages.feedback import Evidence, Origin, report, spills, vectorizer_reasons
-from tactics.stages.kernel import KernelVerdict, computed_symbols_reason, unchecked_verdict
+from tactics.stages import feedback
+from tactics.stages.feedback import (
+    Evidence,
+    Origin,
+    Rank,
+    failed_hint,
+    hints,
+    kernel_label,
+    report,
+    spills,
+    vectorizer_reasons,
+)
+from tactics.stages.kernel import KernelSource, KernelVerdict, computed_symbols_reason, unchecked_verdict
 from tactics.stages.performance import kernel_reports
+from tactics.stages.scopes import kernel_name
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -225,3 +239,47 @@ def test_a_failed_kernel_names_its_row_and_the_change_that_came_last() -> None:
         "KeyError: '_out_gemv'"
     ), first
     assert "failed:" in report([broken]).splitlines()[1], "without a row or a change the hint reads as before"
+
+
+def test_a_remark_compile_that_times_out_is_its_remark(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Reproducer (never remove): the remarks compile moved to toolchain.captured, and a test patching subprocess.run
+    # ran the real compiler on a missing k.cpp instead of timing out.
+    def hang(cmd: list[str], **kw: Any) -> Never:
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(feedback, "captured", hang)
+    with tempfile.TemporaryDirectory() as scratch:
+        unit = Path(scratch) / "k.cpp"
+        src = KernelSource("k", unit, [], None, Device.CPU)  # type: ignore[arg-type]
+        remarks = feedback.compiler_remarks(src, "g++", ["-O3"])
+
+    assert "timed out" in remarks and "k.cpp" in remarks
+
+
+# Reproducer: an empty report cried failure instead of saying there is nothing to time (feedback.py no_times_head)
+def test_empty_report_names_no_kernels() -> None:
+    assert report([]).startswith("no kernels to time")
+
+
+# Reproducer: kernel_label stripped one _<n> suffix only (stages review, feedback.py).
+def test_kernel_label_strips_every_split_suffix() -> None:
+    assert kernel_label("extcall_doall1_0_1", {"doall1": 0}) == "doall1"
+    assert kernel_label("extcall_doall1_0", {"doall1_0": 0, "doall1": 1}) == "doall1_0"
+    assert kernel_label("extcall_7", {}) is None
+
+
+# Reproducer: failure attribution was string surgery on the hint (stages review, feedback.py).
+def test_failed_hints_name_the_row_and_last_change() -> None:
+    origin = Origin("lib_blas0", "opaque library call (Gemv)", ("inline-library",))
+    verdict = KernelVerdict(FpMode.STRICT_IEEE, float("inf"), False, float("inf"), "KeyError: '_out_gemv'")
+    (ranked,) = hints(Evidence("extcall_lib_blas0", verdict, ""), 0.0, origin, "inline-library on lib_blas0")
+
+    assert ranked[0] == 0
+    assert ranked[1] == failed_hint("extcall_lib_blas0", "KeyError: '_out_gemv'", origin, "inline-library on lib_blas0")
+    assert ranked[1].startswith("extcall_lib_blas0 (cut from lib_blas0, opaque library call (Gemv)): failed after ")
+    assert len(Rank) == 7
+
+
+# Reproducer: the scopes prefix and the feedback prefix were two literals (stages review, scopes.py).
+def test_kernel_names_share_the_feedback_prefix() -> None:
+    assert kernel_name("doall0") == "extcall_doall0"

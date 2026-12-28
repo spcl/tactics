@@ -11,7 +11,9 @@ from dace.sdfg import nodes
 
 from tactics.answer_models import Device
 from tactics.stages import expand
-from tactics.stages.expand import implementation_target, implementations, in_doall
+from tactics.stages import expand as expand_module
+from tactics.stages.canonicalize import Targets
+from tactics.stages.expand import device_implementations, implementation_target, implementations, in_doall
 
 N = dace.symbol("N", dtype=dace.int64)
 M = dace.symbol("M", dtype=dace.int64)
@@ -59,3 +61,34 @@ def test_a_call_outside_any_doall_is_offered_the_device_library(every_library_in
 
     assert not inside
     assert any(implementation_target(i) is Device.GPU for i in implementations(node, gpu=True, inside_doall=inside))
+
+
+@dace.program
+def two_mm(
+    a: dace.float64[N, N], b: dace.float64[N, N], c: dace.float64[N, N], d: dace.float64[N, N], e: dace.float64[N, N]
+) -> None:
+    c[:] = a @ b
+    e[:] = c @ d
+
+
+# Reproducer: set_default_implementations zipped the original and twin node order (stages review, expand.py); it now
+# asks DaCe's choose_fast_implementation per call, so each call must get the choice made for that call.
+def test_set_default_implementations_gives_each_call_the_choice_made_for_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    sdfg = two_mm.to_sdfg(simplify=True)
+    libs = [n for n, _ in sdfg.all_nodes_recursive() if isinstance(n, nodes.LibraryNode)]
+    assert len(libs) == 2, "two calls, so a choice landing on the other call shows"
+    assert all(n.implementation is None and n.auto_select_implementation for n in libs)
+    libs[0].label, libs[1].label = "mm_first", "mm_second"
+    monkeypatch.setattr(expand_module, "choose_fast_implementation", lambda node, state, device: f"impl_{node.label}")
+
+    expand_module.set_default_implementations(sdfg, Targets(gpu=True))
+
+    assert [node.implementation for node in libs] == ["impl_mm_first", "impl_mm_second"]
+
+
+# Reproducer: device and host implementations were told apart by two hand-rolled rules (stages review, expand.py).
+def test_implementation_target_is_the_single_rule_for_devices_and_hosts() -> None:
+    assert implementation_target("OpenBLAS") is Device.CPU
+    assert implementation_target("pure") is None
+    assert implementation_target("MPI") is None
+    assert all(implementation_target(name) is Device.GPU for name in device_implementations("Gemm"))

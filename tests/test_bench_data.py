@@ -9,7 +9,15 @@ import pytest
 from helpers import corpus_kernel
 from hpcagent_bench.plugin_api import ReferenceUnavailable
 
-from tactics.bench_data import KERNELBENCH_DIR_KEY, Setup, bench_data, check_data, session_preset, size_rung
+from tactics.bench_data import (
+    KERNELBENCH_DIR_KEY,
+    Setup,
+    bench_data,
+    check_data,
+    keep_check_rung,
+    session_preset,
+    size_rung,
+)
 from tactics.server import started_session
 from tactics.session import Codegen
 
@@ -106,3 +114,28 @@ def test_a_kernel_graded_in_another_datatype_starts_no_session() -> None:
 
     with pytest.raises(LookupError, match="grades 'gemm' in float32, and Tactics starts from its float64 program"):
         started_session(setup, codegen=Codegen.FIRST)
+
+
+def test_the_check_sizes_are_those_of_the_check_data() -> None:
+    """Reproducer (never remove): the preset's nominal nnz won over the matrix's own in the check sizes, so the kept
+    CSR arrays did not fit them (spmv: 65536 against 65516)."""
+    setup = Setup(kernel="spmv", preset="M", datatype="float64", gpu=False)
+    session = started_session(setup, Codegen.FIRST)
+
+    keep_check_rung(setup, session)
+
+    (kept,) = session.bench_inputs.values()
+    assert session.check_sizes is not None
+    assert (session.check_sizes["nnz"],) == kept["A_indices"].shape
+
+
+def test_a_complex_scalar_of_the_bench_reaches_the_program(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hpcagent_bench.frameworks.benchmark import Benchmark
+
+    drawn = Benchmark.get_data
+    monkeypatch.setattr(Benchmark, "get_data", lambda self, **kw: {**drawn(self, **kw), "shift": 1.0 + 2.0j})
+    monkeypatch.setattr("hpcagent_bench.numerical_oracle.compiled_reference", lambda spec, data: {})
+
+    inputs, _ = bench_data(Setup(kernel="tsvc_2_s000", preset="S", datatype="float64", gpu=False))
+
+    assert inputs["shift"] == 1.0 + 2.0j

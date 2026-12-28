@@ -250,3 +250,8 @@ def test_the_two_family_vocabularies_stay_apart() -> None:
 def test_a_library_without_a_file_is_an_error() -> None:
     with pytest.raises(FileNotFoundError):
         toolchain.entry("libm.so.6", "cos", [ctypes.c_double])
+
+
+# Reproducer: signature reused the non-greedy pattern raw_signature warns about (toolchain.py)
+def test_signature_reads_multiline_params() -> None:
+    assert toolchain.signature("init_state(float alpha,\n  int n)", "init_state") == "float alpha,\n  int n"

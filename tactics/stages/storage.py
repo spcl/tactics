@@ -29,13 +29,6 @@ from tactics.ir.introspect import Row
 from tactics.records import Refusal, Refused
 from tactics.stages.categories import MoveName
 
-#: The move, on a doall, that lifts one temporary its body declares (``container``) to the program around the doall.
-LIFT_TRANSIENT = MoveName.LIFT_TRANSIENT
-#: The move, on no row, that moves the program's temporary ``container`` into the one doall body that uses it.
-PRIVATIZE_TRANSIENT = MoveName.PRIVATIZE_TRANSIENT
-#: The move, on no row, that sets when temporary ``container`` is allocated. It takes ``lifetime``.
-SET_LIFETIME = MoveName.SET_LIFETIME
-
 
 def body_nests(state: SDFGState, entry: nodes.MapEntry) -> list[nodes.NestedSDFG]:
     """The nested SDFGs directly inside the doall at ``entry``."""
@@ -93,7 +86,7 @@ def plan_lift(row: Row, container: str | None) -> Refused | None:
     """Why ``lift-transient`` refuses ``container`` on the doall ``row``, or ``None``."""
     if container is None:
         return Refused(
-            f"{LIFT_TRANSIENT} takes container=, the temporary of the doall's body; list_moves names them.",
+            f"{MoveName.LIFT_TRANSIENT} takes container=, the temporary of the doall's body; list_moves names them.",
             Refusal.ARGUMENT,
         )
     entry, state = row.doall()
@@ -130,7 +123,9 @@ def privatize_candidates(sdfg: dace.SDFG) -> list[str]:
 def privatization_refusal(sdfg: dace.SDFG, container: str | None) -> Refused | None:
     """Why ``privatize-transient`` refuses ``container``, or ``None``."""
     if container is None:
-        return Refused(f"{PRIVATIZE_TRANSIENT} takes container=, a temporary of the program.", Refusal.ARGUMENT)
+        return Refused(
+            f"{MoveName.PRIVATIZE_TRANSIENT} takes container=, a temporary of the program.", Refusal.ARGUMENT
+        )
     reason = privatize_refusal(sdfg, container)
     return None if reason is None else Refused(f"{reason}.", Refusal.DEPENDENCE)
 
@@ -154,7 +149,9 @@ def lifetime_refusals(sdfg: dace.SDFG, container: str, lifetime: str, reasons: d
 def lifetime_refusal(sdfg: dace.SDFG, container: str | None, lifetime: str | None) -> Refused | None:
     """Why ``set-lifetime`` refuses ``container`` at ``lifetime``, or ``None``."""
     if container is None or lifetime is None or lifetime not in LIFETIMES:
-        return Refused(f"{SET_LIFETIME} takes container and lifetime, one of {list(LIFETIMES)}.", Refusal.ARGUMENT)
+        return Refused(
+            f"{MoveName.SET_LIFETIME} takes container and lifetime, one of {list(LIFETIMES)}.", Refusal.ARGUMENT
+        )
     reasons = None if lifetime == "scope" else shape_symbol_reasons(sdfg)
     refused = lifetime_refusals(sdfg, container, lifetime, reasons)
     return Refused(f"{container}: {'; '.join(refused)}.", Refusal.ARGUMENT) if refused else None

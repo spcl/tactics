@@ -20,7 +20,8 @@ from helpers import program_mismatch
 from tactics import session as session_module
 from tactics.records import MoveStatus
 from tactics.session import Session
-from tactics.stages.moves import ROLLBACK, RUN_ON_KINDS, SPECS
+from tactics.stages.categories import MoveName
+from tactics.stages.moves import RUN_ON_KINDS, SPECS
 from tactics.stages.performance import Reference
 
 pytestmark = pytest.mark.cloudsc
@@ -98,7 +99,7 @@ def test_random_moves_keep_the_program_correct_or_are_refused_and_roll_back_to_e
         assert result.status is MoveStatus.APPLIED, f"seed={seed}: {step} is {result.status.name}: {result.reason}"
         session.sdfg.validate()
         applied += 1
-        if kind == ROLLBACK:  # an undo pops the change it undid; it is no change of its own to roll back
+        if kind == MoveName.ROLLBACK:  # an undo pops the change it undid; it is no change of its own to roll back
             if before:
                 before.pop()
         else:
@@ -114,7 +115,7 @@ def test_random_moves_keep_the_program_correct_or_are_refused_and_roll_back_to_e
     assert before, f"seed={seed}: every applied move was a rollback, so nothing was rolled back"
     back = []
     for _ in before:
-        session.apply_move(ROLLBACK, [])
+        session.apply_move(MoveName.ROLLBACK, [])
         back.append((session.sdfg.hash_sdfg(), session.describe()))
 
     assert back == before[::-1], f"seed={seed}: a rollback did not give back the program before its move"

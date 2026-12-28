@@ -51,11 +51,8 @@ class SyncMode(enum.StrEnum):
     MANUAL = "manual"
 
 
-ASSIGN_STREAM = MoveName.ASSIGN_STREAM
-INSERT_SYNC = MoveName.INSERT_SYNC
-REMOVE_SYNC = MoveName.REMOVE_SYNC
 #: The move kinds of the ``schedule`` phase.
-SCHEDULE_KINDS = (ASSIGN_STREAM, INSERT_SYNC, REMOVE_SYNC)
+SCHEDULE_KINDS = (MoveName.ASSIGN_STREAM, MoveName.INSERT_SYNC, MoveName.REMOVE_SYNC)
 #: The schedule kinds whose ordering the agent asserts (``because``): the static check refuses only what it proves
 #: wrong.
 ASSUMED_KINDS = frozenset(SCHEDULE_KINDS)
@@ -295,7 +292,7 @@ def wrong_item(kind: str, item: Item, takes: str) -> Refused:
 def assign_stream(item: Item, stream: int | None) -> Refused | None:
     """Put the GPU doall ``item`` and everything connected to it in its state on ``stream``."""
     if not isinstance(item, Doall) or item.persistent:
-        return wrong_item(ASSIGN_STREAM, item, "a GPU doall the host launches")
+        return wrong_item(MoveName.ASSIGN_STREAM, item, "a GPU doall the host launches")
     if stream is None or not 0 <= stream < SCHEDULE_STREAMS:
         return Refused(f"assign-stream takes stream 0 to {SCHEDULE_STREAMS - 1}, not {stream}.", Refusal.ARGUMENT)
     for node in component(item.state, item.entry):
@@ -325,7 +322,7 @@ def insert_sync(item: Item, sync: SyncScope | None) -> Refused | None:
         add_grid_sync(item.region, item.after, item.before)
         return None
     if not isinstance(item, DataEdge):
-        return wrong_item(INSERT_SYNC, item, "an edge")
+        return wrong_item(MoveName.INSERT_SYNC, item, "an edge")
     if sync is SyncScope.GRID:
         return Refused(
             "sync grid orders the stages of a persistent kernel; this edge leaves a launch.", Refusal.ARGUMENT
@@ -348,7 +345,7 @@ def insert_sync(item: Item, sync: SyncScope | None) -> Refused | None:
 def remove_sync(item: Item) -> Refused | None:
     """Take the sync ``item`` out: a host wait's neighbours stay ordered as through it, a barrier state's edges join."""
     if not isinstance(item, SyncNode):
-        return wrong_item(REMOVE_SYNC, item, "a sync")
+        return wrong_item(MoveName.REMOVE_SYNC, item, "a sync")
     state = item.state
     if not item.persistent:
         for before in OrderedSet(state.predecessors(item.node)):

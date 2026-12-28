@@ -16,7 +16,7 @@ from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg.nodes import MapEntry
 from helpers import add_then_double as chain
-from helpers import dace_gpu_backend, lower_nests_to_external_call
+from helpers import dace_gpu_backend, lower_nests_to_external_call, scaled_sum
 
 from tactics.answer_models import Device
 from tactics.ir.depends import KernelGraph, kernel_dependencies
@@ -28,12 +28,6 @@ from tactics.stages.placement import OffloadKernels, Transfer, device_copies, tr
 from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
-
-
-@dace.program
-def scaled_sum(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
-    for i in dace.map[0:N]:
-        c[i] = 2.0 * a[i] + b[i]
 
 
 @dace.program

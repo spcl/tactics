@@ -22,14 +22,10 @@ from tactics.records import MoveStatus, Record, Refusal, Refused
 from tactics.session import CheckData, Codegen, Session, unknown_kernel
 from tactics.stages.categories import MoveName
 from tactics.stages.kernel import scheduled_kernel
-from tactics.stages.moves import ROLLBACK
 from tactics.stages.performance import Reference
 from tactics.stages.placement import kernel_device
 from tactics.stages.schedule import (
-    ASSIGN_STREAM,
     ASSUMED_KINDS,
-    INSERT_SYNC,
-    REMOVE_SYNC,
     SCHEDULE_KINDS,
     SYNC_SCOPES,
     Doall,
@@ -91,13 +87,16 @@ def item_moves(name: str, label: str, item: Item) -> list[ScheduleMove]:
     text = item_text(item)
     if isinstance(item, Doall) and not item.persistent:
         others = [s for s in range(SCHEDULE_STREAMS) if s != stream_of(item.entry)]
-        return [ScheduleMove(kind=ASSIGN_STREAM, labels=(label,), scope=name, current=text, stream=s) for s in others]
+        return [
+            ScheduleMove(kind=MoveName.ASSIGN_STREAM, labels=(label,), scope=name, current=text, stream=s)
+            for s in others
+        ]
     if isinstance(item, Doall):
         return []
     if isinstance(item, SyncNode):
-        return [ScheduleMove(kind=REMOVE_SYNC, labels=(label,), scope=name, current=text)]
+        return [ScheduleMove(kind=MoveName.REMOVE_SYNC, labels=(label,), scope=name, current=text)]
     syncs = ("grid",) if isinstance(item, StageEdge) else ("stream", "device")
-    return [ScheduleMove(kind=INSERT_SYNC, labels=(label,), scope=name, current=text, sync=s) for s in syncs]
+    return [ScheduleMove(kind=MoveName.INSERT_SYNC, labels=(label,), scope=name, current=text, sync=s) for s in syncs]
 
 
 def list_schedule_moves(session: Session, kind: str | None = None, scope: str | None = None) -> list[ScheduleMove]:
@@ -152,10 +151,12 @@ def apply_schedule_move(
             "schedule moves need TACTICS_SYNC_MODE=manual; this run synchronizes automatically.", Refusal.ARGUMENT
         )
         return refused(kind, names, scope, why)
-    if kind == ROLLBACK:
+    if kind == MoveName.ROLLBACK:
         return session.undo()
     if kind not in SCHEDULE_KINDS:
-        raise ValueError(f"no schedule move {kind!r}; the moves are {', '.join(SCHEDULE_KINDS)} and {ROLLBACK}")
+        raise ValueError(
+            f"no schedule move {kind!r}; the moves are {', '.join(SCHEDULE_KINDS)} and {MoveName.ROLLBACK}"
+        )
     if kind in ASSUMED_KINDS and not because.strip():
         why = Refused(f"{kind} is an assumed move: say why the ordering stays correct (because).", Refusal.ARGUMENT)
         return refused(kind, names, scope, why)

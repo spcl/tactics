@@ -13,14 +13,17 @@ import pytest
 import test_session_moves
 from dace.frontend.python.parser import DaceProgram
 from dace.sdfg import nodes
+from helpers import canonical_session_of, s231_session
 
 from tactics import server
-from tactics.answer_models import BatchStatus, Move
+from tactics.answer_models import BatchStatus, Move, MoveResult
 from tactics.ir.introspect import enclosing_rows
 from tactics.ir.subtree import ancestors, changed_lines, changed_view, rewritten_root, spans, subtree
 from tactics.records import MoveStatus
+from tactics.replay import Script
+from tactics.server import CALLS
 from tactics.session import Session
-from tactics.stages.moves import ROLLBACK
+from tactics.stages.categories import MoveName
 
 N = dace.symbol("N", dace.int64, positive=True)
 
@@ -91,15 +94,17 @@ FIXTURES = [
 
 @pytest.mark.parametrize("name, program", FIXTURES)
 def test_every_listed_move_answers_with_what_brings_the_held_tree_up_to_date(name: str, program: DaceProgram) -> None:
-    session = Session(program.to_sdfg(simplify=True), sizes={"N": 8})
-    session.canonicalize()
+    session = canonical_session_of(program, sizes={"N": 8})
+    count = 0
     for move in session.list_moves():
         held = session.cpf()
         if not apply(session, move):
             continue
+        count += 1
         answer = session.changed_tree()
         assert applied(held, answer) == session.describe(), (move, answer)
-        session.apply_move(ROLLBACK, [])
+        session.apply_move(MoveName.ROLLBACK, [])
+    assert count > 0, "no listed move applied"
 
 
 T = dace.symbol("T", dace.int64, positive=True)
@@ -193,12 +198,6 @@ def rows(session: Session) -> set[str]:
     return set(session.row_index())
 
 
-def time_session(program: DaceProgram = time_steps) -> Session:
-    session = Session(program.to_sdfg(simplify=True), sizes=SIZES)
-    session.canonicalize()
-    return session
-
-
 PROGRAMS = pytest.mark.parametrize("program", [time_steps, nested_time_steps], ids=["time_steps", "nested_time_steps"])
 
 
@@ -207,7 +206,7 @@ def test_a_move_inside_a_loop_answers_with_that_subtree_never_the_whole_tree(pro
     """Every listed move (with the sizes it needs), its rollback, and pairs of moves as one batch: the agent's tree
     is brought up to date, and the answer is the whole tree only when the change reaches more than one top-level
     row."""
-    session = time_session(program)
+    session = canonical_session_of(program, sizes=SIZES)
     session.cpf()
     subtrees = 0
     moves = session.list_moves()
@@ -217,7 +216,7 @@ def test_a_move_inside_a_loop_answers_with_that_subtree_never_the_whole_tree(pro
             continue
         subtrees += check_answer(held, session.changed_tree(), session.describe(), move)
         after = session.describe()
-        session.apply_move(ROLLBACK, [])
+        session.apply_move(MoveName.ROLLBACK, [])
         check_answer(after, session.changed_tree(), session.describe(), ("rollback", move))
         assert session.describe() == held, ("rollback restores the tree", move)
     assert subtrees > 0, "no move inside the time loop answered with a subtree"
@@ -232,15 +231,15 @@ def test_a_move_inside_a_loop_answers_with_that_subtree_never_the_whole_tree(pro
             ):
                 continue
             check_answer(held, session.changed_tree(), session.describe(), (first, second))
-            session.apply_move(ROLLBACK, [])
-            session.apply_move(ROLLBACK, [])
+            session.apply_move(MoveName.ROLLBACK, [])
+            session.apply_move(MoveName.ROLLBACK, [])
 
 
 @PROGRAMS
 def test_a_label_a_rollback_drops_is_never_handed_out_again(program: DaceProgram) -> None:
     """Labels only grow: a row a move made and its rollback took away keeps its label out of every later program,
     so a label the agent read never comes to mean another row."""
-    session = time_session(program)
+    session = canonical_session_of(program, sizes=SIZES)
     dropped: set[str] = set()
     for move in session.list_moves():
         held = rows(session)
@@ -248,7 +247,7 @@ def test_a_label_a_rollback_drops_is_never_handed_out_again(program: DaceProgram
             continue
         made = rows(session)
         assert not made & dropped, (move, made & dropped)
-        session.apply_move(ROLLBACK, [])
+        session.apply_move(MoveName.ROLLBACK, [])
         assert rows(session) == held, move
         dropped |= made - held
     assert dropped, "no move made a row of its own"
@@ -258,16 +257,20 @@ def test_a_label_a_rollback_drops_is_never_handed_out_again(program: DaceProgram
 def test_a_removed_label_never_comes_back_along_a_chain_of_moves(program: DaceProgram) -> None:
     """Along a chain of moves, a removed row's label never names a new row. Only an undo brings labels back, with
     the rows they named (an exact inverse of the last move is answered by one, ``INVERSE``)."""
-    session = time_session(program)
+    session = canonical_session_of(program, sizes=SIZES)
     removed: set[str] = set()
     for _ in range(CHAIN):
         before = rows(session)
-        results = (session.apply_move(**arguments(session, m)) for m in session.list_moves() if m.kind != ROLLBACK)
+        results = (
+            session.apply_move(**arguments(session, m)) for m in session.list_moves() if m.kind != MoveName.ROLLBACK
+        )
         result = next((done for done in results if done.status is MoveStatus.APPLIED), None)
         if result is None:
             break
         after = rows(session)
-        if result.kind == ROLLBACK or result.reason.startswith(f"{ROLLBACK}:"):  # an undo, or an inverse it answered
+        if result.kind == MoveName.ROLLBACK or result.reason.startswith(
+            f"{MoveName.ROLLBACK}:"
+        ):  # an undo, or an inverse it answered
             removed -= after  # the rows the undo restored, with the labels they had
         assert not after & removed, (result, after & removed)
         removed |= before - after
@@ -282,7 +285,7 @@ def tiles(session: Session) -> list[Move]:
 
 def test_an_expanded_row_a_move_replaces_leaves_its_replacement_expanded() -> None:
     """Expanding a doall and then tiling it keeps the tiled rows open: the agent does not expand again."""
-    session = time_session()
+    session = canonical_session_of(time_steps, sizes=SIZES)
     applied_any = False
     for move in tiles(session):
         session.expand(list(move.labels))
@@ -293,14 +296,14 @@ def test_an_expanded_row_a_move_replaces_leaves_its_replacement_expanded() -> No
         applied_any = True
         made = rows(session) - held
         assert made and all(session.is_open(label) for label in made), (move, made)
-        session.apply_move(ROLLBACK, [])
+        session.apply_move(MoveName.ROLLBACK, [])
         session.collapse(list(move.labels))
     assert applied_any, "no tile-doall applied"
 
 
 def test_a_row_inside_an_expanded_row_stays_open_after_a_move_inside_it() -> None:
     """Expanding a state and then tiling a doall in it: the state, and with it the tiled rows, stay open."""
-    session = time_session()
+    session = canonical_session_of(time_steps, sizes=SIZES)
     applied_any = False
     for move in tiles(session):
         obj, state = session.row_index()[move.labels[0]]
@@ -313,7 +316,7 @@ def test_a_row_inside_an_expanded_row_stays_open_after_a_move_inside_it() -> Non
         applied_any = True
         made = rows(session) - held
         assert session.is_open(around) and all(session.is_open(label) for label in made), move
-        session.apply_move(ROLLBACK, [])
+        session.apply_move(MoveName.ROLLBACK, [])
         session.collapse([around])
     assert applied_any, "no tile-doall applied"
 
@@ -321,7 +324,7 @@ def test_a_row_inside_an_expanded_row_stays_open_after_a_move_inside_it() -> Non
 def test_rows_outside_the_rewritten_subtree_keep_their_labels() -> None:
     """A move inside the time loop leaves the first state's lines as they were, labels included, so the agent's
     copy of them stays valid."""
-    session = time_session()
+    session = canonical_session_of(time_steps, sizes=SIZES)
     held = session.cpf()
     printed = spans(held.splitlines())
     first = min((label for label, span in printed.items() if span.depth == 0), key=lambda label: printed[label].start)
@@ -338,18 +341,18 @@ def test_rows_outside_the_rewritten_subtree_keep_their_labels() -> None:
             continue
         applied_any = True
         assert subtree(session.describe(), first) == subtree(held, first), move
-        session.apply_move(ROLLBACK, [])
+        session.apply_move(MoveName.ROLLBACK, [])
     assert applied_any, "no move inside the time loop applied"
 
 
 def test_what_the_agent_opened_after_a_move_stays_open_after_its_rollback() -> None:
-    session = time_session()
+    session = canonical_session_of(time_steps, sizes=SIZES)
     opened = next(label for label in rows(session) if label.startswith("doall"))
     move = next(m for m in session.list_moves() if opened not in m.labels and apply(session, m))
     assert opened in session.row_index(), move
     session.expand([opened])
 
-    session.apply_move(ROLLBACK, [])
+    session.apply_move(MoveName.ROLLBACK, [])
 
     assert session.is_open(opened), move
 
@@ -357,7 +360,7 @@ def test_what_the_agent_opened_after_a_move_stays_open_after_its_rollback() -> N
 def test_a_session_rebuilt_from_its_journal_is_the_program_the_agent_left_labels_included() -> None:
     """The judge rebuilds a dead session by repeating its journal (rollbacks included, refusals left out): the
     rebuilt program, labels and namer, is the one the agent holds, so its next call names the same rows."""
-    live = time_session()
+    live = canonical_session_of(time_steps, sizes=SIZES)
     journal: list[tuple[str, dict[str, Any]]] = []
 
     def change(given: dict[str, Any]) -> bool:
@@ -366,15 +369,15 @@ def test_a_session_rebuilt_from_its_journal_is_the_program_the_agent_left_labels
             journal.append(("apply_move", given))
         return done
 
-    moves = [arguments(live, move) for move in live.list_moves() if move.kind != ROLLBACK]
+    moves = [arguments(live, move) for move in live.list_moves() if move.kind != MoveName.ROLLBACK]
     first = next(given for given in moves if change(given))
-    assert change({"kind": ROLLBACK, "labels": []})
+    assert change({"kind": MoveName.ROLLBACK, "labels": []})
     assert any(change(given) for given in moves if given != first)
     refused = live.apply_moves([first, {"kind": "no-such-move", "labels": []}])
     assert refused.status == BatchStatus.REFUSED, refused  # not journaled, and it changes no label
     change(first)  # the first move again on the program the second left; journaled only when it applies
 
-    rebuilt = time_session()
+    rebuilt = canonical_session_of(time_steps, sizes=SIZES)
     for tool, given in journal:
         assert server.applied(tool, server.answer(rebuilt, tool, given, ({}, None), timed=False)), (tool, given)
 
@@ -385,13 +388,24 @@ def test_a_session_rebuilt_from_its_journal_is_the_program_the_agent_left_labels
 def test_a_tree_read_with_bodies_is_answered_with_bodies_and_only_the_subtree() -> None:
     """The answer prints as the agent read the tree; printed plainly it would differ on every body line and come
     back whole."""
-    session = time_session(nested_time_steps)
+    session = canonical_session_of(nested_time_steps, sizes=SIZES)
     held = session.cpf(bodies=True)
     subtrees = 0
     for move in session.list_moves():
         if not apply(session, move):
             continue
         subtrees += check_answer(held, session.changed_tree(), session.describe(bodies=True), move)
-        session.apply_move(ROLLBACK, [])
+        session.apply_move(MoveName.ROLLBACK, [])
         held = session.cpf(bodies=True)
     assert subtrees > 0
+
+
+# Reproducer: apply_scope_move answers carried no tree while apply_move answers did (tactics/server.py CALLS).
+def test_apply_scope_move_answers_carry_the_rewritten_subtree() -> None:
+    session = s231_session()
+    move = Script(session).pick("interchange-for-doall", reads=["bb"], writes=["aa"])
+
+    answer = CALLS["apply_scope_move"](session, kind=move.kind, labels=list(move.labels))
+
+    assert isinstance(answer, MoveResult) and answer.status is MoveStatus.APPLIED
+    assert answer.tree != ""

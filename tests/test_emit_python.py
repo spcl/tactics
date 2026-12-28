@@ -28,6 +28,8 @@ from dace.sdfg import nodes
 from dace.sdfg.state import ConditionalBlock, ControlFlowRegion, LoopRegion, ReturnBlock
 from helpers import nest_to_python, run_emitted, sdfg_to_python
 
+from tactics.ir import emit_python, python_text
+from tactics.ir.emit_c import loop_c
 from tactics.ir.emit_python import index, indexed_shape, load_emitted, module, render, scratch_arrays
 from tactics.ir.extract import Boundary
 from tactics.ir.lower import hoist_nested_scratch, lower, simplify_as_sizes
@@ -1142,3 +1144,40 @@ def test_a_constant_that_is_not_finite_loads() -> None:
 
     assert emitted.big == np.inf
     np.testing.assert_array_equal(emitted.table, constants["table"])
+
+
+# Reproducer: non-inverted loop_lines with an update statement and a ContinueBlock (tactics/ir/emit_python.py)
+def test_loop_lines_runs_the_update_before_a_continue() -> None:
+    sdfg = dace.SDFG("loop_continue")
+    sdfg.add_symbol("n", dace.int64)
+    pre = sdfg.add_state("pre", is_start_block=True)
+    loop = LoopRegion("loop", "i < n", "i", "i = 0", "i = i + 1", sdfg=sdfg)
+    sdfg.add_node(loop)
+    sdfg.add_edge(pre, loop, dace.InterstateEdge())
+    inner = loop.add_state("inner", is_start_block=True)
+    cont = loop.add_continue("cont")
+    loop.add_edge(inner, cont, dace.InterstateEdge())
+
+    lines = emit_python.loop_lines(emit_python.scope_of(sdfg), loop)
+    update_at = next(i for i, line in enumerate(lines) if line.strip() == "i = i + 1")
+    continued_at = next(i for i, line in enumerate(lines) if line.strip() == "continue")
+
+    assert update_at < continued_at
+    assert any(line.strip() == "continue;" for line in loop_c(loop))
+
+
+# Reproducer: Normalize.visit_Call grew a branch per call family (tactics/ir/python_text.py)
+def test_normalize_still_spells_every_call_family() -> None:
+    names = python_text.names_of(dace.SDFG("calls"))
+    cases = [
+        "x = int_floor(a, b)",
+        "x = ceiling(a)",
+        "x = int_ceil(a, b)",
+        "x = Max(a, b)",
+        "x = sqrt(a)",
+        "x = iround(a)",
+    ]
+    for code in cases:
+        assert python_text.python(code, names)
+    assert python_text.python("x = Max(a, b)", names) == ["x = max(a, b)"]
+    assert python_text.python("x = iround(a)", names) == ["x = int(round_half_away(a))"]

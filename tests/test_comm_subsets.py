@@ -7,18 +7,17 @@ import dace
 from comm_rank_programs import halo_in_place, halo_stencil
 from dace.libraries.comm.nodes import Waitall
 from dace.sdfg import nodes
+from helpers import canonical_session_of
 
 from tactics.ir.comm import CommClass, Place, comm_class
 from tactics.ir.introspect import Row
 from tactics.records import MoveStatus
-from tactics.session import Session
+from tactics.stages.categories import MoveName
 from tactics.stages.lib_motion import accessed, plan_lib_motion
-from tactics.stages.moves import SPLIT_DOALL
 
 
 def canonical_halo() -> tuple[dace.SDFG, Row]:
-    session = Session(halo_in_place.to_sdfg(simplify=True))
-    session.canonicalize()
+    session = canonical_session_of(halo_in_place)
     (wait,) = [Row(n, s) for n, s in session.sdfg.all_nodes_recursive() if isinstance(n, Waitall)]
     return session.sdfg, wait
 
@@ -55,22 +54,16 @@ def test_the_wait_crosses_the_interior_update_but_not_the_boundary_one_and_names
     assert isinstance(refused, str) and "reads ap[" in refused and "(the call: ap[" in refused, refused
 
 
-def canonical_stencil() -> Session:
-    session = Session(halo_stencil.to_sdfg(simplify=True))
-    session.canonicalize()
-    return session
-
-
 def test_split_doall_is_listed_at_both_received_rows_and_two_cuts_leave_an_interior_with_plain_bounds() -> None:
-    session = canonical_stencil()
-    listed = session.list_moves(SPLIT_DOALL)
+    session = canonical_session_of(halo_stencil)
+    listed = session.list_moves(MoveName.SPLIT_DOALL)
     # the stencil's map 1:N+1 is normalized to 0:N, so the received rows ap[0] and ap[N+1] cut at 1 and N - 1
     assert sorted(tuple(move.at.values()) for move in listed) == [("1",), ("N - 1",)], listed
 
-    first = session.list_moves(SPLIT_DOALL)[0]
-    assert session.apply_move(SPLIT_DOALL, first.labels, at=first.at).status is MoveStatus.APPLIED
-    (second,) = [move for move in session.list_moves(SPLIT_DOALL) if move.at != first.at]
-    assert session.apply_move(SPLIT_DOALL, second.labels, at=second.at).status is MoveStatus.APPLIED
+    first = session.list_moves(MoveName.SPLIT_DOALL)[0]
+    assert session.apply_move(MoveName.SPLIT_DOALL, first.labels, at=first.at).status is MoveStatus.APPLIED
+    (second,) = [move for move in session.list_moves(MoveName.SPLIT_DOALL) if move.at != first.at]
+    assert session.apply_move(MoveName.SPLIT_DOALL, second.labels, at=second.at).status is MoveStatus.APPLIED
     bounds = [
         str(bound)
         for node, _ in session.row_index().values()

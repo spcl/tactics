@@ -1,7 +1,5 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
-# pyright: reportInvalidTypeForm=false
 """The performance defaults: a plain ``get_performance`` only checks correctness at the small check sizes, and
 measure is asked for explicitly (``half`` at half the run's preset, ``full`` at it, as ``score`` grades)."""
 
@@ -14,6 +12,7 @@ from typing import Any, cast
 import dace
 import numpy as np
 import pytest
+from helpers import canonical_session_of, doubled
 from pydantic import ValidationError
 
 from tactics import bench_data, server
@@ -31,14 +30,6 @@ from tactics.stages.authored import AuthoredMove
 from tactics.stages.canonicalize import Targets
 from tactics.stages.performance import Reference
 from tactics.wire import TOOLS, GetPerformance, Measure
-
-N = dace.symbol("N", dtype=dace.int64)
-
-
-@dace.program
-def doubled(a: dace.float64[N], b: dace.float64[N]) -> None:
-    for i in dace.map[0:N]:
-        b[i] = 2.0 * a[i] + 1.0
 
 
 def test_measure_defaults_to_correctness_and_spells_all_three_modes() -> None:
@@ -229,9 +220,7 @@ def test_a_correctness_and_a_full_time_leave_the_other_buckets_alone(tmp_path: P
 
 
 def doubled_session(tmp_path: Path) -> Session:
-    sut = Session(doubled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": 8})
-    sut.canonicalize()
-    return sut
+    return canonical_session_of(doubled, tmp_path, {"N": 8})
 
 
 # Reproducer: the default get_performance had no correctness-only path (tactics/session.py correctness,
