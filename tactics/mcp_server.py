@@ -2,10 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The tactics tools as an MCP server over one kernel's session.
 
-Every tool of :data:`tactics.wire.TOOLS` the session serves is listed with the JSON schema its pydantic model gives
-and the MCP annotations of its effect. A call is validated by that model and runs in a :class:`SessionProcess`, the
-isolated session the HPCAgent-Bench judge runs too. ``tactics-mcp KERNEL`` serves a bench kernel over stdio.
-"""
+Every served tool of :data:`tactics.wire.TOOLS` is listed with the schema of its pydantic model. A call runs in a
+:class:`SessionProcess`. ``tactics-mcp KERNEL`` serves a bench kernel over stdio."""
 
 from __future__ import annotations
 

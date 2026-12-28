@@ -1,10 +1,9 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The tools of the ``schedule`` phase (``TACTICS_SYNC_MODE=manual``): ``list_schedule_moves`` and
-``apply_schedule_move`` on a :class:`~tactics.session.Session`. The moves and their static check are
-:mod:`tactics.stages.schedule`'s. This module lists them per kernel, gates them, runs the stress check and records
-each applied move as a change of the session, which ``rollback``, ``undo_phase`` and a journal's replay take back or
-repeat like any other."""
+"""The tools of the ``schedule`` phase (``TACTICS_SYNC_MODE=manual``).
+
+:mod:`tactics.stages.schedule` holds the moves and their static check. This module lists, gates and stress-checks them
+    and records each as a change that ``rollback`` and replay handle."""
 
 from __future__ import annotations
 
@@ -100,10 +99,9 @@ def item_moves(name: str, label: str, item: Item) -> list[ScheduleMove]:
 
 
 def list_schedule_moves(session: Session, kind: str | None = None, scope: str | None = None) -> list[ScheduleMove]:
-    """The schedule moves of every kernel the phase is open to, or of ``scope``. Of ``kind`` or every kind. A listed
-    move is a candidate: :func:`apply_schedule_move` checks it.
+    """The candidate schedule moves of the open kernels, or of ``scope``. :func:`apply_schedule_move` checks them.
 
-    :raises ValueError: ``scope`` names no kernel, or one the phase is not open to."""
+    :raises ValueError: ``scope`` is no open kernel."""
     kernels = session.kernels()
     if scope is not None and scope not in kernels:
         raise ValueError(unknown_kernel((scope,), kernels))
@@ -136,15 +134,11 @@ def apply_schedule_move(
     verify: StressMode = StressMode.STRESS,
     check: CheckData | None = None,
 ) -> MoveResult:
-    """Apply one schedule move to kernel ``scope``'s scheduled body (``rollback``: take the last change back). It is
-    refused, with nothing changed, when its label or arguments do not fit, when :func:`check_happens_before` finds a
-    race in the body it leaves, or, with ``verify`` stress and ``check`` data, when the program it leaves does not
-    reproduce the serial schedule's outputs in each of :data:`STRESS_RUNS` runs at the check sizes, by the comparison
-    :func:`stress_check` names in the answer.
+    """Apply one schedule move to kernel ``scope``. ``rollback`` takes the last one back. It is refused when the
+    arguments do not fit, a race remains, or the stress check fails.
 
-    :param because: Why the ordering stays correct: a schedule move is assumed (:data:`ASSUMED_KINDS`), so the
-        agent asserts it, and a move without it is refused.
-    :param check: The check sizes' data. ``None`` (a journal's repeat) runs no stress check."""
+    :param because: Why the ordering stays correct. A schedule move is assumed and needs it.
+    :param check: The data at check sizes. ``None`` (a replay) skips the stress check."""
     names = tuple(labels)
     if session.sync_mode is not SyncMode.MANUAL:
         why = Refused(
@@ -216,8 +210,7 @@ def apply_schedule_move(
 
 @dataclass(frozen=True, slots=True)
 class Runs:
-    """What :func:`program_runs` ran: each run's output digest and, when kept, the buffers it left, and the check's
-    reference laid out as the program takes its arguments."""
+    """The result of :func:`program_runs`: a digest per run, the kept buffers and the reference."""
 
     digests: list[str]
     buffers: list[dict[str, np.ndarray]]
@@ -227,8 +220,7 @@ class Runs:
 def program_runs(
     session: Session, edits: tuple[ScheduleEdit, ...], check: CheckData, runs: int, keep: bool
 ) -> Runs | str:
-    """``runs`` runs of the program with the schedule ``edits``, at the check sizes, built on a trial, each run's
-    buffers kept when ``keep``, or why it did not build or run."""
+    """Run the program with ``edits`` ``runs`` times on a trial, or say why it fails."""
     trial = session.trial()
     trial.schedule, trial.sizes, trial.codegen = edits, dict(check.sizes), Codegen.FIRST
     # the trial links the session's prebuilt kernels otherwise, so both schedules would run the same libraries
@@ -250,8 +242,7 @@ def program_runs(
 
 
 def serial_key(session: Session, check: CheckData) -> tuple[object, ...]:
-    """What the serial schedule's runs depend on: the program version, the persistent kernels, the check sizes, the
-    check inputs and the sources the agent wrote."""
+    """Everything the serial schedule's runs depend on."""
     written = hashlib.sha256()
     for name in sorted(session.builds):
         build = session.builds[name]
@@ -269,8 +260,7 @@ def serial_key(session: Session, check: CheckData) -> tuple[object, ...]:
 
 
 def serial_runs(session: Session, check: CheckData) -> SerialRuns | str:
-    """The serial schedule's runs (no schedule move, DaCe's syncs on stream 0), run twice and kept on the session
-    while :func:`serial_key` stays, or why they cannot serve as the stress check's oracle."""
+    """The serial schedule's runs, made twice and cached while :func:`serial_key` stays, or why they are no oracle."""
     key = serial_key(session, check)
     if session.serial_runs is not None and session.serial_runs.key == key:
         return session.serial_runs
@@ -300,16 +290,14 @@ ORACLE_TEXT: dict[StressOracle, str] = {
 
 @dataclass(frozen=True, slots=True)
 class Stress:
-    """What the stress check found: why it refused the schedule (empty: it passed), and the comparison it used
-    (``None``: the serial schedule gave none)."""
+    """The result of the stress check: why it refused (empty: passed) and the comparison used."""
 
     refusal: str
     oracle: StressOracle | None
 
 
 def stress_check(session: Session, edits: tuple[ScheduleEdit, ...], check: CheckData) -> Stress:
-    """The stress check of the program with the schedule ``edits``: it must build, run and, in every one of
-    :data:`STRESS_RUNS` runs, match the serial schedule (:func:`serial_runs`) by the oracle the serial runs set."""
+    """The program with ``edits`` must build, run and match the serial runs :data:`STRESS_RUNS` times."""
     serial = serial_runs(session, check)
     if isinstance(serial, str):
         return Stress(serial, None)

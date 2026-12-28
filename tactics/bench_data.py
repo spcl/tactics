@@ -1,7 +1,6 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What a session takes from the bench: the kernel, its inputs and references at the graded, check and half sizes, and
-the sizes the data binds."""
+"""What a session takes from the bench: kernel, inputs, references and sizes."""
 
 from __future__ import annotations
 
@@ -29,14 +28,12 @@ CHECK_RUNG = "S"
 #: Timed calls of a half ``get_performance``: one, after the correctness run :func:`time_program` always does.
 HALF_REPS = 1
 
-#: What a half ``get_performance`` measures on: the bench's inputs at half the session's sizes, the reference over
-#: them, and the sizes it binds.
+#: The data of a half ``get_performance``: inputs, reference and sizes at half.
 HalfBundle = tuple[dict[str, np.ndarray], Reference | None, dict[str, SymbolValue]]
 
 #: The factor the half measure scales the integer sizes by (the bench's ``scaled_sizes``).
 HALF_FACTOR = 0.5
-#: The bench config key that points an ML kernel's PyTorch reference at a KernelBench checkout. A pip install of the
-#: bench does not ship the submodule.
+#: The bench config key for the KernelBench checkout of an ML kernel's PyTorch reference.
 KERNELBENCH_DIR_KEY = "ml.kernelbench_dir"
 
 
@@ -55,11 +52,10 @@ class Setup(Record):
 
 
 def bench_data(setup: Setup, sizes: Mapping[str, int] | None = None) -> tuple[dict[str, np.ndarray], Reference]:
-    """The bench's inputs at ``setup``'s preset, and its reference outputs with the grading tolerance. Raises
-    ``ReferenceUnavailable`` when the bench has none for this kernel.
+    """The bench inputs and reference outputs with tolerance at the preset of ``setup``.
 
-    :param sizes: Integer sizes of the rung the data is drawn at instead of the rung's own (a half measure's scaled
-        sizes). The rung still decides the draw around them."""
+    :param sizes: Integer sizes to draw at instead of the rung's own.
+    :raises ReferenceUnavailable: The bench has no reference for this kernel."""
     from hpcagent_bench.frameworks.test import kernel_tolerances
     from hpcagent_bench.numerical_oracle import compiled_reference
     from hpcagent_bench.plugin_api import ReferenceUnavailable, contracted_extents, grade_eps
@@ -79,9 +75,8 @@ def bench_data(setup: Setup, sizes: Mapping[str, int] | None = None) -> tuple[di
         raise ReferenceUnavailable(f"{setup.kernel}: the bench has no reference outputs: {err}{hint}") from err
     datatype = graded_datatype(kernel.spec, setup.datatype)
     rtol, atol = kernel_tolerances(kernel.spec, datatype)
-    # the judge's l comes from a write probe of the oracle (contracted_extents(..., written=probe_mask)); without the
-    # probe, l is the declared chain length or the contracted extent, which the probe only changes for partly written
-    # outputs
+    # The judge takes ``l`` from a write probe. Without it ``l`` is the declared or contracted length, which differs
+    # only for partly written outputs.
     rule = ProgramRule(
         kernel.spec,
         contracted_extents(kernel.spec, data),
@@ -92,9 +87,7 @@ def bench_data(setup: Setup, sizes: Mapping[str, int] | None = None) -> tuple[di
 
 
 def reference_sources(kernel_name: str) -> tuple[str, ...]:
-    """The kernel's references an agent can read, which no example of a request may copy: the NumPy reference
-    (``<module>_numpy.py``, when the kernel has one) and the C and C++ ``*_reference.<ext>`` staged in the agent's
-    folder."""
+    """The reference sources an agent can read. No request example may copy them."""
     from hpcagent_bench.categories import Language as BenchLanguage
     from hpcagent_bench.harness.agent import starting_source
     from hpcagent_bench.spec import numpy_reference_path
@@ -106,18 +99,15 @@ def reference_sources(kernel_name: str) -> tuple[str, ...]:
 
 
 def size_rung(preset: str) -> str:
-    """The rung a session of the judge's ``preset`` token runs on: a fuzzed token (``XL+fuzz``, ``fuzzed``) draws its
-    sizes around a rung, and a session measures on that rung."""
+    """The rung of the judge's ``preset``. A fuzzed preset draws sizes around a rung."""
     from hpcagent_bench.plugin_api import parse_preset
 
     return str(parse_preset(preset).anchor.text)
 
 
 def session_preset(preset: str) -> str:
-    """The token a session of the judge's resolved ``preset`` starts from: ``resolve_preset`` leaves a fuzzed token
-    as the bare ``fuzzed`` and moves its rung into the ``fuzz.anchor`` override, which a spawned session process does
-    not see, so ``fuzzed`` gets that rung back (``L+fuzz``). Every other token is kept. Call it in the judge's
-    process, as the bench reads the rung of a fuzzed run (``hpcagent_bench.harness.service.profile_size``)."""
+    """The preset token of a session. A spawned process loses the fuzz anchor, so ``fuzzed`` gets its rung back. Call it
+    in the judge process."""
     from hpcagent_bench import config
     from hpcagent_bench.categories import Preset
     from hpcagent_bench.plugin_api import FUZZ_SUFFIX
@@ -149,10 +139,9 @@ def distributed_arguments(short_name: str) -> frozenset[str]:
 def bench_draw(
     setup: Setup, sizes: Mapping[str, int] | None = None
 ) -> tuple[CorpusKernel, dict[str, Any], dict[str, np.ndarray]]:
-    """The bench's data at ``setup``'s preset as the generator returns it, and the program's inputs from it, each
-    under the name the program gives it: no reference is run.
+    """The bench data as the generator returns it and the program inputs. No reference runs.
 
-    :param sizes: As :func:`bench_data`'s."""
+    :param sizes: As for :func:`bench_data`."""
     from hpcagent_bench.categories import Preset
     from hpcagent_bench.frameworks.benchmark import Benchmark
 
@@ -174,8 +163,7 @@ def bench_draw(
 def with_closure(
     setup: Setup, session: Session, drawn: tuple[dict[str, np.ndarray], Reference]
 ) -> tuple[dict[str, np.ndarray], Reference]:
-    """``drawn``, the bench's inputs and reference, with the program's closure arrays added to a copy of the inputs.
-    The inputs are kept on ``session`` for kernel probes."""
+    """``drawn`` with the closure arrays of the program added. The inputs stay on ``session`` for kernel probes."""
     inputs, reference = drawn
     inputs = inputs | closure_inputs(required_kernel(setup.kernel).program(), session.sdfg)
     session.keep_bench_inputs(inputs)
@@ -183,9 +171,8 @@ def with_closure(
 
 
 def session_data(setup: Setup, session: Session) -> tuple[dict[str, np.ndarray], Reference]:
-    """The data ``session``'s whole program runs on. Binds the sizes that come from it. Only code that runs needs it,
-    so a read never waits for the reference. Call it after canonicalization: that promotes a scalar input to a
-    symbol."""
+    """The data of the whole program. It binds sizes from the data. Call it after canonicalization, which promotes
+    scalar inputs to symbols."""
     inputs, reference = with_closure(setup, session, bench_data(setup))
     session.sizes = session.sizes | symbol_inputs(session.sdfg, inputs)
     keep_check_rung(setup, session)
@@ -201,15 +188,12 @@ def keep_check_rung(setup: Setup, session: Session) -> None:
 
 
 def check_rung_sizes(kernel: CorpusKernel, session: Session, inputs: dict[str, np.ndarray]) -> dict[str, SymbolValue]:
-    """:attr:`~tactics.session.Session.sizes` at :data:`CHECK_RUNG`: ``inputs`` decides, then the rung, and what
-    neither names keeps the session's value."""
+    """The sizes at :data:`CHECK_RUNG`. ``inputs`` wins over the rung, and the session fills the rest."""
     return session.sizes | preset_sizes(kernel, CHECK_RUNG) | symbol_inputs(session.sdfg, inputs)
 
 
 def check_data(setup: Setup, session: Session) -> CheckData:
-    """What ``apply_moves`` checks its program on: the bench's data at :data:`CHECK_RUNG`, and the sizes it binds.
-    The draw and its reference are made once per session (:attr:`~tactics.session.Session.check_draw`). The closure
-    arrays and the sizes follow the program."""
+    """The data ``apply_moves`` checks on, at :data:`CHECK_RUNG`. Drawn once per session."""
     if session.check_draw is None:
         session.check_draw = bench_data(setup.model_copy(update={"preset": CHECK_RUNG}))
     inputs, reference = with_closure(setup, session, session.check_draw)
@@ -217,9 +201,7 @@ def check_data(setup: Setup, session: Session) -> CheckData:
 
 
 def half_scaled(setup: Setup) -> ScaledSizes:
-    """The bench's :func:`~hpcagent_bench.numerical_oracle.scaled_sizes` of ``setup``'s rung at :data:`HALF_FACTOR`:
-    the scaled integer sizes (declared trip counts and config knobs keep their rung value), or the bench's reason
-    the kernel is not scaled down."""
+    """The integer sizes of the rung at :data:`HALF_FACTOR`, or the bench's reason not to scale the kernel."""
     # hpcagent_bench is the optional 'bench' extra: importing tactics must never load it, hence deferred
     from hpcagent_bench.numerical_oracle import scaled_sizes
 
@@ -227,10 +209,9 @@ def half_scaled(setup: Setup) -> ScaledSizes:
 
 
 def half_sizes(setup: Setup) -> dict[str, int]:
-    """The integer sizes of ``setup``'s rung at half (:func:`half_scaled`).
+    """The half sizes of the rung (:func:`half_scaled`).
 
-    :raises ValueError: The bench refuses to scale this kernel down. Its reason is in the message. Measure
-        correctness only (the default) or time this run's sizes (``measure="full"``) instead."""
+    :raises ValueError: The bench cannot scale the kernel down. The message says why."""
     scaled = half_scaled(setup)
     if scaled.refusal:
         raise ValueError(
@@ -242,9 +223,8 @@ def half_sizes(setup: Setup) -> dict[str, int]:
 
 
 def half_availability(setup: Setup) -> str:
-    """Whether ``measure=half`` is available for ``setup``'s kernel, and the bench's reason when it is not, from the
-    manifest alone (no build, no probe), so every ``get_cpf`` answer, the call an agent starts with, says it. Empty
-    when the kernel has no corpus kernel to judge."""
+    """Why ``measure=half`` is unavailable for the kernel, or empty. It reads only the manifest, so ``get_cpf`` can
+    always say it."""
     if corpus_kernel(setup.kernel) is None:
         return ""
     scaled = half_scaled(setup)
@@ -257,13 +237,10 @@ def half_availability(setup: Setup) -> str:
 
 
 def half_data(setup: Setup, session: Session) -> HalfBundle:
-    """What a half ``get_performance`` measures: the bench's data at half the session's preset sizes, the reference
-    over it, and the sizes it binds. The draw and its reference are made once per session
-    (:attr:`~tactics.session.Session.half_draw`). The closure arrays and the sizes follow the program. A session that
-    has not loaded its own data yet gets its check sizes here, so the kernels are probed under the oracle's time cap
-    (:func:`~tactics.stages.kernel.bounded_probe`) on the first call too.
+    """The data of a half ``get_performance``, drawn once per session. A session without data gets check sizes first, so
+    the probes keep the oracle time limit.
 
-    :raises ValueError: The bench refuses to scale this kernel (:func:`half_sizes`)."""
+    :raises ValueError: The bench cannot scale the kernel."""
     half = half_sizes(setup)
     if session.half_draw is None:
         session.half_draw = bench_data(setup, half)
@@ -275,10 +252,8 @@ def half_data(setup: Setup, session: Session) -> HalfBundle:
 
 
 def symbol_inputs(sdfg: dace.SDFG, inputs: dict[str, np.ndarray]) -> dict[str, SymbolValue]:
-    """The numeric scalars ``initialize()`` returns that the program reads as symbols and never as data.
-    Canonicalization promotes them to symbols and only sizes bind a symbol, so each becomes one, a float kept a float.
-    The data's value wins over the preset's, since a preset may name a nominal count the data does not have, and the
-    arrays take the data's size."""
+    """The numeric scalars of ``initialize()`` that the program reads only as symbols. The data value wins over the
+    preset."""
     free = {str(s) for s in sdfg.free_symbols}
     return {
         name: value.item()
@@ -288,11 +263,8 @@ def symbol_inputs(sdfg: dace.SDFG, inputs: dict[str, np.ndarray]) -> dict[str, S
 
 
 def closure_inputs(program: DaceProgram, sdfg: dace.SDFG) -> dict[str, np.ndarray]:
-    """The arrays ``program`` computed when it was parsed, which ``sdfg`` takes as arguments: DaCe evaluates a
-    subscripted NumPy call on constants (cp2k_density_matrix_trs4's ``np.arange(3, dtype=np.int64)[None, :]``) once,
-    at parse time, and passes the result in as a closure array. Only the program holds its value, and the bench's
-    inputs do not name it: left out, it would be zero-filled with the outputs and the program would run on zeros.
-    ``program`` must have been parsed (``to_sdfg``), as :func:`~tactics.server.started_session` does."""
+    """The arrays that ``program`` computed at parse time and passes to ``sdfg`` as arguments. The bench inputs do not
+    name them, so they would be zero. ``program`` must have been parsed."""
     return {
         name: np.asarray(value)
         for name, value in program.__sdfg_closure__().items()

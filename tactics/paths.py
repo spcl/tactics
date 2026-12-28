@@ -10,7 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def module_from_file(name: str, path: Path) -> ModuleType:
-    """The Python file ``path`` run as the module ``name``, which ``sys.modules`` does not hold.
+    """Run the file ``path`` as module ``name`` without adding it to ``sys.modules``.
 
     :raises ImportError: ``path`` has no Python suffix."""
     spec = importlib.util.spec_from_file_location(name, path)

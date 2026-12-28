@@ -1,11 +1,9 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The environment variables Tactics reads, as typed settings. An empty variable counts as unset.
+"""The environment variables of Tactics as typed settings. Empty counts as unset.
 
-:class:`TacticsSettings` is read on each call, so a variable set while a session runs takes effect. The build tools
-of :class:`tactics.build.toolchain.ToolchainSettings` are read once, when that module is imported. ``wire.py``
-reads its variables through ``os.environ``, and the plugin's ``judge_answers.py`` takes them as arguments.
-"""
+:class:`TacticsSettings` is read on each call. :class:`tactics.build.toolchain.ToolchainSettings` is read once at
+    import."""
 
 from __future__ import annotations
 
@@ -15,9 +13,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class TacticsSettings(BaseSettings):
-    """``TACTICS_*``: the commit a replay report names, the catalogue of authored moves, the folder a
-    judge takes other catalogues from, and the directory a sealed
-    session keeps open to agent code."""
+    """The ``TACTICS_*`` variables: report commit, move catalogue, catalogue root and the folder a seal keeps open."""
 
     model_config = SettingsConfigDict(env_prefix="TACTICS_", env_ignore_empty=True, extra="ignore", frozen=True)
 

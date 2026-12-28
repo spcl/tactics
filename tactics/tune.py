@@ -21,8 +21,7 @@ from tactics.stages.moves import size_arguments
 from tactics.stages.performance import Reference
 from tactics.wire import MAX_TUNED_VALUES, MIN_TUNED_VALUES
 
-#: The moves :func:`tune_move` tries at several sizes, each in the sizes argument it takes
-#: (:func:`~tactics.stages.moves.size_argument`): tile sizes or vector lanes.
+#: The moves that :func:`tune_move` tries at several sizes.
 TUNABLE = frozenset({MoveName.TILE_DOALL, MoveName.TILE_FOR, MoveName.VECTORIZE_DOALL})
 
 #: Early-stop slowdown factor for :func:`tune_move` trials to abort runaway configurations.
@@ -31,15 +30,12 @@ TUNE_SLOWER_STOP = 5.0
 #: Seconds over its run a measured child gets for its init, its checked call and process start.
 TUNE_START_MARGIN_S = 30.0
 
-#: Seconds the sizes of one :func:`tune_move` call may take together. A size that would start later is skipped and
-#: named, so the call answers with what it measured instead of running into the tool's own timeout.
+#: The seconds one call may spend on all sizes. Later sizes are skipped and named, so the call still answers.
 TUNE_BUDGET_S = 600.0
 
 
 def size_limit(now: TunedValue) -> float | None:
-    """Seconds one measured child of a tuned size may run: its first call at :data:`TUNE_SLOWER_STOP` times the program
-    as it stands, then the timed calls (at most :data:`~tactics.build.arena.TIMED_BUDGET_S`) and a margin. ``None``
-    (no limit of its own) when the program as it stands has no time to compare with."""
+    """The time limit of one measured size, or ``None`` when the current program has no time."""
     if now.time_us is None or now.correct is not True:
         return None
     return TUNE_SLOWER_STOP * now.time_us / US_PER_S + TIMED_BUDGET_S + TUNE_START_MARGIN_S
@@ -56,9 +52,8 @@ def stopped_reason(limit: float, now: TunedValue, budget_bound: bool) -> str:
 
 
 def fastest_beating(tried: Sequence[TunedValue]) -> int | None:
-    """The index of the fastest correct measured value that is faster than the program as it stands (``tried[0]``) by
-    more than :data:`~tactics.session.GUARD_MARGIN`, or ``None``: an incorrect or failed program never wins, and neither
-    does a win within the timing noise."""
+    """The fastest correct value that beats the current program by more than :data:`~tactics.session.GUARD_MARGIN`, or
+    ``None``."""
     now = tried[0]
     if now.time_us is None or now.correct is not True:
         return None
@@ -83,15 +78,12 @@ def tune_move(
     codegen: Codegen = Codegen.FIRST,
     scope: str | None = None,
 ) -> TuneResult:
-    """Measure the program with the move ``kind`` on ``labels`` (in kernel ``scope``, as
-    :meth:`~tactics.session.Session.apply_move`) at each of ``values`` (the sizes argument the kind takes: tile sizes,
-    lanes, or a block), and as it stands: each value is applied, measured at the full size (as ``get_performance`` with
-    measure full), and taken back. A value the move refuses, or whose program fails validation, is reported and the others still run. The
-    fastest correct value that beats the program as it stands by more than :data:`~tactics.session.GUARD_MARGIN` is then
-    applied again and marked ``kept``. With none, the program ends as it was. Either way the labels are those a session
-    that applies only the kept value hands out, and the rollback history is the agent's own.
+    """Measure the move ``kind`` at each of ``values`` and the program as it stands, then keep the best.
 
-    :raises RuntimeError: The kept value, which applied and was taken back, does not apply again."""
+    Each value is applied, measured at full size and taken back. A failed value is reported. The fastest one that beats
+    the current program is applied again and marked ``kept``. Labels and undo history are as if only that move ran.
+
+    :raises RuntimeError: The kept value does not apply again."""
     names = tuple(labels)
     if kind not in TUNABLE or not MIN_TUNED_VALUES <= len(values) <= MAX_TUNED_VALUES:
         reason = (
@@ -177,10 +169,7 @@ def tuned_value(
 
 
 def forget_stopped_verdicts(session: Session, limit: float) -> None:
-    """Drop the kernel verdicts the :func:`run_limit` of ``limit`` seconds cut short: the builds are shared with
-    every trial, and a later measurement under the full limit must check those kernels again and never read the
-    timeout. Checkpoints hold their own copies of the builds, so their stale timeouts go too: a later ``undo`` must
-    not resurrect a verdict this call dropped."""
+    """Drop kernel verdicts that the limit cut short, from trials and checkpoints too, so no timeout is read later."""
     for build in [*session.builds.values(), *session.first_builds.values()]:
         if build.verdict is not None and timeout_reached(build.verdict.timeout_s, limit):
             build.verdict = None

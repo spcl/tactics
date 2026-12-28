@@ -1,12 +1,10 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``POST /tactics/<tool>``: the judge half of every Tactics tool. Each episode's kernel is served by its own
-session process (:mod:`tactics.server`), so the judge's threads never fork and a crash ends that process only.
-A tool in the wire table that the session does not serve answers 501. A session that cannot start is the judge's fault
-(500, :data:`JUDGE_FAULT_CAUSE`); 400 is the agent's own call, one that crashed its session included; 503 is a call
-that ran out of its budget and goes on when repeated. Moves are journaled on disk before they are answered, so none
-of these loses one, nor does a judge restart; a journal that cannot be read or repeated is a judge fault, never a
-program without the agent's moves."""
+"""``POST /tactics/<tool>``: the judge side of every Tactics tool.
+
+Each episode kernel has its own session process (:mod:`tactics.server`). Unserved tools answer 501. A session that
+cannot start is a judge fault (500), a bad call is 400 and a timeout is 503. Moves are journaled before the answer, so
+none is lost."""
 
 import contextlib
 import sys
@@ -69,20 +67,16 @@ from tactics.wire import CALL_REPORT, IDENTITY, MCP_PATH, ROUTE, TOOLS
 #: What a tool that needs no device holds instead of a slot.
 NO_SLOT = contextlib.nullcontext(object())
 
-#: Body fields stripped before a tool's arguments are validated: the transport's identity plus the bench's call
-#: report; never a tool argument. A module constant, so no call builds the union anew.
+#: Body fields to strip before validation: the transport identity and the bench call report.
 STRIPPED = IDENTITY | CALL_REPORT
 
-#: Seconds an unused episode keeps its processes and data; its journal stays. Above any one call's time (client
-#: timeout, or budget and stop grace), or a running call's episode could get a second session beside it.
+#: Seconds until an unused episode drops its processes. It exceeds any single call. The journal stays.
 SESSION_IDLE_S = 3600.0
 
 
 class Episode:
-    """One episode's session processes by kernel name. A session answers one call at a time over its pipe, so
-    ``lock`` serializes the episode's calls (an agent may send several at once), and ``measuring`` lets one of its
-    measuring calls queue for a device slot. ``orphans`` keeps, per kernel, a finished change whose client had left, so
-    that the client's retry reads the answer instead of repeating the change."""
+    """The session processes of one episode. ``lock`` serializes calls, ``measuring`` queues one measuring call and
+    ``orphans`` keeps a finished change for a client's retry."""
 
     __slots__ = ("lock", "measuring", "orphans", "sessions", "settings")
 
@@ -109,7 +103,7 @@ SHARED_ROOT_REFUSAL = (
 
 
 def episode_root(episode_id: str) -> Path:
-    """The folder ``episode_id`` writes, never the shared root; an empty id passes, for the store to refuse.
+    """The folder that ``episode_id`` writes.
 
     :raises ValueError: The episode has no folder of its own."""
     root = agent_root(episode_id)
@@ -126,8 +120,7 @@ def episode_root(episode_id: str) -> Path:
 
 
 def episode_of(episode_id: str) -> Episode:
-    """The state of ``episode_id``'s attempt: a relaunched attempt has a new folder and starts anew. An empty id stays
-    empty, for the store to refuse."""
+    """The state of this attempt. A relaunch gets a new folder and starts fresh."""
     return EPISODES.get(episode_id and f"{episode_id}@{episode_root(episode_id)}")
 
 
@@ -138,9 +131,9 @@ def journal_file(episode_id: str, kernel: str, log: str = "journal") -> Path:
 
 
 def journal_of(episode_id: str, kernel: str) -> list[Call]:
-    """The changes that made ``kernel``'s program, in order; none before the first.
+    """The changes that made the kernel's program, in order.
 
-    :raises LookupError: There is a journal and it cannot be read."""
+    :raises LookupError: The journal cannot be read."""
     file = journal_file(episode_id, kernel)
     try:
         return [JOURNAL_LINE.validate_json(line) for line in file.read_text("utf-8").splitlines()]
@@ -151,9 +144,7 @@ def journal_of(episode_id: str, kernel: str) -> list[Call]:
 
 
 def call_entry(name: str, arguments: dict[str, Any], reply: Reply, tokens: object) -> CallEntry:
-    """One call as the plugin record counts it, without its arguments: its outcome, the refusal's class, whether
-    the agent forced a move past the compiler's check, and the agent's cumulative tokens when it made the call (the
-    bench sends them with every call)."""
+    """One call as the record counts it: outcome, refusal class, forced move and tokens."""
     result = reply.result
     if reply.error:
         status = "failed"
@@ -202,8 +193,7 @@ def logged_calls(episode_id: str, kernel: str) -> list[LoggedCall]:
 
 
 def keep_episode_record(episode_id: str, kernel: str, final: Final, settings: RunSettings) -> None:
-    """The plugin record of the episode so far (``docs/plugin-record.rst``), written at every finalize, since a graded
-    submission always follows one; a later write replaces it."""
+    """Write the plugin record at every finalize. A later one replaces it."""
     try:
         calls = logged_calls(episode_id, kernel)
         journal = [journal_entry(*call) for call in journal_of(episode_id, kernel)]
@@ -216,8 +206,7 @@ def keep_episode_record(episode_id: str, kernel: str, final: Final, settings: Ru
 def check_settings(settings: RunSettings) -> None:
     """Refuse a catalogue the judge does not serve.
 
-    :raises ValueError: The packet's catalogue is not below the judge's catalogue root, is no folder, or does not
-        load."""
+    :raises ValueError: The catalogue is outside the root, is no folder or does not load."""
     catalogue = settings.catalogue
     if catalogue is None:
         return
@@ -230,9 +219,7 @@ def check_settings(settings: RunSettings) -> None:
 
 
 def fix_first_call(episode: Episode, body: Mapping[str, object]) -> str | None:
-    """Fix the episode's settings at its first call; why a call is refused, or ``None``. Every setting is checked
-    before they are recorded, so a refused first call fixes none. A later call naming other settings than the first
-    did is refused: a packet fixes them for the whole run."""
+    """Fix the settings at the first call, after checking all of them. A later call with other settings is refused."""
     try:
         settings = RunSettings.parse(body).for_bench()
         if episode.settings is None:
@@ -269,8 +256,7 @@ REQUEST_LINE: pydantic.TypeAdapter[dict[str, Any]] = pydantic.TypeAdapter(dict[s
 
 
 def record_request(episode_id: str, kernel: str, arguments: dict[str, Any]) -> None:
-    """Keep a recorded transformation request whole, examples included, beside the journal: the authoring step between
-    rounds reads it there. The journal keeps it too (:func:`run_call`), so a rebuilt session holds the request."""
+    """Keep a transformation request whole beside the journal for the authoring step."""
     file = journal_file(episode_id, kernel, "requests")
     file.parent.mkdir(parents=True, exist_ok=True)
     with file.open("a", encoding="utf-8") as requests:
@@ -292,8 +278,7 @@ def locked(lock: threading.Lock, gone: threading.Event) -> bool:
 
 
 def holds_device(episode: Episode, kernel: str, name: str, episode_id: str) -> bool:
-    """Whether the call ``name`` builds or runs code: a measuring tool, or a call a rebuild has to build for. An
-    unreadable journal rebuilds, so it holds a slot too: the rebuild, not the read, decides."""
+    """Whether the call builds or runs code. An unreadable journal rebuilds, so it holds a slot too."""
     if name in MEASURING:
         return True
     session = episode.sessions.get(kernel)
@@ -320,10 +305,8 @@ def device_slot(
 
 
 def repeats_of(call: Call, reply: Reply) -> list[Call]:
-    """How a new session repeats an applied change: a written kernel passed its check and a sweep timed its winner, so
-    the repeat builds the source, or that winner, without checking or timing again; a sweep without one changed
-    nothing. A tune_move repeats as the move at the size it kept, or not at all; a get_performance that restored the
-    fastest version as its rollbacks, or not at all; an apply_moves as its moves, one by one, unchecked."""
+    """How a new session repeats a change. A tested kernel or sweep winner is built unchecked. Calls that changed
+    nothing are skipped."""
     name, arguments = call
     if name == "write_kernel":
         return [(name, {**arguments, "checked": False})]
@@ -351,10 +334,9 @@ def repeats_of(call: Call, reply: Reply) -> list[Call]:
 def session_of(
     episode: Episode, judge: Judge, kernel: str, episode_id: str, gone: threading.Event, slot: DeviceSlot | None
 ) -> SessionProcess:
-    """The kernel's session; a new one repeats the episode's changes, so it is the program the agent left. A repeat
-    measures nothing, and stops as the call that caused it does.
+    """The session of the kernel. A new one repeats the episode's changes without measuring.
 
-    :raises LookupError: The session could not start, or could not repeat a change."""
+    :raises LookupError: It cannot start or repeat a change."""
     session = episode.sessions.get(kernel)
     if session is not None and session.alive:
         return session
@@ -401,9 +383,9 @@ def run_call(
     gone: threading.Event,
     slot: DeviceSlot | None = None,
 ) -> Reply:
-    """``call`` on the kernel's session; a change whose client left keeps its answer for the retry.
+    """Run ``call`` on the kernel session. A change whose client left keeps its answer for the retry.
 
-    :raises LookupError: The session could not start or rebuild its program."""
+    :raises LookupError: The session cannot start or rebuild."""
     name, arguments = call
     # any other call means that the client moved on: the same change later is a new one
     orphan = episode.orphans.pop(kernel, None)
@@ -471,8 +453,7 @@ def outcome(judge: Judge, name: str, body: Mapping[str, object], episode_id: str
         return HTTPStatus.BAD_REQUEST, JudgeError(error=f"{name}: {refused}")
     settings = episode.settings
     assert settings is not None, "the first call fixes the settings"
-    # The slot first: a call waiting for a slot blocks nothing of its own episode. Only what builds or runs code takes
-    # one; a read or a move answers while other agents measure.
+    # Take the slot first, so a waiting call blocks nothing of its episode. Reads and moves take none.
     measuring = holds_device(episode, kernel, name, episode_id)
     with judge.client_left() as gone, device_slot(judge, episode, gone, terminal) if measuring else NO_SLOT as slot:
         if slot is None or not locked(episode.lock, gone):

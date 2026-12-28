@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The tools of the MLIR and LLVM agent (docs/design/mlir-llvm-agent.rst) on a :class:`~tactics.session.Session`: the
-agent's own pass pipeline for every CPU kernel, as text or as compiler passes applied one at a time as moves."""
+"""The tools of the MLIR and LLVM agent (docs/design/mlir-llvm-agent.rst): a pass pipeline for every CPU kernel, as text
+or as moves."""
 
 from __future__ import annotations
 
@@ -39,10 +39,8 @@ def copied_unit(unit: Path, folder: Path) -> Path:
 
 
 def set_pipeline(session: Session, ir: PipelineIr, pipeline: str) -> MoveResult:
-    """Build every kernel through the agent's own pass ``pipeline`` from now on (``ir``: ``llvm`` for ``opt
-    -passes``, ``mlir`` for ``polygeist-opt --pass-pipeline``): the LLVM and MLIR agents' one setting, undone by
-    ``rollback``. The pipeline's syntax is checked now. Each build is checked by the reference at ``performance``
-    and never proven."""
+    """Build every kernel through the agent's ``pipeline`` of ``ir`` (``llvm`` or ``mlir``). ``rollback`` undoes it.
+    Only the syntax is checked now."""
     kind = f"{ir}-pipeline"
     try:
         reason = pipeline_syntax_error(ir, pipeline_compiler(), pipeline)
@@ -84,9 +82,9 @@ def pass_units(session: Session, folder: Path) -> dict[str, Path]:
 
 
 def pass_ir(session: Session, program: PassProgram, folder: Path) -> dict[str, str]:
-    """Each CPU kernel's IR after ``program``'s moves, MLIR in the MLIR phase, LLVM after: built in ``folder``.
+    """The IR of each CPU kernel after the moves of ``program``, built in ``folder``.
 
-    :raises PipelineError: A step failed, with its output."""
+    :raises PipelineError: A step failed."""
     compiler = pipeline_compiler()
     out: dict[str, str] = {}
     for name, copy_of in pass_units(session, folder).items():
@@ -98,7 +96,7 @@ def pass_ir(session: Session, program: PassProgram, folder: Path) -> dict[str, s
 
 
 def list_pass_moves(session: Session) -> str:
-    """The moves of the agent's phase this machine's tools run, with their arguments and the pass each runs.
+    """The moves of the current phase that this machine can run.
 
     :raises PipelineError: The machine has no clang."""
     compiler = pipeline_compiler()
@@ -114,8 +112,7 @@ def list_pass_moves(session: Session) -> str:
 
 
 def apply_pass_move(session: Session, kind: str, arguments: Mapping[str, object] | None = None) -> MoveResult:
-    """Append the move ``kind`` of the agent's phase: refused when it changes no kernel's IR or a tool fails on
-    it, with the tool's output. ``rollback`` takes the last move or phase switch back."""
+    """Add the move ``kind``. It is refused when it changes no IR or a tool fails. ``rollback`` takes it back."""
     if kind == MoveName.ROLLBACK:
         return session.undo()
     program = pass_program(session)
@@ -151,9 +148,7 @@ def advance_pass_phase(session: Session) -> MoveResult:
 
 
 def view_ir(session: Session, loops: Sequence[str] = ()) -> str:
-    """One row per loop of every CPU kernel after the moves so far: ``for``/``sfor``/``par`` rows of the MLIR
-    phase with their bounds, ``loop`` rows of the LLVM phase with their header block and vector width. ``loops``
-    names rows whose IR is printed too (the whole function in the LLVM phase)."""
+    """One row per loop of every CPU kernel. ``loops`` names rows whose IR is printed too."""
     program = pass_program(session)
     compiler = pipeline_compiler()
     parts = []

@@ -12,8 +12,7 @@ except ModuleNotFoundError as missing:
 if extended is None:  # spcl's `dace`, which has the same import name
     raise ImportError(INSTALL)
 
-# Must precede any ``dace.transformation.interstate`` import: extended's canonicalize -> vectorization ->
-# interstate import cycle only resolves when ``passes`` loads first.
+# ``passes`` must load before ``dace.transformation.interstate``, or DaCe's import cycle fails.
 import dace.transformation.passes  # noqa: F401
 
 # Public re-exports use the ``as`` form, so Sphinx documents each name once, where it is defined.

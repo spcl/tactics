@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The plugin record of an episode (``docs/plugin-record.rst``): its shape, written by the judge route for an agent and
-by the tuner columns for themselves. No bench import: each writer passes the bench's own ``keep``."""
+"""The plugin record of an episode (``docs/plugin-record.rst``). The judge route and the tuner columns write it, each
+with the bench's ``keep``."""
 
 import hashlib
 from collections.abc import Callable, Sequence
@@ -53,10 +53,8 @@ class Final(pydantic.BaseModel):
 
 
 class EpisodeRecord(pydantic.BaseModel):
-    """The record of an episode so far (``docs/plugin-record.rst``). ``reference`` says whether the reference column
-    replayed reference moves, ``None`` for every other column. ``disabled_moves``, ``agent_phases`` and
-    ``sync_mode`` are what the run fixed, as a call carries them (:meth:`~tactics.run_settings.RunSettings.parse`).
-    ``truncated`` is written only when true."""
+    """The record of an episode so far. ``reference`` is ``None`` except for the reference column. ``truncated`` is
+    written only when true."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
@@ -111,10 +109,10 @@ def episode_record(
 
 
 def keep_capped(keep: Callable[[pydantic.JsonValue], object], record: EpisodeRecord) -> None:
-    """``keep(record)``. Over the bench's cap, again without the calls that only read or measured, marked
-    ``truncated``. The journal is never shortened, and every change stays, a refused one too.
+    """``keep(record)``. Over the cap, retry without read and measure calls and mark it ``truncated``. Every change
+    stays.
 
-    :raises ValueError: The record is over the cap even so."""
+    :raises ValueError: Still over the cap."""
     try:
         keep(record.data())
     except ValueError:
