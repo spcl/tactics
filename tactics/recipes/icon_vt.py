@@ -35,7 +35,7 @@ __all__ = [
 PERFECT_NEST_KINDS = ("flatten-doalls", "interchange-doall-for", "doall-fission", "hoist-invariant-guard")
 
 #: The ICON velocity_tendencies namelist flag the tuned version is built for. lextra_diffu is left out: ICON runs with it
-#: on and the bench with it off.
+#: on, and the bench in one of its three configurations.
 ICON_VT_FIXED_CONFIG: dict[str, int] = {"ldeepatmo": 0}
 
 
@@ -129,13 +129,14 @@ def next_perfect_nest_move(session: Session, depth: int) -> Move | None:
             for move in session.list_moves(kind, labels=[label]):
                 if move.labels[0] == label:
                     return move
-        # a condition per level around the doalls over cells moves into them, and the nest is perfect
+        # a condition or a value per level around the doalls over cells moves into them, and the nest is perfect
         bodies = [node.sdfg for node in state.scope_children()[row] if isinstance(node, nodes.NestedSDFG)]
         inside = {id(block) for body in bodies for block in body.all_control_flow_blocks(recursive=True)}
-        guards = [name for name, (block, _) in session.row_index().items() if id(block) in inside]
-        for guard in guards:
-            for move in session.list_moves(MoveName.SINK_INVARIANT_GUARD, labels=[guard]):
-                return move
+        within = [name for name, (obj, home) in session.row_index().items() if id(home or obj) in inside]
+        for kind in (MoveName.SINK_INVARIANT_GUARD, MoveName.SINK_INVARIANT_CODE):
+            for name in within:
+                for move in session.list_moves(kind, labels=[name]):
+                    return move
     return None
 
 
@@ -144,7 +145,7 @@ def run_perfect_nests(session: Session, depth: int = 3) -> RecipeStep:
     cells, as OpenACC collapses them): a GPU kernel over the levels alone has a hundred threads."""
     done: list[str] = []
     while (move := next_perfect_nest_move(session, depth)) is not None:
-        res = session.apply_move(move.kind, move.labels)
+        res = session.apply_move(move.kind, move.labels, container=move.container)
         if res.status is not MoveStatus.APPLIED:
             raise RuntimeError(f"listed {move.kind} {move.labels} did not apply: {res.reason}")
         done.append(f"{move.kind} {','.join(move.labels)}")

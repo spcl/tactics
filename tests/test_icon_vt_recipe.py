@@ -299,7 +299,7 @@ def fills_not_before_their_reduction(sdfg: dace.SDFG) -> list[str]:
 
 # Reproducer (never remove): hoist-invariant-guard pruned an output nothing wrote, and with it the only path from the
 # fill of levelmask to the OR into it. The fill ran last, so the extra diffusion of clipped levels never ran. The bench
-# sets lextra_diffu to 0, which switches that diffusion off, so the values did not show it.
+# had lextra_diffu at 0 in every configuration, which switches that diffusion off, so the values did not show it.
 @pytest.mark.integration
 @pytest.mark.timeout(1800)
 @pytest.mark.xdist_group("bench_vt")
