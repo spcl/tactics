@@ -1,12 +1,10 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The dynamic backstop of the manual synchronization mode (:mod:`tactics.stages.schedule`): the program built with
-the agent's schedule runs several times at the small check sizes, and every run must match the serial schedule (every
-GPU stream the default one, DaCe's syncs). A race at those sizes often passes by luck once. It rarely passes five times.
+"""The dynamic check of the manual synchronization mode: the scheduled program runs several times at check sizes and
+must match the serial schedule. A race rarely passes five times.
 
-The serial schedule runs twice. When its two runs agree bit for bit, every scheduled run must match it bit for bit
-(``bitwise``). When they differ, as a non-associative reduction or an atomic makes them, every scheduled run must
-match the serial run within the task's oracle tolerance (``tolerance``)."""
+The serial schedule runs twice. When both agree bit for bit, scheduled runs must too (``bitwise``). Else they must match
+within the oracle tolerance (``tolerance``)."""
 
 from __future__ import annotations
 
@@ -35,8 +33,7 @@ class StressOracle(Name):
 
 @dataclass(frozen=True, slots=True)
 class SerialRuns:
-    """The serial schedule's runs at the check sizes, keyed by what they depend on (:attr:`key`), and the comparison
-    every scheduled run gets: ``bitwise`` against :attr:`digest`, or ``tolerance`` against :attr:`reference`."""
+    """The serial runs at check sizes and the comparison for scheduled runs."""
 
     key: tuple[object, ...]
     oracle: StressOracle
@@ -120,9 +117,9 @@ def program_digests(
     gpu: bool,
     keep: Path | None = None,
 ) -> list[str] | str:
-    """The digests of ``runs`` runs of ``sdfg`` built linking its kernels' libraries, or why it did not build or run.
+    """The digests of ``runs`` runs of ``sdfg``, or why it did not build or run.
 
-    :param keep: A folder to save each run's buffers to (:func:`keep_run`). ``None``: none saved."""
+    :param keep: A folder for each run's buffers, or ``None``."""
     program = built_program(sdfg, out_dir, inputs, sizes)
     if isinstance(program, str):
         return program

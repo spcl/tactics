@@ -1,8 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``vectorize-doall``: DaCe's vectorizer on one top-level doall (``VectorizeMap``), every other doall left
-scalar. Its innermost maps become tiles of ``tile_sizes`` lanes for ``isa``. The body becomes tile loads, tile
-operations and tile stores, which the C view of the tree shows as the ISA's tile functions over its intrinsics."""
+"""``vectorize-doall``: DaCe's ``VectorizeMap`` on one top-level doall. Its innermost maps become tiles of
+``tile_sizes`` lanes for ``isa``, shown as intrinsic tile functions."""
 
 import copy
 from collections.abc import Sequence
@@ -38,8 +37,8 @@ ISAS: dict[str, ISA] = {
     "neon": ISA.ARM_NEON,
     "scalar": ISA.SCALAR,
 }
-#: The ISAs whose tiles the standalone C++ (CPF) cannot render: they have no inline tile functions, so their tiles
-#: would call DaCe's runtime header (``dace::tileops``), which a self-contained kernel may not.
+#: The ISAs without inline tile functions. Their tiles need DaCe's runtime header, which a self-contained kernel may
+#: not include.
 UNRENDERED = frozenset({"sve"})
 #: The lanes of a tile listed by default.
 DEFAULT_LANES = 8
@@ -69,8 +68,7 @@ def vectorize_config(isa: str, tile_sizes: Sequence[int]) -> VectorizeConfig | R
             Refusal.ARGUMENT,
         )
     lanes = tile_lanes(tile_sizes)
-    # auto is the widest ISA with tile functions the host runs (DaCe's own AUTO would pick SVE on an SVE host,
-    # which renders through the runtime header), so the kernel stays self-contained
+    # auto is the widest host ISA with tile functions. DaCe's AUTO would pick SVE, which needs the runtime header.
     target = widest_function_isa() if ISAS[isa] is ISA.AUTO else ISAS[isa]
     # the tiles are expanded: the body is the ISA's tile functions over its intrinsics, as the C view prints it
     return (
@@ -81,8 +79,7 @@ def vectorize_config(isa: str, tile_sizes: Sequence[int]) -> VectorizeConfig | R
 
 
 def shorter_than_lanes(entry: nodes.MapEntry, lanes: int) -> int | None:
-    """The innermost dimension's trip count of ``entry`` when it is a constant below ``lanes``, else ``None``: such a
-    doall fills no vector."""
+    """The constant trip count of the innermost dimension of ``entry`` when below ``lanes``, else ``None``."""
     begin, end, step = entry.map.range[-1]
     trips = symbolic.simplify((end - begin + step) // step)
     return int(trips) if trips.is_number and int(trips) < lanes else None

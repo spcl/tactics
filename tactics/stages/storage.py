@@ -1,9 +1,8 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Where a temporary lives: ``lift-transient`` moves a doall body's temporary out to the program the doall is in (one
-slab per iteration), ``privatize-transient`` moves it back, and ``set-lifetime`` sets when a temporary is allocated.
-Each wraps a dace-extended pass (``lift_transients``, ``privatize_transients``, ``set_lifetime``) and runs its
-legality check first. All three are checked moves."""
+"""Where a temporary lives: ``lift-transient`` moves a doall body's temporary out, ``privatize-transient`` moves it
+back, ``set-lifetime`` sets when it is allocated. Each wraps a dace-extended pass after its legality check. All are
+checked moves."""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -63,10 +62,8 @@ def liftable(state: SDFGState, entry: nodes.MapEntry, facts: LiftFacts) -> list[
 
 
 def lift_refusal(state: SDFGState, entry: nodes.MapEntry, container: str, facts: LiftFacts) -> str | None:
-    """Why ``container`` of a nest inside the doall at ``entry`` cannot be lifted out of it, or ``None``: the doall is
-    the outermost of its state, so each iteration's slab is its own, one nest declares it, LiftTransients can size
-    it, and the lifted shape uses only symbols constant for the whole program, since the lifted array is allocated
-    when the program starts."""
+    """Why ``container`` cannot be lifted out of the doall ``entry``, or ``None``. It needs an outermost doall, one
+    declaring nest, a size LiftTransients knows and program-constant symbols."""
     if state.entry_node(entry) is not None:
         return (
             f"{entry.map.label} sits inside another doall, whose iterations would share the lifted slabs; lift from "
@@ -136,9 +133,7 @@ def privatization_refusal(sdfg: dace.SDFG, container: str | None) -> Refused | N
 
 
 def lifetime_refusals(sdfg: dace.SDFG, container: str, lifetime: str, reasons: dict[str, str] | None) -> list[str]:
-    """Why each temporary named ``container`` in ``sdfg`` or its nests cannot take ``lifetime``. Empty when all can.
-    A nest's argument of that name is the temporary passed in, which its caller allocates. ``reasons``:
-    :func:`shape_symbol_reasons` of ``sdfg``, ``None`` for ``scope``, which checks no shape."""
+    """Why the temporaries ``container`` cannot take ``lifetime``. Empty when all can."""
     target = LIFETIMES[lifetime]
     found = [
         refusal_reason(desc, target, reasons)
@@ -163,8 +158,7 @@ def lifetime_refusal(sdfg: dace.SDFG, container: str | None, lifetime: str | Non
 
 
 def change_lifetime(sdfg: dace.SDFG, container: str, lifetime: str) -> None:
-    """Set the lifetime of every temporary named ``container``. :func:`lifetime_refusal` has accepted it. The pass
-    refuses the nests' arguments of that name, which are the temporary passed in."""
+    """Set the lifetime of every temporary ``container``. :func:`lifetime_refusal` has accepted it."""
     report = set_lifetime(sdfg, cast(LifetimeName, lifetime), [container])
     arguments = OrderedSet(
         (owner.label, container)

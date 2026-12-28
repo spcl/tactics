@@ -1,6 +1,6 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Stage 6, configuration sweep: build a kernel per compiler x FP mode x cost model, keep the fastest correct build."""
+"""Stage 6, the sweep: build a kernel per compiler, FP mode and cost model and keep the fastest correct build."""
 
 from __future__ import annotations
 
@@ -74,8 +74,7 @@ class VariantResult:
 def enumerate_cells[Tc](
     toolchains: Sequence[Tc], matrix: Callable[[Tc], Iterable[tuple[str, flags.Cell, str]]]
 ) -> list[Variant]:
-    """Every sweep cell of ``toolchains``, one per distinct flag set: ``matrix(tc)`` yields each compiler, cell
-    and toolchain name."""
+    """Every sweep cell of ``toolchains``, one per distinct flag set."""
     variants: dict[tuple[str, FpMode, tuple[str, ...]], Variant] = {}
     for tc in toolchains:
         for compiler, cell, name in matrix(tc):
@@ -107,8 +106,7 @@ def cpu_variants(compilers: Sequence[str] | None) -> list[Variant]:
 
 
 def gpu_variants(compilers: Sequence[str] | None) -> list[Variant]:
-    """The GPU cells of every compiler on PATH for this machine's GPU backend: nvcc for CUDA, hipcc for HIP.
-    ``compilers`` names one (``nvcc-13.1``, ``hipcc-6.3``) or all of a kind (``nvcc``, ``hipcc``)."""
+    """The GPU cells of every compiler for this GPU backend. ``compilers`` names one version or all of a kind."""
     backend = gpu_backend()
     exe, found = DEVICE_COMPILERS[backend].exe, discover_device_toolchains(backend)
     return enumerate_device_variants(
@@ -157,12 +155,10 @@ def select_variant(
     out_dir: Path,
     done: dict[Variant, VariantCell] | None = None,
 ) -> VariantResult:
-    """Build every variant of ``src`` under ``out_dir``, time each against the NumPy oracle at its own FP rung, and
-    return all cells with the fastest correct one as winner. A failed build is a cell without an archive. The builds
-    run in parallel, the timings one after another, so no timed run shares the machine with a compiler.
+    """Build every variant of ``src``, time each against the oracle and return all cells with the fastest correct
+    winner. Builds run in parallel, timings one by one.
 
-    :param done: Cells of an earlier sweep of the same source that was stopped. Each new cell joins them, so the next
-        sweep goes on from there."""
+    :param done: Cells of a stopped sweep of the same source, which this sweep resumes."""
     finished = done if done is not None else {}
     todo = [variant for variant in dict.fromkeys(variants) if variant not in finished]
     out_dir.mkdir(parents=True, exist_ok=True)
