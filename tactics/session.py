@@ -2691,7 +2691,7 @@ class Session:
                 move_cleanup(target, normalize_bodies=not self.finished)
                 # a copy the move made, or one the cleanup left, is a lib_copy row
                 explicit_copies(target)
-                # an interchange that builds a nest leaves its outer memlets whole (#24); fusions and the schedule
+                # an interchange that builds a nest leaves its outer memlets whole; fusions and the schedule
                 # inference read them
                 narrow_nested_memlets(target)
             # setting an implementation changes a property of the row, not the row: its label stays
