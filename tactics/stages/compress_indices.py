@@ -3,8 +3,8 @@
 """Index-set compression: store read-only integer index arrays in a smaller integer type.
 
 ``compress-indices`` keeps two bodies, the original and a clone that reads narrowed arrays. A range check on the first
-call picks the body. The choice persists. The check runs again only when an extent changes. New values at the same
-extent go unchecked: the bench keeps structural arrays fixed. ``compress-indices-assumed`` has only the narrowed body
+call picks the body. The choice persists. The check runs again only when an extent changes. The move assumes that
+the arrays hold the same values on every call, since a check per call would cost what the narrowing gains. ``compress-indices-assumed`` has only the narrowed body
 and no check."""
 
 from __future__ import annotations

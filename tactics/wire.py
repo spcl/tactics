@@ -347,8 +347,8 @@ class ApplyMove(Labeled, InScope):
         description="exit-on-convergence: the arrays watched, none for everything the loop carries. "
         "compress-indices and compress-indices-assumed (labels [], dtype): the read-only integer index "
         "arrays to narrow, all to dtype. compress-indices checks on the first call that every value fits and keeps "
-        "the original body when one does not. That check runs again only when an array's extent changes, so an array "
-        "of the same extent that holds new values later is not checked. compress-indices-assumed checks nothing and "
+        "the original body when one does not. It assumes that the arrays hold the same values on every call, and because "
+        "says why they do. That check runs again only when an array's extent changes. compress-indices-assumed checks nothing and "
         "has no other body: a value that does not fit wraps, and because says why none does.",
     )
     lifetime: Literal["scope", "program", "persistent"] | None = pydantic.Field(

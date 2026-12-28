@@ -1584,8 +1584,9 @@ SPECS: dict[str, MoveSpec] = {
     ),
     MoveName.COMPRESS_INDICES: MoveSpec(
         args=("containers", "dtype"),
-        runs="compress_index_arrays (containers: read-only integer index arrays; dtype: uint8, uint16, int8 or int16)",
-        does="index arrays are read narrowed when a range check on the first call finds that every value fits, else as they were.",
+        runs="compress_index_arrays (containers: read-only integer index arrays; dtype: uint8, uint16, int8 or int16; "
+        "because: why the arrays hold the same values on every call)",
+        does="index arrays are read narrowed when a range check on the first call finds that every value fits, else as they were. The arrays must hold the same values on every call.",
     ),
     MoveName.COMPRESS_INDICES_ASSUMED: MoveSpec(
         args=("containers", "dtype"),

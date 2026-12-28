@@ -63,9 +63,9 @@ A move changes how the program runs and keeps what it computes. Each kind says w
 - **Narrowing index arrays**: `compress-indices` takes `containers`, read-only integer index arrays, and one `dtype`
   (`uint8`, `uint16`, `int8` or `int16`). A range check on the program's first call (the untimed warmup) picks a body
   reading them narrowed when every value fits, else the original body, and nothing aborts. The check runs again only
-  when an array's extent changes: an array of the same extent that holds new values later is not checked. Float and
-  other non-integer arrays are refused. `compress-indices-assumed` checks nothing and keeps one body, so a value that
-  does not fit wraps: it needs a `because` saying why none does.
+  when an array's extent changes, so the move assumes that the arrays hold the same values on every call: it needs a
+  `because` saying why they do. Float and other non-integer arrays are refused. `compress-indices-assumed` checks
+  nothing and keeps one body, so a value that does not fit wraps: it needs a `because` saying why none does.
 
 ## How to work
 
@@ -151,7 +151,7 @@ propagate-config() config_values [algorithmic] reach=program checked: the progra
 specialize-symbol() symbol value [algorithmic] reach=program assumed: the program is built for one value of the symbol and has no body for any other.
 early-exit(for) condition [algorithmic] assumed: for i: B becomes for i: B, if condition: break. A reduction the condition needs (nothing changed) must already be a scalar of the program: the move builds none.
 exit-on-convergence(for) containers? tolerance? every? [algorithmic] reach=program checked|assumed: the loop breaks after an iteration that changed nothing watched. Proven without a tolerance when all it carries is watched and the body reads no counter.
-compress-indices() containers dtype [layout] reach=program checked: index arrays are read narrowed when a range check on the first call finds that every value fits, else as they were.
+compress-indices() containers dtype [layout] reach=program assumed: index arrays are read narrowed when a range check on the first call finds that every value fits, else as they were. The arrays must hold the same values on every call.
 compress-indices-assumed() containers dtype [layout] reach=program assumed: the index arrays are read narrowed, with no check and no other body.
 change-precision() container dtype [numerics] reach=program assumed: the array is stored, read and written in dtype.
 relayout() operation [layout] reach=program checked: the program works on the argument as the operation lays it out.

@@ -389,10 +389,10 @@ Tactics proves the application, else assumed. An argument ending in ``?`` may be
      - layout
      - both
      - program
-     - checked
+     - assumed
      -
      - structured
-     - index arrays are read narrowed when a range check on the first call finds that every value fits, else as they were.
+     - index arrays are read narrowed when a range check on the first call finds that every value fits, else as they were. The arrays must hold the same values on every call.
    * - ``compress-indices-assumed``
      -
      - ``containers``, ``dtype``

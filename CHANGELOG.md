@@ -71,6 +71,8 @@
   (was `fast`, sizes scaled by the bench) and `full`.
 - **`compress-indices`** *(breaking)*: pass a list of read-only integer `containers` and one `dtype` in place of
   `container`, and drop `guard`. The range check runs once per array extent on the first call.
+  The move is `assumed`: pass `because` to say why the arrays hold the same values on every call. Only the first call
+  checks the range.
 - **`propagate-config`** *(breaking)*: `config_values` takes a list of values per symbol (`{name: [values]}`).
 - **`flatten-doalls`** also takes two doalls with an array handed on between their ends, and a doall whose body is one
   nested program with one doall. **`doall-fission`** splits a doall over several nests, and **`sink-invariant-guard`**

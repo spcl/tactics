@@ -154,7 +154,7 @@ CATEGORIES: tuple[MoveCategory, ...] = MoveTable(
                 MoveTraits(kind=MoveName.HOIST_INVARIANT_GUARD),
                 MoveTraits(kind=MoveName.SINK_INVARIANT_GUARD),
                 MoveTraits(kind=MoveName.DROP_IMPLIED_GUARD),
-                # both dispatch at run time between the rewritten body and the program as it was (compress-indices too)
+                # both dispatch at run time between the rewritten body and the program as it was
                 MoveTraits(kind=MoveName.PROPAGATE_CONFIG, reach=Reach.PROGRAM),
                 # one value and no body for any other: valid only if the argument has that value on every call
                 MoveTraits(kind=MoveName.SPECIALIZE_SYMBOL, reach=Reach.PROGRAM, legality=Legality.ASSUMED),
@@ -185,7 +185,8 @@ CATEGORIES: tuple[MoveCategory, ...] = MoveTable(
                 MoveTraits(kind=MoveName.LIFT_TRANSIENT),
                 MoveTraits(kind=MoveName.PRIVATIZE_TRANSIENT),
                 MoveTraits(kind=MoveName.SET_LIFETIME),
-                MoveTraits(kind=MoveName.COMPRESS_INDICES, reach=Reach.PROGRAM),
+                # the first call checks the values: that later calls bring the same ones is a fact the agent states
+                MoveTraits(kind=MoveName.COMPRESS_INDICES, reach=Reach.PROGRAM, legality=Legality.ASSUMED),
                 # no check and no other body: that every index fits the narrow type is a fact the agent states
                 MoveTraits(kind=MoveName.COMPRESS_INDICES_ASSUMED, reach=Reach.PROGRAM, legality=Legality.ASSUMED),
             ),
