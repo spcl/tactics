@@ -195,6 +195,29 @@ def test_lift_transient_is_listed_on_the_doall_with_the_body_temporary() -> None
     assert [(move.labels, move.container) for move in listed] == [(("doall0",), "tmp")]
 
 
+# Reproducer (never remove): a view in the body of any doall made list_moves raise, so qe_vexx_k offered no move at all.
+def test_a_view_of_a_body_temporary_is_not_lifted_and_hides_no_move(tmp_path: Path) -> None:
+    sdfg = transient_in_a_doall_body()
+    (body,) = [nested for nested in sdfg.all_sdfgs_recursive() if nested is not sdfg]
+    body.add_view("seen", ["K"], dace.float64)
+    (flip,) = [state for state in body.states() if state.label == "second"]
+    (tmp,) = [node for node in flip.data_nodes() if node.data == "tmp"]
+    (read,) = flip.out_edges(tmp)
+    view = flip.add_access("seen")
+    flip.remove_edge(read)
+    flip.add_edge(view, None, read.dst, read.dst_conn, dace.Memlet(data="seen", subset=read.data.subset))
+    flip.add_edge(tmp, None, view, "views", dace.Memlet("tmp[0:K]"))
+    for edge in flip.out_edges(read.dst):
+        if edge.data.data == "tmp":
+            edge.data.data = "seen"
+    sdfg.validate()
+    sut = Session(sdfg, work_dir=str(tmp_path), sizes=SIZES)
+
+    assert [(move.labels, move.container) for move in sut.list_moves(MoveName.LIFT_TRANSIENT)] == [(("doall0",), "tmp")]
+    refused = sut.apply_move(MoveName.LIFT_TRANSIENT, ["doall0"], container="seen")
+    assert refused.status is MoveStatus.ILLEGAL and "declares the temporary array 'seen'" in refused.reason
+
+
 def test_a_lifted_temporary_holds_one_slab_per_iteration_and_the_results_stay(tmp_path: Path) -> None:
     rng = np.random.default_rng(0)
     a = rng.standard_normal((ROWS, COLS))

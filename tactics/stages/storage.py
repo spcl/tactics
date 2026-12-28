@@ -49,10 +49,15 @@ def lift_facts(root: dace.SDFG) -> LiftFacts:
     return LiftFacts(shape_symbol_reasons(root), symbols_defined_inside(root))
 
 
+def is_body_temporary(desc: dace.data.Data) -> bool:
+    """Whether ``desc`` is a nest's own array that LiftTransients takes. It raises on a view, which has no storage."""
+    return not isinstance(desc, dace.data.View) and should_lift(desc)
+
+
 def liftable(state: SDFGState, entry: nodes.MapEntry, facts: LiftFacts) -> list[str]:
     """The temporaries a nest directly inside the doall at ``entry`` declares that ``lift-transient`` takes, sorted."""
     names = OrderedSet(
-        name for nest in body_nests(state, entry) for name, desc in nest.sdfg.arrays.items() if should_lift(desc)
+        name for nest in body_nests(state, entry) for name, desc in nest.sdfg.arrays.items() if is_body_temporary(desc)
     )
     return sorted(name for name in names if lift_refusal(state, entry, name, facts) is None)
 
@@ -68,7 +73,7 @@ def lift_refusal(state: SDFGState, entry: nodes.MapEntry, container: str, facts:
             "the outermost doall (flatten-doalls first)."
         )
     owners = [nest for nest in body_nests(state, entry) if container in nest.sdfg.arrays]
-    if len(owners) != 1 or not should_lift(owners[0].sdfg.arrays[container]):
+    if len(owners) != 1 or not is_body_temporary(owners[0].sdfg.arrays[container]):
         return f"no nest directly inside {entry.map.label} declares the temporary array {container!r}."
     try:
         plan = lift_transients.plan_lift(owners[0], state, container, {}, facts.inside)

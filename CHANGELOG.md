@@ -102,6 +102,7 @@
   compile that got the passes as flags.
 - **Missing tools and programs**: the pass tools say when the machine has no `clang++`, and a bench kernel without its
   named program is an error. Both went on without a word.
+- **`lift-transient`**: a view in the body of a doall no longer stops the listing of every move.
 - **Grading**: every output of a kernel is graded and a wrong one is always reported. A float format the grader does not
   know raises. Random complex inputs have imaginary parts.
 - **Moves that changed results are refused**: `compress-indices` on C++ tasklets, library nodes, views, copies and doall
