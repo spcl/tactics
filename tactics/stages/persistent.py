@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Persistent kernels: the runs of blocks and of kernels that ``persistent-kernel`` and ``run-on-*-persistent`` launch
-once, and why one is refused."""
+"""Persistent kernels: the blocks and kernels that ``persistent-kernel`` and ``run-on-*-persistent`` launch once, and
+the refusals."""
 
 from __future__ import annotations
 
@@ -27,8 +27,7 @@ def holds_doall(block: ControlFlowBlock) -> bool:
 
 
 def block_chain(region: ControlFlowRegion) -> list[ControlFlowBlock] | None:
-    """Ordered blocks of ``region`` if they form a single unconditional chain, else ``None`` (conditionals have no
-    start block)."""
+    """The blocks of ``region`` in order when they form one unconditional chain, else ``None``."""
     if region.start_block is None:
         return None
     chain: list[ControlFlowBlock] | None = linear_chain(region)
@@ -36,9 +35,7 @@ def block_chain(region: ControlFlowRegion) -> list[ControlFlowBlock] | None:
 
 
 def persistent_runs(body: dace.SDFG) -> list[tuple[str, ...]]:
-    """What ``persistent-kernel`` is offered on in a kernel's ``body``: each for loop holding doalls, and each longest
-    run of two or more blocks holding doalls in a region whose blocks follow one another. Blocks without doalls between
-    them are glue MegakernelLoops runs inside the persistent kernel."""
+    """What ``persistent-kernel`` is offered on: each loop with doalls and each longest run of blocks with doalls."""
     runs: list[tuple[str, ...]] = []
     for region in body.all_control_flow_regions(recursive=True):
         blocks = [b for b in region.nodes() if not holds_jump(b)]  # MegakernelLoops runs no block with a jump
@@ -65,8 +62,7 @@ def lies_in(state: ControlFlowBlock | None, blocks: AbstractSet[str], body: dace
 
 
 def megakernel_refusal(ext: ExternalCall, device: Device, blocks: Sequence[str]) -> Refused | None:
-    """Why MegakernelLoops runs none of ``blocks`` of kernel ``ext`` as one persistent kernel on ``device``, or
-    ``None``: tried on the kernel's scheduled body."""
+    """Why MegakernelLoops cannot run ``blocks`` persistently on ``device``, or ``None``."""
     trial = kernel_form(device).schedule(node_boundary(ext))
     if persistent_loops(trial, device, set(blocks)) > 0:
         return None
@@ -97,9 +93,7 @@ def run_block(row: Row) -> ControlFlowBlock | Refused:
 
 
 def run_blocks(rows: Sequence[Row]) -> list[str] | Refused:
-    """The labels of the blocks ``rows`` name, in program order without repeats: a for loop or a state itself, a doall
-    its state, or why they are no persistent run: a row of another kind, blocks of two regions, or a block between
-    them that holds doalls."""
+    """The block labels of ``rows`` in program order, or why they are no persistent run."""
     found: list[ControlFlowBlock] = []
     for row in rows:
         block = run_block(row)
@@ -124,8 +118,7 @@ def run_blocks(rows: Sequence[Row]) -> list[str] | Refused:
 
 
 def consecutive_refusal(names: Sequence[str], homes: Sequence[SDFGState]) -> Refused | None:
-    """Why the kernels ``names``, in the states ``homes``, are no consecutive kernels: they sit in different regions,
-    a block between them holds a doall or another kernel, or their states hold work besides them."""
+    """Why the kernels ``names`` are not consecutive, or ``None``."""
     region = homes[0].parent_graph
     order = block_chain(region) if all(home.parent_graph is region for home in homes) else None
     if order is None or not all(home in order for home in homes):

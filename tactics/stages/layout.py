@@ -1,13 +1,11 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The bench's ``requests``: what a program asks of its arguments, as relayout's operations. ``relayout`` lays an
-argument out, ``change-precision`` casts one and ``complex-to-real`` splits a complex one into its real and imaginary
-array (``unzip``). The program is rewritten to work on the argument as requested, and the operations go to the bench as
-the submission's ``requests``: the harness converts every such argument before the call and reads the outputs back after
-it, as Tactics does when it times the program.
+"""The bench's ``requests`` as relayout operations: ``relayout`` lays out an argument, ``change-precision`` casts one,
+``complex-to-real`` splits a complex one (``unzip``).
 
-``complex-to-real`` stores every complex array so (relayout's ``split_complex``). A complex argument the judge takes no
-``unzip`` of keeps its complex buffer at the call, and the program copies it into the parts and back."""
+The program is rewritten to work on the argument as requested. The bench converts it before the call and reads outputs
+back after. ``complex-to-real`` stores every complex array split. A complex argument without ``unzip`` at the judge is
+copied into parts and back."""
 
 import copy
 from collections.abc import Iterator, Mapping, Sequence
@@ -52,9 +50,8 @@ __all__ = [
 ]
 
 
-#: The operations the move takes: every single-node operation relayout rewrites a program's digits for, except ``zip``
-#: and ``unzip``, which change the argument list (``format``, ``distribute``, ``replicate`` and ``place`` are the
-#: caller's, and ``cast`` is ``change-precision``'s).
+#: The operations of the move on an argument: single-node digit rewrites without ``zip`` and ``unzip``, which change
+#: the argument list.
 LAYOUT_ACTIONS: tuple[Action, ...] = (
     Action.BLOCK,
     Action.UNBLOCK,
@@ -68,14 +65,12 @@ LAYOUT_ACTIONS: tuple[Action, ...] = (
 )
 
 
-#: The operations the move takes on an array the program makes itself: every digit operation, and ``zip`` / ``unzip``
-#: (array of structs, struct of arrays), which change no argument list there.
+#: The operations on a program array: all of those, and ``zip`` / ``unzip``.
 LOCAL_ACTIONS: tuple[Action, ...] = (*LAYOUT_ACTIONS, Action.ZIP, Action.UNZIP)
 
 
 def arrays(program: dace.SDFG, transient: bool) -> dict[str, data.Array]:
-    """The array containers ``program`` holds (never views), by name: the ones it makes itself when ``transient``,
-    its arguments otherwise."""
+    """The arrays of ``program`` by name, never views: its own when ``transient``, else its arguments."""
     return {
         name: desc
         for name, desc in program.arrays.items()
@@ -89,8 +84,7 @@ def locals_of(program: dace.SDFG) -> dict[str, data.Array]:
 
 
 def arrays_named(op: Operation, program: dace.SDFG) -> set[str]:
-    """The arrays ``op`` names. An operation on complex arrays names the ones it takes, by default every one of
-    ``program``: which of them ``Requests.named`` lists depends on the relayout release."""
+    """The arrays that ``op`` names. An operation on complex arrays defaults to every one of ``program``."""
     if isinstance(op, UnzipComplex):
         return set(complex_arrays(program) if op.arrays is None else op.arrays)
     if isinstance(op, ZipComplex):
@@ -130,9 +124,8 @@ def layout_operation(op: Operation, program: dace.SDFG, distributed: frozenset[s
 
 
 def argument_operation(op: Operation, program: dace.SDFG, distributed: frozenset[str] = frozenset()) -> Operation:
-    """``op``, which names an argument of ``program`` (the program before its first request), none of
-    ``distributed``: the bench splits those over the ranks along their own axes, and a permutation would have to
-    permute its split too (``docs/design/comm-nodes.rst``, section 5)."""
+    """``op`` on an argument of the original ``program`` that is not ``distributed``: the bench splits those over ranks
+    (``docs/design/comm-nodes.rst``, section 5)."""
     names = set(arguments(program))
     named = arrays_named(op, program)
     if not named <= names:
@@ -146,9 +139,8 @@ def argument_operation(op: Operation, program: dace.SDFG, distributed: frozenset
 
 
 def transposes(program: dace.SDFG, distributed: frozenset[str] = frozenset()) -> Iterator[dict[str, object]]:
-    """The operations ``relayout`` may be listed with, on ``program`` before its first layout: each array argument of
-    two or more dimensions with its two innermost digits swapped (what a strided read wants). Any other operation is
-    the agent's to pass."""
+    """The operations that ``relayout`` is listed with: the two inner digits of each array argument swapped. The agent
+    passes others."""
     for name, desc in arguments(program).items():
         rank = len(desc.shape)
         if rank >= 2 and name not in distributed:
@@ -158,10 +150,9 @@ def transposes(program: dace.SDFG, distributed: frozenset[str] = frozenset()) ->
 
 
 def laid_out(program: dace.SDFG, operations: Sequence[Operation]) -> dace.SDFG:
-    """A copy of ``program`` working on its arrays, arguments or its own, as ``operations`` lay them out. Nothing is
-    converted.
+    """A copy of ``program`` with arrays laid out by ``operations``. Nothing is converted.
 
-    :raises ValueError: relayout refuses ``operations`` on ``program``, with the reason."""
+    :raises ValueError: relayout refuses ``operations``."""
     requests = Requests(operations=tuple(operations))
     refusal = unapplied(requests)
     if refusal is not None:
@@ -188,10 +179,9 @@ def complex_einsums(program: dace.SDFG) -> list[tuple[Einsum, SDFGState]]:
 
 
 def lower_einsums(program: dace.SDFG) -> None:
-    """Expand every complex einsum of ``program`` into the products it lowers to, which have split forms; an expansion
-    may leave einsums of its own.
+    """Expand every complex einsum into products that have split forms.
 
-    :raises ValueError: an einsum's expansion leaves it as it was."""
+    :raises ValueError: An expansion leaves the einsum unchanged."""
     left = complex_einsums(program)
     while left:
         for node, state in left:
@@ -203,11 +193,10 @@ def lower_einsums(program: dace.SDFG) -> None:
 
 
 def planar(program: dace.SDFG, passed: Sequence[Unzip]) -> dace.SDFG:
-    """A copy of ``program`` with every complex container stored as its real and its imaginary part, computing in
-    real arithmetic, every complex product as real ones. The caller passes the parts of each argument ``passed``
-    names; another complex argument is copied into its parts and back.
+    """A copy of ``program`` that stores complex data as real and imaginary parts and computes in real arithmetic. The
+    caller passes the parts of each argument in ``passed``.
 
-    :raises ValueError: a use of complex data has no split form, with the reason."""
+    :raises ValueError: A use of complex data has no split form."""
     split = copy.deepcopy(program)
     lower_einsums(split)
     into = with_copies(split, {name: complex_parts(name) for name in complex_arrays(split)})
@@ -217,9 +206,9 @@ def planar(program: dace.SDFG, passed: Sequence[Unzip]) -> dace.SDFG:
 
 
 def unzipped(operations: Sequence[Operation]) -> dict[str, tuple[str, ...]]:
-    """Each argument ``operations`` split into real parts, with the parts' names.
+    """Each argument that ``operations`` split into real parts, with the part names.
 
-    :raises ValueError: an ``unzip_complex`` names no arrays."""
+    :raises ValueError: An ``unzip_complex`` names no arrays."""
     parts: dict[str, tuple[str, ...]] = {}
     for op in operations:
         if isinstance(op, Unzip):
@@ -233,8 +222,8 @@ def unzipped(operations: Sequence[Operation]) -> dict[str, tuple[str, ...]]:
 
 @dataclass(frozen=True, slots=True)
 class ArgumentLayout:
-    """How the harness passes one argument the program's requests name: laid out as ``index``, its elements as
-    ``stored``, and read back as ``declared``, the type the program declared it in."""
+    """How the harness passes a requested argument: layout ``index``, element type ``stored``, read back as
+    ``declared``."""
 
     index: IndexMap
     stored: np.dtype
@@ -242,10 +231,9 @@ class ArgumentLayout:
 
 
 def argument_layouts(program: dace.SDFG, operations: Sequence[Operation]) -> dict[str, ArgumentLayout]:
-    """Each argument a digit operation or a cast of ``operations`` touches, of ``program`` before its first
-    request: how the harness passes it. An argument split into parts is :func:`unzipped`.
+    """The layout of each argument that a digit operation or cast touches. Split arguments are :func:`unzipped`.
 
-    :raises ValueError: an operation joins arguments, which no single argument's layout describes."""
+    :raises ValueError: An operation joins arguments."""
     joined = [op.action.value for op in operations if isinstance(op, (Zip, ZipComplex))]
     if joined:
         raise ValueError(f"{joined[0]} joins arguments: the harness passes each argument on its own")
@@ -270,8 +258,7 @@ def physical_inputs(
     sizes: Mapping[str, int],
     parts: Mapping[str, Sequence[str]],
 ) -> dict[str, np.ndarray]:
-    """``inputs`` as the harness passes them: every requested argument laid out and cast, every argument of ``parts``
-    as its real and its imaginary array."""
+    """``inputs`` as the harness passes them: laid out, cast and split."""
     out: dict[str, np.ndarray] = {}
     for name, value in inputs.items():
         if name in parts:
@@ -290,9 +277,7 @@ def logical_outputs(
     sizes: Mapping[str, int],
     parts: Mapping[str, Sequence[str]],
 ) -> dict[str, np.ndarray]:
-    """The flat ``buffers`` a run left, every requested argument read back into its logical shape and declared type, and
-    every argument of ``parts`` joined: the judge grades at the declared type's band, whatever narrower type the program
-    computed in."""
+    """The ``buffers`` of a run in logical shape and declared type, parts joined. The judge grades at the declared type."""
     out = dict(buffers)
     for name, (re, im) in parts.items():
         if re in out:
@@ -307,17 +292,14 @@ def logical_outputs(
 
 
 def requests_of(operations: Sequence[Operation], names: Mapping[str, str]) -> Requests:
-    """The submission's ``requests`` for ``operations``, each argument by its name in ``names`` (the program's -> the
-    bench's) where it has one."""
+    """The submission's ``requests`` with the bench's argument names."""
     # every operation an argument takes names one array (LAYOUT_ACTIONS, and cast)
     laid = cast("Sequence[Any]", operations)
     return Requests(operations=tuple(replace(op, array=names.get(op.array, op.array)) for op in laid))
 
 
 def judge_refusal(bench: BenchTarget, operations: Sequence[Operation]) -> str | None:
-    """Why the judge of this setup would refuse a submission with ``operations``, or None: the setup allows no layout
-    or cast request (or not that precision), the kernel takes no cast, or the bench passes that argument as it is (an
-    index array)."""
+    """Why the judge of this setup refuses ``operations``, or ``None``."""
     from hpcagent_bench.categories import Language
     from hpcagent_bench.harness.service_refusals import requests_check
 

@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Stage 2: the table of move kinds (:data:`SPECS`) on the tree rows labels name, judged and applied by DaCe's own
-transformations. The planners of fusion and fission, interchange, and library calls have modules of their own."""
+"""Stage 2: the table of move kinds (:data:`SPECS`) on labeled tree rows, judged and applied by DaCe transformations.
+Fusion, fission, interchange and library calls have own planner modules."""
 
 from __future__ import annotations
 
@@ -166,8 +166,8 @@ ANCHOR_ROW = (ControlFlowBlock, nodes.MapEntry)
 DEVICE_KINDS = frozenset({MoveName.STAGE_LOADS_SHARED, MoveName.COPY_TO_TMA, MoveName.SET_PIPELINE_DEPTH})
 
 
-#: The move kinds listed with probe sizes: one positive size per dimension of the kernel, in its order (for
-#: ``stage-loads-shared``, the thread block: one size per dimension, at most three).
+#: The kinds listed with probe sizes: one per kernel dimension, at most three thread block sizes for
+#: ``stage-loads-shared``.
 SIZED = frozenset({MoveName.TILE_DOALL, MoveName.TILE_FOR, MoveName.STAGE_LOADS_SHARED})
 #: The size a sized move is checked at when it is listed. The agent passes its own to apply it.
 PROBE_TILE = 32
@@ -216,8 +216,7 @@ def chosen_sizes(
 
 
 def probe_sizes(kind: str, rows: Sequence[Row]) -> tuple[int, ...]:
-    """The sizes :func:`legal_moves` checks a sized move with: :data:`PROBE_TILE` per dimension, and
-    :data:`DEFAULT_LANES` for ``vectorize-doall``."""
+    """The probe sizes of a sized move: :data:`PROBE_TILE` per dimension, :data:`DEFAULT_LANES` for ``vectorize-doall``."""
     if kind == MoveName.VECTORIZE_DOALL:
         return (DEFAULT_LANES,)
     if kind not in SIZED:
@@ -228,8 +227,7 @@ def probe_sizes(kind: str, rows: Sequence[Row]) -> tuple[int, ...]:
 
 
 def probe_implementation(kind: str, rows: Sequence[Row]) -> str | None:
-    """The implementation :func:`legal_moves` checks ``set-library-implementation`` with: any the node has. The session
-    lists one move per implementation it may take."""
+    """The implementation that :func:`legal_moves` probes for ``set-library-implementation``."""
     if kind != MoveName.SET_LIBRARY_IMPLEMENTATION:
         return None
     return next(iter(rows[0].obj.implementations), None)
@@ -256,8 +254,7 @@ def check_kind(kind: str) -> str:
 
 
 def plan_sink_invariant_guard(cond_row: Row) -> Rewrite | Refused:
-    """``if c: for i: B`` -> ``for i: if c: B``, for the one loop the branch ends in. ``if c: doall i: B`` ->
-    ``doall i: if c: B``, for every doall of the branch's one state."""
+    """``if c: for i: B`` -> ``for i: if c: B``. ``if c: doall i: B`` -> ``doall i: if c: B``."""
     cond = cond_row.obj
     if ends_in_one_loop(cond):
         return region_rewrite("MoveIfIntoLoop", cond.sdfg, lambda: MoveIfIntoLoop.push(cond))
@@ -286,8 +283,8 @@ def guards_of(entry: nodes.MapEntry, state: SDFGState) -> list[ImpliedGuard]:
 
 
 def plan_drop_implied_guard(row: Row) -> Rewrite | Refused:
-    """``doall i: if count != 0 and flag[i]: S`` -> ``doall i: if flag[i]: S``, where the doall that counted ``count``
-    added at least 1 wherever ``flag`` holds: the count conjunct never changes the outcome."""
+    """``doall i: if count != 0 and flag[i]: S`` -> ``doall i: if flag[i]: S``, when ``count`` is at least 1 wherever
+    ``flag`` holds."""
     entry, state = row.doall()
     if not guards_of(entry, state):
         return Refused(
@@ -374,8 +371,7 @@ def plan_tile_doall(row: Row, tile_sizes: Sequence[int] = ()) -> Rewrite | Refus
 
 
 def plan_auto_vectorize(row: Row, tile_sizes: Sequence[int], isa: str) -> Rewrite | Refused:
-    """Vectorize the top-level doall ``row`` for ``isa`` with ``tile_sizes`` lanes (:class:`VectorizeMap`), tried on a
-    copy of the program first, so a refusal is an answer and changes nothing."""
+    """Vectorize the doall ``row`` for ``isa`` with ``tile_sizes`` lanes, tried on a copy first."""
     entry, state = row.doall()
     config = vectorize_config(isa, tile_sizes)
     if isinstance(config, Refused):
@@ -389,8 +385,7 @@ def plan_auto_vectorize(row: Row, tile_sizes: Sequence[int], isa: str) -> Rewrit
 
 
 def plan_stage_loads_shared(row: Row, tile_sizes: Sequence[int] = ()) -> Rewrite | Refused:
-    """A GPU kernel stages the tiles of the arrays its threads reuse through shared memory, one thread block of
-    ``tile_sizes`` threads per tile."""
+    """A GPU kernel stages reused tiles in shared memory, one thread block of ``tile_sizes`` threads per tile."""
     entry, state = row.doall()
     dims = min(len(entry.map.params), MAX_BLOCK_DIMS)
     if not check_tile_sizes(tile_sizes, dims):
@@ -416,8 +411,7 @@ def kernel_copies(state: SDFGState, entry: nodes.MapEntry) -> list[CopyLibraryNo
 
 
 def plan_copy_to_tma(row: Row) -> Rewrite | Refused:
-    """A staged GPU kernel copies its tiles between global and shared memory with the TMA unit (``MemoryEngineBulk``),
-    every copy the unit takes. The others keep their block-collective copy."""
+    """A staged GPU kernel copies tiles with the TMA unit (``MemoryEngineBulk``) where the unit can."""
     entry, state = row.doall()
     copies = kernel_copies(state, entry)
     reasons = [memory_engine_bulk_reason(node, state) for node in copies]
@@ -448,9 +442,7 @@ def in_gpu_kernel(loop: LoopRegion) -> bool:
 
 
 def plan_set_pipeline_depth(row: Row, depth: int = PROBE_PIPELINE_DEPTH) -> Rewrite | Refused:
-    """A kernel loop whose iterations first copy a tile into a buffer runs as a pipeline of ``depth`` stages: the
-    buffer gets ``depth`` slots, and the copies of later iterations run while an earlier tile is read. Code generation
-    lowers it (DaCe's ``LowerMultipleBuffering``). The move sets the loop's ``pipeline_depth``."""
+    """Run a kernel loop that copies a tile first as a pipeline of ``depth`` stages. The move sets ``pipeline_depth``."""
     loop = row.loop()
     if depth < MIN_TILING_SIZE:
         return Refused(f"pass depth, the stages of {loop.label}'s pipeline: 2 or more; not {depth}.", Refusal.ARGUMENT)
@@ -474,8 +466,7 @@ def plan_set_pipeline_depth(row: Row, depth: int = PROBE_PIPELINE_DEPTH) -> Rewr
 
 
 def plan_snapshot_reads(row: Row) -> Rewrite | Refused:
-    """A doall that reads a slice of an array another doall of its state writes copies the slice first, so the two
-    stop touching one array and ``doall-fusion`` can merge them."""
+    """A doall copies a slice that another doall of its state writes, so ``doall-fusion`` can merge them."""
     entry, state = row.doall()
     if state.entry_node(entry) is not None:
         return Refused(
@@ -520,8 +511,8 @@ def drop_empty_states(region: ControlFlowRegion, blocks: Sequence[ControlFlowBlo
 
 
 def plan_doall_to_for(row: Row) -> Rewrite | Refused:
-    """``doall k: doall j: B`` becomes ``for k: doall j: B``: the outer doall runs in order and the inner doalls stay
-    parallel, so its body can fuse with a sequential loop over the same range (``for-fusion``)."""
+    """``doall k: doall j: B`` becomes ``for k: doall j: B``, so the body can fuse with a sequential loop
+    (``for-fusion``)."""
     entry, state = row.doall()
     if state.entry_node(entry) is not None:
         return Refused(
@@ -745,8 +736,7 @@ def loaded(root: dace.SDFG) -> dace.SDFG:
 def plan_propagate_config(
     config_values: Mapping[str, Sequence[int | float]], context: PlanContext
 ) -> Rewrite | Refused:
-    """A new program: ``if (args == one of the value tuples) <program specialized for it> else <program>``. The
-    variants are written to ``output_dir`` when the move is committed. ConfigPropagation leaves the program as it is."""
+    """``if (args in tuples) <specialized program> else <program>``. The commit writes the variants to ``output_dir``."""
     program, output_dir = context.program, context.output_dir
     assert program is not None and output_dir is not None, "propagate-config is planned on a program"
     if external_calls(program):
@@ -825,9 +815,8 @@ def plan_map_if(row: Row) -> Rewrite | Refused:
 
 
 def plan_skew_wavefront(row: Row, tile_sizes: Sequence[int] = (), target: Device = Device.CPU) -> Rewrite | Refused:
-    """Skew the nest of loop ``row`` so each diagonal runs as a doall (DaCe's :class:`WavefrontSkew`, which derives
-    the skew from the dependences), tiled along the diagonal where it can. ``tile_sizes``, two extents, replace the
-    tiling's defaults."""
+    """Skew loop ``row`` so each diagonal runs as a doall (:class:`WavefrontSkew`). ``tile_sizes`` replace the tiling
+    defaults."""
     loop = row.loop()
     if tile_sizes and (len(tile_sizes) != SKEW_TILE_DIMS or min(tile_sizes) < MIN_TILE_SIZE):
         return Refused(
@@ -849,9 +838,8 @@ def plan_skew_wavefront(row: Row, tile_sizes: Sequence[int] = (), target: Device
 
 
 def plan_for_to_doall(row: Row, force: bool = False) -> Rewrite | Refused:
-    """The sequential loop ``row`` becomes a doall where DaCe's :class:`LoopToMap` proves its iterations independent.
-    With ``force`` the agent vouches for the containers: conflicts between iterations on them are waived, and every
-    other condition still holds (bounds, ordered side effects, symbols one iteration hands to the next)."""
+    """Turn loop ``row`` into a doall where :class:`LoopToMap` proves independence. ``force`` waives conflicts on the
+    containers only."""
     loop = row.loop()
     lift = LoopToMap()
     lift.loop = loop
@@ -891,7 +879,7 @@ def plan_for_to_doall(row: Row, force: bool = False) -> Rewrite | Refused:
 def schedule_text(entry: nodes.MapEntry) -> str:
     """The OpenMP schedule of ``entry`` as ``set-schedule-cpu`` takes it: ``dynamic,16 threads=8``.
 
-    :raises ValueError: DaCe holds a schedule ``set-schedule-cpu`` has no name for."""
+    :raises ValueError: ``set-schedule-cpu`` has no name for the schedule."""
     found = entry.map.omp_schedule
     text = next((name for name, value in CPU_SCHEDULES.items() if value == found), None)
     if text is None:
@@ -909,8 +897,8 @@ def schedule_text(entry: nodes.MapEntry) -> str:
 def plan_set_schedule_cpu(
     row: Row, schedule: str | None, chunk: int | None, threads: int | None, in_persistent: bool = False
 ) -> Rewrite | Refused:
-    """The OpenMP schedule of the outermost doall ``row``, its chunk and its team size (``None``: no clause).
-    ``in_persistent``: the doall runs inside a persistent kernel, whose team shares its work out statically."""
+    """The OpenMP schedule, chunk and team size of the outer doall ``row``. In a persistent kernel the schedule is
+    static."""
     entry, state = row.doall()
     label = entry.map.label
     if in_doall(entry, state):
@@ -1068,8 +1056,7 @@ def comm_writes(region: ControlFlowRegion) -> dict[str, list[subsets.Subset]]:
 def range_cut_params(
     entry: nodes.MapEntry, read: subsets.Subset, received: dict[str, list[subsets.Subset]], name: str
 ) -> list[tuple[str, str]]:
-    """Candidate ``(param, cut)`` split points strictly inside ``entry``'s range separating iterations that read
-    ``received[name]`` from those that do not."""
+    """Split points ``(param, cut)`` that separate iterations reading ``received[name]`` from the others."""
     cuts: list[tuple[str, str]] = []
     for param, (lo, hi, step) in zip(entry.map.params, entry.map.range, strict=True):
         if step != 1:
@@ -1094,9 +1081,7 @@ def range_cut_params(
 
 
 def split_points(state: SDFGState, entry: nodes.MapEntry) -> list[dict[str, str]]:
-    """The cuts ``split-doall`` is listed with on the top-level doall ``entry``: for each element a communication row
-    of its region writes and the doall reads, the first and the one past the last iteration that reads it, where that
-    cut lies strictly inside the range."""
+    """The cuts ``split-doall`` is listed with: the bounds of the iterations that read what a communication row writes."""
     received = comm_writes(state.parent_graph)
     cuts: OrderedSet[tuple[str, str]] = OrderedSet([])
     for edge in state.in_edges(entry):
@@ -1171,9 +1156,7 @@ def loop_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
 
 
 def map_pairs(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
-    """Map pairs of one state that share a data node, and each map with the next map of its scope, in node order.
-    Only neighbors are offered unlinked: every pair of a scope would be quadratic (CloudSC lists 20k), and fusing
-    neighbors one after another reaches any horizontal fusion."""
+    """Neighbor map pairs of a state. All pairs would be quadratic, and neighbor fusions reach every horizontal fusion."""
     for owner in sdfg.all_sdfgs_recursive():
         for state in owner.states():
             entries = [n for n in state.nodes() if isinstance(n, nodes.MapEntry)]
@@ -1267,9 +1250,8 @@ def guarded_loops(sdfg: dace.SDFG) -> Iterator[tuple[Row, ...]]:
 
 @dataclass(frozen=True, slots=True)
 class PlanContext:
-    """What a plan reads besides its rows and its :class:`~tactics.answer_models.Move`: the program a move of the whole
-    program rewrites, the folder ``propagate-config`` writes its variants to, the device the rows run on, and whether
-    they run inside a persistent kernel."""
+    """What a plan reads besides rows and :class:`~tactics.answer_models.Move`: program, variants folder, device and
+    persistence."""
 
     program: dace.SDFG | None = None
     output_dir: Path | None = None
@@ -1290,15 +1272,13 @@ class MoveSpec:
     does: str
     #: The tree rows it takes, in order.
     shape: tuple[type | tuple[type, ...], ...] = ()
-    #: The ``apply_move`` arguments it takes besides its labels, in the names ``apply_move`` validates. ``?`` marks one
-    #: it may leave out.
+    #: The arguments of ``apply_move`` besides labels. ``?`` marks an optional one.
     args: tuple[str, ...] = ()
     #: ``None`` for a kind the session applies itself.
     plan: Planner | None = None
     #: The rows :func:`legal_moves` offers it on. ``None`` for a kind the session lists itself.
     candidates: Callable[[dace.SDFG], Iterator[tuple[Row, ...]]] | None = None
-    #: Whether listing plans each candidate. Not where there is no value to probe with, where a probe costs too much, or
-    #: where the candidates are probed already: those are judged when applied.
+    #: Whether listing plans each candidate. Off without a probe value, for costly probes or probed candidates.
     probed: bool = True
     #: Whether it takes one row or more, each of its shape's one row kind.
     variadic: bool = False
@@ -1793,8 +1773,8 @@ def shape_refusal(kind: str, rows: Sequence[Row]) -> Refused | None:
 
 
 def plan_move(move: Move, rows: Sequence[Row], context: PlanContext = PlanContext()) -> Rewrite | Refused:
-    """``move`` made of ``rows``, or why it is refused. Nothing is mutated. The labels of ``move`` are not read, and a
-    sized kind takes its sizes as ``tile_sizes`` (:func:`chosen_sizes`)."""
+    """Plan ``move`` on ``rows``, or say why not. Nothing changes. Sizes come from ``tile_sizes``
+    (:func:`chosen_sizes`)."""
     plan = SPECS[move.kind].plan
     assert plan is not None, f"the session applies {move.kind} itself"
     return shape_refusal(move.kind, rows) or plan(rows, move, context)
@@ -1803,10 +1783,9 @@ def plan_move(move: Move, rows: Sequence[Row], context: PlanContext = PlanContex
 def legal_moves(
     sdfg: dace.SDFG, kind: str | None = None, target: Device = Device.CPU
 ) -> list[tuple[str, tuple[str, ...]]]:
-    """``(kind, labels)`` of every legal move right now, of ``kind`` or of every kind.
+    """``(kind, labels)`` of every legal move, of ``kind`` or of all.
 
-    :raises ValueError: ``kind`` is not a move kind.
-    """
+    :raises ValueError: ``kind`` is no move kind."""
     found: OrderedSet[tuple[str, tuple[str, ...]]] = OrderedSet([])
     for name in list(LISTED) if kind is None else [check_kind(kind)]:
         spec = SPECS[name]

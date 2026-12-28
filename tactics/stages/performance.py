@@ -1,8 +1,8 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Performance feedback for every phase: the whole program's time, where each kernel runs with the transfers that
-implies, and each kernel's own time. Stages not reached yet run with their defaults on a copy
-(:meth:`~tactics.session.Session.trial`), so asking never changes the program being shaped."""
+"""Performance feedback in every phase: program time, kernel places with their transfers, and kernel times.
+
+Later stages run with defaults on a copy (:meth:`~tactics.session.Session.trial`), so a question changes nothing."""
 
 from __future__ import annotations
 
@@ -39,18 +39,16 @@ class ProgramTime(Result):
 
 @dataclass(frozen=True, slots=True)
 class Reference:
-    """The outputs the whole program must reproduce, and the tolerance it is graded at. With ``rule`` (a bench
-    kernel), the bench's own ``grade_outputs`` grades them, as the judge does. Without one, plain ``allclose``."""
+    """The outputs the program must reproduce and their tolerance. With ``rule``, the bench's ``grade_outputs`` grades.
+    Else ``allclose``."""
 
     outputs: dict[str, np.ndarray]
     rtol: float
     atol: float
-    #: The arguments the program takes laid out or cast (:func:`~tactics.stages.layout.argument_layouts`), read back
-    #: into their logical shape and type at ``sizes`` before the comparison, as the harness reads them.
+    #: Laid out or cast arguments, read back into logical shape and type before comparing.
     layouts: Mapping[str, ArgumentLayout] = field(default_factory=dict)
     sizes: Mapping[str, int] = field(default_factory=dict)
-    #: The complex arguments the program takes as real parts (:func:`~tactics.stages.layout.unzipped`), joined before
-    #: the comparison.
+    #: Complex arguments passed as parts, joined before comparing.
     parts: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     #: How the bench grades this kernel's program. ``None`` for a reference no bench kernel stands behind.
     rule: ProgramRule | None = None
@@ -60,8 +58,8 @@ class Reference:
         return self.graded(buffers)[0]
 
     def graded(self, buffers: dict[str, np.ndarray]) -> tuple[list[str], str]:
-        """The outputs ``buffers`` gets wrong, and the bench's detail of each (empty without a rule): by the bench's
-        rule when there is one, else exactly where both sides are integer and ``allclose`` otherwise."""
+        """The wrong outputs of ``buffers`` with the bench's detail. Without a rule, integers compare exactly, others by
+        ``allclose``."""
         buffers = logical_outputs(buffers, self.layouts, self.sizes, self.parts)
         actual = {name: buffers[name].reshape(np.shape(want)) for name, want in self.outputs.items()}
         if self.rule is not None:
@@ -150,9 +148,7 @@ def program_buffers(
 def program_symbols(
     sdfg: dace.SDFG, inputs: dict[str, np.ndarray], sizes: Mapping[str, SymbolValue]
 ) -> dict[str, SymbolValue]:
-    """``sizes``, and the value of each scalar input the program takes as a symbol: canonicalization makes a scalar
-    parameter a symbol where it sizes or bounds something, and the bench passes it as a
-    0-d array and never as a size."""
+    """``sizes`` and the value of each scalar input that the program takes as a symbol."""
     scalars: dict[str, SymbolValue] = {
         name: inputs[name].item()
         for name in sorted(map(str, sdfg.free_symbols))
@@ -164,8 +160,7 @@ def program_symbols(
 def built_program(
     sdfg: dace.SDFG, out_dir: Path, inputs: dict[str, np.ndarray], sizes: Mapping[str, SymbolValue]
 ) -> BuiltProgram | str:
-    """``sdfg`` built under ``out_dir``, linking its kernels' libraries (:func:`build_linked_program`, which stay
-    unloaded here), with its arguments at ``sizes``, or the error of a refused build."""
+    """Build ``sdfg`` with its kernel libraries at ``sizes``, or return the error."""
     program = copy.deepcopy(sdfg)
     try:
         so_path = str(build_linked_program(program, out_dir))
@@ -185,8 +180,7 @@ def time_program(
     reps: int,
     gpu: bool,
 ) -> ProgramReport:
-    """Build ``sdfg`` (:func:`built_program`) and time it in an isolated child: forked on the CPU, spawned once a GPU
-    context is needed."""
+    """Build ``sdfg`` and time it in an isolated child, spawned when it needs a GPU."""
     program = built_program(sdfg, out_dir, inputs, sizes)
     if isinstance(program, str):
         return ProgramReport(error=program)
@@ -235,8 +229,7 @@ def offload_report(
 
 
 def array_bytes(sdfg: dace.SDFG, name: str, sizes: Mapping[str, SymbolValue]) -> int | None:
-    """The bytes of container ``name`` at ``sizes``. ``None`` for no container, or one the running program sizes
-    (gmres' ``m*(m + 1)``, ``m`` computed at run time). Sized by :func:`tactics.build.sdfg.array_bytes`."""
+    """The bytes of ``name`` at ``sizes``. ``None`` for no container or a size computed at run time."""
     desc = sdfg.arrays.get(name)
     if desc is None:
         return None

@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``interchange-for-for``: ``for i: for j: B`` becomes ``for j: for i: B``.
 
-DaCe's wavefront analysis gives the exact dependences of the nest. The interchange is legal when none of them runs
-backward along the inner loop. DaCe's stride pass gives the rewrite: the loops' headers trade places, and a triangular
-nest gets new bounds."""
+DaCe's wavefront analysis gives the dependences. None may run backward along the inner loop. DaCe's stride pass swaps
+the headers and fixes triangular bounds."""
 
 import dace
 from dace.sdfg.state import LoopRegion, SymbolResolver
@@ -26,8 +25,7 @@ from tactics.records import Refusal, Refused
 
 
 def swap(outer: LoopRegion, inner: LoopRegion) -> bool:
-    """Trade the headers of ``outer`` and ``inner``. Whether it was done: a nest that is neither rectangular nor
-    starts its inner loop at a rising function of the outer one stays as it is."""
+    """Swap the headers of ``outer`` and ``inner``. Returns whether it did: some nests that are not rectangular stay."""
     if bounds_independent(outer, inner):
         swap_loop_control(outer, inner)
         return True

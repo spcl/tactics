@@ -1,9 +1,10 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``lib-before`` / ``lib-after`` / ``lib-into``: a library call whose memlets are its whole effect (a ``lib_copy``, a
-reduce, a BLAS call), or a host ``Sync`` whose effect is the device work it waits for, leaves its state for a state of
-its own before or after a block of the same or an enclosing region, or joins an existing state there, when no block it
-crosses touches what it reads and writes."""
+"""``lib-before`` / ``lib-after`` / ``lib-into``: move a library call into its own state before or after a block, or
+into an existing state.
+
+It covers calls whose memlets are their whole effect (``lib_copy``, reduce, BLAS) and a host ``Sync``. No crossed block
+may touch what the call reads and writes."""
 
 from __future__ import annotations
 
@@ -74,8 +75,8 @@ class Effect:
     symbols: frozenset[str]
     #: A host barrier: it may not cross, nor join ahead of, a block that issues device work.
     device: bool = False
-    #: For a communication row, the parts of each container it reads and writes (12.1). A crossing then conflicts
-    #: only where both sides touch a common element. ``None``: every container whole, compared by name.
+    #: The parts of each container a communication row reads and writes (12.1). A crossing conflicts only on a common
+    #: element. ``None``: whole containers, by name.
     read_extents: Mapping[str, Extent] | None = None
     write_extents: Mapping[str, Extent] | None = None
 
@@ -85,8 +86,8 @@ class Effect:
 
 
 def library_call_row(node: nodes.Node) -> Refused | None:
-    """Why ``node`` is no movable library row: it is a kernel Tactics built, whose effects its memlets do not show.
-    ``None`` when it may be a library call."""
+    """Why ``node`` is no movable library row: a Tactics kernel hides its effects. ``None`` when it may be a library
+    call."""
     if isinstance(node, ExternalCall):
         return Refused(f"{node.label} is a kernel Tactics built (a scope), not a library call.", Refusal.WRONG_ROW_KIND)
     return None
@@ -135,8 +136,7 @@ def effect_refusal(state: SDFGState, node: nodes.CodeNode) -> Refused | None:
 
 
 def device_work(state: SDFGState) -> list[nodes.Node]:
-    """The nodes of ``state`` that issue or touch device work: kernel launches, GPU copies and fills, GPU arrays (DaCe's
-    ``is_gpu_relevant_node``), and calls scheduled on the GPU."""
+    """The nodes of ``state`` that issue or touch device work."""
     return [
         n
         for n in state.nodes()
@@ -190,8 +190,8 @@ def effect_of(state: SDFGState, node: nodes.CodeNode) -> Effect:
 
 
 def in_state_refusal(state: SDFGState, node: nodes.CodeNode, effect: Effect, earlier: bool) -> Refused | None:
-    """Whether ``node`` may leave ``state`` toward an earlier (``earlier``) or a later point: nothing it waits for, or
-    nothing waiting for it, stays behind, and every other access that conflicts with it stays on the same side."""
+    """Whether ``node`` may leave ``state`` toward an earlier (``earlier``) or later point without leaving a dependence
+    or a conflict behind."""
     ordered = state.in_edges(node) if earlier else state.out_edges(node)
     if any(e.data.is_empty() for e in ordered):
         order = "after" if earlier else "before"
@@ -208,8 +208,7 @@ def in_state_refusal(state: SDFGState, node: nodes.CodeNode, effect: Effect, ear
 
 
 def out_of_order(state: SDFGState, node: nodes.CodeNode, effect: Effect, kept: set[nodes.Node]) -> Refused | None:
-    """Why an access of ``state`` outside ``kept`` (the call, its own access nodes, and the side it leaves toward)
-    conflicts with the call: it writes what the call touches or reads what the call writes."""
+    """Why an access outside ``kept`` conflicts with the call, or ``None``."""
     for other in state.data_nodes():
         if other in kept:
             continue
@@ -233,8 +232,8 @@ def accessed_beside(state: SDFGState, node: nodes.CodeNode, names: frozenset[str
 def loop_state_refusal(
     state: SDFGState, node: nodes.CodeNode, effect: Effect, loop: LoopRegion, earlier: bool
 ) -> Refused | None:
-    """What the call's own state does every iteration of ``loop``: it may not change what the call touches, nor, when
-    the call sinks after ``loop``, read what it writes."""
+    """The call's state may not change what the call touches in any iteration. A call that sinks may not have its writes
+    read there."""
     written = accessed_beside(state, node, effect.touched, writes=True)
     if written is not None:
         return Refused(f"{state.label} in {loop.label} writes {written}, which the call touches.", Refusal.EFFECTS)
@@ -274,15 +273,13 @@ def accessed(block: ControlFlowBlock) -> tuple[set[str], set[str]]:
     return with_viewed(block, set(reads)), with_viewed(block, set(writes))
 
 
-#: A part of a container a block touches, and the relations that hold whenever it is touched: the ranges of the doall
-#: whose memlet it is are nonempty (an empty doall touches nothing, so a proof may assume it runs).
+#: A part of a container that a block touches, with what holds then: the ranges of its doall are nonempty.
 Guarded = tuple[subsets.Subset, tuple[symbolic_facts.Relation, ...]]
 
 
 def runs(state: SDFGState, end: nodes.Node) -> tuple[symbolic_facts.Relation, ...]:
-    """What holds whenever the doall at ``end`` (its entry or exit) runs: every range is nonempty. A ``Min`` last
-    iteration or a ``Max`` first one (``split-doall``'s clamps) holds for each of its arguments, so the relations stay
-    linear."""
+    """What holds when the doall at ``end`` runs: every range is nonempty. A ``Min`` or ``Max`` bound holds for each
+    argument."""
     if not isinstance(end, (nodes.MapEntry, nodes.MapExit)):
         return ()
     return tuple(
@@ -294,9 +291,8 @@ def runs(state: SDFGState, end: nodes.Node) -> tuple[symbolic_facts.Relation, ..
 
 
 def block_extents(block: ControlFlowBlock, names: set[str], writes: bool) -> dict[str, list[Guarded] | None]:
-    """The elements of each container of ``names`` that ``block`` writes (``writes``) or reads, from the memlets at
-    its access nodes, each with what holds whenever it is touched (:func:`runs`). A container a transition or a
-    condition reads too, or through a subset naming a symbol a region assigns, counts whole."""
+    """The elements of ``names`` that ``block`` writes or reads, each with :func:`runs`. A container read by a
+    condition, or through a region symbol, counts whole."""
     states = [block] if isinstance(block, SDFGState) else list(cast(ControlFlowRegion, block).states())
     changing = set() if isinstance(block, SDFGState) else assigned_symbols(block)
     extents: dict[str, list[Guarded] | None] = {}
@@ -326,9 +322,7 @@ def block_extents(block: ControlFlowBlock, names: set[str], writes: bool) -> dic
 def overlapping(
     block: ControlFlowBlock, names: set[str], theirs_written: bool, ours: list[Mapping[str, Extent] | None]
 ) -> list[str]:
-    """The containers of ``names`` where what ``block`` writes (``theirs_written``) or reads shares an element with the
-    call's accesses ``ours`` (its read and write extents, or ``None`` to compare by name: 12.1 holds for communication
-    rows only). Each named with both subsets once they are known."""
+    """The containers where ``block`` and the call's accesses ``ours`` share an element. ``None`` compares by name."""
     if any(extents is None for extents in ours):
         return sorted(names)
     facts = block.sdfg.facts()
@@ -372,8 +366,8 @@ def crossed_refusal(block: ControlFlowBlock, effect: Effect) -> Refused | None:
 
 
 def loop_refusal(loop: LoopRegion, child: ControlFlowBlock, effect: Effect, earlier: bool) -> Refused | None:
-    """Whether the call, in ``child`` of ``loop``, runs once before (``earlier``) or after ``loop`` with the effect of
-    every iteration: it reads nothing the loop changes and nothing reads its writes ahead of it."""
+    """Whether the call may run once before or after ``loop``: it reads nothing the loop changes and nothing reads its
+    writes early."""
     if not loop_analysis.provably_runs(loop, 1, loop.sdfg.facts()):
         return Refused(
             f"{loop.label} is not proven to run once (its trip count may be zero); the call would run when it did not.",
@@ -396,8 +390,7 @@ def loop_refusal(loop: LoopRegion, child: ControlFlowBlock, effect: Effect, earl
 
 
 def body_refusal(loop: LoopRegion, child: ControlFlowBlock, effect: Effect, earlier: bool) -> Refused | None:
-    """Whether a block or transition of ``loop`` besides ``child`` (the call's) writes what the call touches, or
-    reads what it writes ahead of it."""
+    """Whether another block or transition of ``loop`` writes what the call touches, or reads its writes early."""
     after = reaching(loop, child, forward=True)
     for block in loop.nodes():
         if block is child:
@@ -420,8 +413,7 @@ def body_refusal(loop: LoopRegion, child: ControlFlowBlock, effect: Effect, earl
 
 
 def exit_chain(state: SDFGState, target: ControlFlowBlock) -> tuple[list[LoopRegion], ControlFlowBlock] | Refused:
-    """The loops the call leaves to reach ``target``'s region, innermost first, and the block of that region that
-    holds it, or why ``target``'s region does not enclose the call."""
+    """The loops the call leaves to reach ``target``'s region, innermost first, or why that region does not enclose it."""
     if target.sdfg is not state.sdfg:
         return Refused(f"{target.label} is in another SDFG than the call.", Refusal.WRONG_ROW_KIND)
     region, anchor, loops = target.parent_graph, state, []
@@ -443,8 +435,8 @@ def exit_chain(state: SDFGState, target: ControlFlowBlock) -> tuple[list[LoopReg
 
 
 def plan_lib_motion(row: Row, target_row: Row, place: Place) -> Callable[[], object] | Refused:
-    """The move of the library call ``row`` into a fresh state before or after (``place``) ``target_row``'s block,
-    or ``into`` that state, or why it is illegal. Nothing is mutated."""
+    """Plan the move of library call ``row`` before, after or ``into`` ``target_row``, or why it is illegal. Nothing
+    changes."""
     (node, state), target = row.call(), target_row.obj
     assert is_call(state, node), "a library call row"
     why = effect_refusal(state, node) or motion_refusal(node, state, target, place)
@@ -476,8 +468,7 @@ def plan_lib_motion(row: Row, target_row: Row, place: Place) -> Callable[[], obj
 
 
 def jumps_out(block: ControlFlowBlock) -> bool:
-    """Whether ``block`` can end the iteration or the program around it: a break, continue or return that no loop
-    inside ``block`` takes."""
+    """Whether ``block`` can break, continue or return past itself."""
     if isinstance(block, (BreakBlock, ContinueBlock, ReturnBlock)):
         return True
     if isinstance(block, LoopRegion):
@@ -496,8 +487,7 @@ def span_refusal(
     earlier: bool,
     place: Place,
 ) -> Refused | None:
-    """Whether the call may cross every block and interstate edge of ``region`` between ``anchor`` (the block it
-    leaves) and ``target``."""
+    """Whether the call may cross every block and edge between ``anchor`` and ``target``."""
     first, last = (target, anchor) if earlier else (anchor, target)
     span = (reaching(region, first, forward=True) & reaching(region, last, forward=False)) | {first, last}
     # the target is crossed when the call lands on its far side
@@ -535,8 +525,7 @@ def path_refusal(
 
 @dataclass(frozen=True, slots=True)
 class Joint:
-    """Where a call joins a state: the access nodes it reads from and writes to there, by container (new ones for the
-    rest), and the nodes ordered before and after it by empty edges."""
+    """Where a call joins a state: its access nodes there and the nodes ordered around it."""
 
     state: SDFGState
     sources: dict[str, nodes.AccessNode]
@@ -554,8 +543,8 @@ def read(state: SDFGState, access: nodes.AccessNode) -> bool:
 
 
 def last_writer(state: SDFGState, name: str) -> nodes.AccessNode | None | Refused:
-    """The access node of ``name`` that every other writer of it in ``state`` comes before. ``None`` when nothing
-    writes it. Why not, when two writers are unordered."""
+    """The access node of ``name`` that every other writer precedes. ``None`` without a writer, or why two writers are
+    unordered."""
     writers = [a for a in state.data_nodes() if a.data == name and written(state, a)]
     last = [w for w in writers if not reaching(state, w, True) & set(writers)]
     if len(last) > 1 or any(w is not last[0] and last[0] not in reaching(state, w, True) for w in writers):
@@ -573,9 +562,8 @@ def producers(state: SDFGState, access: nodes.AccessNode) -> list[nodes.Node]:
 
 
 def joint_of(target: SDFGState, node: nodes.CodeNode, effect: Effect, earlier: bool) -> Joint | Refused:
-    """How the call joins ``target``: after every access there that conflicts with it, when it comes from a later
-    point (``earlier``), else before every one, so no cycle can form. Refused for an accumulation or unordered
-    writers."""
+    """How the call joins ``target``: after conflicting accesses when it comes from later, else before them. Refused for
+    accumulations or unordered writers."""
     clashing = [
         a
         for a in target.data_nodes()
@@ -588,8 +576,7 @@ def joint_of(target: SDFGState, node: nodes.CodeNode, effect: Effect, earlier: b
 
 
 def join_refusal(target: SDFGState, clashing: list[nodes.AccessNode], effect: Effect, earlier: bool) -> Refused | None:
-    """Why the call cannot join ``target``, whose ``clashing`` accesses conflict with it: one accumulates, two of
-    them write unordered, or a barrier would come before device work."""
+    """Why the call cannot join ``target``: an accumulation, unordered writes, or a barrier before device work."""
     for access in clashing:
         if any(e.data.wcr is not None for e in target.in_edges(access)):
             return Refused(
@@ -609,8 +596,7 @@ def join_refusal(target: SDFGState, clashing: list[nodes.AccessNode], effect: Ef
 
 
 def consumers(state: SDFGState, access: nodes.AccessNode) -> list[nodes.Node]:
-    """What has read ``access`` once it is done: the exit of each doall reading it, the readers of each view of it,
-    every other reader itself."""
+    """What has read ``access`` once it is done."""
     found: list[nodes.Node] = []
     for node in [edge.dst for edge in state.out_edges(access) if not edge.data.is_empty()]:
         if isinstance(node, nodes.AccessNode) and isinstance(node.desc(state.sdfg), dace.data.View):
@@ -621,9 +607,8 @@ def consumers(state: SDFGState, access: nodes.AccessNode) -> list[nodes.Node]:
 
 
 def joint_for(target: SDFGState, clashing: list[nodes.AccessNode], effect: Effect, earlier: bool) -> Joint:
-    """Join ``target``. From a later point (``earlier``): run after every clashing access (after its readers where the
-    call writes it) and read each input from its last writer there. From an earlier point: run before them and write
-    into access nodes nothing writes yet."""
+    """Join ``target``. From later: run after every clashing access. From earlier: run before and write fresh access
+    nodes."""
     if earlier:
         sources = {}
         for name in () if effect.device else effect.reads:  # a barrier has no input to wire
@@ -696,8 +681,7 @@ def move_call(state: SDFGState, node: nodes.CodeNode, target: ControlFlowBlock, 
 
 
 def movable_rows(sdfg: dace.SDFG, states_only: bool = False) -> Iterator[tuple[Row, Row]]:
-    """Every top-level library call paired with every other block (or state) of its region and of each loop
-    around it."""
+    """Every top-level library call paired with every other block of its region and of each enclosing loop."""
     for state in sdfg.states():
         calls = [n for n in state.nodes() if is_call(state, n) and state.entry_node(n) is None]
         if not calls:
@@ -727,8 +711,8 @@ def shared_doalls(block: ControlFlowBlock) -> list[nodes.MapEntry]:
 
 
 def split_part(state: SDFGState, entry: nodes.MapEntry, after: bool) -> set[nodes.Node]:
-    """The nodes of ``state`` that go first when it splits at the top-level doall ``entry``: the doall and what it
-    needs (``after``, so a call can follow it), or what neither is nor needs the doall (so a call can precede it)."""
+    """The nodes of ``state`` that go first when it splits at doall ``entry``: the doall with its needs (``after``), or
+    the unrelated rest."""
     scope = set(state.scope_subgraph(entry, include_entry=True, include_exit=True).nodes())
     if after:
         return scope.union(reaching(state, entry, False))
@@ -750,10 +734,8 @@ def split_refusal(state: SDFGState, entry: nodes.MapEntry, after: bool) -> Refus
 
 
 def split_at(state: SDFGState, entry: nodes.MapEntry, after: bool) -> SDFGState:
-    """Split ``state`` in two at the top-level doall ``entry`` (:func:`split_part` goes first, into a new state
-    before it). Returns the state that holds the doall. An access node on the cut is in both states, so each state
-    keeps its own reads and writes of the container. Legal whenever :func:`split_refusal` is ``None``: the first part
-    needs nothing of the second."""
+    """Split ``state`` at doall ``entry`` and return the state with the doall. An access node on the cut appears in
+    both. Legal when :func:`split_refusal` is ``None``."""
     first = split_part(state, entry, after)
     head = state.parent_graph.add_state_before(state, label=f"{state.label}_head")
     inside = [e for e in state.edges() if e.src in first and e.dst in first]
@@ -807,9 +789,8 @@ def split_blocking_refusal(state: SDFGState, node: nodes.Node) -> Refused | None
 
 
 def plan_split_blocking(row: Row) -> Callable[[], object] | Refused:
-    """``Send`` -> ``Isend``, ``Recv`` -> ``Irecv``, a collective -> its ``nonblocking`` form, each writing a fresh
-    request that a ``Wait`` in a new state right after reads. Nothing runs between the two, so the program is the same
-    until motion separates them."""
+    """``Send`` -> ``Isend``, ``Recv`` -> ``Irecv``, a collective to its ``nonblocking`` form, with a ``Wait`` right
+    after. The program stays the same until motion separates them."""
     node, state = row.call()
     why = split_blocking_refusal(state, node)
     if why is not None:
@@ -832,9 +813,8 @@ def plan_split_blocking(row: Row) -> Callable[[], object] | Refused:
 
 
 def started(state: SDFGState, node: nodes.Node) -> nodes.LibraryNode:
-    """The row that starts what ``node`` does: ``node`` itself made nonblocking, or an ``Isend`` (``Irecv``) wired as
-    the ``Send`` (``Recv``) was, in its place. A row that already starts something (it holds a ``_request``) is
-    returned as it is."""
+    """The row that starts ``node``: made nonblocking, or replaced by ``Isend`` / ``Irecv``. A row with a ``_request``
+    returns as is."""
     if "_request" in node.out_connectors:
         assert isinstance(node, nodes.LibraryNode), "only a started row holds a request"
         return node
@@ -858,8 +838,7 @@ def started(state: SDFGState, node: nodes.Node) -> nodes.LibraryNode:
 
 
 def start_effect(state: SDFGState, start: nodes.Node) -> Effect:
-    """What a start keeps in flight until its wait: it reads what it sends and writes what it receives, its request
-    left out. By subset where the memlets tell (12.1)."""
+    """What a started operation keeps in flight: reads of the sent and writes of the received data."""
     requests = requests_of(state, start, written=True)
     sent, received = (frozenset(names - requests) for names in buffers(state, start))
     extents = [
@@ -870,8 +849,7 @@ def start_effect(state: SDFGState, start: nodes.Node) -> Effect:
 
 
 def in_flight_refusal(sdfg: dace.SDFG) -> str | None:
-    """I2: no block between a ``START`` and the ``WAIT`` that completes it writes what it sends, or touches what it
-    receives."""
+    """I2: between ``START`` and ``WAIT``, nothing writes the sent data or touches the received data."""
     waits = [(n, s) for n, s in sdfg.all_nodes_recursive() if comm_class(n) is CommClass.WAIT]
     for wait, state in waits:
         starts = starts_of(sdfg, state, wait)
@@ -901,8 +879,7 @@ def plan_lib_move(row: Row, target: Row, place: Place) -> Rewrite | Refused:
 
 
 def resolve_call(root: dace.SDFG, call: nodes.Node) -> Row | None:
-    """The row of ``root`` holding what ``call`` holds: its label under its own type. ``None`` when it is gone or
-    ambiguous."""
+    """The row of ``root`` with the label and type of ``call``, or ``None``."""
     found = [(n, s) for n, s in root.all_nodes_recursive() if n.label == call.label and isinstance(n, type(call))]
     return Row(*found[0]) if len(found) == 1 else None
 
@@ -910,8 +887,7 @@ def resolve_call(root: dace.SDFG, call: nodes.Node) -> Row | None:
 def apply_lib_move_at_doall(
     home: SDFGState, entry: nodes.MapEntry, call_row: Row, place: Place
 ) -> Callable[[], object] | Refused:
-    """Split ``home`` at ``entry`` and move ``call_row`` next to the split: the move's commit, or why it is refused.
-    Probe and commit share it: both split first, since the move is only legal on the split state."""
+    """Split ``home`` at ``entry`` and move the call beside it, or say why not. Probe and commit share it."""
     block = split_at(home, entry, place is Place.AFTER)
     relink(home.sdfg)
     call, state = call_row.call()
@@ -926,9 +902,8 @@ def stale_row(label: str) -> Refused:
 
 
 def plan_lib_move_at_doall(row: Row, target: Row, place: Place) -> Rewrite | Refused:
-    """The call ``row`` into a state of its own just before or after (``place``) the doall ``target``: the doall's
-    state splits there first (:func:`split_at`), then the call moves as to a block. Tried on a copy, so a
-    refused move leaves the state whole."""
+    """Move call ``row`` just before or after the doall ``target``. The doall's state splits first. Tried on a copy, so
+    a refusal changes nothing."""
     entry, home = target.doall()
     if home.entry_node(entry) is not None:
         return Refused(f"{entry.map.label} is nested in a doall; name a top-level doall.", Refusal.WRONG_ROW_KIND)
@@ -946,8 +921,7 @@ def plan_lib_move_at_doall(row: Row, target: Row, place: Place) -> Rewrite | Ref
         return problem
 
     def commit() -> object:
-        # the program may have changed since the probe, so the trial is redone on the program as it is now: a
-        # refusal is returned and leaves the program as it was
+        # The program may have changed since the probe: try again on the current program.
         verify = copy.deepcopy(home.sdfg.root_sdfg)
         try:
             verify_home, verify_entry = state_of_map(verify, entry.map.label)
