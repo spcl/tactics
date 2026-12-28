@@ -4,6 +4,8 @@
 
     python -m tactics.replay reference_solutions/tsvc_2_s231.py
     python -m tactics.replay <solution.py> --config cpu:72:M --md <note>.md
+
+``--md`` also writes the timing table into a note.
 """
 
 from __future__ import annotations
