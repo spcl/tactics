@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The ``inline-library`` move: a library node becomes the maps and tasklets of DaCe's vendor-free expansion, in
-canonical parallel form, so the other moves reach inside it."""
+"""``inline-library``: turn a library node into the maps and tasklets of DaCe's vendor-free expansion, so other moves
+reach inside."""
 
 from __future__ import annotations
 
@@ -26,21 +26,21 @@ from tactics.answer_models import Device
 from tactics.build.toolchain import Backend
 from tactics.stages.canonicalize import Targets, canonicalize
 
-#: The expansions free of a vendor call, in the order tried: maps and tasklets, else a specialization into other
-#: library nodes (a matmul into a gemm), which are expanded in turn.
+#: The expansions without a vendor call, in the order tried. A specialization into other library nodes is expanded
+#: again.
 EXPANSIONS = ("pure", "specialize")
 
 
 def gpu_backend() -> Backend:
     """This machine's GPU backend, as DaCe configures or probes it.
 
-    :raises ValueError: DaCe is configured for a backend Tactics has no kernels for."""
+    :raises ValueError: DaCe is configured for a backend without Tactics kernels."""
     return Backend(get_gpu_backend())
 
 
 def expansion(node: nodes.LibraryNode) -> str | None:
-    """The implementation ``node`` expands with, or ``None`` when every one it has calls a vendor library. A kernel
-    Tactics built (``ExternalCall``) never expands."""
+    """The expansion for ``node``, or ``None`` when all call a vendor library. A Tactics kernel (``ExternalCall``) never
+    expands."""
     if isinstance(node, ExternalCall):
         return None
     return next((name for name in EXPANSIONS if name in node.implementations), None)
@@ -58,9 +58,8 @@ def in_doall(node: nodes.Node, state: SDFGState) -> bool:
 
 
 def implementations(node: nodes.LibraryNode, gpu: bool, inside_doall: bool = False) -> tuple[str, ...]:
-    """The implementations ``node`` may be set to: the ones a kernel unit renders (loops, the host vendor library,
-    with a GPU target the device library of this machine's GPU) whose libraries this host has, besides its current
-    one. Inside a doall (``inside_doall``), no device library call: each iteration cannot launch its own cuBLAS."""
+    """The implementations that ``node`` may take besides its current one: loops, the host vendor library and, for GPU,
+    the device library, where the host has them. No device library inside a doall."""
     if isinstance(node, CommNode):  # a communication row runs on MPI in this version
         return tuple(i for i in ("MPI",) if i in node.implementations and i != node.implementation)
     name = type(node).__name__
@@ -84,8 +83,8 @@ def implementations(node: nodes.LibraryNode, gpu: bool, inside_doall: bool = Fal
 
 @functools.lru_cache(maxsize=None, typed=True)
 def installed(expansion: type[Any]) -> bool:
-    """Whether every environment ``expansion`` builds against, dependencies included, passes its own DaCe
-    ``is_installed`` probe. One without a probe counts as present."""
+    """Whether every environment of ``expansion``, dependencies included, passes its DaCe ``is_installed`` probe. One
+    without a probe counts as present."""
     names = {env.full_class_path() for env in expansion.environments}
     return all(
         env.is_installed()
@@ -95,8 +94,7 @@ def installed(expansion: type[Any]) -> bool:
 
 
 def device_implementations(name: str) -> tuple[str, ...]:
-    """The device library calls and device expansions a GPU kernel of library node type ``name`` renders, in the
-    dialect of this machine's GPU."""
+    """The device library calls and expansions that a GPU kernel of library node type ``name`` renders."""
     match gpu_backend():
         case Backend.CUDA:
             dialect = cpf_lowering.Dialect.STANDALONE_CUDA
@@ -106,8 +104,7 @@ def device_implementations(name: str) -> tuple[str, ...]:
 
 
 def implementation_target(implementation: str) -> Device | None:
-    """Where a library call pinned to ``implementation`` runs: a device library call on the GPU, a host library
-    call on the CPU, ``None`` for any other implementation (``pure``, ``MPI``, ...)."""
+    """The target of a library call pinned to ``implementation``: GPU, CPU, or ``None`` (``pure``, ``MPI``, ...)."""
     if any(implementation in names for names in cpf.VENDOR_IMPLEMENTATIONS_DEVICE.values()):
         return Device.GPU
     if implementation in cpf.VENDOR_IMPLEMENTATIONS_HOST:
@@ -122,9 +119,8 @@ def set_implementation(node: nodes.LibraryNode, implementation: str) -> None:
 
 
 def pin_pure_without_library(sdfg: dace.SDFG) -> list[str]:
-    """Pin to ``pure`` every automatically selected library node with a fast CPU lowering none of which this host
-    has (no ``HPTT_ROOT`` for a transpose): finalization refuses to lower it to ``pure`` on its own, but a kernel
-    must still build. Returns the labels pinned."""
+    """Pin to ``pure`` each automatic library node whose fast CPU lowerings are all missing here. Finalization would
+    refuse to lower it. Returns the labels."""
     fast_available = set(canonicalize_fast_library_priority(dace.DeviceType.CPU))
     pinned = []
     for node, owner in sdfg.all_nodes_recursive():
@@ -138,11 +134,8 @@ def pin_pure_without_library(sdfg: dace.SDFG) -> list[str]:
 
 
 def set_default_implementations(sdfg: dace.SDFG, targets: Targets) -> None:
-    """Give every library call left to automatic selection the fastest implementation this host has for the target,
-    by finalization's own rules, so the session shows what a kernel will build. It stays automatic: finalization chooses
-    again where a move put the call, until ``set-library-implementation`` pins one. Only when a call has none yet, as
-    each choice is worked out on a copy of the program. A call with a fast lowering this host lacks is pinned to
-    ``pure``. A call whose only implementation is ``pure`` has it by default."""
+    """Give each automatic library call the fastest implementation of this host, by finalization's rules, so the session
+    shows what a kernel builds. It stays automatic until ``set-library-implementation`` pins it."""
     if not any(selectable(node) and node.implementation is None for node, owner in sdfg.all_nodes_recursive()):
         return
     if not targets.gpu:
@@ -184,8 +177,7 @@ def expand_within(sdfg: dace.SDFG) -> None:
 
 
 def settle(made: list[nodes.NestedSDFG], targets: Targets) -> None:
-    """Canonicalize each nested SDFG an expansion made, then expand again what canonicalization lifts back into a
-    library node (a gemm's maps into an einsum, a zero fill into a memset)."""
+    """Canonicalize each nested SDFG of an expansion, then expand again what canonicalization lifted back."""
     for nsdfg in made:
         canonicalize(nsdfg.sdfg, targets)
         expand_within(nsdfg.sdfg)

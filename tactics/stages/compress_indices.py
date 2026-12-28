@@ -1,12 +1,11 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Index-set compression: narrow read-only integer index arrays to a smaller integer type.
+"""Index-set compression: store read-only integer index arrays in a smaller integer type.
 
-``compress-indices`` keeps two bodies, the program as it was and a clone reading the arrays narrowed. A range check on
-the program's first call (the bench's untimed warmup call) picks the body, and the choice persists across calls. The
-check runs again only when an array's extent changes. An array of the same extent holding new values is not checked
-again: the bench keeps structural arrays fixed across calls, and a reused library that changes them in place is the
-accepted gap. ``compress-indices-assumed`` has one body, reading the narrowed arrays, and no check."""
+``compress-indices`` keeps two bodies, the original and a clone that reads narrowed arrays. A range check on the first
+call picks the body. The choice persists. The check runs again only when an extent changes. New values at the same
+extent go unchecked: the bench keeps structural arrays fixed. ``compress-indices-assumed`` has only the narrowed body
+and no check."""
 
 from __future__ import annotations
 
@@ -171,8 +170,8 @@ def is_view(sdfg: SDFG, node: nodes.Node) -> bool:
 
 
 def uncastable_reader(region: ControlFlowRegion, names: Iterable[str]) -> str | None:
-    """The label of a node that reads an array of ``names`` with no place for a cast (:func:`cast_reads`): it is
-    neither Python code nor a copy of one element. ``None`` when every reader takes one."""
+    """The label of a node that reads an array of ``names`` and takes no cast, or ``None``. A cast needs Python code or
+    a one-element copy."""
     for edge in consumers(region, names):
         node = edge.dst
         if isinstance(node, nodes.NestedSDFG):
@@ -193,9 +192,8 @@ def uncastable_reader(region: ControlFlowRegion, names: Iterable[str]) -> str | 
 def cast_reads(
     region: ControlFlowRegion, originals: Mapping[str, dtypes.typeclass], target_dtype: dtypes.typeclass
 ) -> None:
-    """Make ``region``, whose arrays ``originals`` are stored as ``target_dtype``, compute with their values at the
-    types ``originals`` gives: C computes with a narrow integer as ``int``, which overflows where the original type did
-    not. A nested SDFG has a descriptor and a name of its own for what a connector brings in.
+    """Make ``region`` compute with the types of ``originals`` while it stores ``target_dtype``. C computes a narrow
+    integer as ``int``, which can overflow.
 
     :raises TypeError: A reader takes no cast (:func:`uncastable_reader`)."""
     reader = uncastable_reader(region, originals)
@@ -268,8 +266,7 @@ def prepend_convert_state(
 
 
 def add_persistent(sdfg: SDFG, name: str, size: int, dtype: dtypes.typeclass) -> None:
-    """A transient ``name`` of ``size`` elements that lives across calls, which every access node zeroes at
-    allocation."""
+    """Add a transient ``name`` of ``size`` elements that lives across calls. It starts at zero."""
     sdfg.add_array(
         name,
         [size],
@@ -281,8 +278,7 @@ def add_persistent(sdfg: SDFG, name: str, size: int, dtype: dtypes.typeclass) ->
 
 
 def zeroed(node: nodes.AccessNode) -> nodes.AccessNode:
-    """``node``, set to zero the array when it is allocated (a persistent array starts at zero, so it starts
-    unchecked)."""
+    """Set ``node`` to zero its array at allocation."""
     node.setzero = True
     return node
 
@@ -290,9 +286,8 @@ def zeroed(node: nodes.AccessNode) -> nodes.AccessNode:
 def first_call_check(
     sdfg: SDFG, targets: Sequence[str], target_dtype: dtypes.typeclass, ok_name: str, extents_name: str
 ) -> ConditionalBlock:
-    """The block that sets ``ok_name[0]`` to 1 when every element of ``targets`` fits ``target_dtype`` and to 0
-    otherwise, and stores the arrays' extents in ``extents_name``. It runs when an extent differs from the stored one,
-    which on the first call every extent does (the stored ones start at zero)."""
+    """The block that sets ``ok_name[0]`` to 1 when every element fits ``target_dtype``, else 0. It stores the extents
+    in ``extents_name`` and runs when one differs."""
     region = ControlFlowRegion(label=new_label(sdfg, "_compress_check"), sdfg=sdfg)
     init_state = region.add_state(new_label(sdfg, "_compress_check_init"), is_start_block=True)
     init_t = init_state.add_tasklet("_init_ok", {}, {"_out": dtypes.int32}, "_out = 1")
@@ -359,9 +354,8 @@ def insert_before(sdfg: SDFG, block: ControlFlowBlock, new: ControlFlowBlock) ->
 def replace_region_with_conditional(
     sdfg: SDFG, original_region: ControlFlowRegion, fast_region: ControlFlowRegion, dispatch_expr: str
 ) -> ConditionalBlock:
-    """Replace ``original_region`` in ``sdfg`` with a ``ConditionalBlock`` dispatching on ``dispatch_expr``. Each branch
-    is its body region itself: ``version_block`` wraps it in one more region, which the default scopes then take whole
-    as one CPU kernel instead of splitting the branch into the kernels it holds."""
+    """Replace ``original_region`` with a ``ConditionalBlock`` on ``dispatch_expr``. ``version_block`` wraps each branch
+    once more, so the default scopes take it as one CPU kernel."""
     was_start = sdfg.start_block is original_region
     pre_edges = list(sdfg.in_edges(original_region))
     post_edges = list(sdfg.out_edges(original_region))
@@ -380,8 +374,7 @@ def replace_region_with_conditional(
 
 
 def add_siblings(sdfg: SDFG, array_names: Iterable[str], target_dtype: dtypes.typeclass) -> dict[str, str]:
-    """Declare a narrow transient for every array in ``array_names``: array -> its new sibling, ``<name>_<dtype>``
-    where the program has no such array."""
+    """Declare a narrow transient for every array of ``array_names``. Returns array -> sibling."""
     siblings: dict[str, str] = {}
     for name in dict.fromkeys(array_names):
         desc = copy.deepcopy(sdfg.arrays[name])
@@ -403,9 +396,8 @@ def bounds_of_dtype(target_dtype: dtypes.typeclass) -> tuple[int, int]:
 
 
 def compress_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: dtypes.typeclass) -> int:
-    """Keep the body of ``sdfg`` as it was and a clone reading ``array_names`` narrowed to ``target_dtype``. A range
-    check on the first call (and when an array's extent changes) picks the clone when every element fits, else the
-    original body. Returns the number of arrays narrowed."""
+    """Keep the body and add a clone that reads ``array_names`` narrowed to ``target_dtype``. A range check picks one.
+    Returns the number of arrays narrowed."""
     targets = add_siblings(sdfg, array_names, target_dtype)
     if not targets or not sdfg.nodes():
         return 0
@@ -428,8 +420,7 @@ def compress_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: 
 
 
 def narrow_index_arrays(sdfg: SDFG, array_names: Iterable[str], target_dtype: dtypes.typeclass) -> int:
-    """Make the body of ``sdfg`` read ``array_names`` narrowed to ``target_dtype``, with no check and no other body:
-    an element outside the narrow range wraps. Returns the number of arrays narrowed."""
+    """Narrow ``array_names`` with no check. An element out of range wraps. Returns the number of arrays narrowed."""
     targets = add_siblings(sdfg, array_names, target_dtype)
     if not targets or not sdfg.nodes():
         return 0

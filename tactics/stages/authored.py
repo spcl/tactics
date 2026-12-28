@@ -1,16 +1,16 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Authored moves: moves written from agents' transformation requests (``docs/design/transformation-requests.rst``)
-and kept in a catalogue folder that every session loads. Each is a DaCe pattern transformation. Tactics offers it
-wherever DaCe's pattern matcher finds it, applies it through ``apply_to`` (its ``can_be_applied`` checked first), and
-checks the result against the oracle like every move. They are tested and never proven.
+"""Authored moves: moves written from agents' transformation requests (``docs/design/transformation-requests.rst``).
 
-A catalogue entry is a folder ``<kind>/move.py`` defining:
+A catalogue folder holds them and every session loads it. Each move is a DaCe pattern transformation. Tactics offers it
+where DaCe's matcher finds it. ``apply_to`` checks ``can_be_applied`` first. The oracle checks the result, as for every
+move. Authored moves are tested and never proven.
 
-- ``TRANSFORMATION``: the DaCe ``PatternTransformation`` subclass.
-- ``ROWS``: the names of its pattern nodes the move's rows bind to, in the order ``apply_move`` takes the labels.
-- ``TEXT``: what the move does, in one or two sentences, as ``list_move_kinds`` shows it.
-"""
+A catalogue entry is a folder ``<kind>/move.py`` that defines:
+
+- ``TRANSFORMATION``: the DaCe ``PatternTransformation`` subclass. - ``ROWS``: the pattern nodes that the move's rows
+bind to, in the label order of ``apply_move``. - ``TEXT``: what the move does, in one or two sentences, as
+``list_move_kinds`` shows it."""
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -74,7 +74,7 @@ def catalogue_dir() -> Path:
 def load_move(folder: Path) -> AuthoredMove:
     """The authored move of ``folder`` (``<kind>/move.py``).
 
-    :raises CatalogueError: The folder is named like a built-in kind, the file does not run or lacks a field, or a row
+    :raises CatalogueError: The folder has the name of a built-in kind, the file does not run or lacks a field, or a row
         is no pattern node."""
     if folder.name in TAKEN_KINDS:
         raise CatalogueError(f"{folder.name}: a built-in move has this name; rename the folder")
@@ -100,7 +100,7 @@ def load_move(folder: Path) -> AuthoredMove:
 
 
 def load_catalogue(folder: Path) -> dict[str, AuthoredMove]:
-    """Every entry of ``folder`` by kind. Only :data:`DEFAULT_CATALOGUE` may be absent, which is an empty catalogue.
+    """Every entry of ``folder`` by kind. Only :data:`DEFAULT_CATALOGUE` may be absent, which gives an empty catalogue.
 
     :raises CatalogueError: ``folder`` is no folder, or an entry does not load."""
     if not folder.is_dir():
@@ -111,8 +111,7 @@ def load_catalogue(folder: Path) -> dict[str, AuthoredMove]:
 
 
 def bound_node(match: xf.PatternTransformation, move: AuthoredMove, field: str) -> nodes.Node | ControlFlowBlock:
-    """The node or block of the program ``match`` binds the pattern node ``field`` to: the pattern node resolves its
-    match itself."""
+    """The node or block that ``match`` binds the pattern node ``field`` to."""
     return move.pattern_node(field).__get__(match, move.transformation)
 
 
@@ -121,8 +120,8 @@ def matches(sdfg: dace.SDFG, move: AuthoredMove) -> Iterator[tuple[nodes.Node | 
     for match in match_patterns(sdfg, move.transformation):
         rows = tuple(bound_node(match, move, field) for field in move.rows)
         owner = match_owner(sdfg, rows)
-        # match_patterns gates on can_be_applied already; the check against the owner the application runs on
-        # keeps what is offered to what apply_to (verify=True) accepts
+        # match_patterns gates on can_be_applied. The check on the owner that the application uses keeps only what
+        # apply_to (verify=True) accepts.
         if isinstance(owner, str):
             continue
         try:
@@ -148,8 +147,7 @@ def row_owner(sdfg: dace.SDFG, row: nodes.Node | ControlFlowBlock) -> dace.SDFG 
 
 
 def match_owner(sdfg: dace.SDFG, rows: Sequence[nodes.Node | ControlFlowBlock]) -> dace.SDFG | str:
-    """The one SDFG of ``sdfg`` holding every row of one match. A string names why there is none: no rows, a
-    row in no SDFG, or rows of different SDFGs (one match lives in one)."""
+    """The one SDFG of ``sdfg`` that holds every row of one match, or a string that says why there is none."""
     if not rows:
         return "the move binds no rows, so there is no program to apply it to."
     owners: list[dace.SDFG | None] = [row_owner(sdfg, row) for row in rows]

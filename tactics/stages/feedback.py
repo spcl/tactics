@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Stage 7: a concise report for the agent. A fixed rule table turns raw evidence (validation, per-kernel times,
-compiler remarks) into short hints, most important first."""
+"""Stage 7: a short report for the agent. A fixed rule table turns evidence (validation, kernel times, compiler remarks)
+into hints, most important first."""
 
 from __future__ import annotations
 
@@ -70,8 +70,7 @@ class Evidence:
 
 @dataclass(frozen=True, slots=True)
 class Origin:
-    """The tree row a kernel was cut from, in the agent's words: its label, what it is, and the kinds of
-    the moves offered on it."""
+    """The tree row of a kernel in the agent's words: label, kind of row and offered move kinds."""
 
     label: str
     kind: str
@@ -79,8 +78,7 @@ class Origin:
 
 
 def kernel_label(kernel: str, labels: Mapping[str, object]) -> str | None:
-    """The label of the row ``kernel`` was cut from, among ``labels``. ``None`` for a kernel no row names. A split
-    piece's name carries ``_<n>`` suffixes after the label, one per split."""
+    """The label of the row that ``kernel`` was cut from, or ``None``. Split pieces carry ``_<n>`` suffixes."""
     if not kernel.startswith(KERNEL_PREFIX):
         return None
     base = kernel.removeprefix(KERNEL_PREFIX)
@@ -106,8 +104,8 @@ def remark_flags(compiler: str) -> list[str]:
 
 
 def compiler_remarks(src: KernelSource, compiler: str, flags: list[str]) -> str:
-    """The remarks of one extra compile of each of the kernel's units, to objects that are thrown away. The build
-    error text when one does not compile. A GPU kernel's register use and spills are in its device unit."""
+    """The remarks of one extra compile of each unit, or the build error. A GPU kernel's registers and spills are in its
+    device unit."""
     extra = [] if src.device == Device.GPU else openmp_compile_flags(compiler)
     kept = [f for f in flags if f != "-shared"]
     with tempfile.TemporaryDirectory(prefix="nf_remarks_") as scratch:
@@ -123,8 +121,7 @@ def compiler_remarks(src: KernelSource, compiler: str, flags: list[str]) -> str:
 
 
 def vectorizer_reasons(remarks: str) -> list[str]:
-    """Distinct reasons gcc or clang gave for a loop it did not vectorize. The cost model's own verdict is left to
-    stage 6, which sweeps the cost model."""
+    """The reasons gcc or clang gave for not vectorizing a loop. The cost model's verdict is left to stage 6."""
     found = re.findall(r"not vectorized: ([^\[\n]+)", remarks)
     reasons = (reason.strip().rstrip(".") for reason in found)
     return list(dict.fromkeys(r for r in reasons if COST_MODEL_VERDICT not in r))
@@ -135,9 +132,8 @@ def vector_advice(reason: str) -> str:
 
 
 def spills(remarks: str) -> tuple[int, str]:
-    """``(registers, spilled)`` from ``ptxas -v`` (registers, spill store bytes) or clang's AMDGPU
-    ``kernel-resource-usage`` remarks (VGPRs, spilled SGPRs plus VGPRs): the most registers any function uses, and
-    every spill with its unit (empty: none)."""
+    """``(registers, spilled)`` from ``ptxas -v`` or clang's AMDGPU remarks: the most registers of a function and every
+    spill."""
     registers = [int(n) for n in re.findall(r"Used (\d+) registers", remarks) + re.findall(r"VGPRs: (\d+)", remarks)]
     stored = sum(int(n) for n in re.findall(r"(\d+) bytes spill stores", remarks))
     spilled = sum(int(n) for n in re.findall(r"[SV]GPRs Spill: (\d+)", remarks))
@@ -150,8 +146,7 @@ def spills(remarks: str) -> tuple[int, str]:
 
 
 def failed_hint(kernel: str, error: str, origin: Origin | None, last: str) -> str:
-    """A failed kernel's hint, naming the row it was cut from and the change that came last, so
-    the agent knows which move to take back and which row to look at."""
+    """A failed kernel's hint: the row it was cut from and the last change."""
     where = f" (cut from {origin.label}, {origin.kind})" if origin is not None else ""
     after = f" after {last}" if last else ""
     return (
@@ -181,8 +176,8 @@ def hints(ev: Evidence, share: float, origin: Origin | None = None, last: str = 
 
 
 def no_times_head(evidence: list[Evidence]) -> str:
-    """The first line of a report with no kernel timed: a failure only when some kernel failed or computed wrong. When
-    every kernel was only not checkable alone, the whole program checks them, which is not a failure."""
+    """The first line of a report without a timed kernel. It reports a failure only when a kernel failed. Uncheckable
+    kernels are no failure: the whole program checks them."""
     if not evidence:
         return "no kernels to time: the report has no evidence, so there is nothing to hint at"
     if all(ev.verdict.unchecked and not ev.verdict.error for ev in evidence):
@@ -196,9 +191,8 @@ def report(
     limit: int = REPORT_LINES,
     last: str = "",
 ) -> str:
-    """The hints of every kernel, most important first, at most ``limit`` lines. ``origins`` holds the rows of the
-    program by label. A kernel cut from one gets a line in its words, and a failed one names its row and ``last``,
-    the change applied last."""
+    """The hints of all kernels, most important first, at most ``limit`` lines. ``origins`` maps labels to rows. A
+    failed kernel names its row and ``last``, the last change."""
     origins = origins if origins is not None else {}
     total = sum(ev.verdict.time_us for ev in evidence if ev.verdict.ok)
     ranked: list[tuple[Rank, float, str]] = []
