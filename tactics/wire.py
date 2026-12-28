@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Every Tactics tool: its phase, its arguments and what the model is told. Pure pydantic: the judge's plugin route
-(``plugin/tactics``), which lists the tools over MCP, and the standalone MCP server read this one table."""
+"""Every Tactics tool: its phase, its arguments and what the model reads. It is pure pydantic. The plugin route and the
+MCP server share this one table."""
 
 import enum
 import os
@@ -39,8 +39,7 @@ IDENTITY = frozenset(
         "sync_mode",
     }
 )
-#: What ``http_json.post_judge`` adds to every body beside the identity. A route strips it before validation, never
-#: validating it as a tool's argument.
+#: What ``http_json.post_judge`` adds to every body. A route strips it before validation.
 CALL_REPORT = frozenset(
     {
         "fresh_input_tokens",
@@ -52,9 +51,8 @@ CALL_REPORT = frozenset(
         "start_source_hash",
     }
 )
-#: Optional YAML file overriding MCP tool (and argument) descriptions served by ``tools/list``, relative
-#: to the plugin's folder. The request carries the packet's value as ``_meta.tool_texts``, and the judge refuses a file
-#: outside that folder (``plugin/tactics/mcp_endpoint.py``).
+#: A YAML file in the plugin folder that overrides tool and argument descriptions. The packet names it in
+#: ``_meta.tool_texts``. The judge refuses a file outside the folder.
 TOOL_TEXTS_ENV = "TACTICS_TOOL_TEXTS"
 
 #: How many of the last changes ``rollback`` can take back, and the most moves one ``apply_moves`` takes.
@@ -64,11 +62,10 @@ ROLLBACK_SLOWDOWN = 3
 #: The fewest and most sizes one ``tune_move`` call tries.
 MIN_TUNED_VALUES = 1
 MAX_TUNED_VALUES = 4
-#: How many GPU streams the schedule phase assigns, 0 to this minus one. The manual mode builds with as many
-#: concurrent streams (DaCe's ``compiler.cuda.max_concurrent_streams``).
+#: The number of GPU streams the schedule phase assigns. Manual mode builds with that many concurrent streams.
 SCHEDULE_STREAMS = 4
-#: How often verify stress runs the program with a manual schedule. Each run must match the serial schedule: bit for
-#: bit where that repeats itself bit for bit, else within the task's oracle tolerance.
+#: How often verify stress runs a manual schedule. Each run must match the serial one, bit for bit where that is
+#: stable, else within tolerance.
 STRESS_RUNS = 5
 #: The fewest before/after program pairs a transformation request shows: fewer cannot pin down a pattern.
 MIN_EXAMPLES = 3
@@ -445,8 +442,8 @@ class WriteKernel(Args):
         'contract): each the whole translation unit, the entry keeping its extern "C" name and parameters in order. '
         "A unit left out keeps its text.",
     )
-    # What a rebuild's repeat passes: the source matched its oracle when written, so it builds unchecked.
-    # Excluded, so only the journal's repeats carry it; an agent sending it is answered as if it had not.
+    # A rebuild passes this: the source matched its oracle before, so it builds unchecked. It is excluded from the
+    # schema, and an agent that sends it gets no effect.
     checked: bool = pydantic.Field(default=True, exclude=True)
 
 
@@ -530,8 +527,8 @@ class ToolDef(NamedTuple):
     args: type[Args]
     description: str
     effect: Effect = Effect.ADD
-    #: Whether the schema carries what apply_move's arguments mean. A tool that takes them again (apply_moves,
-    #: apply_scope_move) points to apply_move instead, so each packet's tool list carries the texts once.
+    #: Whether the schema holds apply_move's argument texts. Tools with the same arguments point to apply_move, so each
+    #: tool list has the texts once.
     move_texts: bool = True
 
     @property
@@ -861,8 +858,8 @@ def without_move_texts(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 def overridden_schema(name: str, tool: ToolDef, arg_texts: dict[str, str]) -> dict[str, Any]:
-    """``tool.args`` JSON schema (without apply_move's argument texts unless ``tool.move_texts``) with any argument
-    descriptions in ``arg_texts`` replaced."""
+    """The JSON schema of ``tool.args`` with the descriptions of ``arg_texts``. apply_move's texts stay only with
+    ``tool.move_texts``."""
     schema = tool.args.model_json_schema()
     if not tool.move_texts:
         schema = without_move_texts(schema)
@@ -880,9 +877,10 @@ def overridden_schema(name: str, tool: ToolDef, arg_texts: dict[str, str]) -> di
 
 
 def mcp_tools(served: Collection[str], texts: str | None = None) -> list[dict[str, Any]]:
-    """The tools of ``served`` as MCP lists them: the input schema from the arguments' pydantic model, the hints from
-    the effect. Every call reaches only the caller's own session, so no tool is open-world. ``texts`` is the file of
-    description overrides (``""``: none), by default the one this process's :data:`TOOL_TEXTS_ENV` names."""
+    """The tools of ``served`` as MCP lists them. The schema comes from the pydantic model and the hints from the
+    effect.
+
+    :param texts: The override file, ``""`` for none. By default the one that :data:`TOOL_TEXTS_ENV` names."""
     overrides = tool_texts(tool_texts_file() if texts is None else texts)
     listed: list[dict[str, Any]] = []
     for name, tool in TOOLS.items():
