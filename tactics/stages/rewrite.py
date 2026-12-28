@@ -23,8 +23,8 @@ from tactics.records import Refused
 
 @dataclass(frozen=True, slots=True)
 class Rewrite:
-    """A legal move. ``commit`` applies it and ``name`` is the transformation that runs. For a kind that is checked or
-    assumed by its arguments, ``legality`` is what this one is, and ``unproven`` says why it is assumed."""
+    """A legal move. ``commit`` applies it with transformation ``name``. ``legality`` holds for these arguments,
+    ``unproven`` says why it is assumed."""
 
     name: str
     commit: Callable[[], object]
@@ -55,9 +55,8 @@ def relink(sdfg: dace.SDFG) -> None:
 
 
 def region_rewrite(name: str, sdfg: dace.SDFG, rewrite: Callable[[], object]) -> Rewrite:
-    """A control-flow rewrite, followed by restoring the parent links and region ids it leaves stale. A ``Refused`` it
-    returns is the answer. ``False`` or a plain reason is a rewrite that did not do what planning showed it does. A DaCe
-    pass may return ``None`` or 0 for a change it made."""
+    """A control-flow rewrite that then repairs parent links and region ids. A ``Refused`` is the answer. ``False`` or a
+    reason means the rewrite failed what planning showed. A DaCe pass may return ``None`` or 0."""
 
     def commit() -> Refused | None:
         done = rewrite()
@@ -79,9 +78,9 @@ def map_body(state: SDFGState, entry: nodes.MapEntry) -> nodes.NestedSDFG | None
 
 
 def state_of_map(sdfg: dace.SDFG, label: str) -> tuple[SDFGState, nodes.MapEntry]:
-    """The map labeled ``label``, anywhere in ``sdfg``, and the state holding it.
+    """The map ``label`` and its state.
 
-    :raises KeyError: no map has that label, or two of one state do, as after a split."""
+    :raises KeyError: No map, or two in one state, has that label."""
     for state in (state for owner in sdfg.all_sdfgs_recursive() for state in owner.states()):
         found = [n for n in state.nodes() if isinstance(n, nodes.MapEntry) and n.map.label == label]
         if len(found) == 1:
@@ -92,8 +91,7 @@ def state_of_map(sdfg: dace.SDFG, label: str) -> tuple[SDFGState, nodes.MapEntry
 
 
 def map_if_trial(entry: nodes.MapEntry, state: SDFGState) -> tuple[SDFGState, nodes.MapEntry]:
-    """The state and map to try a rewrite of ``entry`` on: a copy of the state alone when it is a state of the program
-    itself, else a copy of the whole program, since an enclosing scope can decide it."""
+    """The state and map to try a rewrite on: a copy of the state, or of the whole program when the state is nested."""
     if state.sdfg is state.sdfg.root_sdfg:
         twin_state, copies = state_twin(state)
         return twin_state, cast(nodes.MapEntry, copies[entry])

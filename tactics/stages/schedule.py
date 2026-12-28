@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Manual synchronization phase (``TACTICS_SYNC_MODE=manual``, ``docs/phases.rst``): GPU stream assignment, sync
-insertion/removal, persistent-CPU ``nowait``, and static happens-before validation (:func:`check_happens_before`)."""
+"""The manual synchronization phase (``TACTICS_SYNC_MODE=manual``, ``docs/phases.rst``): GPU streams, syncs,
+persistent-CPU ``nowait`` and the static happens-before check."""
 
 from __future__ import annotations
 
@@ -53,8 +53,7 @@ class SyncMode(enum.StrEnum):
 
 #: The move kinds of the ``schedule`` phase.
 SCHEDULE_KINDS = (MoveName.ASSIGN_STREAM, MoveName.INSERT_SYNC, MoveName.REMOVE_SYNC)
-#: The schedule kinds whose ordering the agent asserts (``because``): the static check refuses only what it proves
-#: wrong.
+#: The schedule kinds whose ordering the agent asserts (``because``). The static check refuses only proven errors.
 ASSUMED_KINDS = frozenset(SCHEDULE_KINDS)
 #: The ``sync`` an ``insert-sync`` takes, and the :class:`Sync` scope it adds.
 SYNC_SCOPES: dict[str, SyncScope] = {"stream": SyncScope.STREAM, "device": SyncScope.DEVICE, "grid": SyncScope.GRID}
@@ -62,8 +61,7 @@ SYNC_SCOPES: dict[str, SyncScope] = {"stream": SyncScope.STREAM, "device": SyncS
 
 @dataclass(frozen=True, slots=True)
 class ScheduleEdit:
-    """One applied schedule move of kernel ``kernel``: ``label`` as the listing named it then, and ``what`` that label
-    stood for, which must still hold when the edit is applied again."""
+    """One applied schedule move of ``kernel``. ``what`` the label stood for must still hold when it is applied again."""
 
     kernel: str
     kind: MoveName
@@ -75,8 +73,7 @@ class ScheduleEdit:
 
 @dataclass(frozen=True, slots=True)
 class Violation:
-    """An order the schedule lacks: ``where`` names the edge (or the pair) and the arrays, ``reason`` what is
-    missing."""
+    """A missing order: ``where`` names the edge and arrays, ``reason`` what is missing."""
 
     where: str
     reason: str
@@ -116,8 +113,7 @@ class DataEdge:
 
 @dataclass(frozen=True, slots=True)
 class StageEdge:
-    """Where a grid barrier can go in a persistent body: after ``after`` (before ``before``, or at the end of
-    ``region``, the wrap into the next iteration of a loop)."""
+    """A place for a grid barrier in a persistent body."""
 
     region: ControlFlowRegion
     after: ControlFlowBlock
@@ -172,9 +168,7 @@ def host_states(sdfg: dace.SDFG) -> Iterator[dace.SDFGState]:
 
 
 def persistent_bodies(sdfg: dace.SDFG) -> Iterator[tuple[dace.SDFG, dtypes.DeviceType, bool]]:
-    """The bodies of the persistent kernels in ``sdfg``: the nested SDFG of a ``CPU_Persistent`` team or of a
-    cooperative ``GPU_Device`` launch (one holding a grid barrier), with the device whose rules order its stages and
-    whether its producer placed every barrier (each worksharing doall then ends without its implicit one)."""
+    """The persistent kernel bodies of ``sdfg`` with their device and whether the producer placed every barrier."""
     for node, state in sdfg.all_nodes_recursive():
         if not isinstance(node, nodes.NestedSDFG):
             continue
@@ -190,7 +184,7 @@ def persistent_bodies(sdfg: dace.SDFG) -> Iterator[tuple[dace.SDFG, dtypes.Devic
 def chain_of(region: ControlFlowRegion) -> list[ControlFlowBlock]:
     """``region``'s blocks in order.
 
-    :raises NotImplementedError: They are no linear chain, which a persistent body is by construction."""
+    :raises NotImplementedError: The blocks are no linear chain."""
     chain = linear_chain(region)
     if chain is None:
         raise NotImplementedError(
@@ -211,8 +205,7 @@ def body_regions(region: ControlFlowRegion) -> Iterator[ControlFlowRegion]:
 
 
 def schedule_items(sdfg: dace.SDFG) -> dict[str, Item]:
-    """Every item of the scheduled body ``sdfg`` a schedule move takes, by its listing label (``doall<k>``,
-    ``sync<k>``, ``edge<k>``), numbered in one sweep in program order."""
+    """Every item a schedule move takes, by label (``doall<k>``, ``sync<k>``, ``edge<k>``), in program order."""
     doalls: list[Item] = []
     syncs: list[Item] = []
     edges: list[Item] = []
@@ -261,9 +254,9 @@ def worksharing(state: dace.SDFGState, node: nodes.Node) -> bool:
 
 
 def apply_edit(sdfg: dace.SDFG, edit: ScheduleEdit, items: Mapping[str, Item] | None = None) -> Refused | None:
-    """Apply ``edit`` to the scheduled body ``sdfg``. Why it does not apply (nothing changed), or ``None``.
+    """Apply ``edit`` to ``sdfg``. Returns why it does not apply, or ``None``.
 
-    :param items: :func:`schedule_items` of ``sdfg``, when the caller has them."""
+    :param items: :func:`schedule_items` of ``sdfg``, when at hand."""
     found = (items if items is not None else schedule_items(sdfg)).get(edit.label)
     if found is None:
         return Refused(
@@ -301,8 +294,7 @@ def assign_stream(item: Item, stream: int | None) -> Refused | None:
 
 
 def component(state: dace.SDFGState, start: nodes.Node) -> list[nodes.Node]:
-    """The weakly connected component of ``start`` in ``state``: what DaCe's per-component scheduler puts on one
-    stream."""
+    """The weakly connected component of ``start``: what DaCe puts on one stream."""
     return [start, *(n for n in reached(start, state.neighbors) if n is not start)]
 
 
@@ -343,7 +335,7 @@ def insert_sync(item: Item, sync: SyncScope | None) -> Refused | None:
 
 
 def remove_sync(item: Item) -> Refused | None:
-    """Take the sync ``item`` out: a host wait's neighbours stay ordered as through it, a barrier state's edges join."""
+    """Remove the sync ``item`` and keep the order of its neighbors."""
     if not isinstance(item, SyncNode):
         return wrong_item(MoveName.REMOVE_SYNC, item, "a sync")
     state = item.state
@@ -367,9 +359,9 @@ def remove_sync(item: Item) -> Refused | None:
 
 
 def apply_edits(sdfg: dace.SDFG, edits: Sequence[ScheduleEdit]) -> None:
-    """Apply ``edits`` in order, as they were applied when made.
+    """Apply ``edits`` in order.
 
-    :raises ValueError: One does not apply any more (a later move changed its kernel)."""
+    :raises ValueError: An edit no longer applies."""
     for edit in edits:
         refused = apply_edit(sdfg, edit)
         if refused is not None:
@@ -381,8 +373,7 @@ def apply_edits(sdfg: dace.SDFG, edits: Sequence[ScheduleEdit]) -> None:
 
 @dataclass(frozen=True, slots=True)
 class Op:
-    """Top-level work of a host state: on GPU stream ``stream``, or on the host (``None``). ``drained``: it is GPU
-    work of a nested SDFG that waits for it itself."""
+    """Top-level work of a host state, on GPU stream ``stream`` or on the host. ``drained``: a nested SDFG waits for it."""
 
     first: nodes.Node
     last: nodes.Node
@@ -394,8 +385,7 @@ class Op:
 
 
 def nested_ops(state: dace.SDFGState, node: nodes.NestedSDFG) -> list[Op]:
-    """The work the host issues inside the nested SDFG ``node``, as work of ``state`` at ``node``: its arrays under
-    the names ``state`` passes them by, its own temporaries under names no other work has."""
+    """The host work inside the nested SDFG ``node``, as work of ``state`` with its array names."""
     passed = {e.dst_conn: e.data.data for e in state.in_edges(node) if not e.data.is_empty()}
     passed |= {e.src_conn: e.data.data for e in state.out_edges(node) if not e.data.is_empty()}
 
@@ -454,8 +444,7 @@ def state_ops(state: dace.SDFGState) -> tuple[list[Op], list[Sync]]:
         src, dst = edge.src, edge.dst
         if isinstance(src, nodes.AccessNode) and isinstance(dst, nodes.AccessNode) and state.entry_node(src) is None:
             if on_gpu(state, src) or on_gpu(state, dst):
-                # a copy the offloading turns into a copy node later, which DaCe issues on stream 0 when it reaches
-                # the destination: a wait before the destination orders it
+                # A later copy node runs on stream 0 at the destination, so a wait before the destination orders it.
                 name = f"copy {src.data} -> {dst.data}"
                 ops.append(Op(dst, dst, 0, frozenset({src.data}), frozenset({dst.data}), name))
     return ops, waits
@@ -475,8 +464,7 @@ def touches(first: Op, then: Op) -> frozenset[str]:
 
 
 def races(first: Op, then: Op) -> bool:
-    """Whether ``then`` must wait for ``first``, GPU work: another stream, or the host after a stream DaCe does not
-    wait for (stream 0 it does)."""
+    """Whether ``then`` must wait for the GPU work ``first``."""
     assert first.stream is not None, "only GPU work runs ahead of the host"
     return then.stream != first.stream and (then.stream is not None or first.stream != 0)
 
@@ -486,8 +474,7 @@ def waits_for(wait: Sync, stream: int) -> bool:
 
 
 def stream_violations(sdfg: dace.SDFG) -> list[Violation]:
-    """The unordered stream accesses of the states the host issues GPU work from: GPU work needs a stream or device
-    wait before conflicting work on another stream, and after a stream other than 0 before conflicting host work."""
+    """The unordered stream accesses: GPU work needs a wait before conflicting work on another stream or on the host."""
     found: list[Violation] = []
     undrained: list[tuple[dace.SDFGState, Op, OrderedSet[nodes.Node]]] = []
     every: list[tuple[dace.SDFGState, Op]] = []
@@ -539,9 +526,7 @@ def unordered(state: dace.SDFGState, first: Op, then: Op, shared: frozenset[str]
 
 
 class BarrierCheck:
-    """Walks a persistent body in program order, as DaCe's ``GridSyncPlacer`` places barriers, and records the stage
-    pairs no barrier separates. An existing barrier (or an ``omp for`` that keeps its implicit one) clears what is
-    pending."""
+    """Walks a persistent body as ``GridSyncPlacer`` does and records stage pairs without a barrier."""
 
     __slots__ = ("found", "nowait", "target")
 
@@ -613,8 +598,7 @@ class BarrierCheck:
 
 
 def team_nowait_violations(body: dace.SDFG) -> list[Violation]:
-    """DaCe's :func:`nowait_violations` of every state of the persistent CPU ``body`` whose doalls end without their
-    implicit barrier."""
+    """:func:`nowait_violations` of every state of ``body`` whose doalls have no implicit barrier."""
     return [
         Violation(f"edge {entry.map.label} -> {node_name(state, later)} in {state.label} ({array})", why)
         for state in body.states()
@@ -623,8 +607,8 @@ def team_nowait_violations(body: dace.SDFG) -> list[Violation]:
 
 
 def check_happens_before(sdfg: dace.SDFG) -> list[Violation]:
-    """Every order the scheduled body ``sdfg`` lacks: between streams (:func:`stream_violations`), and a grid barrier
-    between conflicting stages of a persistent kernel. Empty: every race is ordered."""
+    """Every order that ``sdfg`` lacks: between streams and between conflicting persistent stages. Empty: all races are
+    ordered."""
     found = stream_violations(sdfg)
     for body, device, nowait in persistent_bodies(sdfg):
         check = BarrierCheck(device, nowait)
