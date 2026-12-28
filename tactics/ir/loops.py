@@ -64,8 +64,8 @@ def loop_symbol_values(state: SDFGState, sizes: Mapping[str, SymbolValue]) -> di
 
 
 def parallelize_loops(sdfg: dace.SDFG) -> tuple[int, list[str]]:
-    """Turn every loop :class:`ParallelizeLoops` accepts into a map. Return the number lifted and a line with DaCe's
-    refusal for each loop left. The lines are also logged."""
+    """Lift every loop DaCe's :class:`ParallelizeLoops` accepts into a map: how many it lifted and, for each loop it
+    left a loop, its label and DaCe's refusal (also logged)."""
     results: dict[str, object] = {}
     lifted = ParallelizeLoops().apply_pass(sdfg, results) or 0
     refusals = results.get(REFUSALS, {})
