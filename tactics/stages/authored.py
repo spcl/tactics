@@ -8,9 +8,10 @@ move. Authored moves are tested and never proven.
 
 A catalogue entry is a folder ``<kind>/move.py`` that defines:
 
-- ``TRANSFORMATION``: the DaCe ``PatternTransformation`` subclass. - ``ROWS``: the pattern nodes that the move's rows
-bind to, in the label order of ``apply_move``. - ``TEXT``: what the move does, in one or two sentences, as
-``list_move_kinds`` shows it."""
+- ``TRANSFORMATION``: the DaCe ``PatternTransformation`` subclass.
+- ``ROWS``: the pattern nodes that the move's rows bind to, in the label order of ``apply_move``.
+- ``TEXT``: what the move does, in one or two sentences, as ``list_move_kinds`` shows it.
+"""
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
