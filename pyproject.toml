@@ -95,8 +95,8 @@ override-dependencies = ["dace ; sys_platform == 'never'"]
 
 # Until HPCAgent-Bench 1.2.1 and Relayout 0.8.0 are on PyPI. The release drops this table and raises the floors to them.
 [tool.uv.sources]
-hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "03b47b6f618b2682ee54664c731c059cdedecefa" }
-hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "03b47b6f618b2682ee54664c731c059cdedecefa", subdirectory = "agent" }
+hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "33fa01daa9363dc4f34861317f57786ab769e3ca" }
+hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "33fa01daa9363dc4f34861317f57786ab769e3ca", subdirectory = "agent" }
 dace-relayout = { git = "https://github.com/ThrudPrimrose/dace-relayout", rev = "02b449e7421814d83dbe166a4481c2022d6f06c4" }
 
 [tool.setuptools.packages.find]
