@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The ICON velocity_tendencies recipe as session moves.
 
-It permutes layouts, propagates the config, runs the default moves, builds perfect nests (GPU) or tiles (CPU), lifts
+It propagates the config, runs the default moves, builds perfect nests (GPU) or tiles (CPU), lifts
 temporaries, then sets scopes and placement. No array changes its element type."""
 
 from __future__ import annotations
@@ -15,10 +15,10 @@ from dace import SDFG, dtypes
 from dace.sdfg import nodes
 from ordered_set import OrderedSet
 
-from tactics.answer_models import Device, Move
+from tactics.answer_models import Device, Move, MoveResult
 from tactics.ir.introspect import tree_rows
 from tactics.records import MoveStatus
-from tactics.session import Session
+from tactics.session import PlaceResult, Session
 from tactics.stages.categories import MoveName
 from tactics.stages.moves import config_names, holds_a_doall
 from tactics.wire import Stage
@@ -48,7 +48,6 @@ class IconVtConfig:
     target: Device = Device.GPU
     config_values: Mapping[str, int | float] = field(default_factory=lambda: dict(ICON_VT_FIXED_CONFIG))
     tile_sizes: tuple[int, ...] = (64,)
-    layout_permutations: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     persistent_transients: bool = True
 
 
@@ -72,6 +71,12 @@ class RecipeReport:
         return [step.name for step in self.steps if step.status == "applied"]
 
 
+def require_applied(step: str, result: MoveResult | PlaceResult) -> None:
+    """Raise when the session refused ``step``: the recipe has no other way to build its program."""
+    if result.status is not MoveStatus.APPLIED:
+        raise RuntimeError(f"{step} did not apply: {result.reason}")
+
+
 def program_lifetime_arrays(sdfg: SDFG) -> list[str]:
     """The temporaries the GPU recipe keeps across calls, without registers."""
     names = OrderedSet(
@@ -93,10 +98,7 @@ def run_storage_moves(session: Session, persistent: bool) -> list[RecipeStep]:
     while listed := session.list_moves(MoveName.LIFT_TRANSIENT):
         move = listed[0]
         res = session.apply_move(MoveName.LIFT_TRANSIENT, move.labels, container=move.container)
-        if res.status is not MoveStatus.APPLIED:
-            raise RuntimeError(
-                f"listed {MoveName.LIFT_TRANSIENT} {move.labels} {move.container} did not apply: {res.reason}"
-            )
+        require_applied(f"listed {MoveName.LIFT_TRANSIENT} {move.labels} {move.container}", res)
         lifted.append(f"{move.container}@{move.labels[0]}")
     steps.append(
         RecipeStep("lift-transients", "applied" if lifted else "skipped", f"lifted {lifted}" if lifted else "none")
@@ -108,10 +110,7 @@ def run_storage_moves(session: Session, persistent: bool) -> list[RecipeStep]:
     for move in session.list_moves(MoveName.SET_LIFETIME):
         if move.lifetime == "persistent" and move.container in wanted:
             res = session.apply_move(MoveName.SET_LIFETIME, (), container=move.container, lifetime="persistent")
-            if res.status is not MoveStatus.APPLIED:
-                raise RuntimeError(
-                    f"listed {MoveName.SET_LIFETIME} {move.container} persistent did not apply: {res.reason}"
-                )
+            require_applied(f"listed {MoveName.SET_LIFETIME} {move.container} persistent", res)
             kept.append(str(move.container))
     steps.append(RecipeStep("set-lifetime", "applied" if kept else "skipped", f"persistent: {sorted(kept)}"))
     return steps
@@ -146,8 +145,7 @@ def run_perfect_nests(session: Session, depth: int = 3) -> RecipeStep:
     done: list[str] = []
     while (move := next_perfect_nest_move(session, depth)) is not None:
         res = session.apply_move(move.kind, move.labels, container=move.container)
-        if res.status is not MoveStatus.APPLIED:
-            raise RuntimeError(f"listed {move.kind} {move.labels} did not apply: {res.reason}")
+        require_applied(f"listed {move.kind} {move.labels}", res)
         done.append(f"{move.kind} {','.join(move.labels)}")
     return RecipeStep("perfect-nests", "applied" if done else "skipped", "; ".join(done) or "none")
 
@@ -157,39 +155,13 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
     cfg = config or IconVtConfig(target=session.targets.canon_target)
     steps: list[RecipeStep] = []
 
-    if cfg.layout_permutations:
-        applied_layouts: list[str] = []
-        refused: list[str] = []
-        for name, order in cfg.layout_permutations.items():
-            if name in session.sdfg.arrays:
-                res = session.apply_move(
-                    MoveName.RELAYOUT, (), operation={"action": "permute", "array": name, "order": list(order)}
-                )
-                if res.status is MoveStatus.APPLIED:
-                    applied_layouts.append(name)
-                else:
-                    refused.append(f"{name}: {res.reason}")
-        steps.append(
-            RecipeStep(
-                "relayout",
-                "applied" if applied_layouts else "skipped",
-                "; ".join([f"permuted {applied_layouts}"] * bool(applied_layouts) + refused)
-                or "no matching layout arrays",
-            )
-        )
-
     present_cfg = {name: val for name, val in cfg.config_values.items() if name in config_names(session.sdfg)}
     if present_cfg:
         res = session.apply_move(
             MoveName.PROPAGATE_CONFIG, (), config_values={name: [val] for name, val in present_cfg.items()}
         )
-        steps.append(
-            RecipeStep(
-                "config-prop",
-                "applied" if res.status is MoveStatus.APPLIED else "skipped",
-                f"{res.status.name.lower()}: {res.reason}",
-            )
-        )
+        require_applied(f"{MoveName.PROPAGATE_CONFIG} {present_cfg}", res)
+        steps.append(RecipeStep("config-prop", "applied", res.reason))
     else:
         steps.append(RecipeStep("config-prop", "skipped", "no configured symbols present in session"))
 
@@ -201,6 +173,7 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
 
     if cfg.target is Device.CPU and cfg.tile_sizes:
         tiled_labels: list[str] = []
+        refused: list[str] = []
         for label, (obj, state) in list(tree_rows(session.sdfg).items()):
             if isinstance(obj, nodes.MapEntry) and state is not None and state.entry_node(obj) is None:
                 ndim = len(obj.map.params)
@@ -209,11 +182,13 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
                     res = session.apply_move(MoveName.TILE_DOALL, (label,), tile_sizes=sizes)
                     if res.status is MoveStatus.APPLIED:
                         tiled_labels.append(label)
+                    else:
+                        refused.append(f"{label}: {res.reason}")
         steps.append(
             RecipeStep(
                 "tile",
                 "applied" if tiled_labels else "skipped",
-                f"tiled {len(tiled_labels)} doall(s) by {cfg.tile_sizes}",
+                "; ".join([f"tiled {len(tiled_labels)} doall(s) by {cfg.tile_sizes}", *refused]),
             )
         )
 
@@ -221,11 +196,6 @@ def apply_icon_vt_recipe(session: Session, config: IconVtConfig | None = None) -
 
     session.default_scopes()
     placed = session.place()
-    steps.append(
-        RecipeStep(
-            "scopes-and-placement",
-            "applied" if placed.status is MoveStatus.APPLIED else "skipped",
-            f"{placed.status.name.lower()}: {placed.reason}",
-        )
-    )
+    require_applied("placement", placed)
+    steps.append(RecipeStep("scopes-and-placement", "applied", placed.reason))
     return RecipeReport(tuple(steps))

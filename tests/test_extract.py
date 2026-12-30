@@ -192,6 +192,16 @@ def test_a_symbol_first_assigned_an_int_then_a_float_is_declared_double() -> Non
     assert nest_defined_symbol_dtypes(sdfg, loop) == {"acc": dace.float64}
 
 
+# Reproducer (never remove): an expression of unknown type was declared int64 without a word, which truncates a float.
+def test_an_assignment_of_unknown_type_is_refused_by_name() -> None:
+    sdfg, loop = loop_with_exported_float_assignment()
+    after_body = next(b for b in loop.nodes() if b.label == "after_body")
+    loop.add_state_after(after_body, "unknown", assignments={"y": "never_declared"})
+
+    with pytest.raises(ValueError, match="cannot tell the type of the expression 'never_declared'"):
+        nest_defined_symbol_dtypes(sdfg, loop)
+
+
 def loops_staging_a_float_across_their_edge() -> tuple[dace.SDFG, list[LoopRegion]]:
     """``first``; edge ``t = 0.5 * x``; ``second`` sets ``u = t + 1`` and writes ``u`` to ``out``."""
     sdfg = dace.SDFG("staged_float")

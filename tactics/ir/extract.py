@@ -307,13 +307,15 @@ def export_outside_reads(
 
 
 def assignment_dtype(rhs: str, table: dict[str, dace.dtypes.typeclass]) -> dace.dtypes.typeclass:
-    """dtype of an interstate assignment's right-hand side over ``table``, ``int64`` when it cannot be inferred."""
+    """dtype of an interstate assignment's right-hand side over ``table``."""
+    reason = "cannot tell the type of the expression"
     try:
         inferred = infer_expr_type(rhs, table)
-    except (TypeError, SyntaxError, ValueError, KeyError, AttributeError):
-        # inference walks arbitrary expression ASTs; an untypeable RHS keeps the default
-        return INT64
-    return inferred if isinstance(inferred, dace.dtypes.typeclass) else INT64
+    except (TypeError, SyntaxError, ValueError, KeyError, AttributeError) as err:
+        raise ValueError(f"{reason} {rhs!r} on an interstate edge: {err}") from err
+    if not isinstance(inferred, dace.dtypes.typeclass):
+        raise ValueError(f"{reason} {rhs!r} on an interstate edge.")
+    return inferred
 
 
 def symbol_table(sdfg: dace.SDFG) -> dict[str, dace.dtypes.typeclass]:

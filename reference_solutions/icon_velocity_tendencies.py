@@ -383,9 +383,7 @@ def bind_source(session: Script, name: str, source: str) -> None:
 def solve(script: Script, ctx: Context) -> None:
     session = script.session
     if ctx.device == "gpu":
-        placement = apply_icon_vt_recipe(session).steps[-1]
-        if placement.status != "applied":
-            raise ReplayError(f"{placement.name}: {placement.detail}")
+        apply_icon_vt_recipe(session)
         script.finished = True
         return
     session.run_defaults(Stage.MOVES)

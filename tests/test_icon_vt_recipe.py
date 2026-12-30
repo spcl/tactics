@@ -26,8 +26,9 @@ from tactics.answer_models import Device
 from tactics.bench_data import Setup, bench_draw
 from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.recipes.icon_vt import ICON_VT_FIXED_CONFIG, run_perfect_nests, run_storage_moves
+from tactics.records import MoveStatus
 from tactics.server import started_session
-from tactics.session import Codegen
+from tactics.session import Codegen, PlaceResult
 from tactics.stages.categories import MoveName
 from tactics.stages.compress_indices import compress_index_arrays
 from tactics.stages.moves import config_names
@@ -75,6 +76,16 @@ def test_apply_icon_vt_recipe_drives_session_moves_and_compresses_no_index() -> 
     assert any(move.kind == "propagate-config" for move in session.applied)
     assert not [move for move in session.applied if move.kind == MoveName.COMPRESS_INDICES]
     assert session.kernels()
+
+
+# Reproducer (never remove): the recipe reported a refused placement as "skipped" and returned normally.
+def test_the_recipe_raises_when_the_session_refuses_the_placement(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = Session(icon_vt_mini.to_sdfg(simplify=True), sizes={"NLEV": 8, "NPROMA": 64})
+    refused = PlaceResult(status=MoveStatus.ILLEGAL, reason="no such device")
+    monkeypatch.setattr(session, "place", lambda: refused)
+
+    with pytest.raises(RuntimeError, match="placement did not apply: no such device"):
+        apply_icon_vt_recipe(session, IconVtConfig(target=Device.CPU))
 
 
 def test_the_recipe_lifts_a_body_temporary_and_keeps_it_across_calls_with_the_storage_moves() -> None:
