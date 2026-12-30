@@ -137,9 +137,10 @@ python -m hpcagent_agent.plugins install
 python -m hpcagent_bench.plugins check
 ```
 
-Without the bench, `tactics-mcp` serves the tools over stdio for any MCP client:
+`tactics-mcp` serves the tools over stdio for any MCP client. It opens a bench kernel, so install the `bench` extra:
 
 ```bash
+pip install "dace-tactics[bench]"
 tactics-mcp jacobi_1d --preset S --datatype float64
 ```
 

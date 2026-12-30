@@ -93,6 +93,8 @@ SDFG 'blur_steps'
 pip install "dace-tactics[dace-extended]"
 ```
 
+The `tactics-mcp` server opens HPCAgent-Bench kernels. It needs `pip install "dace-tactics[bench]"`.
+
 From a checkout (Linux):
 
 ```bash
