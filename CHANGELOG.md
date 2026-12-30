@@ -3,7 +3,7 @@
 
 # Changelog
 
-## 0.3.0 (2026-12-26)
+## 0.3.0 (2026-12-30)
 
 ### Added
 
@@ -55,8 +55,8 @@
   the copies into and out of it on every call, where the kernels can use the argument itself.
 - **Every agent starts from the fused program**: stage 1 runs DaCe's canonicalization with its fusion stage and nothing
   after it, so nothing is finalized or specialized. It stopped before fusion.
-- **dace-extended v1.2.0**: Tactics builds on the v1.2.0 passes (guard hoisting, vectorization, megakernel, staging)
-  and its non-mutating legality checks (untile, config propagation, specialization). It needs `dace-extended>=1.2.0`,
+- **dace-extended v1.2.1**: Tactics builds on the v1.2 passes (guard hoisting, vectorization, megakernel, staging)
+  and its non-mutating legality checks (untile, config propagation, specialization). It needs `dace-extended>=1.2.1`,
   `hpcagent-bench>=1.2.1` and `hpcagent-agent>=1.2.1`. It reads DaCe's new default array lifetime,
   `Automatic`, where it read `Scope`.
 - **YAML manifests**: `plugin/tactics/plugin.toml` and the setups' `tools.toml` files are now `plugin.yaml` and
@@ -87,12 +87,14 @@
   `IndexConstraint`).
 
 - `optimize_icon_vt_sdfg` and `offset_fortran_loops` (the ICON VT recipe is the one way), `gpu_block`, the solution
-  `cloudsc_nproma`, `IconTarget` (`tactics.answer_models.Device` replaces it), `Script.apply(scope=)`,
+  `cloudsc_nproma`, `IconTarget` (`tactics.answer_models.Device` replaces it), `IconVtConfig.layout_permutations`, `Script.apply(scope=)`,
   `attribute_moves --schema`, `maxdiff` and `preserve_interface`.
 
 ### Fixed
 
 - **`set_scope`, `place`, `default_scopes`**: a refused or empty call leaves the program as it was.
+- **Extraction**: an assignment whose type is unknown is refused by name. It was declared `int64`, which truncates a float.
+- **ICON recipe**: a refused configuration or placement raises an error. The report called both "skipped".
 - **`change-precision` to `float16`**: statements read a half as a `float32`. Their literals were rounded to a half, and a
   kernel's arithmetic was done in halves on CPUs that have the instructions, so results depended on the CPU.
 - **Schedule moves**: a `rollback` no longer needs the bench's reference data, and an applied move keeps the serial

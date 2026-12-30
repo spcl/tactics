@@ -47,9 +47,9 @@ tactics-mcp = "tactics.mcp_server:main"
 [project.optional-dependencies]
 # The one supported install is dace-tactics[dace-extended]: the extra names the DaCe Tactics works on (import dace).
 # spcl's PyPI `dace` installs the same package and lacks its passes, so there is no extra for it.
-dace-extended = ["dace-extended>=1.2.0", "dace-relayout[dace-extended]>=0.7.0"]
+dace-extended = ["dace-extended>=1.2.1", "dace-relayout[dace-extended]>=0.7.0"]
 # FP-Arena does the casts: Tactics hands relayout's `apply_requests` a cast callback built on it.
-fparena = ["fp-arena[dace-extended]>=0.7.0"]
+fparena = ["fp-arena[dace-extended]>=0.8.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench. tactics_bench imports
 # hpcagent_agent, the bench's agent package (the bench pins its exact version).
@@ -57,7 +57,7 @@ bench = ["hpcagent-bench[dace-extended]>=1.2.0", "hpcagent-agent>=1.2.0"]
 
 [dependency-groups]
 dev = [
-    "fp-arena[dace-extended]>=0.7.0",
+    "fp-arena[dace-extended]>=0.8.0",
     "pre-commit",
     "mypy>=2.4.1",
     "pyright[nodejs]",

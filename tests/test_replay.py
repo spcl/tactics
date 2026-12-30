@@ -52,16 +52,8 @@ SOLUTIONS = [path for path in solution_paths() if not load_solution(path).ci_ski
 S231 = REPO_ROOT / "reference_solutions" / "tsvc_2_s231.py"
 #: Where CI replays every solution: correctness only, so the smallest preset on one CPU thread.
 CI_CONTEXT = Context("cpu", 1, "S")
-#: DaCe warns of a possible index -1 here: the kernel reads ``s[k - 1]`` only where ``k != 0``, and the range DaCe merges
-#: over the levels leaves that guard out.
-GUARDED_READ = pytest.mark.filterwarnings(
-    r"ignore:Potential negative out-of-bounds memlet subset. .*\(s\(dyn\) \[-1.NLEV, :UserWarning:dace\."
-)
-#: The solutions as test cases, with the one warning ``fuse_physics_into_scan`` is known to raise.
-SOLUTION_CASES = [
-    pytest.param(path, id=path.stem, marks=[GUARDED_READ] if path.stem == "fuse_physics_into_scan" else [])
-    for path in SOLUTIONS
-]
+#: The solutions as test cases.
+SOLUTION_CASES = [pytest.param(path, id=path.stem) for path in SOLUTIONS]
 #: Timed calls per variant in the end-to-end test; the time is not asserted.
 QUICK_REPS = 1
 
