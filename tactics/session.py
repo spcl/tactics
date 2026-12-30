@@ -57,6 +57,7 @@ from tactics.answer_models import (
 )
 from tactics.build.arena import TIMED_REPS
 from tactics.build.flags import FpMode
+from tactics.build.grading import output_precision, require_bench
 from tactics.build.isolation import one_spawned_child
 from tactics.build.pass_moves import Pipeline, build_pass_moves
 from tactics.build.pipelines import PipelineIr, build_llvm_pipeline, build_mlir_pipeline, pipeline_compiler
@@ -3185,9 +3186,8 @@ class Session:
 
     def kernel_contract(self, name: str) -> str:
         """The text of ``<kernel>.contract.md``: entry, arguments, tolerance and what may change."""
+        require_bench()
         from hpcagent_bench.precision import tolerance_band
-
-        from tactics.build.grading import output_precision
 
         default = self.default_kernel(name)
         arrays = default.boundary.standalone_sdfg.arrays
@@ -3388,7 +3388,10 @@ class Session:
 
     def kernel_probe(self, name: str, src: KernelSource) -> Probe:
         """What builds of the kernel are measured on. Without :attr:`check_sizes` the oracle runs at the kernel's sizes
-        however long it takes."""
+        however long it takes.
+
+        :raises ImportError: The ``bench`` extra, which checks and times kernels, is missing."""
+        require_bench()
         prep, sizes = self.prepare_kernel(name), self.kernel_sizes(name)
         bench = list(self.bench_inputs.values())
         if self.check_sizes is None:

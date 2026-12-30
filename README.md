@@ -9,7 +9,7 @@ Tactics lets an agent optimize whole DaCe programs on CPU and GPU. Every change 
 - A **move** applies a tactic to labeled rows of the program.
 - The moves of an episode form a recipe that replays.
 
-Install it with `pip install "dace-tactics[dace-extended]"`. Import it as `tactics`.
+Install it with `pip install "dace-tactics[bench]"`. Import it as `tactics`.
 
 Every stage has a deterministic default. One `Session` API therefore serves scripts, agents and interactive use.
 Tactics checks each kernel against its Python oracle. It checks the whole program against the benchmark reference.
@@ -90,10 +90,12 @@ SDFG 'blur_steps'
 ## Install and test
 
 ```bash
-pip install "dace-tactics[dace-extended]"
+pip install "dace-tactics[bench]"          # all seven stages and tactics-mcp
+pip install "dace-tactics[dace-extended]"  # without checks and timings
 ```
 
-The `tactics-mcp` server opens HPCAgent-Bench kernels. It needs `pip install "dace-tactics[bench]"`.
+HPCAgent-Bench checks and times the kernels. Without it, `sweep`, `feedback` and `tactics-mcp` stop with an error that
+names the missing install.
 
 From a checkout (Linux):
 

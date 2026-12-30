@@ -3,6 +3,13 @@
 
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Install without the bench**: `sweep`, `feedback`, the kernel contract and `tactics-mcp` stop with an error that names
+  `dace-tactics[bench]`. A sweep reported every kernel as wrong before. The README and the samples name the install.
+
 ## 0.3.0 (2026-12-30)
 
 ### Added

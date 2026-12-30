@@ -21,6 +21,19 @@ if TYPE_CHECKING:
     from hpcagent_bench.spec import BenchSpec
 
 
+BENCH_INSTALL = "Checking and timing kernels needs HPCAgent-Bench: pip install 'dace-tactics[bench]'"
+
+
+def require_bench() -> None:
+    """Stop before the first use of the bench when it is not installed.
+
+    :raises ImportError: The ``bench`` extra is missing."""
+    try:
+        import hpcagent_bench  # noqa: F401
+    except ModuleNotFoundError as missing:
+        raise ImportError(BENCH_INSTALL) from missing
+
+
 @dataclass(frozen=True, slots=True)
 class Expected:
     """What a kernel's outputs must reproduce: the oracle's outputs, and the accumulation length of each."""
