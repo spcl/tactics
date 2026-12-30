@@ -4,7 +4,7 @@
 # Samples
 
 Set up a Linux checkout as the [README](https://github.com/spcl/tactics#install-and-test) says. Each sample then runs
-as shown. The outputs come from a CPU run. Times and the winning variant differ per machine.
+as shown. A package install needs `pip install "dace-tactics[bench]"`, because the bench checks and times the kernels. The outputs come from a CPU run. Times and the winning variant differ per machine.
 
 ## 1. A session over a DaCe program
 
@@ -137,7 +137,7 @@ python -m hpcagent_agent.plugins install
 python -m hpcagent_bench.plugins check
 ```
 
-Without the bench, `tactics-mcp` serves the tools over stdio for any MCP client:
+`tactics-mcp` serves the tools over stdio for any MCP client. It opens a bench kernel:
 
 ```bash
 tactics-mcp jacobi_1d --preset S --datatype float64

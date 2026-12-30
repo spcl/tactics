@@ -1,10 +1,11 @@
-# Copyright 2021 ETH Zurich and the Tactics authors.
+# Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """HPCAgent-Bench imports Tactics, so importing Tactics must never load HPCAgent-Bench. FP-Arena is Tactics' own
 optional extra, so importing Tactics must never load it either: the cast adapter imports it lazily, at the cast."""
 
 import subprocess
 import sys
+from pathlib import Path
 
 from tactics.paths import REPO_ROOT
 
@@ -61,6 +62,52 @@ def test_casting_without_fp_arena_names_the_missing_extra() -> None:
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=REPO_ROOT)
     assert result.returncode == 0, result.stderr
     assert "fp_arena" in result.stdout, (result.stdout, result.stderr)
+
+
+# Reproducer (never remove): without the bench extra a sweep called every variant wrong and named no missing install (0.3.0)
+def test_a_sweep_without_the_bench_names_the_missing_extra(tmp_path: Path) -> None:
+    script = (
+        "import sys\n"
+        "sys.modules['hpcagent_bench'] = None  # the extra is not installed\n"
+        "import dace\n"
+        "from tactics.session import Session\n"
+        "from tactics.stages.canonicalize import Targets\n"
+        "sdfg = dace.SDFG('double')\n"
+        "sdfg.add_symbol('N', dace.int64)\n"
+        "for name in 'AB':\n"
+        "    sdfg.add_array(name, ('N',), dace.float64)\n"
+        "read, write = {'a': dace.Memlet('A[i]')}, {'b': dace.Memlet('B[i]')}\n"
+        "sdfg.add_state().add_mapped_tasklet('m', {'i': '0:N'}, read, 'b = a * 2.0', write, external_edges=True)\n"
+        "session = Session(sdfg, targets=Targets(gpu=False), sizes={'N': 8}, work_dir=sys.argv[1])\n"
+        "session.canonicalize()\n"
+        "session.default_scopes()\n"
+        "session.place()\n"
+        "try:\n"
+        "    session.sweep(session.list_kernels()[0].name)\n"
+        "except ImportError as err:\n"
+        "    sys.stdout.write(str(err))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True, cwd=REPO_ROOT
+    )
+    assert result.returncode == 0, result.stderr
+    assert "dace-tactics[bench]" in result.stdout, (result.stdout, result.stderr)
+
+
+# Reproducer (never remove): without the bench extra tactics-mcp stopped in a bare import error (0.3.0)
+def test_the_mcp_server_without_the_bench_names_the_missing_extra() -> None:
+    script = (
+        "import sys\n"
+        "sys.modules['hpcagent_bench'] = None  # the extra is not installed\n"
+        "from tactics.mcp_server import main\n"
+        "try:\n"
+        "    main(['jacobi_1d'])\n"
+        "except ImportError as err:\n"
+        "    sys.stdout.write(str(err))\n"
+    )
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=REPO_ROOT)
+    assert result.returncode == 0, result.stderr
+    assert "dace-tactics[bench]" in result.stdout, (result.stdout, result.stderr)
 
 
 # Reproducer (never remove): the PR #141 merge imported dace.ordered, which dace-extended 1.2.0 deletes (tactics/session.py and ten more, 0.3.0 review)

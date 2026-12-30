@@ -20,6 +20,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
 from tactics.bench_data import Setup
+from tactics.build.grading import require_bench
 from tactics.corpus.bench import CORPUS_DATATYPE
 from tactics.server import CALLS, Reply, SessionProcess
 from tactics.wire import TOOLS, mcp_tools
@@ -101,7 +102,8 @@ async def serve_stdio(setup: Setup) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    from hpcagent_bench.flags import enter_openmp_launch_env  # the optional 'bench' extra
+    require_bench()
+    from hpcagent_bench.flags import enter_openmp_launch_env
 
     summary = __doc__.splitlines()[0] if __doc__ else None
     parser = argparse.ArgumentParser(prog="tactics-mcp", description=summary)

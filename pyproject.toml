@@ -45,7 +45,7 @@ dependencies = [
 tactics-mcp = "tactics.mcp_server:main"
 
 [project.optional-dependencies]
-# The one supported install is dace-tactics[dace-extended]: the extra names the DaCe Tactics works on (import dace).
+# Every install of Tactics takes DaCe extended (import dace), through this extra or through `bench`, which includes it.
 # spcl's PyPI `dace` installs the same package and lacks its passes, so there is no extra for it.
 dace-extended = ["dace-extended>=1.2.1", "dace-relayout[dace-extended]>=0.8.0"]
 # FP-Arena does the casts: Tactics hands relayout's `apply_requests` a cast callback built on it.
