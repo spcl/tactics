@@ -53,7 +53,7 @@ fparena = ["fp-arena[dace-extended]>=0.8.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench. tactics_bench imports
 # hpcagent_agent, the bench's agent package (the bench pins its exact version).
-bench = ["hpcagent-bench[dace-extended]>=1.2.0", "hpcagent-agent>=1.2.0"]
+bench = ["hpcagent-bench[dace-extended]>=1.2.1", "hpcagent-agent>=1.2.1"]
 
 [dependency-groups]
 dev = [
@@ -92,11 +92,6 @@ Changelog = "https://github.com/spcl/tactics/blob/main/CHANGELOG.md"
 [tool.uv]
 # spcl's PyPI `dace` installs the same `dace` package as dace-extended: never install it.
 override-dependencies = ["dace ; sys_platform == 'never'"]
-
-# Until HPCAgent-Bench 1.2.1 and Relayout 0.8.0 are on PyPI. The release drops this table and raises the floors to them.
-[tool.uv.sources]
-hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "45df80a6120b48cd3091b635e1cfe3b0f1b56809" }
-hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "45df80a6120b48cd3091b635e1cfe3b0f1b56809", subdirectory = "agent" }
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]
