@@ -10,7 +10,14 @@ applies every move the session lists for a row of the same fixtures and runs eac
 
 import dace
 import pytest
-from comm_programs import overwrite_in_flight, read_before_wait, read_last_step_before_wait
+from comm_programs import (
+    break_with_a_receive,
+    continue_with_a_receive,
+    overwrite_in_flight,
+    read_before_wait,
+    read_last_step_before_wait,
+    return_with_a_receive,
+)
 from comm_rank_programs import (
     halo_split_waitall,
     halo_steps,
@@ -24,9 +31,11 @@ from dace.frontend.python.parser import DaceProgram
 from dace.libraries.comm.nodes.node import CommNode
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
+from helpers import canonical_session_of
 
 from tactics.ir.comm import (
     CommClass,
+    Place,
     Skeleton,
     comm_class,
     in_flight,
@@ -35,16 +44,10 @@ from tactics.ir.comm import (
     starts_of,
     written_requests,
 )
+from tactics.ir.introspect import Row
 from tactics.records import MoveStatus
-from tactics.session import Session
-from tactics.stages.lib_motion import LIB_INTO, accessed, in_flight_refusal, plan_lib_motion
-
-
-#: The nonblocking fixtures that follow the rules, by name.
-def canonical(program: DaceProgram) -> Session:
-    session = Session(program.to_sdfg(simplify=True))
-    session.canonicalize()
-    return session
+from tactics.stages.categories import MoveName
+from tactics.stages.lib_motion import accessed, in_flight_refusal, plan_lib_motion
 
 
 def program_order(sdfg: dace.SDFG) -> list[dace.SDFGState]:
@@ -62,7 +65,7 @@ def holds_row(state: dace.SDFGState) -> bool:
 
 
 def test_each_wait_completes_only_its_own_start_and_moves_only_past_what_does_not_touch_its_buffers() -> None:
-    sdfg = canonical(halo_waits).sdfg
+    sdfg = canonical_session_of(halo_waits).sdfg
     waits = waits_in_order(sdfg)
     assert len(waits) == 4, "one Wait per request"
     completed = [starts_of(sdfg, state, wait) for wait, state in waits]
@@ -75,31 +78,31 @@ def test_each_wait_completes_only_its_own_start_and_moves_only_past_what_does_no
     (wait, state), *_ = waits_in_order(sdfg)
     order = program_order(sdfg)
     reader = next(s for s in order[order.index(state) + 1 :] if "ghost" in accessed(s)[0])
-    refused = plan_lib_motion((wait, state), (reader, None), "after")
+    refused = plan_lib_motion(Row(wait, state), Row(reader), Place.AFTER)
     assert isinstance(refused, str) and "ghost" in refused, refused
 
     wait, state = waits_in_order(sdfg)[2]
     compute = next(s for s in reversed(order[: order.index(state)]) if not holds_row(s))
     reads, writes = accessed(compute)
     assert "a" in reads and "a" not in writes, "the compute reads the sent buffer and does not write it"
-    move = plan_lib_motion((wait, state), (compute, None), "before")
+    move = plan_lib_motion(Row(wait, state), Row(compute), Place.BEFORE)
     assert callable(move), move
 
 
 def test_one_waitall_completes_all_four_starts_and_stays_before_the_reader_of_the_ghost_cells() -> None:
-    sdfg = canonical(halo_waitall).sdfg
+    sdfg = canonical_session_of(halo_waitall).sdfg
     ((wait, state),) = waits_in_order(sdfg)
     assert len(starts_of(sdfg, state, wait)) == 4
     assert in_flight(sdfg, state, wait) == (frozenset({"a"}), frozenset({"ghost"}))
 
     order = program_order(sdfg)
     reader = next(s for s in order[order.index(state) + 1 :] if "ghost" in accessed(s)[0])
-    refused = plan_lib_motion((wait, state), (reader, None), "after")
+    refused = plan_lib_motion(Row(wait, state), Row(reader), Place.AFTER)
     assert isinstance(refused, str) and "ghost" in refused, refused
 
 
 def test_a_waitall_over_a_slice_completes_only_its_starts_and_the_sends_wait_moves_earlier() -> None:
-    sdfg = canonical(halo_split_waitall).sdfg
+    sdfg = canonical_session_of(halo_split_waitall).sdfg
     waits = waits_in_order(sdfg)
     assert len(waits) == 2
     completed = [starts_of(sdfg, state, wait) for wait, state in waits]
@@ -113,12 +116,12 @@ def test_a_waitall_over_a_slice_completes_only_its_starts_and_the_sends_wait_mov
     compute = next(s for s in reversed(order[: order.index(state)]) if not holds_row(s))
     reads, writes = accessed(compute)
     assert "a" in reads and "a" not in writes, "the compute reads the sent buffer and does not write it"
-    move = plan_lib_motion((wait, state), (compute, None), "before")
+    move = plan_lib_motion(Row(wait, state), Row(compute), Place.BEFORE)
     assert callable(move), move
 
 
 def test_two_exchanges_waited_in_opposite_order_each_complete_and_move_by_their_own_buffers() -> None:
-    sdfg = canonical(two_exchanges).sdfg
+    sdfg = canonical_session_of(two_exchanges).sdfg
     waits = waits_in_order(sdfg)
     assert len(waits) == 2
     flights = [in_flight(sdfg, state, wait) for wait, state in waits]
@@ -132,16 +135,16 @@ def test_two_exchanges_waited_in_opposite_order_each_complete_and_move_by_their_
     between = [s for s in order[order.index(first_state) + 1 : order.index(second_state)] if not holds_row(s)]
     use_x = next(s for s in between if "ghost_x" in accessed(s)[0])
     use_a = next(s for s in order[order.index(second_state) + 1 :] if "ghost_a" in accessed(s)[0])
-    earlier = plan_lib_motion((second, second_state), (use_x, None), "before")
-    past_own_use = plan_lib_motion((second, second_state), (use_a, None), "after")
-    first_past_its_use = plan_lib_motion((first, first_state), (use_x, None), "after")
+    earlier = plan_lib_motion(Row(second, second_state), Row(use_x), Place.BEFORE)
+    past_own_use = plan_lib_motion(Row(second, second_state), Row(use_a), Place.AFTER)
+    first_past_its_use = plan_lib_motion(Row(first, first_state), Row(use_x), Place.AFTER)
     assert callable(earlier), earlier
     assert isinstance(past_own_use, str) and "ghost_a" in past_own_use, past_own_use
     assert isinstance(first_past_its_use, str) and "ghost_x" in first_past_its_use, first_past_its_use
 
 
 def test_a_halo_exchanged_every_step_stays_in_the_loop_and_its_wait_before_the_stencil() -> None:
-    sdfg = canonical(halo_steps).sdfg
+    sdfg = canonical_session_of(halo_steps).sdfg
     found = skeleton(sdfg)
     assert found is not None
     (loop,) = [row for row in found.rows if isinstance(row, Skeleton)]
@@ -153,14 +156,14 @@ def test_a_halo_exchanged_every_step_stays_in_the_loop_and_its_wait_before_the_s
     body = state.parent_graph
     after = [b for b in body.bfs_nodes(state) if isinstance(b, dace.SDFGState) and b is not state]
     stencil = next(s for s in after if "ap" in accessed(s)[0])
-    refused = plan_lib_motion((wait, state), (stencil, None), "after")
+    refused = plan_lib_motion(Row(wait, state), Row(stencil), Place.AFTER)
     assert isinstance(refused, str) and "ap" in refused, refused
 
 
 def test_a_pre_posted_wait_completes_the_starts_before_it_and_keeps_only_the_received_rows_in_flight() -> None:
     """The wait at the head of a step completes what the prologue or the previous step started: control flow is not
     followed, so it counts every start of its requests, and only ``b`` is received."""
-    sdfg = canonical(pipelined_rows).sdfg
+    sdfg = canonical_session_of(pipelined_rows).sdfg
     waits = [(n, s) for n, s in sdfg.all_nodes_recursive() if comm_class(n) is CommClass.WAIT]
     assert len(waits) == 2, "one wait in the loop, one after it"
 
@@ -181,7 +184,7 @@ def test_a_pre_posted_wait_completes_the_starts_before_it_and_keeps_only_the_rec
 def test_a_program_that_touches_a_buffer_in_flight_is_named(program: DaceProgram, detail: str) -> None:
     """I2 on a program that breaks it from the start: the compute between the starts and the wait writes the sent
     buffer, or reads the received one, so no move may keep or create that order."""
-    sdfg = canonical(program).sdfg
+    sdfg = canonical_session_of(program).sdfg
 
     refused = in_flight_refusal(sdfg)
 
@@ -191,7 +194,7 @@ def test_a_program_that_touches_a_buffer_in_flight_is_named(program: DaceProgram
 def test_a_path_around_the_loop_compares_what_the_last_step_received_by_container() -> None:
     """From the receive of row ``i`` to the wait of the next step, the path steps the loop: the read of ``b[i - 1]``
     there is the row in flight, though the two subsets look disjoint, so the path marks it as stepped."""
-    sdfg = canonical(read_last_step_before_wait).sdfg
+    sdfg = canonical_session_of(read_last_step_before_wait).sdfg
     in_loop = [
         (n, s)
         for n, s in sdfg.all_nodes_recursive()
@@ -207,18 +210,32 @@ def test_a_path_around_the_loop_compares_what_the_last_step_received_by_containe
     assert readers == [True], between
 
 
+@pytest.mark.parametrize(
+    ("program", "completed"),
+    [(break_with_a_receive, 1), (continue_with_a_receive, 1), (return_with_a_receive, 0)],
+    ids=["break", "continue", "return"],
+)
+def test_a_wait_completes_the_receive_a_jump_leaves_in_flight(program: DaceProgram, completed: int) -> None:
+    """Reproducer (never remove): break, continue and return fell through to the block after them, so the wait after
+    the loop completed nothing and moves could cross the received buffer."""
+    sdfg = canonical_session_of(program).sdfg
+    ((wait, state),) = waits_in_order(sdfg)
+
+    assert len(starts_of(sdfg, state, wait)) == completed
+
+
 def test_a_request_stored_in_the_state_of_its_wait_is_complete_there() -> None:
     """The frontend stores each request in ``req`` through a copy; ``lib-into`` may join the last copy to the state of
     the ``Waitall``, which then stores the request before it reads it. The wait still completes all four starts, and
     the boundary update after it is not in flight."""
-    session = canonical(jacobi_rows)
+    session = canonical_session_of(jacobi_rows)
     rows = session.row_index()
     (wait_state,) = {
         id(s): s for n, s in session.sdfg.all_nodes_recursive() if comm_class(n) is CommClass.WAIT
     }.values()
     joins = [
         move
-        for move in session.list_moves(LIB_INTO)
+        for move in session.list_moves(MoveName.LIB_INTO)
         if rows[move.labels[-1]][0] is wait_state and not isinstance(rows[move.labels[0]][0], CommNode)
     ]
     assert joins, "a request copy may join the state of the wait"

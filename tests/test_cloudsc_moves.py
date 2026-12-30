@@ -20,7 +20,8 @@ from helpers import program_mismatch
 from tactics import session as session_module
 from tactics.records import MoveStatus
 from tactics.session import Session
-from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, RUN_ON_KINDS
+from tactics.stages.categories import MoveName
+from tactics.stages.moves import RUN_ON_KINDS, SPECS
 from tactics.stages.performance import Reference
 
 pytestmark = pytest.mark.cloudsc
@@ -47,7 +48,7 @@ def random_place(session: Session, kind: str, rng: np.random.Generator) -> tuple
         if listed:
             return listed[int(rng.integers(len(listed)))].labels
     labels = []
-    for wanted in MOVE_SHAPES[kind]:
+    for wanted in SPECS[kind].shape:
         pool = [label for label, (obj, _) in session.row_index().items() if isinstance(obj, wanted)]
         if not pool:
             return None
@@ -58,7 +59,7 @@ def random_place(session: Session, kind: str, rng: np.random.Generator) -> tuple
 def moves(session: Session, rng: np.random.Generator) -> Iterator[tuple[str, tuple[str, ...]]]:
     """``ATTEMPTS`` random ``(kind, labels)``, skipping a kind that has no place in the program; the moves that place
     kernels belong to the scopes phase and take kernels, not rows (``test_run_on``)."""
-    kinds = [kind for kind in MOVE_SHAPES if kind not in RUN_ON_KINDS]
+    kinds = [kind for kind in SPECS if kind not in RUN_ON_KINDS]
     for _ in range(ATTEMPTS):
         kind = kinds[int(rng.integers(len(kinds)))]
         labels = random_place(session, kind, rng)
@@ -98,7 +99,7 @@ def test_random_moves_keep_the_program_correct_or_are_refused_and_roll_back_to_e
         assert result.status is MoveStatus.APPLIED, f"seed={seed}: {step} is {result.status.name}: {result.reason}"
         session.sdfg.validate()
         applied += 1
-        if kind == ROLLBACK:  # an undo pops the change it undid; it is no change of its own to roll back
+        if kind == MoveName.ROLLBACK:  # an undo pops the change it undid; it is no change of its own to roll back
             if before:
                 before.pop()
         else:
@@ -114,7 +115,7 @@ def test_random_moves_keep_the_program_correct_or_are_refused_and_roll_back_to_e
     assert before, f"seed={seed}: every applied move was a rollback, so nothing was rolled back"
     back = []
     for _ in before:
-        session.apply_move(ROLLBACK, [])
+        session.apply_move(MoveName.ROLLBACK, [])
         back.append((session.sdfg.hash_sdfg(), session.describe()))
 
     assert back == before[::-1], f"seed={seed}: a rollback did not give back the program before its move"

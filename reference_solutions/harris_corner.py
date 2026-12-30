@@ -40,6 +40,6 @@ def fuse_while(s: Script, wanted: Callable[[Session, Move], bool]) -> None:
 def solve(s: Script, ctx: Context) -> None:
     if ctx.device == "gpu":
         for array in ("Ixx", "Iyy", "Ixy", "Ix", "Iy"):
-            fuse_while(s, lambda session, move, a=array: feeds(session, move, a))
+            fuse_while(s, lambda session, move: feeds(session, move, array))
         fuse_while(s, into_box_sums)
     s.defaults()

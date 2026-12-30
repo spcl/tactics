@@ -7,18 +7,21 @@ cell, and that the winning ``lib<kernel>.a`` links into the parent program and c
 
 import dataclasses
 from pathlib import Path
+from typing import Any, cast
 
 import dace
 import numpy as np
 import pytest
 from dace.codegen import cpf
 from dace.libraries.standard.nodes.external_call import ExternalCall
+from helpers import compile_linked_program, lower_nests_to_external_call
 
+from tactics.answer_models import Device
 from tactics.build import flags
-from tactics.build.sdfg import compile_linked_program
-from tactics.build.toolchain import CudaToolchain, Toolchain, needed_libraries
+from tactics.build.toolchain import Backend, DeviceToolchain, Toolchain, needed_libraries
 from tactics.corpus.translate import prepare
 from tactics.ir.extract import Boundary
+from tactics.stages import variants
 from tactics.stages.canonicalize import Targets, canonicalize, fuse_and_finish
 from tactics.stages.kernel import (
     KernelVerdict,
@@ -28,11 +31,10 @@ from tactics.stages.kernel import (
     use_kernel_library,
 )
 from tactics.stages.placement import default_devices, insert_copies
-from tactics.stages.scopes import lower_nests_to_external_call
 from tactics.stages.variants import (
     Variant,
     device_variants,
-    enumerate_cuda_variants,
+    enumerate_device_variants,
     enumerate_variants,
     select_variant,
 )
@@ -48,8 +50,8 @@ def vadd(b: dace.float64[N], c: dace.float64[N], a: dace.float64[N]) -> None:
 
 GCC = Toolchain(name="gcc", cxx="g++")
 CLANG = Toolchain(name="clang", cxx="clang++")
-NVCC_OLDER = CudaToolchain(nvcc="nvcc-a", release="13.1", cudart_dir="lib-a")
-NVCC_NEWER = CudaToolchain(nvcc="nvcc-b", release="13.3", cudart_dir="lib-b")
+NVCC_OLDER = DeviceToolchain(Backend.CUDA, "nvcc-a", release="13.1", runtime_dir="lib-a")
+NVCC_NEWER = DeviceToolchain(Backend.CUDA, "nvcc-b", release="13.3", runtime_dir="lib-b")
 
 
 def lowered_vadd() -> tuple[dace.SDFG, ExternalCall, Boundary]:
@@ -72,8 +74,8 @@ def vars_of(variant: Variant) -> dict[str, str]:
 def test_gcc_variants_cross_every_fp_rung_with_every_cost_model() -> None:
     variants = enumerate_variants([GCC])
 
-    assert {(v.fp_mode, v.cost_model) for v in variants} == {(f, c) for f in flags.FP_LEVELS for c in flags.COST_MODELS}
-    assert len(variants) == len(flags.FP_LEVELS) * len(flags.COST_MODELS)
+    assert {(v.fp_mode, v.cost_model) for v in variants} == {(f, c) for f in flags.FpMode for c in flags.COST_MODELS}
+    assert len(variants) == len(flags.FpMode) * len(flags.COST_MODELS)
     assert all(v.compiler == "g++" for v in variants)
     assert len({v.label for v in variants}) == len(variants)
     for v in variants:
@@ -87,11 +89,11 @@ def test_a_cost_model_the_family_has_no_knob_for_is_not_a_second_build() -> None
     variants = enumerate_variants([CLANG])
 
     assert {v.cost_model for v in variants} == {"default", "no-vec"}
-    assert len(variants) == len(flags.FP_LEVELS) * 2
+    assert len(variants) == len(flags.FpMode) * 2
 
 
 def test_gpu_variants_cross_every_nvcc_with_two_fp_rungs_and_no_cost_model() -> None:
-    variants = enumerate_cuda_variants([NVCC_OLDER, NVCC_NEWER])
+    variants = enumerate_device_variants([NVCC_OLDER, NVCC_NEWER])
 
     assert [(v.toolchain, v.fp_mode) for v in variants] == [
         ("nvcc-13.1", "strict-ieee"),
@@ -99,7 +101,7 @@ def test_gpu_variants_cross_every_nvcc_with_two_fp_rungs_and_no_cost_model() -> 
         ("nvcc-13.3", "strict-ieee"),
         ("nvcc-13.3", "contract-fma"),
     ]
-    assert {v.cost_model for v in variants} == {flags.NO_COST_MODEL}
+    assert {v.cost_model for v in variants} == {flags.CostModel.NONE}
     assert len({v.label for v in variants}) == len(variants)
     for v in variants:
         assert "-arch=native" in v.flags and set(cpf.CUDA_BUILD_FLAGS) <= set(v.flags), v.label
@@ -109,15 +111,15 @@ def test_gpu_variants_cross_every_nvcc_with_two_fp_rungs_and_no_cost_model() -> 
 def test_a_shared_measurement_has_one_verdict_at_every_rung() -> None:
     """A build shared by a strict and a looser cell is timed and graded once: the bench grades every FP mode by the
     same band, so the looser cell inherits the strict cell's verdict, a pass and a failure alike."""
-    strict = KernelVerdict("strict-ieee", maxdiff=5e-14, md_rel=5e-14, within=True, time_us=5.0)
+    strict = KernelVerdict(flags.FpMode.STRICT_IEEE, md_rel=5e-14, within=True, time_us=5.0)
 
-    loose = dataclasses.replace(strict, fp_mode="contract-fma")
+    loose = dataclasses.replace(strict, fp_mode=flags.FpMode.CONTRACT_FMA)
 
     assert strict.ok and loose.ok
-    assert (loose.maxdiff, loose.time_us) == (strict.maxdiff, strict.time_us)
-    wrong = KernelVerdict("strict-ieee", maxdiff=1.0, md_rel=0.5, within=False, time_us=5.0)
-    assert not wrong.ok and not dataclasses.replace(wrong, fp_mode="fast-math").ok
-    assert not KernelVerdict("fast-math", 0.0, 0.0, True, 1.0, error="crashed").ok
+    assert (loose.md_rel, loose.time_us) == (strict.md_rel, strict.time_us)
+    wrong = KernelVerdict(flags.FpMode.STRICT_IEEE, md_rel=0.5, within=False, time_us=5.0)
+    assert not wrong.ok and not dataclasses.replace(wrong, fp_mode=flags.FpMode.FAST_MATH).ok
+    assert not KernelVerdict(flags.FpMode.FAST_MATH, 0.0, True, 1.0, error="crashed").ok
 
 
 @pytest.mark.e2e
@@ -130,11 +132,11 @@ def test_the_sweep_measures_every_build_and_the_fastest_correct_build_wins(tmp_p
 
     result = select_variant(src, full_probe(prep, boundary, {"N": 1037}), 3, variants, tmp_path / "variants")
 
-    assert len(result.cells) == len(variants) == len(flags.FP_LEVELS)
+    assert len(result.cells) == len(variants) == len(flags.FpMode)
     assert all(cell.verdict.error == "" for cell in result.cells), [c.verdict.error for c in result.cells]
     assert all(cell.verdict.time_us > 0.0 for cell in result.cells)
     strict = next(cell for cell in result.cells if cell.variant.fp_mode == "strict-ieee")
-    assert strict.verdict.ok and strict.verdict.maxdiff == 0.0
+    assert strict.verdict.ok and strict.verdict.md_rel == 0.0
     correct = [cell for cell in result.cells if cell.verdict.ok]
     assert result.winner is not None and result.winner.verdict.time_us == min(c.verdict.time_us for c in correct)
     assert result.library is not None and result.library == result.winner.archive
@@ -200,7 +202,7 @@ def test_the_gpu_sweep_measures_every_device_compiler_cell_and_a_correct_cell_wi
     insert_copies(sdfg, default_devices(sdfg, Targets(gpu=True)))
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
     prep = prepare(boundary, ext.name)
-    variants = device_variants("gpu")
+    variants = device_variants(Device.GPU)
 
     result = select_variant(src, full_probe(prep, boundary, {"N": 1037}), 3, variants, tmp_path / "variants")
 
@@ -208,3 +210,19 @@ def test_the_gpu_sweep_measures_every_device_compiler_cell_and_a_correct_cell_wi
     assert all(cell.verdict.error == "" for cell in result.cells), [c.verdict.error for c in result.cells]
     assert result.winner is not None and result.winner.verdict.ok
     assert result.library == result.winner.archive
+
+
+# Reproducer (never remove): a sweep after a stopped one built into the folders its compilers may still write.
+def test_a_sweep_builds_in_no_folder_an_earlier_one_made(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[str] = []
+
+    def stopped(src: object, variant: object, folder: Path) -> str:
+        built.append(folder.name)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(variants, "build_variant", stopped)
+    for _ in range(2):
+        with pytest.raises(KeyboardInterrupt):
+            variants.select_variant(cast(Any, None), cast(Any, None), 1, [cast(Any, "gcc")], tmp_path)
+
+    assert built == ["v0", "v1"]

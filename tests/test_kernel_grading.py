@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 from hpcagent_bench.precision import Precision
 
-from tactics.build.arena import diff_stats
 from tactics.build.grading import Expected, grade_kernel, output_precision
+from tactics.stages.kernel import kernel_numbers
 
 #: A long reduction, the length a reordered fp64 sum drifts past 1e-14 at.
 LONG = 1_000_000
@@ -37,8 +37,8 @@ def sequential_and_chunked(seed: int) -> tuple[np.ndarray, np.ndarray]:
 
 def test_a_reordered_long_sum_passes_where_the_old_gate_failed_it() -> None:
     sequential, chunked = sequential_and_chunked(0)
-    _, old_scaled = diff_stats({"s": sequential}, {"s": chunked})
-    assert old_scaled > OLD_STRICT_RTOL, "the reordering drifts past the old gate"
+    drift = abs(sequential[0] - chunked[0]) / max(abs(sequential[0]), abs(chunked[0]))
+    assert drift > OLD_STRICT_RTOL, "the reordering drifts past the old gate"
 
     grade = grade_kernel(Expected({"s": sequential}, {"s": LONG}), {"s": chunked})
 
@@ -64,6 +64,48 @@ def test_a_missing_output_and_a_comparison_of_nothing_fail() -> None:
     assert not grade_kernel(Expected({"a": np.ones(3)}), {}).ok
     empty = grade_kernel(Expected({"a": np.zeros(0)}), {"a": np.zeros(0)})
     assert not empty.ok and empty.detail == "no output element to compare", empty
+
+
+# Reproducer (never remove): a renamed output raised KeyError in the comparison.
+def test_a_renamed_output_and_one_missing_beside_a_right_one_fail() -> None:
+    assert not grade_kernel(Expected({"a": np.ones(4)}), {"b": np.ones(4)}).ok
+    grade = grade_kernel(Expected({"a": np.ones(4), "b": np.ones(4)}), {"a": np.ones(4)})
+    assert not grade.ok and grade.detail == "b: missing output", grade
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+@pytest.mark.parametrize("position", [0, 3, 7])
+def test_a_non_finite_element_fails_wherever_it_is(bad: float, position: int) -> None:
+    """Builtin ``max`` keeps its left operand against a NaN, so one that is not compared first could go unseen."""
+    got = np.ones(8)
+    got[position] = bad
+    assert not grade_kernel(Expected({"a": np.ones(8)}), {"a": got}).ok
+
+
+def test_a_nan_in_a_later_output_fails() -> None:
+    got = {"first": np.ones(4), "second": np.array([1.0, 1.0, np.nan, 1.0])}
+    assert not grade_kernel(Expected({"first": np.ones(4), "second": np.ones(4)}), got).ok
+
+
+def test_an_empty_output_leaves_the_grade_to_the_one_beside_it() -> None:
+    want = {"empty": np.zeros(0), "real": np.ones(4)}
+    assert grade_kernel(Expected(want), {"empty": np.zeros(0), "real": np.ones(4)}).ok
+    assert not grade_kernel(Expected(want), {"empty": np.zeros(0), "real": np.array([1.0, 1.0, 1.25, 1.0])}).ok
+
+
+@pytest.mark.parametrize(
+    ("want", "got"),
+    [
+        (np.array([True, False]), np.array([True, True])),
+        (np.array([1, 2], np.uint32), np.array([2, 2], np.uint32)),
+        (np.ones(3, np.complex128), np.ones(3, np.complex128) + 1e-3j),
+    ],
+    ids=["bool", "unsigned-below", "complex-imaginary"],
+)
+def test_bool_unsigned_and_complex_outputs_are_graded(want: np.ndarray, got: np.ndarray) -> None:
+    """NumPy cannot subtract booleans, an unsigned ``1 - 2`` wraps, and a complex value can be wrong in one part."""
+    assert grade_kernel(Expected({"a": want}), {"a": want.copy()}).ok
+    assert not grade_kernel(Expected({"a": want}), {"a": got}).ok
 
 
 def test_an_integer_output_compares_exactly() -> None:
@@ -93,3 +135,37 @@ def test_an_ungradeable_length_is_reported_not_failed_as_wrong() -> None:
 def test_each_output_is_graded_at_its_own_precision(dtype: type, precision: Precision) -> None:
     """A complex output takes its component's band; an integer one compares exactly, whatever band it is given."""
     assert output_precision(np.zeros(2, dtype=dtype)) is precision
+
+
+def test_a_wrong_output_beside_an_ungradeable_one_fails() -> None:
+    """Reproducer (never remove): grading stopped at the first output with an ungradeable band, so a wrong output read
+    as unchecked and its kernel was linked."""
+    want = np.ones(3, dtype=np.float32)
+    lengths = {"b": UNGRADEABLE_FP32}
+
+    for outputs in ({"a": want * 7, "b": want}, {"b": want, "a": want * 7}):
+        expected = Expected(dict.fromkeys(outputs, want), lengths)
+        grade = grade_kernel(expected, outputs)
+        assert not grade.ok and not grade.ungradeable and grade.detail.startswith("a: "), grade
+    unchecked = grade_kernel(Expected({"b": want, "a": want}, lengths), {"b": want, "a": want})
+    assert not unchecked.ok and unchecked.ungradeable.startswith("b: "), unchecked
+
+
+def test_an_output_in_a_format_the_bench_does_not_know_is_refused() -> None:
+    """Reproducer (never remove): an unknown float format was graded in the fp64 band."""
+    with pytest.raises(ValueError, match="longdouble|float128"):
+        output_precision(np.zeros(2, dtype=np.longdouble))
+
+
+def test_output_precision_grades_integer_outputs_at_fp64() -> None:
+    from hpcagent_bench.precision import Precision
+
+    assert output_precision(np.zeros(3, dtype=np.int32)) == Precision.FP64
+
+
+# Reproducer (never remove): an output the kernel leaves undefined, which the oracle leaves out, made the difference inf.
+def test_an_output_the_oracle_leaves_out_is_no_difference_and_a_dropped_one_is() -> None:
+    oracle = Expected({"b": np.ones(4)}, {"b": 1})
+
+    assert kernel_numbers(oracle, {"b": np.ones(4), "tags": np.arange(4.0)}, 1.0).md_rel == 0.0
+    assert kernel_numbers(oracle, {"tags": np.arange(4.0)}, 1.0).md_rel == float("inf")

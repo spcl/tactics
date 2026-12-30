@@ -15,6 +15,7 @@ from hpcagent_agent.plugins import Plugin
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from tactics.server import Reply
+from tactics.wire import ApplyMove
 
 
 def script() -> ModuleType:
@@ -23,10 +24,10 @@ def script() -> ModuleType:
 
 
 @pytest.fixture(scope="module")
-def answers(tactics_plugin: tuple[Plugin, ...]) -> Iterator[ModuleType]:
-    from hpcagent_bench_plugins.tactics import answers  # importable once the bench loaded the plugin
+def judge_answers(tactics_plugin: tuple[Plugin, ...]) -> Iterator[ModuleType]:
+    from hpcagent_bench_plugins.tactics import judge_answers  # importable once the bench loaded the plugin
 
-    yield answers
+    yield judge_answers
 
 
 def assistant(*blocks: dict[str, Any]) -> str:
@@ -73,7 +74,7 @@ def test_the_v1_answer_is_the_bench_mcp_text_of_the_route_answer() -> None:
 
 
 def test_the_current_answer_is_the_plugins_rendering_and_shorter_than_v1(
-    tactics_plugin: tuple[Plugin, ...], answers: ModuleType
+    tactics_plugin: tuple[Plugin, ...], judge_answers: ModuleType
 ) -> None:
     """``current`` is what the agent reads since #102: the plugin's own rendering of the route answer, so the
     measurement follows the plugin, not a copy of it."""
@@ -85,7 +86,7 @@ def test_the_current_answer_is_the_plugins_rendering_and_shorter_than_v1(
 
     current = sut.rendered_current("list_moves", reply)
 
-    assert json.loads(current) == json.loads(json.dumps(answers.RENDERED["list_moves"](route, MOVE_DEFAULTS)))
+    assert json.loads(current) == json.loads(json.dumps(judge_answers.moves_answer(route, MOVE_DEFAULTS)))
     assert len(current) < len(sut.rendered_v1("list_moves", reply))
     assert sut.rendered_current("apply_move", Reply(error="no row for9")) == sut.rendered_v1(
         "apply_move", Reply(error="no row for9")
@@ -204,8 +205,16 @@ def test_a_call_with_invalid_arguments_gets_the_routes_error_and_never_reaches_t
     """An agent's ``apply_move`` with no arguments (bfs, 11-03) was refused by the route's schema; replayed straight
     into the session it crashed the replay with ``KeyError: 'kind'``."""
     module = script()
-    refused = module.invalid_arguments("apply_move", {})
-    assert refused is not None and refused.error is not None
+    refused = module.checked_arguments("apply_move", {})
+    assert isinstance(refused, Reply)
     assert refused.error.startswith("apply_move: ") and "kind" in refused.error and "labels" in refused.error
-    assert module.invalid_arguments("apply_move", {"kind": "doall-fusion", "labels": ["doall6", "doall7"]}) is None
-    assert module.invalid_arguments("Bash", {}) is None
+    given = module.checked_arguments("apply_move", {"kind": "doall-fusion", "labels": ["doall6", "doall7"]})
+    assert (given["kind"], given["labels"]) == ("doall-fusion", ["doall6", "doall7"])
+
+
+def test_a_replayed_call_reaches_the_session_with_the_arguments_the_route_passes() -> None:
+    """Reproducer (never remove): a transcript's raw arguments went to the session, and a move echoing the ``current``
+    of its listing crashed the replay, which the route had dropped."""
+    given = script().checked_arguments("apply_move", {"kind": "rollback", "labels": [], "current": "static"})
+
+    assert given == ApplyMove(kind="rollback", labels=[]).model_dump()

@@ -8,7 +8,7 @@ import dace
 import pytest
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 
-from tactics.stages.placement import device_copies
+from tactics.stages.placement import Placement, device_copies, edge_copies, place
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -69,3 +69,21 @@ def test_a_copy_library_node_is_a_copy_when_it_crosses_memory_spaces(
     storage: dace.StorageType, expected: list[tuple[str, str]]
 ) -> None:
     assert device_copies(copy_node_program(storage)) == expected
+
+
+# Reproducer: cross-space copies were detected twice (stages review, placement.py).
+def test_edge_copies_lists_cross_space_edges_but_no_ordering_edge() -> None:
+    sdfg = dace.SDFG("cross")
+    sdfg.add_array("h", [4], dace.float64)
+    sdfg.add_array("h2", [4], dace.float64)
+    sdfg.add_array("d", [4], dace.float64, storage=dace.StorageType.GPU_Global)
+    state = sdfg.add_state("s", is_start_block=True)
+    host = state.add_access("h")
+    host2 = state.add_access("h2")
+    device = state.add_access("d")
+    state.add_edge(host, None, device, None, dace.Memlet(data="h", subset="0:4"))
+    state.add_edge(host, None, host2, None, dace.Memlet(data="h", subset="0:4"))
+    state.add_nedge(host2, device, dace.Memlet())
+
+    assert edge_copies(state) == [("h", "d")]
+    assert place(sdfg, {}) == Placement(devices={}, copies=(("h", "d"),))

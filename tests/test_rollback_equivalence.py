@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``rollback`` after any move gives back the program before it: the same SDFG, the same row labels and the same tree
 text. apply_move's description tells the agent to prefer ``rollback`` over an inverse move, so this must hold
-for every move kind. Each listed move of every fixture program of the session tests is applied and rolled back."""
+for every move kind. One listed move of each kind is applied and rolled back on every fixture program of the session
+tests."""
 
 import inspect
 from collections.abc import Callable
@@ -35,6 +36,7 @@ from dace.frontend.python.parser import DaceProgram
 from helpers import (
     NOT_MOVE_ARGUMENTS,
     apply_listed,
+    canonical_session_of,
     canonicalize_unfused,
     chain,
     listed_move,
@@ -42,14 +44,14 @@ from helpers import (
     only_move,
     state_of,
     two_kernels,
+    two_time_loops,
 )
 
 from tactics.answer_models import Move, MoveResult
 from tactics.records import MoveStatus
 from tactics.session import Session
-from tactics.stages.categories import INVERSE
-from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, SIZED, config_names
-from tactics.stages.vectorize import VECTORIZE_DOALL
+from tactics.stages.categories import INVERSE, MoveName
+from tactics.stages.moves import SIZED, SPECS, config_names
 
 #: Why the assumed precision moves of these tests keep results correct.
 ROUNDING = "the outputs stay within the check tolerance"
@@ -57,7 +59,7 @@ ROUNDING = "the outputs stay within the check tolerance"
 #: Kinds the fixture programs cannot apply as listed (they need values, a scope or a device); each has its own case
 #: below, so every kind is applied and rolled back somewhere in this file.
 OWN_CASES = {
-    ROLLBACK: "test_rollback_twice_takes_back_two_moves_and_with_nothing_kept_changes_nothing",
+    MoveName.ROLLBACK: "test_rollback_twice_takes_back_two_moves_and_with_nothing_kept_changes_nothing",
     "propagate-config": "test_rollback_after_propagate_config",
     "specialize-symbol": "test_rollback_after_specialize_symbol",
     "early-exit": "test_rollback_after_early_exit",
@@ -128,7 +130,7 @@ def applied_then_rolled_back(
     if result.status is not MoveStatus.APPLIED:
         return False, ""
     inside()
-    session.apply_move(ROLLBACK, [])
+    session.apply_move(MoveName.ROLLBACK, [])
     after = state_of(session)
     parts = ("SDFG", "row labels", "tree text", "kernels")
     return True, ", ".join(part for part, a, b in zip(parts, before, after, strict=True) if a != b)
@@ -139,6 +141,8 @@ def uncovered_moves_after(session: Session, name: str, found: list[Outcome], out
     a kind only a move makes possible is covered one move deep. The exact inverse of ``outer`` is left out: the
     session answers it with ``rollback`` itself (its own test below)."""
     covered = {kind for _, kind, _, _ in found}
+    if SPECS.keys() <= covered | OWN_CASES.keys():
+        return
     for move in session.list_moves():
         answered_by_rollback = move.kind == INVERSE.get(outer.kind) and move.kind not in SIZED
         if move.kind in OWN_CASES or move.kind in covered or answered_by_rollback:
@@ -151,21 +155,24 @@ def uncovered_moves_after(session: Session, name: str, found: list[Outcome], out
 
 @pytest.fixture(scope="module")
 def outcomes(tmp_path_factory: pytest.TempPathFactory) -> list[Outcome]:
-    """Every listed move that applied, over every fixture program, and the uncovered kinds one move deep.
+    """The first listed move of each kind that applied, on every fixture program, and the uncovered kinds one move
+    deep. ``rollback`` restores a kept copy, so a second row of a kind in one program repeats the first.
 
     Module-scoped and built once, by design: listing and rolling back every fixture program takes minutes, and both
     tests only read the found rows, never mutate them."""
     found: list[Outcome] = []
     for name, sdfg in fixture_programs():
         session = Session(sdfg, work_dir=str(tmp_path_factory.mktemp(name.replace(".", "_"))))
+        tried: set[str] = set()
         for move in session.list_moves():
-            if move.kind in OWN_CASES:
+            if move.kind in OWN_CASES or move.kind in tried:
                 continue
             applied, differs = applied_then_rolled_back(
                 session, move, lambda: uncovered_moves_after(session, name, found, move)
             )
             if applied:
                 found.append((name, move.kind, move.labels, differs))
+                tried.add(move.kind)
     return found
 
 
@@ -181,7 +188,7 @@ def test_rollback_after_any_move_gives_back_the_same_program_labels_and_tree(out
 def test_every_move_kind_is_applied_and_rolled_back_by_some_fixture(outcomes: list[Outcome]) -> None:
     covered = {kind for _, kind, _, _ in outcomes}
 
-    missing = set(MOVE_SHAPES) - covered - OWN_CASES.keys()
+    missing = set(SPECS) - covered - OWN_CASES.keys()
 
     assert not missing, f"no fixture program here applies {sorted(missing)}; add one"
     assert set(OWN_CASES.values()) <= set(globals()), "a kind's own case is missing"
@@ -192,7 +199,7 @@ def differs_after_rollback(session: Session, apply: Callable[[], MoveResult]) ->
     before = state_of(session)
     result = apply()
     assert result.status is MoveStatus.APPLIED, result
-    session.apply_move(ROLLBACK, [])
+    session.apply_move(MoveName.ROLLBACK, [])
     parts = ("SDFG", "row labels", "tree text", "kernels")
     return ", ".join(part for part, a, b in zip(parts, before, state_of(session), strict=True) if a != b)
 
@@ -215,7 +222,7 @@ def test_rollback_after_a_persistent_kernel(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("kind", ["run-on-cpu", "run-on-gpu", "run-on-cpu-persistent", "run-on-gpu-persistent"])
 def test_rollback_after_a_placement_move(tmp_path: Path, kind: str) -> None:
-    session, kernels = test_run_on.scoped(test_run_on.two_time_loops, tmp_path, gpu=True)
+    session, kernels = test_run_on.scoped(two_time_loops, tmp_path, gpu=True)
 
     assert differs_after_rollback(session, lambda: session.apply_move(kind, kernels)) == ""
 
@@ -223,14 +230,14 @@ def test_rollback_after_a_placement_move(tmp_path: Path, kind: str) -> None:
 def test_rollback_twice_takes_back_two_moves_and_with_nothing_kept_changes_nothing(tmp_path: Path) -> None:
     session = make_session(test_session_moves.guarded_map, tmp_path)
     start = state_of(session)
-    nothing = session.apply_move(ROLLBACK, [])
+    nothing = session.apply_move(MoveName.ROLLBACK, [])
     for move in session.list_moves()[:2]:
         session.apply_move(
             move.kind, move.labels, **{k: v for k, v in move.model_dump().items() if k not in NOT_MOVE_ARGUMENTS}
         )
 
-    session.apply_move(ROLLBACK, [])
-    session.apply_move(ROLLBACK, [])
+    session.apply_move(MoveName.ROLLBACK, [])
+    session.apply_move(MoveName.ROLLBACK, [])
 
     assert nothing.status is MoveStatus.APPLIED and "nothing to roll back" in nothing.reason
     assert state_of(session) == start
@@ -317,10 +324,10 @@ def test_rollback_after_set_fp_mode(tmp_path: Path) -> None:
 
 def test_rollback_after_vectorizing_a_doall(tmp_path: Path) -> None:
     session = vectorize_fixtures.session(tmp_path)
-    move = session.list_moves(VECTORIZE_DOALL)[0]
+    move = session.list_moves(MoveName.VECTORIZE_DOALL)[0]
 
     differs = differs_after_rollback(
-        session, lambda: session.apply_move(VECTORIZE_DOALL, move.labels, lanes=[4], isa="scalar")
+        session, lambda: session.apply_move(MoveName.VECTORIZE_DOALL, move.labels, lanes=[4], isa="scalar")
     )
 
     assert not differs, differs
@@ -387,7 +394,7 @@ def test_rollback_after_set_pipeline_depth(tmp_path: Path) -> None:
 
 
 def test_rollback_after_split_doall(tmp_path: Path) -> None:
-    session = test_split_doall.session(test_split_doall.stencil, tmp_path)
+    session = canonical_session_of(test_split_doall.stencil, tmp_path, test_split_doall.SIZES)
     label, i = test_split_doall.only_doall(session)
 
     differs = differs_after_rollback(session, lambda: session.apply_move("split-doall", [label], at={i: "2"}))

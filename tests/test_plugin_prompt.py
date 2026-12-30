@@ -19,7 +19,7 @@ from tactics.paths import REPO_ROOT
 from tactics.run_settings import RunSettings
 from tactics.server import kinds_offered
 from tactics.stages.categories import Category, Group
-from tactics.stages.moves import MOVE_SHAPES
+from tactics.stages.moves import SPECS
 from tactics.stages.phases import PhaseName, checked_phases
 from tactics.wire import TOOLS
 
@@ -206,7 +206,7 @@ def test_the_skill_page_of_every_packet_names_the_kinds_its_session_offers_and_n
     pages = load_script("gen_moves_doc")
     by_text = {pages.page_path(name).read_text(encoding="utf-8"): name for name in pages.PAGES}
     (page,) = [text for text in inserted_texts(packet) if text in by_text]
-    named = {kind for kind in MOVE_SHAPES if f"`{kind}`" in page or f"\n{kind}(" in page}
+    named = {kind for kind in SPECS if f"`{kind}`" in page or f"\n{kind}(" in page}
 
     for gpu in PACKET_TARGETS[packet]:
         offered = {

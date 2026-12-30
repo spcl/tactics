@@ -64,7 +64,8 @@ def private_dace_build_folder(tmp_path_factory: pytest.TempPathFactory) -> Itera
 def cloudsc_monolith() -> tuple["Session", dict[str, "np.ndarray"], "Reference"]:
     """The bench's cloudsc_monolith canonicalized as an agent session starts it (preset S, float64, CPU), with the
     bench's inputs and reference; built once, as canonicalization takes minutes. Tests work on a ``trial()``."""
-    from tactics.server import Setup, start
+    from tactics.bench_data import Setup
+    from tactics.server import start
 
     session, inputs, reference = start(Setup(kernel="cloudsc_monolith", preset="S", datatype="float64", gpu=False))
     assert reference is not None, "cloudsc_monolith lost its bench reference"

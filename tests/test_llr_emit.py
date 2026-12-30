@@ -64,15 +64,16 @@ def test_ext_break_find_first_emits_break_and_stops() -> None:
     np.testing.assert_allclose(call["a"][17:], a[17:], rtol=1e-12, atol=1e-12)  # untouched after
 
 
-def test_cond_reduce_sym_scalar_read_and_wcr() -> None:
-    """Size-1 buffer read as ``x[0]`` and WCR copy accumulates: out = sum of a[i] where a[i] > K."""
-    n = 96
-    kernel = corpus_kernel("cond_reduce_sym")
-    k_value = kernel.spec.pinned_config["K"]
-    a = np.random.default_rng(0).random(n)
-    call, _ = emit_and_call("cond_reduce_sym", dict(LEN_1D=n), dict(a=a.copy()))
-    acc = next(call[k] for k in call if k in ("out", "_priv_out") or k.endswith("_out"))
-    np.testing.assert_allclose(float(np.ravel(acc)[0]), a[a > k_value].sum(), rtol=1e-12, atol=1e-12)
+def test_cond_reduce_sym_accumulates_each_row() -> None:
+    """A conditional sum per row: out[r] is the sum of a[r, i] where a[r, i] > K. Reproducer (never remove): the draw
+    stayed below K, so the sum was 0 whatever the nest did."""
+    rows, n = 3, 96
+    k_value = corpus_kernel("cond_reduce_sym").spec.pinned_config["K"]
+    a = k_value + np.random.default_rng(0).uniform(-1.0, 1.0, (rows, n))
+    taken = a > k_value
+    assert np.all(taken.any(axis=1)) and not np.any(taken.all(axis=1))
+    call, _ = emit_and_call("cond_reduce_sym", dict(ROWS=rows, LEN_1D=n), dict(a=a.copy()))
+    np.testing.assert_allclose(call["out"], np.where(taken, a, 0.0).sum(axis=1), rtol=1e-12, atol=1e-12)
 
 
 def test_s318_strided_argmax_indexes_by_its_stride_and_matches_the_oracle() -> None:

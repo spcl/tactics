@@ -1,7 +1,5 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
-# pyright: reportInvalidTypeForm=false
 """Work and depth are not in the tree by default; ``get_work_depth`` gives them for the rows asked, at the session's
 sizes or as formulas."""
 
@@ -10,24 +8,16 @@ from pathlib import Path
 
 import dace
 import sympy
+from helpers import canonical_session_of, doubled
 
-from tactics.ir import introspect
+from tactics.ir import costs
 from tactics.session import Session
 
-N = dace.symbol("N", dtype=dace.int64)
 SIZE = 100
 
 
-@dace.program
-def scaled_sum(a: dace.float64[N], b: dace.float64[N]) -> None:
-    for i in dace.map[0:N]:
-        b[i] = 2.0 * a[i] + 1.0
-
-
 def session(tmp_path: Path, sizes: dict[str, int] | None = None) -> Session:
-    sut = Session(scaled_sum.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes=sizes)
-    sut.canonicalize()
-    return sut
+    return canonical_session_of(doubled, tmp_path, sizes)
 
 
 def doall(sut: Session) -> str:
@@ -68,9 +58,9 @@ def test_a_small_whole_cost_prints_as_an_integer_and_a_large_one_to_three_digits
     n, t = dace.symbol("N"), dace.symbol("T")
     facts = dace.symbolic.Facts((), frozenset())
 
-    small = introspect.cost_text(t + 1, facts, {"T": 10})
-    large = introspect.cost_text(n * t, facts, {"N": 1000, "T": 10})
-    open_count = introspect.cost_text(n * t, facts, {"N": 1000})
+    small = costs.cost_text(t + 1, facts, {"T": 10})
+    large = costs.cost_text(n * t, facts, {"N": 1000, "T": 10})
+    open_count = costs.cost_text(n * t, facts, {"N": 1000})
 
     assert (small, large, open_count) == ("11", "1.00e+4", "1.0e+3*T")
 
@@ -83,7 +73,7 @@ def test_a_sum_over_the_programs_data_keeps_its_formula_at_the_sizes() -> None:
     facts = dace.SDFG("costs").facts()
     started = time.perf_counter()
 
-    text = introspect.cost_text(work, facts, {"p": 100, "n_boxes": 10**7})
+    text = costs.cost_text(work, facts, {"p": 100, "n_boxes": 10**7})
 
     assert time.perf_counter() - started < 5
     assert "neighbor_counts[i]" in text and "Sum(" in text and "n_boxes" not in text, text
@@ -96,7 +86,7 @@ def test_a_symbol_named_like_a_data_sum_placeholder_stays_in_the_formula() -> No
     work = sympy.Sum(sympy.Indexed("A", i), (i, 0, n - 1)) + existing
     facts = dace.SDFG("costs").facts()
 
-    text = introspect.cost_text(work, facts, {"N": 100})
+    text = costs.cost_text(work, facts, {"N": 100})
 
     assert text.count("data_sum_0") == 1 and "Sum(A[i]" in text, text
 
@@ -105,4 +95,4 @@ def test_a_sum_over_sizes_alone_is_still_evaluated() -> None:
     i, n = dace.symbolic.symbol("i"), dace.symbolic.symbol("N")
     facts = dace.SDFG("costs").facts()
 
-    assert introspect.cost_text(sympy.Sum(i + 1, (i, 0, n - 1)), facts, {"N": 10}) == "55"
+    assert costs.cost_text(sympy.Sum(i + 1, (i, 0, n - 1)), facts, {"N": 10}) == "55"

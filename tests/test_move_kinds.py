@@ -12,7 +12,7 @@ from ordered_set import OrderedSet
 from tactics.paths import REPO_ROOT
 from tactics.session import Session
 from tactics.stages.categories import MOVES
-from tactics.stages.moves import MOVE_ARGS, MOVE_SHAPES, move_kinds
+from tactics.stages.moves import SPECS, move_kinds
 
 #: The skill pages the packets' prompts carry (``scripts/gen_moves_doc.py``).
 PAGES = REPO_ROOT / "plugin" / "tactics" / "prompt" / "skill"
@@ -42,7 +42,7 @@ MOVE_WORDS = frozenset(
 def test_every_move_kind_is_listed_with_the_tree_rows_it_takes_in_order() -> None:
     sut = {kind.kind: kind for kind in move_kinds()}
 
-    assert list(sut) == list(MOVE_SHAPES)
+    assert list(sut) == list(SPECS)
     assert sut["subgraph-fission"].rows == ("doall", "state")
     assert sut["interchange-for-doall"].rows == ("for", "doall")
     assert sut["doall-fission"].runs == "MapFission" and "doall-fusion" in sut["doall-fission"].does
@@ -81,18 +81,22 @@ def test_the_plugin_pages_name_only_move_kinds_that_exist() -> None:
     }
 
     assert named, "no move named on any plugin page"
-    assert sorted(entry for entry in named if entry[1] not in MOVE_SHAPES) == []
+    assert sorted(entry for entry in named if entry[1] not in SPECS) == []
 
 
 def test_every_move_kind_lists_its_arguments_and_category() -> None:
     sut = {kind.kind: kind for kind in move_kinds()}
     taken = inspect.signature(Session.apply_move).parameters
 
-    assert sorted(MOVE_ARGS) == sorted(MOVE_SHAPES)
     assert sorted({name.rstrip("?") for kind in sut.values() for name in kind.args} - taken.keys()) == []
     assert (sut["vectorize-doall"].args, sut["vectorize-doall"].category) == (("lanes", "isa?"), "isa")
     assert (sut["set-schedule-gpu"].args[0], sut["tile-doall"].inverse) == ("scope", "untile-doall")
     assert sut["rollback"].category is None
+
+
+# Reproducer (never remove): the kinds listing and the skill pages named tile_sizes as required.
+def test_the_wavefront_skew_lists_its_tile_sizes_as_optional() -> None:
+    assert SPECS["skew-wavefront"].args == ("tile_sizes?",)
 
 
 def test_moves_doc_matches_the_registry() -> None:

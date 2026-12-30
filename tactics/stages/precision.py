@@ -1,9 +1,10 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The ``numerics`` moves: ``set-fp-mode`` fixes the floating-point flags every kernel is built with, and
-``change-precision`` stores one array in another floating-point type: an internal one in the program, an argument by a
-``cast`` of the bench's requests. Both change results within rounding, so neither is proven: the reference checks the
-program at ``get_performance``, as it checks a written kernel."""
+"""The ``numerics`` moves: ``set-fp-mode`` sets the floating-point flags of every kernel, ``change-precision`` stores
+one array in another type.
+
+An argument is cast through the bench's requests. Both change results within rounding, so neither is proven.
+``get_performance`` checks them against the reference."""
 
 from collections.abc import Iterator
 
@@ -12,9 +13,10 @@ from dace.sdfg import nodes
 from dace.sdfg.state import SDFGState
 from relayout.ops import Precision
 
-from tactics.build.flags import CUDA_FP, FP_LEVELS
+from tactics.build.flags import DEVICE_FP, FpMode
+from tactics.build.toolchain import Backend
 from tactics.records import Refusal, Refused
-from tactics.stages.fp_arena import PRECISION_TYPES
+from tactics.stages.fp_arena import PRECISION_TYPES, compute_halves_in_float
 
 #: The precisions ``change-precision`` takes, by the element type the agent writes.
 DTYPES: dict[str, Precision] = {precision.element: precision for precision in PRECISION_TYPES}
@@ -26,8 +28,7 @@ PRECISION_WARNING = (
 
 
 def mixed_products(sdfg: dace.SDFG) -> list[str]:
-    """The BLAS nodes of ``sdfg``, at any depth, whose arrays hold different element types: DaCe renders a call of one
-    type for them, which does not compile."""
+    """The BLAS nodes whose arrays differ in element type. Such a call does not compile."""
     found = []
     for node, state in sdfg.all_nodes_recursive():
         if isinstance(node, nodes.LibraryNode) and type(node).__module__.startswith("dace.libraries.blas"):
@@ -37,10 +38,9 @@ def mixed_products(sdfg: dace.SDFG) -> list[str]:
     return found
 
 
-def fp_modes(gpu: bool) -> tuple[str, ...]:
-    """The modes ``set-fp-mode`` offers: those every device of the target builds (nvcc and hipcc have no fast-math
-    mode matching the CPU's)."""
-    return tuple(level for level in FP_LEVELS if not gpu or level in CUDA_FP)
+def fp_modes(gpu: bool) -> tuple[FpMode, ...]:
+    """The modes of ``set-fp-mode``: those that every device of the target builds."""
+    return tuple(mode for mode in FpMode if not gpu or mode in DEVICE_FP[Backend.CUDA])
 
 
 def bindings(sdfg: dace.SDFG, name: str) -> Iterator[tuple[SDFGState, nodes.AccessNode]]:
@@ -65,8 +65,7 @@ def nested_arrays(sdfg: dace.SDFG, name: str) -> Iterator[tuple[dace.SDFG, str]]
 
 
 def use_refusal(sdfg: dace.SDFG, name: str) -> str:
-    """Empty when only statements read and write ``name``, directly or through nests, else what else touches it.
-    A copy to or from another array, or a library call, would read the bytes in the old type."""
+    """Empty when only statements use ``name``, else what else does. A copy or library call would read the old type."""
     for state, node in bindings(sdfg, name):
         for edge in state.all_edges(node):
             path = state.memlet_path(edge)
@@ -105,17 +104,17 @@ def precision_refusal(sdfg: dace.SDFG, container: str | None, dtype: str | None,
     return Refused(reason + ".", Refusal.ARGUMENT) if reason else None
 
 
-def set_precision(sdfg: dace.SDFG, container: str, dtype: str) -> None:
-    """Store the internal ``container`` as ``dtype`` in ``sdfg`` and in every nest it is passed to, under its name
-    there."""
-    sdfg.arrays[container].dtype = PRECISION_TYPES[DTYPES[dtype]]
+def set_precision(sdfg: dace.SDFG, container: str, precision: Precision) -> None:
+    """Store ``container`` at ``precision``, in ``sdfg`` and in every nest it is passed to."""
+    dtype = PRECISION_TYPES[precision]
+    sdfg.arrays[container].dtype = dtype
     for nested_sdfg, local in nested_arrays(sdfg, container):
-        nested_sdfg.arrays[local].dtype = PRECISION_TYPES[DTYPES[dtype]]
+        nested_sdfg.arrays[local].dtype = dtype
+    compute_halves_in_float(sdfg)
 
 
 def precision_candidates(sdfg: dace.SDFG) -> list[str]:
-    """The float64 arrays ``change-precision`` could store as float32, for ``list_moves``: every argument, and every
-    internal array only statements use."""
+    """The float64 arrays that may become float32: every argument, and internal arrays that only statements use."""
     return [
         name
         for name, desc in sdfg.arrays.items()

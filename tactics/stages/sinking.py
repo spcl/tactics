@@ -1,12 +1,12 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Inverse hoisting moves: ``push_if_into_maps`` pushes an invariant guard into doalls, and ``sink_into_loop`` /
-``sink_into_map`` sink plain tasklet chains computing a single-use temporary into the loop or map that consumes it."""
+"""Inverse hoisting: ``push_if_into_maps`` moves an invariant guard into doalls. ``sink_into_loop`` and
+``sink_into_map`` move tasklet chains of a single-use temporary to the consumer."""
 
 import ast
 import copy
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from dace import data
@@ -14,7 +14,14 @@ from dace import memlet as mm
 from dace import sdfg as sd
 from dace.memlet import Memlet
 from dace.sdfg import nodes
-from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
+from dace.sdfg.state import (
+    ConditionalBlock,
+    ControlFlowBlock,
+    ControlFlowRegion,
+    LoopRegion,
+    SDFGState,
+    StateSubgraphView,
+)
 from dace.transformation.interstate.move_if_into_map import (
     GuardMatch,
     MoveIfIntoMap,
@@ -28,6 +35,8 @@ from dace.transformation.interstate.move_if_into_map import (
 from dace.transformation.passes.canonicalize.normalization.normalize_wcr import NormalizeWCR
 from ordered_set import OrderedSet
 
+from tactics.stages.lib_motion import assigned_symbols
+
 
 def with_values(text: str, values: Mapping[str, str]) -> str:
     """``text`` with each name of ``values`` replaced by its value, every one read before any is replaced."""
@@ -38,9 +47,7 @@ def with_values(text: str, values: Mapping[str, str]) -> str:
 
 
 def assigned_on_the_way(region: ControlFlowRegion, last: ControlFlowBlock) -> dict[str, str] | None:
-    """What the assignments from the start of ``region`` to ``last`` leave in each name, in the values from before it;
-    ``None`` when the way does more than assign. ``x = a``, then ``if not x: x = b``, which is how ``a or b`` arrives,
-    leaves ``a or b``."""
+    """What the assignments from ``region``'s start to ``last`` leave in each name, or ``None`` when the way does more."""
     values: dict[str, str] = {}
     block = region.start_block
     while block is not last:
@@ -52,14 +59,14 @@ def assigned_on_the_way(region: ControlFlowRegion, last: ControlFlowBlock) -> di
                 return None
             other = assigned_on_the_way(branch, sinks[0])
             tested = values.get(negated.group(1))
-            if other is None or tested is None or not is_empty_state(sinks[0]):
+            if other is None or tested is None or not (isinstance(sinks[0], SDFGState) and sinks[0].is_empty()):
                 return None
             # a name the branch alone assigns has no value on the other way, so it gets none here
             for name in values.keys() & other.keys():
                 if ast.dump(ast.parse(values[name])) != ast.dump(ast.parse(tested)):  # parentheses do not count
                     return None
                 values[name] = f"({tested}) or ({with_values(other[name], values)})"
-        elif not is_empty_state(block):
+        elif not (isinstance(block, SDFGState) and block.is_empty()):
             return None
         out = region.out_edges(block)
         if len(out) != 1 or not out[0].data.is_unconditional():
@@ -69,13 +76,8 @@ def assigned_on_the_way(region: ControlFlowRegion, last: ControlFlowBlock) -> di
     return values
 
 
-def is_empty_state(block: ControlFlowBlock) -> bool:
-    return isinstance(block, SDFGState) and block.number_of_nodes() == 0
-
-
 def condition_of_body(cond_block: ConditionalBlock) -> str:
-    """The condition of ``cond_block``, in the values the body of its map starts with when the body only computes the
-    condition and then tests it (:func:`assigned_on_the_way`)."""
+    """The condition of ``cond_block`` in the values at the start of its map body, when the body computes it first."""
     condition, region = str(cond_block.branches[0][0].as_string), cond_block.parent_graph
     if not isinstance(region, sd.SDFG) or region.parent_nsdfg_node is None or region.out_edges(cond_block):
         return condition
@@ -88,15 +90,10 @@ def condition_of_body(cond_block: ConditionalBlock) -> str:
 
 
 def match_if_over_maps(cond_block: ConditionalBlock) -> GuardMatch | None:
-    """The condition of ``cond_block`` as a guard :func:`push_if_into_maps` can move, or ``None``.
+    """The guard of ``if c: <sibling maps>`` without ``else`` that :func:`push_if_into_maps` can move, or ``None``.
 
-    Matches ``if c: <state of sibling maps>`` with no ``else``, anywhere: at the top of an SDFG, in a loop body or in
-    a branch. Unlike DaCe's guard move (``canonicalize.guards``), no outer map and no guard chain are involved. Only
-    the condition moves.
-    Refused when the branch writes what the condition reads (the condition would change between iterations), when
-    the condition uses a symbol not defined at the maps, and when a map's body already uses one of its names.
-    A condition a map body computes first is matched as computed (:func:`condition_of_body`).
-    """
+    Only the condition moves. Refused when the branch writes what it reads, when it uses a symbol undefined at the maps,
+    or when a body uses one of its names. A condition that a body computes first also matches."""
     if len(cond_block.branches) != 1 or cond_block.branches[0][0] is None:
         return None
     branch_state = single_meaningful_state(cond_block.branches[0][1])
@@ -114,16 +111,13 @@ def match_if_over_maps(cond_block: ConditionalBlock) -> GuardMatch | None:
 
 
 def push_if_into_maps(cond_block: ConditionalBlock) -> bool:
-    """``if c: map i: B`` becomes ``map i: if c: B``, for every sibling map of the branch's one state.
+    """``if c: map i: B`` becomes ``map i: if c: B`` for every sibling map of the branch's state.
 
-    Each map body becomes a nested SDFG whose blocks run under a copy of the condition. The data the condition reads
-    enters through the map, its symbols through ``symbol_mapping``. The condition is evaluated once per iteration and
-    has the value it had once, since nothing in the branch writes what it reads. The inverse of
-    ``hoist_map_invariant_guards`` (``dace...canonicalize.guards``) for a single map.
+    The condition runs once per iteration with the same value, as the branch writes nothing it reads. It inverts
+    ``hoist_map_invariant_guards`` for one map.
 
     :param cond_block: The conditional block to push in.
-    :returns: Whether the conditional block matched :func:`match_if_over_maps` and was pushed in.
-    """
+    :returns: Whether :func:`match_if_over_maps` matched and the block moved."""
     match = match_if_over_maps(cond_block)
     if match is None:
         return False
@@ -160,8 +154,7 @@ def push_if_into_maps(cond_block: ConditionalBlock) -> bool:
 
 @dataclass(slots=True)
 class SinkPlan:
-    """What :func:`sink_into_loop` or :func:`sink_into_map` moves: the statements, the state they leave, the
-    containers they compute, and those they read from outside (which stay where they are)."""
+    """What a sink moves: statements, their state, the containers computed and those read from outside."""
 
     source: SDFGState
     statements: OrderedSet[nodes.Node]
@@ -174,18 +167,6 @@ def mentions(code: str, name: str) -> bool:
     return re.search(rf"(?<![\w.]){re.escape(name)}(?!\w)", code) is not None
 
 
-def block_codes(block: ControlFlowBlock) -> Iterable[str]:
-    """The conditions and statements a control-flow block evaluates itself, outside its states."""
-    if isinstance(block, LoopRegion):
-        for code in (block.init_statement, block.loop_condition, block.update_statement):
-            if code is not None:
-                yield code.as_string
-    elif isinstance(block, ConditionalBlock):
-        for condition, branch in block.branches:
-            if condition is not None:
-                yield condition.as_string
-
-
 def control_flow_reads(sdfg: sd.SDFG, name: str) -> str | None:
     """Where an interstate edge or a block's own condition or bounds uses ``name``, or ``None``."""
     for edge in sdfg.all_interstate_edges():
@@ -195,14 +176,13 @@ def control_flow_reads(sdfg: sd.SDFG, name: str) -> str | None:
         if any(mentions(value, name) for value in assigned.values()):
             return f"an interstate edge uses {name}."
     for block in sdfg.all_control_flow_blocks():
-        if any(mentions(code, name) for code in block_codes(block)):
+        if any(mentions(code.as_string, name) for code in block.get_meta_codeblocks()):
             return f"{block.label} reads {name} in its own condition or bounds."
     return None
 
 
 def used_elsewhere(sdfg: sd.SDFG, name: str, source: SDFGState, readers: set[SDFGState]) -> str | None:
-    """Why ``name`` cannot sink: a write in a state other than ``source``, a read in a state other than ``source``
-    and the ``readers``, or a use in control flow. ``None`` when nothing else uses it."""
+    """Why ``name`` cannot sink: another state or control flow uses it. ``None`` when nothing else does."""
     for state in sdfg.states():
         if state is source:
             continue
@@ -217,9 +197,7 @@ def used_elsewhere(sdfg: sd.SDFG, name: str, source: SDFGState, readers: set[SDF
 
 
 def statements_writing(state: SDFGState, name: str) -> OrderedSet[nodes.Node] | str:
-    """The tasklets and access nodes of ``state`` that compute ``name``: everything upstream of its writes, up to
-    the containers read from outside. A transient between two statements belongs to them when no other state and
-    no control flow uses it."""
+    """The tasklets and access nodes that compute ``name``, up to containers read from outside."""
     sdfg = state.sdfg
     writes = [n for n in state.data_nodes() if n.data == name and state.in_degree(n) > 0]
     if not writes:
@@ -260,9 +238,7 @@ def container_refusal(sdfg: sd.SDFG, name: str) -> str | None:
 
 
 def plan_statements(source: SDFGState, name: str) -> OrderedSet[nodes.Node] | str:
-    """The statements of ``source`` that compute ``name``: plain tasklets and the transients between them.
-
-    A string names why there are none: ``name`` is no plain temporary, or no plain statements compute it."""
+    """The statements of ``source`` that compute ``name``, or why there are none."""
     why = container_refusal(source.sdfg, name)
     if why is not None:
         return why
@@ -277,8 +253,7 @@ def plan_conflicts(
     written: set[str],
     consumers: set[nodes.Node],
 ) -> SinkPlan | str:
-    """Whether ``statements`` computing ``name`` may sink into the loop or map whose states ``readers`` read it,
-    which writes the containers ``written`` and whose nodes in ``source`` are ``consumers``."""
+    """Whether ``statements`` may sink into the loop or map of ``readers``."""
     reason = used_elsewhere(source.sdfg, name, source, readers)
     if reason is not None:
         return reason
@@ -308,12 +283,29 @@ def plan(
     written: set[str],
     consumers: set[nodes.Node],
 ) -> SinkPlan | str:
-    """The statements of ``source`` that compute ``name``, for a loop or map whose states ``readers`` read it, which
-    writes the containers ``written``, and whose nodes in ``source`` are ``consumers``."""
+    """The statements of ``source`` that compute ``name`` for a loop or map."""
     statements = plan_statements(source, name)
     if isinstance(statements, str):
         return statements
     return plan_conflicts(source, name, statements, readers, written, consumers)
+
+
+def symbols_read(planned: SinkPlan) -> set[str]:
+    """The symbols the statements of ``planned`` read, in their code and their memlets."""
+    source = planned.source
+    read = OrderedSet(e.src for node in planned.statements for e in source.in_edges(node))
+    return {str(s) for s in StateSubgraphView(source, [*(planned.statements | read)]).free_symbols}
+
+
+def written_reads(planned: SinkPlan, name: str) -> list[nodes.AccessNode]:
+    """The access nodes of ``name`` read after a write in their state."""
+    source = planned.source
+    read = OrderedSet(e.src for node in planned.statements for e in source.in_edges(node))
+    return [
+        n
+        for n in read - planned.statements
+        if isinstance(n, nodes.AccessNode) and n.data == name and source.in_degree(n) > 0
+    ]
 
 
 def predecessor_state(block: ControlFlowBlock) -> SDFGState | None:
@@ -329,16 +321,20 @@ def plan_loop(loop: LoopRegion, name: str) -> SinkPlan | str:
     source = predecessor_state(loop)
     if source is None:
         return f"{loop.label} has no single state just before it, through a plain edge, to sink from."
-    return plan(source, name, set(loop.states()), loop.read_and_write_sets()[1], set())
+    planned = plan(source, name, set(loop.states()), loop.read_and_write_sets()[1], set())
+    if isinstance(planned, SinkPlan) and (changed := sorted(symbols_read(planned) & assigned_symbols(loop))):
+        return (
+            f"{loop.label} assigns {', '.join(changed)}, which the statements read: they would compute another value."
+        )
+    return planned
 
 
 def sink_into_loop(loop: LoopRegion, name: str) -> str | None:
-    """Move the statements that compute ``name`` from the state before ``loop`` to the start of its body.
+    """Move the statements that compute ``name`` to the start of ``loop``'s body.
 
     :param loop: The loop that reads ``name``.
-    :param name: The transient the statements compute.
-    :returns: ``None`` once moved, else why nothing changed.
-    """
+    :param name: The computed transient.
+    :returns: ``None`` once moved, else why nothing changed."""
     planned = plan_loop(loop, name)
     if isinstance(planned, str):
         return planned
@@ -352,9 +348,7 @@ def sink_into_loop(loop: LoopRegion, name: str) -> str | None:
 
 
 def map_read_refusal(state: SDFGState, entry: nodes.MapEntry, name: str) -> str | None:
-    """Why the map ``entry`` takes no statements computing ``name``: it is nested, it does not read all of
-    ``name``, or it reads only a part of it. Whether ``name`` is a plain temporary at all is what :func:`plan`
-    checks."""
+    """Why the map ``entry`` cannot take the statements: it is nested or does not read all of ``name``."""
     if state.entry_node(entry) is not None:
         return f"{entry.map.label} is inside another map; only a top-level map takes statements."
     reads = [e for e in state.in_edges(entry) if e.data.data == name]
@@ -369,15 +363,36 @@ def map_read_refusal(state: SDFGState, entry: nodes.MapEntry, name: str) -> str 
     return None
 
 
+def rebound_symbols(state: SDFGState, entry: nodes.MapEntry, names: set[str]) -> list[str]:
+    """The ``names`` that stand for another value inside the body of ``entry``."""
+    rebound = names & set(entry.map.params)
+    for body in OrderedSet(e.dst for e in state.out_edges(entry)):
+        if isinstance(body, nodes.NestedSDFG):
+            rebound |= {n for n in names & body.sdfg.symbols.keys() if str(body.symbol_mapping.get(n)) != n}
+    return sorted(rebound)
+
+
 def plan_map(state: SDFGState, entry: nodes.MapEntry, name: str) -> SinkPlan | str:
     """What :func:`sink_into_map` would move, or why it cannot."""
+    planned = plan_map_statements(state, entry, name)
+    if isinstance(planned, str):
+        return planned
+    if rebound := rebound_symbols(state, entry, symbols_read(planned)):
+        return f"{', '.join(rebound)}, which the statements read, stands for another value inside {entry.map.label}."
+    for outer in sorted(planned.inputs):
+        if planned.source is state and len(written_reads(planned, outer)) > 1:
+            return f"the statements read {outer} after more than one write in {state.label}."
+    return planned
+
+
+def plan_map_statements(state: SDFGState, entry: nodes.MapEntry, name: str) -> SinkPlan | str:
+    """:func:`plan_map` by the containers alone."""
     why = map_read_refusal(state, entry, name)
     if why is not None:
         return why
     reads = [e for e in state.in_edges(entry) if e.data.data == name]
-    written = {e.data.data for e in state.out_edges(state.exit_node(entry)) if e.data.data is not None}
-    computed_here = any(state.in_degree(e.src) > 0 for e in reads)
-    if computed_here:
+    if any(state.in_degree(e.src) > 0 for e in reads):
+        written = {e.data.data for e in state.out_edges(state.exit_node(entry)) if e.data.data is not None}
         return plan(state, name, set(), written, {entry})
     source = predecessor_state(state)
     if source is None:
@@ -389,21 +404,19 @@ def plan_map(state: SDFGState, entry: nodes.MapEntry, name: str) -> SinkPlan | s
     ]
     if others:
         return f"{name} is also used in {state.label} outside {entry.map.label}."
-    return plan(source, name, {state}, written, set())
+    # the body reads the inputs through access nodes of its own, which nothing orders after a write in the state
+    return plan(source, name, {state}, state.read_and_write_sets()[1], set())
 
 
 def sink_into_map(state: SDFGState, entry: nodes.MapEntry, name: str) -> str | None:
-    """Move the statements that compute ``name`` into the body of the map ``entry``, as its first state.
+    """Move the statements that compute ``name`` into a first state of the map body.
 
-    The body becomes a nested SDFG if it is not one. The containers the statements compute become its own
-    transients (``name`` under the connector the body already reads it through), and the containers they read enter
-    through the map, under new names.
+    The body becomes a nested SDFG. Computed containers become its transients. Read containers enter through the map.
 
     :param state: The state of the map.
     :param entry: The map that reads ``name``.
-    :param name: The transient the statements compute.
-    :returns: ``None`` once moved, else why nothing changed.
-    """
+    :param name: The computed transient.
+    :returns: ``None`` once moved, else why nothing changed."""
     planned = plan_map(state, entry, name)
     if isinstance(planned, str):
         return planned
@@ -430,7 +443,10 @@ def sink_into_map(state: SDFGState, entry: nodes.MapEntry, name: str) -> str | N
         rename[outer] = inner_name
         nsdfg.add_in_connector(inner_name)
         memlet = Memlet.from_array(outer, sdfg.arrays[outer])
-        state.add_memlet_path(state.add_read(outer), entry, nsdfg, memlet=memlet, dst_conn=inner_name)
+        written = written_reads(planned, outer) if planned.source is state else []
+        state.add_memlet_path(
+            written[0] if written else state.add_read(outer), entry, nsdfg, memlet=memlet, dst_conn=inner_name
+        )
     target = SDFGState(f"sunk_{name}")
     copy_statements(planned, target, rename)
     start = inner.start_block
@@ -444,8 +460,7 @@ def sink_into_map(state: SDFGState, entry: nodes.MapEntry, name: str) -> str | N
 
 
 def copy_statements(planned: SinkPlan, target: SDFGState, rename: Mapping[str, str]) -> None:
-    """Copy the statements, and an access node for each container they read, into ``target``, naming each
-    container as ``rename`` says (its own name when absent)."""
+    """Copy the statements and their read access nodes into ``target``, with names from ``rename``."""
     source = planned.source
     copies: dict[nodes.Node, nodes.Node] = {}
     for node in planned.statements:
@@ -465,8 +480,7 @@ def copy_statements(planned: SinkPlan, target: SDFGState, rename: Mapping[str, s
 
 
 def remove_statements(planned: SinkPlan) -> None:
-    """Remove the statements from their state, with the access nodes they leave without edges, and the containers
-    they computed once nothing uses them."""
+    """Remove the statements, their idle access nodes and the unused containers."""
     source = planned.source
     feeding = {e.src for n in planned.statements for e in source.in_edges(n) if e.src not in planned.statements}
     # the access node of the map's read may have gone with its memlet path already

@@ -1,20 +1,20 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``exit-on-convergence``: a sequential loop stops once the state it carries no longer changes.
+"""``exit-on-convergence``: a sequential loop stops once the state it carries stops changing.
 
-``for t: B`` becomes ``for t: before = watch; B; if nothing in watch differs from before: break``. With ``every`` k,
-the copy and the test run in each k-th iteration only, and both compare the two ends of that one iteration.
+``for t: B`` becomes ``for t: before = watch; B; if watch equals before: break``. With ``every`` k, only each k-th
+iteration copies and tests.
 
-The exit is proven when, without a tolerance, the watched containers hold everything one iteration hands to the next
-and the body reads neither the loop counter nor a symbol the last iteration assigned: every later iteration then
-repeats this one. Elements are compared with ``==``. A NaN never equals itself, so it always counts as moved. A state
-0.0 counts as equal to -0.0."""
+The exit is proven without a tolerance when the watched containers hold everything that one iteration hands to the next,
+and the body reads neither the counter nor a symbol of the last iteration. Every later iteration then repeats. ``==``
+compares elements. A NaN counts as moved. 0.0 equals -0.0: DaCe builds with ``-fno-signed-zeros``."""
 
 from __future__ import annotations
 
 import ast
 import copy
 import math
+import re
 from collections.abc import Iterator
 from typing import cast
 
@@ -22,7 +22,7 @@ import dace
 import numpy as np
 from dace import data, dtypes, subsets, symbolic
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
-from dace.libraries.standard.nodes.reduce import Reduce
+from dace.libraries.standard.nodes.external_call import ExternalCall
 from dace.memlet import Memlet
 from dace.properties import CodeBlock, ListProperty, Property, make_properties
 from dace.sdfg import graph as gr
@@ -49,14 +49,26 @@ def written(loop: LoopRegion) -> OrderedSet[str]:
     return OrderedSet(sorted(loop.read_and_write_sets()[1]))
 
 
+def adds_onto_output(edge: MultiConnectorEdge[Memlet]) -> bool:
+    """Whether what ``edge`` writes may be added onto what was there, which no read of the container shows."""
+    if edge.data.wcr is not None:
+        return True
+    if isinstance(edge.src, ExternalCall):  # a kernel: what its body does, and without a body it may do anything
+        body = edge.src.standalone_sdfg
+        return body is None or any(
+            isinstance(inner.data, Memlet) and adds_onto_output(inner) for inner, _ in body.all_edges_recursive()
+        )
+    return isinstance(edge.src, nodes.LibraryNode) and edge.src.folds_onto_output()
+
+
 def accumulations(loop: LoopRegion) -> list[tuple[SDFGState, MultiConnectorEdge[Memlet]]]:
-    """Where the body adds onto a container of ``loop``'s SDFG: through a WCR edge, or as the output of a reduction
-    without an identity. Each as a state of that SDFG and the edge into the access node written."""
+    """Where the body adds onto a container: a WCR edge, a library node that folds onto it, or a kernel that may. Each
+    is a state and the edge into the written access node."""
     found: dict[tuple[SDFGState, nodes.Node], MultiConnectorEdge[Memlet]] = {}
     for edge, state in loop.all_edges_recursive():
         if not isinstance(state, SDFGState) or not isinstance(edge.data, Memlet):
             continue
-        if edge.data.wcr is None and not (isinstance(edge.src, Reduce) and edge.src.identity is None):
+        if not adds_onto_output(edge):
             continue
         last = state.memlet_path(edge)[-1]
         while state.sdfg is not loop.sdfg and isinstance(last.dst, nodes.AccessNode):
@@ -72,8 +84,8 @@ def accumulations(loop: LoopRegion) -> list[tuple[SDFGState, MultiConnectorEdge[
 
 
 def with_reads_of_accumulations(loop: LoopRegion) -> LoopRegion:
-    """A copy of ``loop`` in which each addition onto a container reads it first, after what the state writes to it
-    before. :func:`read_before_written` sees reads only, and then judges whether the body set the container itself."""
+    """A copy of ``loop`` in which each addition reads its container first. :func:`read_before_written` then sees the
+    read."""
     sdfg = loop.sdfg
     twin = copy.deepcopy(sdfg)
     blocks = list(sdfg.all_control_flow_blocks())
@@ -141,15 +153,18 @@ def assigned_symbols(loop: LoopRegion) -> OrderedSet[str]:
 
 
 def body_symbols(loop: LoopRegion) -> set[str]:
-    """What the body of ``loop`` reads by name: in its blocks, nested SDFGs' symbol mappings included, and on its
-    interstate edges. The loop's own header is no part of it."""
+    """The names the body of ``loop`` reads, nested symbol mappings and interstate edges included, the loop header
+    excluded. Every word of a non-Python tasklet counts."""
     found = {str(name) for block in loop.nodes() for name in block.used_symbols(all_symbols=True)}
+    for node, _ in loop.all_nodes_recursive():
+        if isinstance(node, nodes.Tasklet) and node.code.language is not dtypes.Language.Python:
+            found |= set(re.findall(r"\w+", node.code.as_string))
     return found | {str(name) for edge in loop.edges() for name in edge.data.free_symbols}
 
 
 def number_of_iteration(loop: LoopRegion) -> str | None:
-    """How many iterations of ``loop`` ran before this one, as an expression, or ``None`` for a loop that does not
-    count in steps of 1 from a start that stays."""
+    """The number of earlier iterations of ``loop`` as an expression. ``None`` unless it counts in steps of 1 from a
+    fixed start."""
     start, stride = loop_analysis.get_init_assignment(loop), loop_analysis.get_loop_stride(loop)
     if not loop.loop_variable or start is None or stride not in (1, -1):
         return None
@@ -325,8 +340,8 @@ class ExitOnConvergence(xf.MultiStateTransformation):  # type: ignore[misc]  # D
         return block, branch
 
     def compare_elements(self, state: SDFGState, name: str, before: str, moved: str, flag: nodes.AccessNode) -> None:
-        """Reduce into ``moved`` whether an element of ``name`` differs from ``before``. A flag and no largest
-        difference, in which a NaN could vanish."""
+        """Reduce into ``moved`` whether an element of ``name`` differs from ``before``. A flag cannot lose a NaN, a
+        largest difference could."""
         desc = state.sdfg.arrays[name]
         if self.tolerance is None:
             same = "_now == _before"

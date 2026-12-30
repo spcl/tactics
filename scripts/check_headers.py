@@ -4,8 +4,8 @@
 """Require the copyright and SPDX header on every Python file under tactics/, tactics_bench/, scripts/, tests/,
 examples/, plugin/ and reference_solutions/, and on conftest.py.
 
-The header follows an optional shebang and coding line. A header with another year or project name is accepted;
-``--fix`` adds the canonical one to files that have none. Without file arguments, every tracked file is checked.
+The header follows an optional shebang and coding line. Another year or project name passes. ``--fix`` adds a missing
+header. Without file arguments it checks every tracked file.
 """
 
 import argparse
@@ -37,8 +37,8 @@ def in_scope(rel: str) -> bool:
 
 
 def tracked_files() -> list[str]:
-    out = subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, capture_output=True, text=True)
-    return [line for line in out.stdout.splitlines() if line.strip()] if out.returncode == 0 else []
+    out = subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, stdout=subprocess.PIPE, text=True, check=True)
+    return [line for line in out.stdout.splitlines() if line.strip()]
 
 
 def prefix_len(lines: list[str]) -> int:

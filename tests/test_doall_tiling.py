@@ -13,9 +13,13 @@ import dace
 import numpy as np
 import pytest
 from dace.sdfg import nodes
+from helpers import one_map
 
-from tactics.records import MoveStatus, Refusal
+from tactics.ir.introspect import Row
+from tactics.records import MoveStatus, Refusal, Refused
 from tactics.session import Session
+from tactics.stages.moves import plan_tile_doall
+from tactics.stages.rewrite import Rewrite
 
 N = dace.symbol("N", dtype=dace.int64)
 SIZE = 40  # not a multiple of the tile, so the last tile is partial
@@ -205,3 +209,14 @@ def test_a_nest_that_hands_its_output_on_through_an_access_node_flattens(filled:
     out = np.full((6, 6), 7.0)
     copy.deepcopy(sut.sdfg)(a=a, out=out, N=6)
     np.testing.assert_allclose(out, a.sum(axis=2))
+
+
+def test_a_planned_tile_names_every_dimension() -> None:
+    _, state, entry = one_map()
+    row = Row(entry, state)
+
+    refused = plan_tile_doall(row, (4, 4))
+
+    assert isinstance(refused, Refused)
+    assert refused.refusal is Refusal.ARGUMENT
+    assert isinstance(plan_tile_doall(row, (4,)), Rewrite)

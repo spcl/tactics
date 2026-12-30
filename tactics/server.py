@@ -1,11 +1,11 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A :class:`~tactics.session.Session` in a process of its own, controlled over a pipe: the caller's threads never fork,
-and a crash in generated code ends this process and leaves the caller alone. The HPCAgent-Bench plugin serves each
-episode's kernel with one. HPCAgent-Bench is imported when a session starts, so importing tactics never loads it.
+"""A :class:`~tactics.session.Session` in its own process, controlled over a pipe.
 
-A call that builds or runs code stops when its caller asks (:data:`STOP_SIGNAL`), keeping the session and everything
-it already built and measured, so the same call goes on from there."""
+The caller never forks, and a crash in generated code ends only this process. The HPCAgent-Bench plugin serves each
+episode with one. HPCAgent-Bench is imported when a session starts.
+
+A caller can stop a building or running call (:data:`STOP_SIGNAL`). The session keeps what it built and measured."""
 
 from __future__ import annotations
 
@@ -26,16 +26,13 @@ from multiprocessing.util import Finalize
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import dace
 import numpy as np
-import pydantic
-from dace.codegen.common import get_gpu_backend
-from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import external_calls
 from pydantic import BaseModel
 
 from tactics.answer_models import (
     BatchResult,
+    BatchStatus,
     Device,
     Legality,
     Move,
@@ -45,20 +42,35 @@ from tactics.answer_models import (
     PhaseStep,
     Reach,
     Restored,
+    StepStatus,
     TuneResult,
 )
-from tactics.build.grading import ProgramRule
-from tactics.build.isolation import CHILD_CPUS, SEAL_KEEP_ENV, apply_offload_env, bind_children_memory, restrict_cpus
-from tactics.build.toolchain import SymbolValue
-from tactics.corpus.bench import CORPUS_DATATYPE, CorpusKernel, corpus_kernel, preset_sizes
-from tactics.records import CRASHES, KernelStatus, MoveStatus, Record
-from tactics.run_settings import RunSettings
+from tactics.bench_data import (
+    HALF_REPS,
+    Setup,
+    check_data,
+    distributed_arguments,
+    half_availability,
+    half_data,
+    reference_sources,
+    required_kernel,
+    session_data,
+    size_rung,
+)
+from tactics.build.isolation import (
+    CHILD_PLACEMENT,
+    SEAL_KEEP_ENV,
+    apply_offload_env,
+    bind_children_memory,
+    restrict_cpus,
+)
+from tactics.build.pipelines import PipelineIr
+from tactics.build.toolchain import Backend
+from tactics.corpus.bench import CORPUS_DATATYPE, preset_sizes
+from tactics.pass_phase import advance_pass_phase, apply_pass_move, list_pass_moves, set_pipeline, view_ir
+from tactics.records import CRASHES, KernelStatus, MoveStatus, Name, Record
 from tactics.schedule_phase import apply_schedule_move, list_schedule_moves
 from tactics.session import (
-    MEASURE_DEFAULT,
-    MEASURE_FULL,
-    MEASURE_HALF,
-    MEASURE_MODES,
     CheckData,
     Codegen,
     KernelDone,
@@ -69,26 +81,22 @@ from tactics.session import (
     Stopped,
 )
 from tactics.stages.canonicalize import Targets
-from tactics.stages.categories import MOVES, Group, switched_off
+from tactics.stages.categories import MOVES, Group, MoveName, switched_off
+from tactics.stages.expand import gpu_backend
 from tactics.stages.finalize import BenchTarget, Final
 from tactics.stages.moves import (
     DEVICE_KINDS,
-    PERSISTENT_KERNEL,
-    ROLLBACK,
     RUN_ON_KINDS,
-    SET_FP_MODE,
-    SET_SCHEDULE_CPU,
-    SET_SCHEDULE_GPU,
     move_kinds,
 )
 from tactics.stages.performance import Reference
 from tactics.stages.phases import PhaseName
-from tactics.stages.requests import Example, RequestResult
-from tactics.wire import TOOLS, MeasureData, Phase, Stage, StressMode, VerifyMode
+from tactics.stages.requests import Example, RequestResult, RequestStatus
+from tactics.tune import tune_move
+from tactics.wire import TOOLS, Effect, Measure, Stage, StressMode, VerifyMode
 
 if TYPE_CHECKING:
     from hpcagent_bench.harness.judge_scheduler import DeviceSlot
-    from hpcagent_bench.numerical_oracle import ScaledSizes
 
 
 class AppliedLine(BaseModel):
@@ -160,7 +168,7 @@ def authored_kinds(session: Session) -> list[MoveKind]:
             runs=m.transformation.__name__,
             does=m.text,
             category=Group.AUTHORED,
-            device=Device.BOTH,
+            device="both",
             reach=Reach.BOTH,
             legality=Legality.ASSUMED,
         )
@@ -168,10 +176,11 @@ def authored_kinds(session: Session) -> list[MoveKind]:
     ]
 
 
-def kinds_offered(disabled: frozenset[str], gpu: bool, phases: Collection[PhaseName], backend: str) -> list[MoveKind]:
-    """The move kinds a session can run: none that is switched off, none that acts on a GPU without a GPU target, none
-    whose hardware ``backend`` lacks, and none of a phase the agent does not run. The skill pages
-    (``scripts/gen_moves_doc.py``) list the same."""
+def kinds_offered(
+    disabled: frozenset[str], gpu: bool, phases: Collection[PhaseName], backend: Backend
+) -> list[MoveKind]:
+    """The move kinds a session can run: switched-off moves, GPU moves without a GPU target, moves for other hardware
+    and moves of other phases are left out. ``scripts/gen_moves_doc.py`` lists the same."""
     return [
         kind
         for kind in move_kinds()
@@ -184,18 +193,11 @@ def kinds_offered(disabled: frozenset[str], gpu: bool, phases: Collection[PhaseN
 
 def offered_kinds(session: Session) -> list[MoveKind]:
     """The move kinds ``session`` can run (:func:`kinds_offered`)."""
-    return kinds_offered(session.disabled_moves, session.targets.gpu, session.agent_phases, get_gpu_backend())
-
-
-#: Statuses of serialized records that changed the program. Live results go through :func:`may_have_changed`. Dicts
-#: from older journals go through this set in :func:`applied`.
-APPLIED_STATUSES = frozenset({"applied", "moved", "ok", "unchecked", "kept"})
+    return kinds_offered(session.disabled_moves, session.targets.gpu, session.agent_phases, gpu_backend())
 
 
 def may_have_changed(result: object) -> bool:
-    """Whether a call's result may have changed the program: an applied move, scope, kernel source or phase step did,
-    and a tuning or restore may have (:func:`repeats_of` repeats only a kept size or a rollback). Any other shape (a
-    tree, a listing, an error's payload) did not."""
+    """Whether a result may have changed the program. A tree, a listing or an error cannot."""
     if isinstance(result, MoveResult):
         return result.status is MoveStatus.APPLIED
     if isinstance(result, PlaceResult):
@@ -203,9 +205,9 @@ def may_have_changed(result: object) -> bool:
     if isinstance(result, KernelOutcome):
         return result.status is KernelStatus.OK or result.status is KernelStatus.UNCHECKED
     if isinstance(result, PhaseStep):
-        return result.status == "moved"
+        return result.status is StepStatus.MOVED
     if isinstance(result, BatchResult):
-        return result.status == "applied"
+        return result.status is BatchStatus.APPLIED
     # a focus or a done kernel changes where the kernel phase stands, which a rebuild repeats
     return isinstance(result, (TuneResult, Restored, KernelFocus, KernelDone))
 
@@ -213,9 +215,8 @@ def may_have_changed(result: object) -> bool:
 def listed_moves(
     session: Session, kind: str | None = None, scope: str | None = None, labels: Sequence[str] | None = None
 ) -> list[Move]:
-    """:meth:`~tactics.session.Session.list_moves` without the moves of a phase the agent does not run (the session's
-    own checks, and the default stages, still list every phase's). In the phase scoped, every kernel's moves when no
-    ``scope`` names one."""
+    """:meth:`~tactics.session.Session.list_moves` without the moves of phases the agent skips. In the scoped phase, a
+    missing ``scope`` means every kernel."""
     everywhere = scope is None and session.phase is PhaseName.SCOPED
     scopes: list[str | None] = [*session.kernels()] if everywhere else [scope]
     return [
@@ -229,8 +230,8 @@ def listed_moves(
 def with_tree(
     call: Callable[..., MoveResult | BatchResult | TuneResult],
 ) -> Callable[..., MoveResult | BatchResult | TuneResult]:
-    """``call``, whose applied answer carries the subtree it rewrote, so the agent need not read the whole tree again.
-    It keeps ``call``'s signature, which the tool's arguments are checked against."""
+    """``call`` whose applied answer also holds the rewritten subtree. It keeps the signature, which checks the
+    arguments."""
 
     @functools.wraps(call)
     def answered(session: Session, **arguments: object) -> MoveResult | BatchResult | TuneResult:
@@ -256,21 +257,20 @@ def applied_moves(session: Session) -> list[MoveResult]:
     return session.applied
 
 
-def unmeasured(session: Session, measure: MeasureData = MEASURE_DEFAULT) -> None:
-    """No direct answer: ``get_performance`` answers the measurement :func:`timed_call` takes after the call, at
-    ``measure`` (``correctness`` for correctness only, ``half`` with times at half the session's sizes, ``full`` at
-    the session's sizes)."""
+def unmeasured(session: Session, measure: Measure = Measure.CORRECTNESS) -> None:
+    """No direct answer. ``get_performance`` answers the measurement that :func:`timed_call` takes afterwards at
+    ``measure``."""
     return None
 
 
 def set_llvm_pipeline(session: Session, passes: str) -> MoveResult:
     """The session's LLVM pipeline set to ``passes``."""
-    return session.set_pipeline("llvm", passes)
+    return set_pipeline(session, PipelineIr.LLVM, passes)
 
 
 def set_mlir_pipeline(session: Session, pipeline: str) -> MoveResult:
     """The session's MLIR pipeline set to ``pipeline``."""
-    return session.set_pipeline("mlir", pipeline)
+    return set_pipeline(session, PipelineIr.MLIR, pipeline)
 
 
 def request_named_transformation(
@@ -320,144 +320,109 @@ CALLS: dict[str, Callable[..., object]] = {
     "time_kernel": Session.time_kernel,
     "done_kernel": Session.done_kernel,
     "get_performance": unmeasured,
-    "tune_move": with_tree(Session.tune_move),
+    "tune_move": with_tree(tune_move),
     "set_llvm_passes": set_llvm_pipeline,
     "set_mlir_passes": set_mlir_pipeline,
-    "view_ir": Session.view_ir,
-    "list_pass_moves": Session.list_pass_moves,
-    "apply_pass_move": Session.apply_pass_move,
-    "advance_pass_phase": Session.advance_pass_phase,
+    "view_ir": view_ir,
+    "list_pass_moves": list_pass_moves,
+    "apply_pass_move": apply_pass_move,
+    "advance_pass_phase": advance_pass_phase,
     "request_transformation": request_named_transformation,
     "finalize": finalize,
 }
 
-#: The ``apply_moves`` check the batch path runs by default. ``none`` checks nothing.
-VERIFY_DEFAULT = VerifyMode.BATCH
-#: The ``apply_moves`` spelling that checks nothing. ``get_performance`` checks later.
-VERIFY_NONE = VerifyMode.NONE
-
 
 def wants_check(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
-    """Whether the call checks the program at the check sizes: an ``apply_moves`` or ``apply_schedule_move`` whose
-    ``verify`` is not :data:`VERIFY_NONE`, unless the call is a rebuild's repeat (``timed`` false), which never
-    checks."""
+    """Whether the call checks the program: ``apply_moves`` or ``apply_schedule_move`` with ``verify`` other than
+    ``none``. A rollback and a rebuild never check."""
     if tool == "apply_schedule_move":
-        return timed and arguments.get("verify", StressMode.STRESS) != VERIFY_NONE
-    return tool == "apply_moves" and timed and arguments.get("verify", VERIFY_DEFAULT) != VERIFY_NONE
+        return (
+            timed
+            and arguments.get("kind") != MoveName.ROLLBACK
+            and arguments.get("verify", StressMode.STRESS) != StressMode.NONE
+        )
+    return tool == "apply_moves" and timed and arguments.get("verify", VerifyMode.BATCH) != VerifyMode.NONE
 
 
-def parse_measure(arguments: Mapping[str, Any]) -> MeasureData:
-    """The ``measure`` a call asks for (:data:`MEASURE_DEFAULT` when absent). Any other spelling is refused."""
-    measure = arguments.get("measure", MEASURE_DEFAULT)
-    for mode in MEASURE_MODES:
-        if measure == mode:
-            return mode
-    raise ValueError(f"measure takes {', '.join(MEASURE_MODES)}, not {measure!r}")
+def parse_measure(arguments: Mapping[str, Any]) -> Measure:
+    """The ``measure`` a call asks for (:attr:`Measure.CORRECTNESS` when absent). Any other spelling is refused."""
+    measure = arguments.get("measure", Measure.CORRECTNESS)
+    try:
+        return Measure(measure)
+    except ValueError as err:
+        raise ValueError(f"measure takes {', '.join(Measure)}, not {measure!r}") from err
 
 
 def wants_half(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
-    """Whether the call measures at half the session's sizes: a timed ``get_performance`` with ``measure`` half, for
-    which ``serve`` builds the half bundle (:func:`half_data`) itself. A rebuild's repeat (``timed`` false) measures
-    nothing."""
-    return tool == "get_performance" and timed and parse_measure(arguments) == MEASURE_HALF
+    """Whether the call measures at half sizes, which need :func:`half_data` first."""
+    return tool == "get_performance" and timed and parse_measure(arguments) is Measure.HALF
 
 
-#: What each measuring-adjacent tool does: ``timed`` answers carry :meth:`~tactics.session.Session.performance`, ``measuring`` calls
-#: hold a device slot, ``takes_data`` calls measure inside the call itself and take the bench's data as arguments,
-#: ``loads_data`` calls measure on the bench's data the session keeps, so it must be loaded first.
-TOOL_DATA: dict[str, frozenset[str]] = {
-    "write_kernel": frozenset({"timed", "measuring"}),
-    "get_performance": frozenset({"timed", "measuring"}),
-    "finalize": frozenset({"measuring"}),
-    "tune_move": frozenset({"measuring", "takes_data"}),
-    "time_kernel": frozenset({"measuring", "loads_data"}),
-    "apply_moves": frozenset({"measuring"}),
-    "apply_schedule_move": frozenset({"measuring"}),
+class Trait(Name):
+    """What a tool's call does or needs beside the program (:data:`TOOL_DATA`)."""
+
+    #: Its answer carries :meth:`~tactics.session.Session.performance`. A move answers at once and is measured on request.
+    TIMED = "timed"
+    #: These calls build or run code, so they hold a device slot and a leaving client stops them.
+    MEASURING = "measuring"
+    #: It measures inside the call itself, so it takes the bench's data as arguments.
+    TAKES_DATA = "takes_data"
+    #: It measures on the bench's data the session keeps (its sizes and the kernel probes' inputs).
+    LOADS_DATA = "loads_data"
+    #: It hands the session agent code (a kernel, or a request's examples): every child from then on is sealed.
+    AGENT_CODE = "agent_code"
+
+
+#: The traits of each tool that has one.
+TOOL_DATA: dict[str, frozenset[Trait]] = {
+    "write_kernel": frozenset({Trait.TIMED, Trait.MEASURING, Trait.AGENT_CODE}),
+    "get_performance": frozenset({Trait.TIMED, Trait.MEASURING}),
+    "finalize": frozenset({Trait.MEASURING}),
+    "tune_move": frozenset({Trait.MEASURING, Trait.TAKES_DATA}),
+    "time_kernel": frozenset({Trait.MEASURING, Trait.LOADS_DATA}),
+    "apply_moves": frozenset({Trait.MEASURING}),
+    "apply_schedule_move": frozenset({Trait.MEASURING}),
+    "request_transformation": frozenset({Trait.AGENT_CODE}),
 }
 
-#: Tools whose answer carries :meth:`~tactics.session.Session.performance`. A move answers at once and is measured on request.
-TIMED = frozenset({tool for tool, traits in TOOL_DATA.items() if "timed" in traits})
 
-#: Tools that build or run code, so they hold a device slot and a leaving client stops them. Everything else is
-#: Python on the session's program: a read or a move takes a fraction of a second and no device. Which of them loads
-#: the bench's data is :func:`needs_data`'s call, not this set's.
-MEASURING = frozenset({tool for tool, traits in TOOL_DATA.items() if "measuring" in traits})
+def tools_with(trait: Trait) -> frozenset[str]:
+    """The tools of :data:`TOOL_DATA` with ``trait``."""
+    return frozenset(tool for tool, traits in TOOL_DATA.items() if trait in traits)
 
-#: Tools that measure inside the call itself, so they take the bench's data as arguments.
-TAKES_DATA = frozenset({tool for tool, traits in TOOL_DATA.items() if "takes_data" in traits})
 
-#: Tools that measure on the bench's data the session keeps (its sizes and the kernel probes' inputs).
-LOADS_DATA = frozenset({tool for tool, traits in TOOL_DATA.items() if "loads_data" in traits})
+TIMED = tools_with(Trait.TIMED)
+MEASURING = tools_with(Trait.MEASURING)
+TAKES_DATA = tools_with(Trait.TAKES_DATA)
+LOADS_DATA = tools_with(Trait.LOADS_DATA)
+AGENT_CODE_TOOLS = tools_with(Trait.AGENT_CODE)
 
 
 def needs_data(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
-    """Whether a call needs the bench's data loaded first: a tool that measures on it (:data:`TAKES_DATA` or
-    :data:`TIMED`), or an ``apply_moves`` that checks the program. ``finalize`` builds from the session's sizes, and
-    a rebuild's repeat (``timed`` false) never checks, so neither loads it."""
+    """Whether a call needs the bench data: it measures, or it is an ``apply_moves`` that checks."""
     if tool in TAKES_DATA or tool in TIMED or tool in LOADS_DATA:
         return True
     return wants_check(tool, arguments, timed)
 
 
 def loads_session_data(tool: str, arguments: Mapping[str, Any], timed: bool) -> bool:
-    """Whether the call runs on the bench's data at the session's sizes, which ``serve`` loads for it: every tool but
-    ``get_performance``, which loads that only at ``measure`` full (``correctness`` and ``half`` load their own smaller
-    bundles). A rebuild's repeat (``timed`` false) runs on nothing."""
+    """Whether ``serve`` loads data at the session sizes. ``get_performance`` needs it only at ``full``."""
     if tool != "get_performance":
         return True
-    return timed and parse_measure(arguments) == MEASURE_FULL
+    return timed and parse_measure(arguments) is Measure.FULL
 
 
-#: Tools whose calls change the session's program. One that fails, its timed answer included, leaves it as it was.
-#: A fresh session repeats them to be the program the agent left: a tune_move as the move it kept, and a
-#: get_performance as the rollbacks that restored the fastest version.
-CHANGING = frozenset(
-    {
-        "advance_phase",
-        "undo_phase",
-        "return_to_phase",
-        "apply_move",
-        "apply_moves",
-        "run_defaults",
-        "set_scope",
-        "unset_scope",
-        "apply_scope_move",
-        "finalize_scope",
-        "apply_schedule_move",
-        "focus_kernel",
-        "write_kernel",
-        "done_kernel",
-        "tune_move",
-        "get_performance",
-        "set_llvm_passes",
-        "set_mlir_passes",
-        "apply_pass_move",
-        "advance_pass_phase",
-    }
-)
+#: Tools that change the program. A failed call leaves it unchanged. A fresh session repeats them to rebuild it.
+CHANGING = frozenset(name for name, tool in TOOLS.items() if tool.effect is not Effect.READ) - {"finalize"}
 
-#: The size rung a kernel falls back to when its NumPy oracle cannot finish at the graded rung.
-CHECK_RUNG = "S"
-
-#: How the program's feedback builds its kernels: stage 5's first configuration of each kernel, as cheap to repeat
-#: after every move as a comparison needs. The compiler sweep of stage 6 stays with finalize, what is graded.
+#: The feedback builds each kernel with stage 5's first configuration, which is cheap enough to repeat. The sweep stays
+#: with finalize.
 FEEDBACK_CODEGEN = Codegen.FIRST
-
-#: Timed calls of a half ``get_performance``: one, after the correctness run :func:`time_program` always does.
-HALF_REPS = 1
-
-#: What a half ``get_performance`` measures on: the bench's inputs at half the session's sizes, the reference over
-#: them, and the sizes it binds.
-HalfBundle = tuple[dict[str, np.ndarray], Reference | None, dict[str, SymbolValue]]
-
-#: The factor the half measure scales the integer sizes by (the bench's ``scaled_sizes``).
-HALF_FACTOR = 0.5
 
 #: Seconds a closing session process gets before it is terminated.
 CLOSE_TIMEOUT_S = 5.0
 
-#: Seconds of work one tool call may take before it is stopped. Below the agents' own limit on a call (1800 s), so an
-#: agent reads why and what to do instead of its client's timeout.
+#: Seconds one tool call may take. It is below the agents' own limit of 1800 s, so the agent reads why.
 TOOL_TIMEOUT_S = 1500.0
 
 #: How often a waiting caller looks for its client and the session's answer.
@@ -470,131 +435,33 @@ STOP_GRACE_S = 30.0
 STOP_SIGNAL = signal.SIGUSR1
 
 
-#: The bench config key that points an ML kernel's PyTorch reference at a KernelBench checkout. A pip install of the
-#: bench does not ship the submodule.
-KERNELBENCH_DIR_KEY = "ml.kernelbench_dir"
-
-
-class Setup(Record):
-    """Which kernel a session serves: a bench kernel name, the size preset, the graded datatype and the device, and
-    what the run fixes."""
-
-    kernel: str
-    #: The bench's preset token (``S``, ``XL+fuzz``).
-    preset: str
-    datatype: str
-    gpu: bool
-    #: The episode's folder, where finalize builds. The shared folder when empty.
-    shared_root: str = ""
-    settings: RunSettings = pydantic.Field(default_factory=RunSettings)
-
-
 class Reply(Record):
-    """One call's answer: the session's result and, for a timed tool, its performance. ``error`` instead on failure.
-    ``stopped``: the call was stopped, nothing is wrong and the session keeps what it did. ``ended``: the session
-    process is gone, this call's change with it."""
+    """The answer of one call: the result and, for a timed tool, the performance, or ``error``. ``stopped``: the session
+    keeps what it did. ``ended``: the process is gone. ``forced_moves`` counts moves forced past a check."""
 
     result: Any = None
     performance: Performance | None = None
     error: str = ""
     stopped: bool = False
     ended: bool = False
+    forced_moves: int | None = None
 
 
-#: The tools that hand the session agent code (a kernel, or a request's examples): every child from then on is sealed.
-AGENT_CODE_TOOLS = frozenset({"write_kernel", "request_transformation"})
-
-
-def bench_data(setup: Setup, sizes: Mapping[str, int] | None = None) -> tuple[dict[str, np.ndarray], Reference]:
-    """The bench's inputs at ``setup``'s preset, and its reference outputs with the grading tolerance. Raises
-    ``ReferenceUnavailable`` when the bench has none for this kernel.
-
-    :param sizes: Integer sizes of the rung the data is drawn at instead of the rung's own (a half measure's scaled
-        sizes). The rung still decides the draw around them."""
-    from hpcagent_bench.frameworks.test import kernel_tolerances
-    from hpcagent_bench.numerical_oracle import compiled_reference
-    from hpcagent_bench.plugin_api import ReferenceUnavailable, contracted_extents, grade_eps
-    from hpcagent_bench.support.bindings.contract import graded_datatype
-
-    kernel, data, inputs = bench_draw(setup, sizes)
-    renames = kernel.renames()
-    try:
-        # the bench ships no type information (its names are Unknown); the declared return type is this one
-        expected: dict[str, np.ndarray] = compiled_reference(kernel.spec, dict(data))
-    except ReferenceUnavailable as err:
-        hint = (
-            f"; set the bench config key {KERNELBENCH_DIR_KEY} to a KernelBench checkout"
-            if "KernelBench" in str(err)
-            else ""
-        )
-        raise ReferenceUnavailable(f"{setup.kernel}: the bench has no reference outputs: {err}{hint}") from err
-    datatype = graded_datatype(kernel.spec, setup.datatype)
-    rtol, atol = kernel_tolerances(kernel.spec, datatype)
-    # the judge's l comes from a write probe of the oracle (contracted_extents(..., written=probe_mask)); without the
-    # probe, l is the declared chain length or the contracted extent, which the probe only changes for partly written
-    # outputs
-    rule = ProgramRule(
-        kernel.spec,
-        contracted_extents(kernel.spec, data),
-        grade_eps(datatype),
-        {renames.get(name, name): name for name in expected},
-    )
-    return inputs, Reference({renames.get(k, k): v for k, v in expected.items()}, rtol, atol, rule=rule)
-
-
-def reference_sources(kernel_name: str) -> tuple[str, ...]:
-    """The kernel's references an agent can read, which no example of a request may copy: the NumPy reference
-    (``<module>_numpy.py``, when the kernel has one) and the C and C++ ``*_reference.<ext>`` staged in the agent's
-    folder."""
-    from hpcagent_bench.categories import Language as BenchLanguage
-    from hpcagent_bench.harness.agent import starting_source
-    from hpcagent_bench.spec import numpy_reference_path
-
-    kernel = corpus_kernel(kernel_name)
-    path = None if kernel is None else numpy_reference_path(kernel.spec.relative_path, kernel.spec.module_name)
-    staged = tuple(starting_source(kernel_name, language) for language in (BenchLanguage.C, BenchLanguage.CPP))
-    return staged if path is None else (path.read_text(), *staged)
-
-
-def size_rung(preset: str) -> str:
-    """The rung a session of the judge's ``preset`` token runs on: a fuzzed token (``XL+fuzz``, ``fuzzed``) draws its
-    sizes around a rung, and a session measures on that rung."""
-    from hpcagent_bench.plugin_api import parse_preset
-
-    return str(parse_preset(preset).anchor.text)
-
-
-def session_preset(preset: str) -> str:
-    """The token a session of the judge's resolved ``preset`` starts from: ``resolve_preset`` leaves a fuzzed token
-    as the bare ``fuzzed`` and moves its rung into the ``fuzz.anchor`` override, which a spawned session process does
-    not see, so ``fuzzed`` gets that rung back (``L+fuzz``). Every other token is kept. Call it in the judge's
-    process, as the bench reads the rung of a fuzzed run (``hpcagent_bench.harness.service.profile_size``)."""
-    from hpcagent_bench import config
-    from hpcagent_bench.categories import Preset
-    from hpcagent_bench.plugin_api import FUZZ_SUFFIX
-
-    if preset != Preset.FUZZED.text:
-        return preset
-    return f"{config.current().fuzz.anchor.text}+{FUZZ_SUFFIX}"
-
-
-def start(setup: Setup, codegen: Codegen = Codegen.SWEEP) -> tuple[Session, dict[str, np.ndarray], Reference | None]:
+def start(setup: Setup, codegen: Codegen = Codegen.SWEEP) -> tuple[Session, dict[str, np.ndarray], Reference]:
     """The canonicalized session of ``setup``'s kernel, and the data its whole program runs on."""
     session = started_session(setup, codegen)
     return session, *session_data(setup, session)
 
 
 def started_session(setup: Setup, codegen: Codegen = Codegen.SWEEP) -> Session:
-    """The canonicalized session of ``setup``'s kernel, before any data. The agent chooses the moves. Scopes, placement
-    and code generation (``codegen``, the stage 6 sweep by default) run on their defaults.
+    """The canonicalized session of the kernel of ``setup``, without data. Scopes, placement and ``codegen`` run on
+    defaults.
 
-    :raises LookupError: Tactics has no program of the kernel, or none in the datatype the judge grades it in."""
+    :raises LookupError: No program of the kernel, or none in the graded datatype."""
     from hpcagent_bench import config
     from hpcagent_bench.support.bindings.contract import graded_datatype
 
-    kernel = corpus_kernel(setup.kernel)
-    if kernel is None:
-        raise LookupError(f"{setup.kernel!r} has no DaCe program Tactics can start from")
+    kernel = required_kernel(setup.kernel)
     graded = graded_datatype(kernel.spec, setup.datatype)
     if graded != graded_datatype(kernel.spec, CORPUS_DATATYPE):  # the programs are built in it (CorpusKernel.program)
         raise LookupError(
@@ -619,199 +486,6 @@ def started_session(setup: Setup, codegen: Codegen = Codegen.SWEEP) -> Session:
     return session
 
 
-def distributed_arguments(short_name: str) -> frozenset[str]:
-    """The arguments the bench splits over the ranks: its spec's ``mpi.arrays``. None for a kernel without them."""
-    from hpcagent_bench.spec import load_spec
-
-    arrays = load_spec(short_name).mpi.get("arrays") or {}
-    assert isinstance(arrays, dict), "the spec keeps mpi.arrays by argument name"
-    return frozenset(str(name) for name in arrays)
-
-
-def bench_draw(
-    setup: Setup, sizes: Mapping[str, int] | None = None
-) -> tuple[CorpusKernel, dict[str, Any], dict[str, np.ndarray]]:
-    """The bench's data at ``setup``'s preset as the generator returns it, and the program's inputs from it, each
-    under the name the program gives it: no reference is run.
-
-    :param sizes: As :func:`bench_data`'s."""
-    from hpcagent_bench.categories import Preset
-    from hpcagent_bench.frameworks.benchmark import Benchmark
-
-    kernel = corpus_kernel(setup.kernel)
-    if kernel is None:
-        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load bench data from")
-    data: dict[str, Any] = Benchmark(kernel.short_name).get_data(
-        preset=Preset.parse(size_rung(setup.preset)), sizes=sizes
-    )
-    # the program names an argument the generator renamed by its new name; unmapped, it would run on zeros
-    renames = kernel.renames()
-    # a scalar argument (cloudsc's timestep ptsphy) is a 0-d array; dropping it would zero it
-    inputs = {
-        renames.get(key, key): np.asarray(value)
-        for key, value in data.items()
-        if isinstance(value, (np.ndarray, np.generic, int, float, complex))
-    }
-    return kernel, data, inputs
-
-
-def with_closure(
-    setup: Setup, session: Session, drawn: tuple[dict[str, np.ndarray], Reference]
-) -> tuple[dict[str, np.ndarray], Reference]:
-    """``drawn``, the bench's inputs and reference, with the program's closure arrays added to a copy of the inputs.
-    The inputs are kept on ``session`` for kernel probes."""
-    inputs, reference = drawn
-    kernel = corpus_kernel(setup.kernel)
-    if kernel is None:
-        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load inputs from")
-    inputs = inputs | closure_inputs(kernel.program(), session.sdfg)
-    session.keep_bench_inputs(inputs)
-    return inputs, reference
-
-
-def session_data(setup: Setup, session: Session) -> tuple[dict[str, np.ndarray], Reference | None]:
-    """The data ``session``'s whole program runs on. Binds the sizes that come from it. Only code that runs needs it,
-    so a read never waits for the reference. Call it after canonicalization: that promotes a scalar input to a
-    symbol."""
-    inputs, reference = with_closure(setup, session, bench_data(setup))
-    session.sizes = session.sizes | symbol_inputs(session.sdfg, inputs)
-    session.check_sizes = check_rung_sizes(setup, session)
-    keep_check_rung_inputs(setup, session)
-    return inputs, reference
-
-
-def keep_check_rung_inputs(setup: Setup, session: Session) -> None:
-    """Keep the bench's inputs at :data:`CHECK_RUNG` on ``session``, where kernel probes check (no reference runs)."""
-    kernel, _, inputs = bench_draw(setup.model_copy(update={"preset": CHECK_RUNG}))
-    session.keep_bench_inputs(inputs | closure_inputs(kernel.program(), session.sdfg))
-
-
-def check_data(setup: Setup, session: Session) -> CheckData:
-    """What ``apply_moves`` checks its program on: the bench's data at :data:`CHECK_RUNG`, and the sizes it binds.
-    The draw and its reference are made once per session (:attr:`~tactics.session.Session.check_draw`). The closure
-    arrays and the sizes follow the program."""
-    if session.check_draw is None:
-        session.check_draw = bench_data(setup.model_copy(update={"preset": CHECK_RUNG}))
-    inputs, reference = with_closure(setup, session, session.check_draw)
-    kernel = corpus_kernel(setup.kernel)
-    if kernel is None:
-        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load check sizes from")
-    sizes = session.sizes | preset_sizes(kernel, CHECK_RUNG) | symbol_inputs(session.sdfg, inputs)
-    return CheckData(inputs, reference, sizes)
-
-
-def check_rung_sizes(setup: Setup, session: Session) -> dict[str, SymbolValue]:
-    """:attr:`~tactics.session.Session.sizes` at :data:`CHECK_RUNG` where the rung gives a value."""
-    from hpcagent_bench.categories import Preset
-    from hpcagent_bench.frameworks.benchmark import Benchmark
-
-    kernel = corpus_kernel(setup.kernel)
-    if kernel is None:
-        raise LookupError(f"{setup.kernel!r} has no corpus kernel to load check sizes from")
-    data: dict[str, Any] = Benchmark(kernel.short_name).get_data(preset=Preset.parse(CHECK_RUNG))
-    renames = kernel.renames()
-    # a scalar argument comes back as an array in the program; a rung that names no value keeps the graded one
-    scalars: dict[str, np.ndarray] = {
-        renames.get(k, k): np.asarray(v)
-        for k, v in data.items()
-        if k is not None and isinstance(v, (np.generic, int, float))
-    }
-    return session.sizes | symbol_inputs(session.sdfg, scalars) | preset_sizes(kernel, CHECK_RUNG)
-
-
-def half_scaled(setup: Setup) -> ScaledSizes:
-    """The bench's :func:`~hpcagent_bench.numerical_oracle.scaled_sizes` of ``setup``'s rung at :data:`HALF_FACTOR`:
-    the scaled integer sizes (declared trip counts and config knobs keep their rung value), or the bench's reason
-    the kernel is not scaled down."""
-    # hpcagent_bench is the optional 'bench' extra: importing tactics must never load it, hence deferred
-    from hpcagent_bench.numerical_oracle import scaled_sizes
-
-    kernel = corpus_kernel(setup.kernel)
-    if kernel is None:
-        raise LookupError(f"{setup.kernel!r} has no corpus kernel to scale sizes of")
-    return scaled_sizes(kernel.spec, size_rung(setup.preset), HALF_FACTOR)
-
-
-def half_sizes(setup: Setup) -> dict[str, int]:
-    """The integer sizes of ``setup``'s rung at half (:func:`half_scaled`).
-
-    :raises ValueError: The bench refuses to scale this kernel down. Its reason is in the message. Measure
-        correctness only (the default) or time this run's sizes (``measure="full"``) instead."""
-    scaled = half_scaled(setup)
-    if scaled.refusal:
-        raise ValueError(
-            f"the half measure needs scaled-down sizes: {scaled.refusal}; measure correctness only (the default) "
-            'or time this run\'s sizes (measure="full")'
-        )
-    sizes: dict[str, int] = scaled.sizes
-    return sizes
-
-
-def half_availability(setup: Setup) -> str:
-    """Whether ``measure=half`` is available for ``setup``'s kernel, and the bench's reason when it is not, from the
-    manifest alone (no build, no probe), so the first answer of a session can say it before the agent asks. Empty
-    when the kernel has no corpus kernel to judge."""
-    if corpus_kernel(setup.kernel) is None:
-        return ""
-    scaled = half_scaled(setup)
-    if scaled.refusal:
-        return (
-            f"measure=half: refused for this kernel ({scaled.refusal}); "
-            "use the default measure correctness or measure=full"
-        )
-    return "measure=half: available for this kernel, at half this run's sizes"
-
-
-def half_data(setup: Setup, session: Session) -> HalfBundle:
-    """What a half ``get_performance`` measures: the bench's data at half the session's preset sizes, the reference
-    over it, and the sizes it binds. The draw and its reference are made once per session
-    (:attr:`~tactics.session.Session.half_draw`). The closure arrays and the sizes follow the program. A session that
-    has not loaded its own data yet gets its check sizes here, so the kernels are probed under the oracle's time cap
-    (:func:`~tactics.stages.kernel.bounded_probe`) on the first call too.
-
-    :raises ValueError: The bench refuses to scale this kernel (:func:`half_sizes`)."""
-    half = half_sizes(setup)
-    if session.half_draw is None:
-        session.half_draw = bench_data(setup, half)
-    inputs, reference = with_closure(setup, session, session.half_draw)
-    sizes = session.sizes | half | symbol_inputs(session.sdfg, inputs)
-    if session.check_sizes is None:
-        session.check_sizes = check_rung_sizes(setup, session)
-        keep_check_rung_inputs(setup, session)
-    return inputs, reference, sizes
-
-
-def symbol_inputs(sdfg: dace.SDFG, inputs: dict[str, np.ndarray]) -> dict[str, SymbolValue]:
-    """The numeric scalars ``initialize()`` returns that the program reads as symbols and never as data.
-    Canonicalization promotes them to symbols and only sizes bind a symbol, so each becomes one, a float kept a float.
-    The data's value wins over the preset's, since a preset may name a nominal count the data does not have, and the
-    arrays take the data's size."""
-    free = {str(s) for s in sdfg.free_symbols}
-    return {
-        name: value.item()
-        for name, value in inputs.items()
-        if name in free and value.ndim == 0 and numeric_scalar(value.dtype)
-    }
-
-
-def closure_inputs(program: DaceProgram, sdfg: dace.SDFG) -> dict[str, np.ndarray]:
-    """The arrays ``program`` computed when it was parsed, which ``sdfg`` takes as arguments: DaCe evaluates a
-    subscripted NumPy call on constants (cp2k_density_matrix_trs4's ``np.arange(3, dtype=np.int64)[None, :]``) once,
-    at parse time, and passes the result in as a closure array. Only the program holds its value, and the bench's
-    inputs do not name it: left out, it would be zero-filled with the outputs and the program would run on zeros.
-    ``program`` must have been parsed (``to_sdfg``), as :func:`started_session` does."""
-    return {
-        name: np.asarray(value)
-        for name, value in program.__sdfg_closure__().items()
-        if name in sdfg.arrays and isinstance(value, np.ndarray)
-    }
-
-
-def numeric_scalar(dtype: np.dtype) -> bool:
-    """A bool, an integer or a float: the kinds a symbol takes (vexx_k's ``gamma_only`` flag becomes one)."""
-    return np.issubdtype(dtype, np.bool_) or np.issubdtype(dtype, np.integer) or np.issubdtype(dtype, np.floating)
-
-
 def stopped_text(tool: str, timeout_s: float) -> str:
     """What the agent reads when ``tool`` ran out of its budget: nothing was lost, and repeating it continues."""
     return (
@@ -830,22 +504,15 @@ def move_text(arguments: dict[str, Any]) -> str:
 
 
 def applied(tool: str, reply: Reply) -> bool:
-    """Whether the change of ``tool`` that ``reply`` answers changed the program, or the session's requests: a refused
-    move or kernel is an answer and changes nothing. Any text (a tree, a listing) is not, and neither is any other shape but a
-    serialized record whose status says it changed. A recorded transformation request counts, since the requests
-    gate (:meth:`~tactics.session.Session.requests_refusal`) reads it and a rebuilt session must hold it. A default
-    stage that answers the tree or its new kernels counts too: repeating one that changed nothing changes nothing."""
+    """Whether ``reply`` changed the program or the requests. A recorded request counts, because a rebuilt session must
+    hold it."""
     if reply.error:
         return False
     if tool == "run_defaults" and not isinstance(reply.result, PlaceResult):
         return True
     if isinstance(reply.result, RequestResult):
-        return reply.result.status == "recorded"
-    if may_have_changed(reply.result):
-        return True
-    if isinstance(reply.result, dict):
-        return str(reply.result.get("status")) in APPLIED_STATUSES
-    return False
+        return reply.result.status is RequestStatus.RECORDED
+    return may_have_changed(reply.result)
 
 
 def timed_call(
@@ -855,28 +522,23 @@ def timed_call(
     data: tuple[dict[str, np.ndarray], Reference | None] | None,
     timed: bool = True,
     setup: Setup | None = None,
-    half: HalfBundle | None = None,
 ) -> Reply:
-    """``tool``'s result on ``session``, and its performance when it is timed. A stop during that measurement does not
-    undo the tool: its result stands, without the feedback.
+    """The result of ``tool``, with its performance when timed. A stop during the measurement keeps the result.
 
-    :param timed: False for a rebuild's repeat: nobody reads its performance.
-    :param setup: The kernel the session serves. A ``correctness`` or ``half`` ``get_performance`` loads its data
-        through it.
-    :param half: What a half ``get_performance`` measures on. Loaded through ``setup`` when ``None``."""
+    :param timed: False for a rebuild: nobody reads the performance.
+    :param setup: The kernel of the session, used to load ``correctness`` and ``half`` data."""
     if tool in TAKES_DATA:
         if data is None:
             raise LookupError(f"{tool} measures, so its data must be loaded first")
         arguments = {**arguments, "inputs": data[0], "reference": data[1], "codegen": FEEDBACK_CODEGEN}
     result = CALLS[tool](session, **arguments)
     if tool == "get_cpf" and setup is not None and isinstance(result, str):
-        # the session's first answer says whether measure=half is available for this kernel, before the agent asks
         if line := half_availability(setup):
             result = f"{result}\n{line}"
     if tool not in TIMED or not timed:
         return Reply(result=result)
     if tool == "get_performance":
-        return timed_performance(session, arguments, data, setup, half)
+        return timed_performance(session, arguments, data, setup)
     if data is None:
         raise LookupError(f"{tool} is timed, so its data must be loaded first")
     try:
@@ -891,68 +553,52 @@ def timed_performance(
     arguments: dict[str, Any],
     data: tuple[dict[str, np.ndarray], Reference | None] | None,
     setup: Setup | None,
-    half: HalfBundle | None = None,
 ) -> Reply:
-    """``get_performance``'s answer on ``session``: a stop during it stops the call, leaving no result. A
-    ``correctness`` measure (the default) builds the program and runs it once at the small check sizes, answering only
-    whether it is correct. A ``half`` one adds the whole-program, offloading and per-kernel times at half the session's
-    sizes, and is refused when the bench cannot scale the kernel down. A ``full`` one times them at the session's
-    sizes, as ``score`` grades it.
-
-    :param half: What the half measure runs on. Loaded through ``setup`` when ``None``."""
+    """The answer of ``get_performance``. ``correctness`` (default) builds and runs once at check sizes. ``half`` adds
+    times at half sizes. ``full`` times at session sizes, as ``score`` grades."""
     measure = parse_measure(arguments)
-    if measure == MEASURE_FULL:
+    if measure is Measure.FULL:
         if data is None:
             raise LookupError("get_performance is timed, so its data must be loaded first")
         performance = session.performance(*data, codegen=FEEDBACK_CODEGEN)
-        return Reply(result=session.keep_fastest(performance.structured, MEASURE_FULL), performance=performance)
-    if measure == MEASURE_HALF:
-        if half is None:
-            if setup is None:
-                raise LookupError("get_performance is timed, so its data must be loaded first")
-            half = half_data(setup, session)
-        inputs, reference, sizes = half
+        return Reply(result=session.keep_fastest(performance.structured, Measure.FULL), performance=performance)
+    if measure is Measure.HALF:
+        if setup is None:
+            raise LookupError("get_performance is timed, so its data must be loaded first")
+        inputs, reference, sizes = half_data(setup, session)
         performance = session.performance(inputs, reference, HALF_REPS, FEEDBACK_CODEGEN, sizes=sizes)
-        return Reply(result=session.keep_fastest(performance.structured, MEASURE_HALF), performance=performance)
+        return Reply(result=session.keep_fastest(performance.structured, Measure.HALF), performance=performance)
     if setup is None:
         raise LookupError("get_performance is timed, so its data must be loaded first")
     check = check_data(setup, session)
     return Reply(result=None, performance=session.correctness(check.inputs, check.reference, check.sizes))
 
 
-#: The phases each tool works in, from the wire table (:data:`tactics.wire.TOOLS`). A tool not here (an ``any``
-#: tool there) works in every phase. ``list_moves``, ``apply_move`` and ``tune_move`` take the program in the
-#: structured phase and a kernel (``scope``) in the scoped phase.
-TOOL_PHASES: dict[str, frozenset[PhaseName]] = {
-    name: frozenset(PhaseName(phase.value) for phase in tool.phases if phase is not Phase.ANY)
-    for name, tool in TOOLS.items()
-    if any(phase is not Phase.ANY for phase in tool.phases)
-}
-#: The ``run_defaults`` stages of each phase. ``round`` is ``return_to_phase`` now.
+#: The phases of each tool, from :data:`tactics.wire.TOOLS`. A tool not listed works in every phase.
+TOOL_PHASES: dict[str, frozenset[PhaseName]] = {name: tool.phases for name, tool in TOOLS.items() if tool.phases}
+#: The ``run_defaults`` stages of each phase.
 STAGE_PHASES: dict[str, PhaseName] = {
     Stage.MOVES: PhaseName.STRUCTURED,
     Stage.FINISH: PhaseName.STRUCTURED,
     Stage.SCOPES: PhaseName.SCOPES,
     Stage.PLACEMENT: PhaseName.SCOPES,
 }
-#: The move kinds of the scopes phase: where kernels run (``run-on-*``) and how their doalls are scheduled. Every other move with a
-#: ``scope`` is the scoped phase's.
-SCOPES_PHASE_KINDS = frozenset({SET_SCHEDULE_CPU, SET_SCHEDULE_GPU, PERSISTENT_KERNEL, *RUN_ON_KINDS})
+#: The move kinds of the scopes phase. Every other move with a ``scope`` belongs to the scoped phase.
+SCOPES_PHASE_KINDS = frozenset(
+    {MoveName.SET_SCHEDULE_CPU, MoveName.SET_SCHEDULE_GPU, MoveName.PERSISTENT_KERNEL, *RUN_ON_KINDS}
+)
 
 
 def kind_phases(kind: str) -> frozenset[PhaseName]:
-    """The phases whose tools apply ``kind``: the scopes phase's (:data:`SCOPES_PHASE_KINDS`), the scoped phase's
-    (device moves and ``set-fp-mode``), the structured phase's (whole-program reach), ``rollback`` in all three, and
-    every other kind in structured and scoped. A user (authored) kind is no catalogue kind and works in both of
-    those."""
+    """The phases whose tools apply ``kind``."""
     if kind in SCOPES_PHASE_KINDS:
         return frozenset({PhaseName.SCOPES})
-    if kind in DEVICE_KINDS or kind == SET_FP_MODE:
+    if kind in DEVICE_KINDS or kind == MoveName.SET_FP_MODE:
         return frozenset({PhaseName.SCOPED})
     # a user kind has no row of the table
     if kind in MOVES and MOVES[kind].reach is Reach.PROGRAM:
         return frozenset({PhaseName.STRUCTURED})
-    if kind == ROLLBACK:
+    if kind == MoveName.ROLLBACK:
         return frozenset({PhaseName.STRUCTURED, PhaseName.SCOPES, PhaseName.SCOPED})
     return frozenset({PhaseName.STRUCTURED, PhaseName.SCOPED})
 
@@ -973,9 +619,7 @@ def run_defaults_refusal(session: Session, stage: str) -> str | None:
     ``None``."""
     phase, home = session.phase, STAGE_PHASES.get(stage)
     if home is None:
-        return f"run_defaults {stage} is not a stage of the phase {phase}" + (
-            "; return_to_phase returns to an earlier phase" if stage == Stage.ROUND else ""
-        )
+        return f"run_defaults {stage} is not a stage of the phase {phase}"
     if home is not phase:
         return (
             f"run_defaults {stage} is a stage of the phase {home.value}; this kernel is in the phase {phase}: "
@@ -1006,7 +650,7 @@ def phase_refusal(session: Session, tool: str, arguments: Mapping[str, Any]) -> 
         return "labels are the rows of one kernel: name it (scope)" if arguments.get("labels") else None
     if tool in ("list_moves", "apply_move", "tune_move"):
         return move_phase_refusal(phase, kind, scoped)
-    if tool == "apply_scope_move" and kind not in SCOPES_PHASE_KINDS and kind != ROLLBACK:
+    if tool == "apply_scope_move" and kind not in SCOPES_PHASE_KINDS and kind != MoveName.ROLLBACK:
         if PhaseName.SCOPED not in session.agent_phases:
             names = ", ".join(p.value for p in session.agent_phases)
             return f"the phase scopes applies {sorted(SCOPES_PHASE_KINDS)}; this agent runs the phases {names}"
@@ -1018,7 +662,7 @@ def move_phase_refusal(phase: PhaseName, kind: str, scoped: bool) -> str | None:
     """Why a move of ``kind``, inside a kernel (``scoped``) or on the whole program, is not one of ``phase``."""
     if phase is PhaseName.STRUCTURED and scoped:
         return "moves inside a kernel (scope) belong to the phase scoped, after scopes"
-    if phase is PhaseName.SCOPED and not scoped and kind != ROLLBACK:
+    if phase is PhaseName.SCOPED and not scoped and kind != MoveName.ROLLBACK:
         return "in the phase scoped every move names its kernel (scope); the whole program's are the phase structured's"
     if phase is PhaseName.SCOPED and kind in SCOPES_PHASE_KINDS:
         return f"{kind} belongs to the phase scopes"
@@ -1032,23 +676,19 @@ def answer(
     data: tuple[dict[str, np.ndarray], Reference | None] | None,
     timed: bool = True,
     setup: Setup | None = None,
-    half: HalfBundle | None = None,
 ) -> Reply:
-    """The reply to one call. A change stays only if its whole answer succeeds, and its error says so. A tool of
-    another phase is refused (:func:`phase_refusal`), unless the call is a rebuild's repeat (``timed`` false): it
-    passed the gate when the agent made it, and a journal from before the phases has no phase calls.
+    """The reply to one call. A change stays only if the whole answer succeeds. A tool of another phase is refused,
+    except in a rebuild.
 
-    :param setup: The kernel the session serves. A ``correctness`` or ``half`` ``get_performance`` loads its data
-        through it.
-    :param half: What a half ``get_performance`` measures on. Loaded through ``setup`` when ``None``."""
+    :param setup: The kernel of the session, used to load ``correctness`` and ``half`` data."""
     refused = phase_refusal(session, tool, arguments) if timed else None
     if refused is not None:
         return Reply(error=refused)
     try:
         if tool not in CHANGING:
-            return timed_call(session, tool, arguments, data, timed, setup, half)
+            return timed_call(session, tool, arguments, data, timed, setup)
         with session.atomic():
-            return timed_call(session, tool, arguments, data, timed, setup, half)
+            return timed_call(session, tool, arguments, data, timed, setup)
     except CRASHES as err:  # the caller reads it as the tool's error
         if tool not in CHANGING:
             return failure(err)
@@ -1061,10 +701,8 @@ def answer(
 
 
 def pin(slot: DeviceSlot | None, gpu: bool, cores: set[int], environment: dict[str, str]) -> None:
-    """What this call starts runs as a graded child of device slot ``slot`` does: on the slot's cores and memory, with
-    a team of their size, and on its GPU if it is a GPU slot. On all of ``cores`` without a slot. Each call starts from
-    the session's first ``cores`` and ``environment``, as the bench narrows the current mask and device list. The slot's
-    memory binds only the children the call starts, never the session, which holds its data across calls."""
+    """Run what this call starts like a graded child of device slot ``slot``: its cores, memory, team size and GPU.
+    Every call starts from the first cores and environment of the session."""
     from hpcagent_bench import flags
     from hpcagent_bench.harness import native_call
 
@@ -1087,15 +725,12 @@ def pin(slot: DeviceSlot | None, gpu: bool, cores: set[int], environment: dict[s
 
 
 def stale_check(check: CheckData | None, session: Session, checked_at: int | None) -> bool:
-    """Whether the check bundle must be (re)built: none yet, or the program changed since it was taken (a retreat
-    returns to other sizes than the bundle's). The stamp is the session's program clock, since two batches can name the
-    same kind and labels while carrying different parameters."""
+    """Whether to rebuild the check bundle: there is none, or the program changed since it was taken."""
     return check is None or session.program_version != checked_at
 
 
 def serve(connection: Connection, setup: Setup) -> None:
-    """The child: build the session, report ready (or why not), then answer ``(tool, arguments, slot, timed)`` until
-    closed: ``slot`` is the device slot the call holds, ``timed`` as :func:`timed_call` takes it."""
+    """The child process: build the session, report ready, then answer calls until closed."""
     try:
         session = started_session(setup)
     except Exception as err:  # noqa: BLE001 -- the caller reads why the session could not start
@@ -1106,10 +741,8 @@ def serve(connection: Connection, setup: Setup) -> None:
     data: tuple[dict[str, np.ndarray], Reference | None] | None = None
     check: CheckData | None = None
     checked_at: int | None = None
-    half: HalfBundle | None = None
-    half_at: int | None = None
     # the session's own mask, not the current one: libomp may have bound this thread to one CPU already
-    cores, environment = set(CHILD_CPUS.cpus), dict(os.environ)
+    cores, environment = set(CHILD_PLACEMENT.cpus), dict(os.environ)
     while True:
         try:
             received = connection.recv()
@@ -1141,11 +774,11 @@ def serve(connection: Connection, setup: Setup) -> None:
                 if check is None:  # unreachable: only a built bundle is not stale
                     raise LookupError("a checked call builds its check bundle first")
                 arguments = {**arguments, "check": check}
-            if wants_half(tool, arguments, timed) and (half is None or session.program_version != half_at):
-                with session.stopper.armed():
-                    half = half_data(setup, session)
-                half_at = session.program_version
-            connection.send(answer(session, tool, arguments, data, timed, setup, half))
+            if wants_half(tool, arguments, timed):
+                with session.stopper.armed():  # drawn once, before the call: a refused half measure is no failed change
+                    half_data(setup, session)
+            reply = answer(session, tool, arguments, data, timed, setup)
+            connection.send(reply.model_copy(update={"forced_moves": sum(move.forced for move in session.applied)}))
         except Stopped:
             connection.send(Reply(stopped=True))
         except CRASHES as err:  # the caller reads it as the tool's error
@@ -1153,10 +786,8 @@ def serve(connection: Connection, setup: Setup) -> None:
 
 
 def end_with_parent(parent: int, scratch: str) -> None:
-    """End the session once ``parent``, the judge, is gone: only the judge bounds its calls. ``PR_SET_PDEATHSIG`` does
-    not serve, because it fires when the creating thread ends, and a handler thread ends with its connection. A PID read
-    once may be reused by an unrelated process by the time the parent is gone. The session then ends with that process'
-    group, and a scratch removed here is one this session made, so ending early only loses this session."""
+    """End the session when ``parent``, the judge, is gone, because only the judge limits calls. ``PR_SET_PDEATHSIG``
+    fires too early, and a PID may be reused."""
     while os.getppid() == parent:
         time.sleep(POLL_S)
     try:
@@ -1169,8 +800,8 @@ def end_with_parent(parent: int, scratch: str) -> None:
 def own_group(
     target: Callable[[Connection, Setup], None], connection: Connection, setup: Setup, parent: int, scratch: str
 ) -> None:
-    """``target`` in a process group of its own, so that ending the session ends the builds and runs it started, and
-    with its temporary files in ``scratch``, which outlives a SIGKILL of the session."""
+    """Run ``target`` in its own process group with temporary files in ``scratch``, so ending the session ends all it
+    started."""
     os.setpgrp()
     tempfile.tempdir = os.environ["TMPDIR"] = scratch
     threading.Thread(target=end_with_parent, args=(parent, scratch), daemon=True).start()
@@ -1201,8 +832,8 @@ class SessionProcess:
         context = multiprocessing.get_context("spawn")
         self.connection, child = context.Pipe()
         scratch = tempfile.mkdtemp(prefix="nfsession_")
-        # not a daemon: the session forks and spawns children of its own; the finalizer ends it with the caller, ahead
-        # of the join of every child that multiprocessing makes at exit, which a weakref.finalize may come after
+        # Not a daemon, because the session starts children. The finalizer ends it before multiprocessing joins
+        # children.
         self.process = context.Process(target=own_group, args=(target, child, setup, os.getpid(), scratch))
         # libomp, the one runtime Tactics links (plugin.yaml openmp), with the BLAS and FFTW built against it
         with openmp_environment("tactics"):
@@ -1245,12 +876,12 @@ class SessionProcess:
         slot: DeviceSlot | None = None,
         timed: bool = True,
     ) -> Reply:
-        """Run ``tool`` (a key of :data:`CALLS`) with ``arguments`` in the session process. A measuring call is stopped
-        once ``gone`` is set, and any call after ``timeout_s``.
+        """Run ``tool`` in the session process. A measuring call stops once ``gone`` is set, any call after
+        ``timeout_s``.
 
-        :param gone: Set when the client left. A call that holds no device slot finishes either way, for its retry.
-        :param slot: The device slot the call holds, which what it starts runs on.
-        :param timed: False to leave out the performance of a timed tool."""
+        :param gone: Set when the client left. A call without a device slot still finishes.
+        :param slot: The device slot the call holds.
+        :param timed: False to skip the performance of a timed tool."""
         try:
             self.connection.send((tool, arguments, slot, timed))
         except (BrokenPipeError, ConnectionResetError):  # a dead session: read its EOF below, not a timeout
@@ -1266,8 +897,8 @@ class SessionProcess:
         return self.received(tool, timeout_s)
 
     def stop(self, tool: str, timeout_s: float) -> Reply:
-        """Stop the running ``tool``, a signal per poll (one sent before the session took the call would be lost). A
-        session that does not answer is ended, and only then its process is lost."""
+        """Stop ``tool`` with one signal per poll, because an early signal can be lost. An unresponsive session is
+        ended."""
         pid, give_up = self.process.pid, time.monotonic() + STOP_GRACE_S
         assert pid is not None, "a started process has a pid"
         while time.monotonic() < give_up:

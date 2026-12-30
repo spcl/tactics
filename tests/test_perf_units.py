@@ -13,7 +13,8 @@ import pytest
 from helpers import signature_order
 
 from tactics.build import arena, flags, toolchain
-from tactics.build.toolchain import CType, Toolchain
+from tactics.build.flags import CostModel, FpMode
+from tactics.build.toolchain import CType, Family, Toolchain
 from tactics.ir.extract import Boundary
 
 
@@ -31,20 +32,21 @@ def test_abi_order_pointer_star_stripped() -> None:
 
 
 def test_cost_flags_no_vec_and_cheap_collapse() -> None:
-    assert flags.cost_flags("gnu", "no-vec") == ["-fno-tree-vectorize"]
-    assert flags.cost_flags("llvm", "no-vec") == ["-fno-vectorize", "-fno-slp-vectorize"]
-    assert flags.cost_flags("gnu", "cheap") == ["-fvect-cost-model=cheap"]
-    assert flags.cost_flags("llvm", "cheap") == []  # clang has no cheap knob -> collapses to default
-    assert flags.cost_flags("gnu", "default") == []
+    assert flags.cost_flags(Family.GNU, CostModel.NO_VEC) == ["-fno-tree-vectorize"]
+    assert flags.cost_flags(Family.LLVM, CostModel.NO_VEC) == ["-fno-vectorize", "-fno-slp-vectorize"]
+    assert flags.cost_flags(Family.GNU, CostModel.CHEAP) == ["-fvect-cost-model=cheap"]
+    assert flags.cost_flags(Family.LLVM, CostModel.CHEAP) == []  # clang has no cheap knob -> collapses to default
+    assert flags.cost_flags(Family.GNU, CostModel.DEFAULT) == []
 
 
 def test_flag_matrix_atol_covers_every_level() -> None:
-    gnu = {(level, model): cflags for level, model, cflags in flags.flag_matrix("gnu")}
-    assert len(gnu) == len(flags.FP_LEVELS) * len(flags.COST_MODELS)
-    assert gnu["fast-math", "no-vec"] == [*flags.BASE_FLAGS, *flags.fp_flags("gnu", "fast-math"), "-fno-tree-vectorize"]
+    gnu = {(cell.fp_mode, cell.cost_model): cell.flags for cell in flags.flag_matrix(Family.GNU)}
+    assert len(gnu) == len(FpMode) * len(flags.COST_MODELS)
+    fast = flags.fp_flags(Family.GNU, FpMode.FAST_MATH)
+    assert gnu[FpMode.FAST_MATH, CostModel.NO_VEC] == (*flags.BASE_FLAGS, *fast, "-fno-tree-vectorize")
     # clang has no cheap knob: its cheap cells repeat the default ones and are dropped
-    llvm = [(level, model) for level, model, _ in flags.flag_matrix("llvm")]
-    assert len(llvm) == len(flags.FP_LEVELS) * 2 and all(model != "cheap" for _, model in llvm)
+    llvm = flags.flag_matrix(Family.LLVM)
+    assert len(llvm) == len(FpMode) * 2 and all(cell.cost_model != CostModel.CHEAP for cell in llvm)
 
 
 def toolchain_labelled(label: str, cxx: str) -> Toolchain:
@@ -248,3 +250,8 @@ def test_the_two_family_vocabularies_stay_apart() -> None:
 def test_a_library_without_a_file_is_an_error() -> None:
     with pytest.raises(FileNotFoundError):
         toolchain.entry("libm.so.6", "cos", [ctypes.c_double])
+
+
+# Reproducer: signature reused the non-greedy pattern raw_signature warns about (toolchain.py)
+def test_signature_reads_multiline_params() -> None:
+    assert toolchain.signature("init_state(float alpha,\n  int n)", "init_state") == "float alpha,\n  int n"

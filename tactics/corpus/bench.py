@@ -62,8 +62,9 @@ class CorpusKernel:
         return module
 
     def program(self) -> dace.frontend.python.parser.DaceProgram:
-        """The kernel's entry ``@dace.program``, named by the spec's ``func_name``. Without one, the last
-        program the module defines, since helpers precede the entry."""
+        """The kernel's entry ``@dace.program``, named by the spec's ``func_name``.
+
+        :raises LookupError: The module defines no program of that name."""
         import hpcagent_bench.frameworks.dace_framework as dfw
 
         # the kernel module reads HPCAgent-Bench's dtype globals when it is imported
@@ -73,10 +74,8 @@ class CorpusKernel:
         entry = vars(module).get(self.spec.func_name)
         if isinstance(entry, dace.frontend.python.parser.DaceProgram):
             return entry
-        programs = [v for v in vars(module).values() if isinstance(v, dace.frontend.python.parser.DaceProgram)]
-        if not programs:
-            raise LookupError(f"no @dace.program found in {self.dace_file}")
-        return programs[-1]
+        found = [n for n, v in vars(module).items() if isinstance(v, dace.frontend.python.parser.DaceProgram)]
+        raise LookupError(f"no @dace.program {self.spec.func_name} in {self.dace_file}, which defines {found}")
 
     def renames(self) -> dict[str, str]:
         """Bench argument name -> the program's, for each name the generator renamed. Empty when none was."""

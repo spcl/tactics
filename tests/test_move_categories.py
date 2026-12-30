@@ -8,14 +8,13 @@ its moves, is refused each by name, and runs none of them by default."""
 from typing import cast
 
 import dace
-import numpy as np
 import pydantic
 import pytest
-from dace.sdfg import nodes
-from helpers import dace_gpu_backend
+from helpers import dace_gpu_backend, doall_count, vertical_pair
 from hpcagent_bench import config
 
 from tactics.answer_models import Device, Legality, Move, MoveKind, Reach
+from tactics.build.toolchain import Backend
 from tactics.records import MoveStatus, Refusal
 from tactics.run_settings import RunSettings
 from tactics.server import CALLS, kind_phases
@@ -26,7 +25,6 @@ from tactics.stages.categories import (
     GROUPS,
     INVERSE,
     MOVES,
-    Backend,
     Category,
     Group,
     MoveName,
@@ -34,26 +32,17 @@ from tactics.stages.categories import (
     MoveTraits,
     category_of,
 )
-from tactics.stages.moves import MOVE_SHAPES, ROLLBACK, RUN_ON_KINDS
+from tactics.stages.moves import RUN_ON_KINDS, SPECS
 from tactics.stages.phases import PhaseName
 from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
 
 #: What no run switches off.
-ALWAYS_ON = {ROLLBACK, *RUN_ON_KINDS}
+ALWAYS_ON = {MoveName.ROLLBACK, *RUN_ON_KINDS}
 GPU_MOVES = {kind for kind, row in MOVES.items() if row.device is Device.GPU}
 CUDA_MOVES = {kind for kind, row in MOVES.items() if row.backend == "cuda"}
 FUSIONS = ("for-fusion", "doall-fusion", "snapshot-reads")
-
-
-@dace.program
-def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
-    tmp = np.empty_like(A)
-    for i in dace.map[0:N]:
-        tmp[i] = A[i] + B[i]
-    for i in dace.map[0:N]:
-        C[i] = tmp[i] * 2.0
 
 
 def canonical(disabled: tuple[str, ...] = (), gpu: bool = False) -> Session:
@@ -71,21 +60,16 @@ def unfused(disabled: tuple[str, ...] = ()) -> Session:
     return Session(vertical_pair.to_sdfg(simplify=True), settings=RunSettings.model_validate({"disabled": disabled}))
 
 
-def doalls(sut: Session) -> int:
-    assert sut.sdfg is not None, "a session holds its program"
-    return sum(isinstance(node, nodes.MapEntry) for node, _ in sut.sdfg.all_nodes_recursive())
-
-
 def listed(sut: Session) -> set[str]:
     return {kind.kind for kind in cast(list[MoveKind], CALLS["list_move_kinds"](sut))}
 
 
 def test_every_move_kind_has_exactly_one_row() -> None:
-    assert sorted(MOVES) == sorted(MOVE_SHAPES)
-    assert [kind for kind in MOVES if category_of(kind) is None] == [ROLLBACK]
+    assert sorted(MOVES) == sorted(SPECS)
+    assert [kind for kind in MOVES if category_of(kind) is None] == [MoveName.ROLLBACK]
     assert {kind for kind, row in MOVES.items() if row.always_on} == ALWAYS_ON
     assert {category_of(kind) for kind in MOVES} - {None} == set(Category)
-    assert MOVES["doall-fusion"].legality is Legality.CHECKED and MOVES[ROLLBACK].legality is Legality.CHECKED
+    assert MOVES["doall-fusion"].legality is Legality.CHECKED and MOVES[MoveName.ROLLBACK].legality is Legality.CHECKED
     assert MOVES["change-precision"].legality is Legality.ASSUMED
 
 
@@ -105,7 +89,7 @@ def test_the_table_lists_no_category_and_no_kind_twice(second: Category) -> None
 
 def test_inverse_pairs_are_symmetric_and_name_real_kinds() -> None:
     assert {kind: INVERSE.get(inverse) for kind, inverse in INVERSE.items() if INVERSE.get(inverse) != kind} == {}
-    assert set(INVERSE) <= set(MOVE_SHAPES)
+    assert set(INVERSE) <= set(SPECS)
     assert INVERSE["tile-doall"] == "untile-doall" and "doall-fusion" not in INVERSE
 
 
@@ -117,7 +101,7 @@ def test_all_stands_for_every_category_and_the_authored_moves() -> None:
     )
 
 
-@pytest.mark.parametrize("name", ["fusion", "precision", "run-on-cpu", ROLLBACK])
+@pytest.mark.parametrize("name", ["fusion", "precision", "run-on-cpu", MoveName.ROLLBACK])
 def test_a_name_that_switches_nothing_off_refuses_the_session(name: str) -> None:
     with pytest.raises(ValueError, match="no move category or kind"):
         unfused((name,))
@@ -138,7 +122,7 @@ def test_a_run_without_fusion_lists_none_refuses_one_by_name_and_fuses_nothing_b
     assert offered.isdisjoint(FUSIONS)
     assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.CATEGORY_OFF)
     assert named in refused.reason
-    assert doalls(sut) == 2, "the default stage fused nothing"
+    assert doall_count(sut) == 2, "the default stage fused nothing"
 
 
 def test_the_default_moves_fuse_the_pair_when_fusion_is_on() -> None:
@@ -146,7 +130,7 @@ def test_the_default_moves_fuse_the_pair_when_fusion_is_on() -> None:
 
     sut.run_defaults(Stage.MOVES)
 
-    assert doalls(sut) == 1
+    assert doall_count(sut) == 1
 
 
 def test_a_run_without_numerics_lists_none_and_refuses_one_by_name() -> None:
@@ -201,9 +185,9 @@ def test_device_and_backend_agree_with_what_a_cpu_a_hip_and_a_cuda_session_list(
         cuda = listed(gpu)
 
     assert CUDA_MOVES == {"copy-to-tma"} <= GPU_MOVES
-    assert listed(cpu) == set(MOVE_SHAPES) - GPU_MOVES
-    assert hip == set(MOVE_SHAPES) - CUDA_MOVES
-    assert cuda == set(MOVE_SHAPES)
+    assert listed(cpu) == set(SPECS) - GPU_MOVES
+    assert hip == set(SPECS) - CUDA_MOVES
+    assert cuda == set(SPECS)
 
 
 @pytest.mark.parametrize("distributed", [False, True])
@@ -236,7 +220,7 @@ def test_a_session_lists_only_the_kinds_of_the_phases_its_agent_runs() -> None:
         "set-schedule-cpu",
         "persistent-kernel",
     }
-    assert listed(everything) == set(MOVE_SHAPES)
+    assert listed(everything) == set(SPECS)
     assert {move.kind for move in cast(list[Move], CALLS["list_moves"](structured))} <= listed(structured)
 
 
@@ -245,8 +229,8 @@ def test_a_session_lists_only_the_kinds_of_the_phases_its_agent_runs() -> None:
 def test_a_session_of_arm_3_lists_no_kind_of_the_kernels_phase() -> None:
     sut = phased("structured", "scopes", "scoped", gpu=True)
 
-    assert listed(sut) == set(MOVE_SHAPES)
-    assert not [kind for kind in MOVE_SHAPES if PhaseName.KERNELS in kind_phases(kind)]
+    assert listed(sut) == set(SPECS)
+    assert not [kind for kind in SPECS if PhaseName.KERNELS in kind_phases(kind)]
 
 
 def test_an_unknown_kind_is_refused_without_naming_kinds_the_run_may_not_offer() -> None:

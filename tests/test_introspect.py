@@ -15,27 +15,21 @@ from dace import SDFG
 from dace.sdfg.nodes import MapEntry
 from dace.sdfg.state import LoopRegion, SDFGState
 from helpers import fusion_moves
+from helpers import vertical_pair_int32 as vertical_pair
 
+from tactics.answer_models import Move
 from tactics.ir.introspect import Row, describe_graph, nest_reads_writes
 from tactics.ir.names import top_level_map_entries
-from tactics.stages.moves import Rewrite, plan_move
+from tactics.stages.moves import plan_move
+from tactics.stages.rewrite import Rewrite
 
 N = dace.symbol("N")
 
 
 def can_fuse(first: Row, second: Row) -> str:
-    """``"yes"`` when ``doall-fusion`` plans a move for the two ``(node, state)`` rows, else its reason."""
-    plan = plan_move("doall-fusion", [first, second])
+    """``"yes"`` when ``doall-fusion`` plans a move for the two rows, else its reason."""
+    plan = plan_move(Move(kind="doall-fusion", labels=()), [first, second])
     return "yes" if isinstance(plan, Rewrite) else plan
-
-
-@dace.program
-def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
-    T = np.empty_like(A)  # transient intermediate -> vertical fusion is legal
-    for i in dace.map[0:N]:
-        T[i] = A[i] + B[i]
-    for i in dace.map[0:N]:
-        C[i] = T[i] * 2.0
 
 
 @dace.program
@@ -71,12 +65,12 @@ def test_a_vertical_pair_lists_its_nests_reads_and_writes_and_fuses_only_as_a_ma
     assert all(f"reads={r} writes={w}" in text for r, w in reads_writes), text
 
     (s1, m1), (s2, m2) = map_entries(sdfg)
-    assert can_fuse((m1, s1), (m2, s2)) == "yes"
-    assert can_fuse((m2, s2), (m1, s1)) == "yes"  # direction-independent
+    assert can_fuse(Row(m1, s1), Row(m2, s2)) == "yes"
+    assert can_fuse(Row(m2, s2), Row(m1, s1)) == "yes"  # direction-independent
     assert fusion_moves(sdfg), "a legal move must be listed when the pair plans one"
 
     (s1, m1), _ = map_entries(sdfg)
-    reason = can_fuse((m1, s1), (LoopRegion("for9"), None))
+    reason = can_fuse(Row(m1, s1), Row(LoopRegion("for9")))
     assert "is a LoopRegion" in reason
 
 
@@ -85,7 +79,7 @@ def test_can_fuse_yes_for_independent_horizontal() -> None:
     entries = map_entries(sdfg)
     (s1, m1), (s2, m2) = entries[0], entries[1]
     assert s1 is s2, "independent maps land in one state after simplify"
-    assert can_fuse((m1, s1), (m2, s2)) == "yes"
+    assert can_fuse(Row(m1, s1), Row(m2, s2)) == "yes"
     assert fusion_moves(sdfg)
 
 
@@ -97,7 +91,7 @@ def test_a_live_output_between_two_maps_fuses_and_keeps_its_values() -> None:
     reference.name = "live_output_pair_reference"
     (s1, m1), (s2, m2) = map_entries(sdfg)
 
-    plan = plan_move("doall-fusion", [(m1, s1), (m2, s2)])
+    plan = plan_move(Move(kind="doall-fusion", labels=()), [Row(m1, s1), Row(m2, s2)])
 
     assert isinstance(plan, Rewrite), plan
     plan.commit()
@@ -116,7 +110,7 @@ def test_can_fuse_reports_state_barrier_across_states() -> None:
     entries = map_entries(sdfg)
     (s1, m1), (s2, m2) = entries[0], entries[1]
     assert s1 is not s2
-    reason = can_fuse((m1, s1), (m2, s2))
+    reason = can_fuse(Row(m1, s1), Row(m2, s2))
     assert "different states" in reason
     assert "control-flow dependency" in reason
 
@@ -141,7 +135,7 @@ def test_two_row_recurrences_fuse_and_keep_their_values() -> None:
     reference.name = "row_recurrences_reference"
     (s1, m1), (s2, m2) = map_entries(sdfg)
 
-    plan = plan_move("doall-fusion", [(m1, s1), (m2, s2)])
+    plan = plan_move(Move(kind="doall-fusion", labels=()), [Row(m1, s1), Row(m2, s2)])
 
     assert isinstance(plan, Rewrite), plan
     plan.commit()

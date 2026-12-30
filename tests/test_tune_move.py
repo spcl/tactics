@@ -1,7 +1,5 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
-# pyright: reportInvalidTypeForm=false
 """``tune_move``: a tiling move tried at several sizes in one call, each measured; the fastest size that beats the
 program is kept, and with none the program stays, so the agent never tiles, untiles and tiles again."""
 
@@ -9,45 +7,41 @@ import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import dace
 import numpy as np
 import pytest
 from dace.sdfg import nodes
+from helpers import canonical_session_of, doubled, three_stages, unfused_session_of
 
 from tactics.answer_models import OffloadReport, Performance, ProgramReport, TunedValue, TunedValueStatus
 from tactics.build import isolation
 from tactics.build.arena import TIMED_BUDGET_S
+from tactics.build.flags import FpMode
 from tactics.records import MoveStatus
-from tactics.server import answer
-from tactics.session import (
-    MAX_TUNED_VALUES,
+from tactics.server import TOOL_PHASES, answer, kind_phases
+from tactics.session import Session
+from tactics.stages.kernel import failed_verdict
+from tactics.stages.performance import ProgramTime, Reference
+from tactics.tune import (
     TUNE_BUDGET_S,
     TUNE_SLOWER_STOP,
     TUNE_START_MARGIN_S,
-    UNDO_DEPTH,
-    Session,
     fastest_beating,
+    forget_stopped_verdicts,
     size_limit,
+    stopped_reason,
+    tune_move,
+    tuned_value,
 )
-from tactics.stages.kernel import failed_verdict
-from tactics.stages.performance import ProgramTime, Reference
+from tactics.wire import MAX_TUNED_VALUES, UNDO_DEPTH, TuneMove
 
-N = dace.symbol("N", dtype=dace.int64)
 SIZE = 64
 
 
-@dace.program
-def doubled(a: dace.float64[N], b: dace.float64[N]) -> None:
-    for i in dace.map[0:N]:
-        b[i] = 2.0 * a[i] + 1.0
-
-
 def session(tmp_path: Path) -> Session:
-    sut = Session(doubled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
-    return sut
+    return canonical_session_of(doubled, tmp_path, {"N": SIZE})
 
 
 def data() -> tuple[dict[str, np.ndarray], Reference]:
@@ -88,7 +82,7 @@ def test_without_a_faster_size_every_try_is_measured_and_the_program_stays(
     tree, applied = sut.describe(), len(sut.applied)
     timed_by_tile_size(monkeypatch, {0: 10.0, 4: 40.0, 16: 20.0, 64: 10.0})
 
-    result = sut.tune_move("tile-doall", move.labels, [[4], [16], [64]], *data())
+    result = tune_move(sut, "tile-doall", move.labels, [[4], [16], [64]], *data())
 
     assert [(v.sizes, v.status, v.correct, v.time_us) for v in result.values] == [
         ((), "now", True, 10.0),
@@ -107,7 +101,7 @@ def test_the_fastest_size_that_beats_the_program_is_kept_and_rollback_takes_it_b
     tree = sut.describe()
     timed_by_tile_size(monkeypatch, {0: 30.0, 4: 40.0, 16: 10.0, 64: 20.0})
 
-    result = sut.tune_move("tile-doall", move.labels, [[4], [16], [64]], *data())
+    result = tune_move(sut, "tile-doall", move.labels, [[4], [16], [64]], *data())
 
     assert [v.status for v in result.values] == ["now", "measured", "kept", "measured"]
     assert tile_size(sut.sdfg) == 16, "the program holds the kept size"
@@ -142,7 +136,7 @@ def test_a_refused_size_is_reported_and_the_others_still_run(tmp_path: Path, mon
     (move,) = sut.list_moves("tile-doall")
     timed_by_tile_size(monkeypatch, {0: 10.0, 8: 20.0})
 
-    result = sut.tune_move("tile-doall", move.labels, [[0], [8]], *data())
+    result = tune_move(sut, "tile-doall", move.labels, [[0], [8]], *data())
 
     assert [v.status for v in result.values] == ["now", "illegal", "measured"]
     assert result.values[1].reason
@@ -153,8 +147,8 @@ def test_another_kind_or_too_many_sizes_is_refused_without_measuring(tmp_path: P
     (move,) = sut.list_moves("tile-doall")
     many = [[2**k] for k in range(MAX_TUNED_VALUES + 1)]
 
-    other = sut.tune_move("doall-to-for", move.labels, [[8]], *data())
-    too_many = sut.tune_move("tile-doall", move.labels, many, *data())
+    other = tune_move(sut, "doall-to-for", move.labels, [[8]], *data())
+    too_many = tune_move(sut, "tile-doall", move.labels, many, *data())
 
     assert [v.status for v in other.values] == ["illegal"] and [v.status for v in too_many.values] == ["illegal"]
 
@@ -166,7 +160,7 @@ def test_lanes_of_vectorize_doall_are_tried_in_the_argument_that_move_takes(
     (move,) = sut.list_moves("vectorize-doall")
     timed_by_tile_size(monkeypatch, {0: 10.0, 8: 20.0, 16: 20.0})  # lanes: multiples of 8, which every host ISA takes
 
-    result = sut.tune_move("vectorize-doall", move.labels, [[8], [16]], *data())
+    result = tune_move(sut, "vectorize-doall", move.labels, [[8], [16]], *data())
 
     assert [(v.sizes, v.status) for v in result.values] == [((), "now"), ((8,), "measured"), ((16,), "measured")]
     assert all(v.correct for v in result.values)
@@ -186,8 +180,8 @@ def faked_by_tile_size(
     first: list[Performance] = []
     limits: list[float] = []
     clock = [0.0]
-    # only the session's clock: the one real measurement below runs on the real one
-    monkeypatch.setattr("tactics.session.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    # only tune_move's clock: the one real measurement below runs on the real one
+    monkeypatch.setattr("tactics.tune.time", SimpleNamespace(monotonic=lambda: clock[0]))
 
     def performance(self: Session, *args: Any, **kwargs: Any) -> Performance:
         if not first:
@@ -197,7 +191,7 @@ def faked_by_tile_size(
         clock[0] += seconds_each
         size = tile_size(self.sdfg)
         if size in runaway:
-            program = ProgramReport(error=f"timeout after {limit:.0f}s (runaway kernel)")
+            program = ProgramReport(error=f"timeout after {limit:.0f}s (runaway kernel)", timeout_s=limit)
         else:
             correct = now_correct or size != 0
             program = first[0].structured.model_copy(update={"time_us": times_us[size], "correct": correct})
@@ -217,7 +211,7 @@ def test_a_size_far_slower_than_the_program_is_stopped_at_its_own_limit_and_the_
     now_us = 2.0e6
     limits = faked_by_tile_size(monkeypatch, {0: now_us, 16: 1.5e6}, runaway=frozenset({4}))
 
-    result = sut.tune_move("tile-doall", move.labels, [[4], [16]], *data())
+    result = tune_move(sut, "tile-doall", move.labels, [[4], [16]], *data())
 
     own = TUNE_SLOWER_STOP * now_us / 1e6 + TIMED_BUDGET_S + TUNE_START_MARGIN_S
     assert limits == [isolation.RUN_TIMEOUT_S, own, own], "the program as it stands keeps the full limit"
@@ -233,7 +227,7 @@ def test_sizes_past_the_call_s_budget_are_skipped_and_named(tmp_path: Path, monk
         monkeypatch, {0: 200e6, 4: 150e6, 16: 100e6, 64: 50e6}, seconds_each=0.6 * TUNE_BUDGET_S
     )
 
-    result = sut.tune_move("tile-doall", move.labels, [[4], [16], [64]], *data())
+    result = tune_move(sut, "tile-doall", move.labels, [[4], [16], [64]], *data())
 
     # a 200 s program: its own limit (1090 s) is past the budget, so what is left of the budget binds. The clock
     # starts after "now"; each size takes 60% of the budget, so after two the third does not start
@@ -252,7 +246,7 @@ def test_without_a_correct_program_to_compare_a_size_gets_only_the_budget(
     (move,) = sut.list_moves("tile-doall")
     limits = faked_by_tile_size(monkeypatch, {0: 30.0}, runaway=frozenset({4}), now_correct=False)
 
-    result = sut.tune_move("tile-doall", move.labels, [[4]], *data())
+    result = tune_move(sut, "tile-doall", move.labels, [[4]], *data())
 
     assert limits[1] == TUNE_BUDGET_S
     assert result.values[1].status == "stopped"
@@ -261,13 +255,13 @@ def test_without_a_correct_program_to_compare_a_size_gets_only_the_budget(
 
 def test_a_kernel_check_the_lowered_limit_cut_is_measured_again_later(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    cut = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 100s (runaway kernel)"))
-    hung = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 900s (runaway kernel)"))
-    fine = SimpleNamespace(verdict=failed_verdict("strict-ieee", "crashed (signal 9)"))
-    remaining = SimpleNamespace(verdict=failed_verdict("strict-ieee", "timeout after 75s (runaway kernel)"))
+    cut = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 100s (runaway kernel)", 100.0))
+    hung = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 900s (runaway kernel)", 900.0))
+    fine = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "crashed (signal 9)"))
+    remaining = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 75s (runaway kernel)", 75.0))
     sut.builds.update({"a": cut, "b": hung, "c": fine, "d": remaining})  # type: ignore[dict-item]
 
-    sut.forget_stopped_verdicts(100.0)
+    forget_stopped_verdicts(sut, 100.0)
 
     assert cut.verdict is None, "a check the size limit cut is measured again under the full limit"
     assert hung.verdict is not None and fine.verdict is not None, "a run that hung at the full limit stays known"
@@ -280,7 +274,7 @@ def test_all_size_children_share_one_absolute_tuning_deadline(tmp_path: Path, mo
     (move,) = sut.list_moves("tile-doall")
     clock = [0.0]
     monotonic = SimpleNamespace(monotonic=lambda: clock[0], perf_counter=time.perf_counter)
-    monkeypatch.setattr("tactics.session.time", monotonic)
+    monkeypatch.setattr("tactics.tune.time", monotonic)
     monkeypatch.setattr(isolation, "time", monotonic)
     timeouts: list[float] = []
     child_seconds = 0.75 * TUNE_BUDGET_S
@@ -308,7 +302,7 @@ def test_all_size_children_share_one_absolute_tuning_deadline(tmp_path: Path, mo
 
     monkeypatch.setattr(Session, "performance", performance)
 
-    result = sut.tune_move("tile-doall", move.labels, [[4], [16]], *data())
+    result = tune_move(sut, "tile-doall", move.labels, [[4], [16]], *data())
 
     assert timeouts[2:] == pytest.approx([TUNE_BUDGET_S, 0.25 * TUNE_BUDGET_S])
     assert clock[0] - 2 * child_seconds == pytest.approx(TUNE_BUDGET_S)
@@ -316,13 +310,12 @@ def test_all_size_children_share_one_absolute_tuning_deadline(tmp_path: Path, mo
 
 
 # Reproducer: a later child named the budget left, not the size's original limit, so its stop looked like a failure (#123)
-def test_a_child_stopped_by_the_remaining_call_budget_is_not_a_failure(tmp_path: Path) -> None:
-    sut = session(tmp_path)
+def test_a_child_stopped_by_the_remaining_call_budget_is_not_a_failure() -> None:
     remaining = 0.25 * TUNE_BUDGET_S
-    report = ProgramReport(error=f"timeout after {remaining:.0f}s (runaway kernel)")
+    report = ProgramReport(error=f"timeout after {remaining:.0f}s (runaway kernel)", timeout_s=remaining)
     now = TunedValue(status=TunedValueStatus.NOW, time_us=200e6, correct=True)
 
-    value = sut.tuned_value([4], report, TUNE_BUDGET_S, now, budget_bound=True)
+    value = tuned_value([4], report, TUNE_BUDGET_S, now, budget_bound=True)
 
     assert value.status == "stopped"
     assert "tune_move's 600 s for its sizes ran out" in value.reason
@@ -333,7 +326,7 @@ def tuned_in_server_block(sut: Session, values: list[list[int]]) -> list[str]:
     statuses of the values."""
     (move,) = sut.list_moves("tile-doall")
     with sut.atomic():
-        result = sut.tune_move("tile-doall", move.labels, values, *data())
+        result = tune_move(sut, "tile-doall", move.labels, values, *data())
     return [value.status for value in result.values]
 
 
@@ -371,7 +364,7 @@ def test_a_size_that_fails_validation_is_reported_and_the_others_still_run(
     (move,) = sut.list_moves("tile-doall")
 
     with sut.atomic():
-        result = sut.tune_move("tile-doall", move.labels, [[4], [16]], *data())
+        result = tune_move(sut, "tile-doall", move.labels, [[4], [16]], *data())
 
     assert [v.status for v in result.values] == ["now", "illegal", "measured"]
     assert "tiles of 4 break an invariant" in result.values[1].reason
@@ -396,7 +389,7 @@ def test_tune_move_keeps_the_agents_rollback_history(tmp_path: Path, monkeypatch
     monkeypatch.setattr(Session, "performance", lambda self, *args, **kwargs: same)
 
     with sut.atomic():
-        result = sut.tune_move("tile-doall", innermost.labels, [[4], [16]], *data())
+        result = tune_move(sut, "tile-doall", innermost.labels, [[4], [16]], *data())
     for _ in range(UNDO_DEPTH):
         sut.apply_move("rollback", [])
 
@@ -428,3 +421,48 @@ def test_a_kept_tune_answers_with_the_rewritten_tree(tmp_path: Path, monkeypatch
     assert [v.status for v in reply.result.values] == ["now", "kept"]
     made = set(sut.row_index()) - before
     assert made and all(label in reply.result.tree for label in made)
+
+
+# Reproducer (never remove): tune_move offered set-schedule-gpu, which no phase of the tool applies.
+def test_every_kind_tune_move_offers_is_applied_in_a_phase_of_the_tool() -> None:
+    kinds = TuneMove.model_json_schema()["properties"]["kind"]["enum"]
+
+    assert [kind for kind in kinds if kind_phases(kind).isdisjoint(TOOL_PHASES["tune_move"])] == []
+
+
+# Reproducer: a checkpoint restored a timeout verdict forget_stopped_verdicts had dropped, so the
+# next measurement read the timeout instead of re-measuring (tactics/tune.py forget_stopped_verdicts).
+def test_forget_clears_timeout_verdicts_in_checkpoints_too() -> None:
+    def timed_out() -> Any:
+        return SimpleNamespace(verdict=SimpleNamespace(error="timeout after 10s (runaway kernel)", timeout_s=10.0))
+
+    live = {"k": timed_out()}
+    kept = {"k": timed_out()}
+    session = cast("Session", SimpleNamespace(builds=live, first_builds={}, history=[SimpleNamespace(builds=kept)]))
+    forget_stopped_verdicts(session, 10)
+
+    assert live["k"].verdict is None
+    assert kept["k"].verdict is None
+
+
+# Reproducer: stopped_reason asserted on a missing baseline time and crashed tune_move
+def test_a_stopped_size_without_a_baseline_time_names_it() -> None:
+    now = TunedValue(status=TunedValueStatus.NOW, correct=False)
+
+    reason = stopped_reason(10.0, now, budget_bound=False)
+
+    assert "no baseline time" in reason
+
+
+# Reproducer: forget_stopped_verdicts prefix-matched "timeout after 10s" past its stamp
+def test_forget_matches_the_full_limit_stamp(tmp_path: Path) -> None:
+    sut = unfused_session_of(three_stages, tmp_path, {"N": 16})
+    proper = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 10s (runaway kernel)", 10.0))
+    bare = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 10sextra"))
+    other = SimpleNamespace(verdict=failed_verdict(FpMode.STRICT_IEEE, "timeout after 100s (runaway kernel)", 100.0))
+    sut.builds.update({"proper": proper, "bare": bare, "other": other})  # type: ignore[dict-item]
+
+    forget_stopped_verdicts(sut, 10.0)
+
+    assert proper.verdict is None
+    assert bare.verdict is not None and other.verdict is not None

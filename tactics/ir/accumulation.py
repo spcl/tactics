@@ -37,8 +37,8 @@ type Interval = tuple[int, int]
 
 
 def corners(expr: object, env: Mapping[str, Interval]) -> Interval | None:
-    """The least and greatest value of ``expr`` over the ends of the intervals of its free symbols. Exact for a bound
-    linear in each symbol. ``None`` when a symbol has no interval or the value is not a number."""
+    """The least and greatest value of ``expr`` at the ends of its symbols' intervals. Exact for a bound linear in each
+    symbol. ``None`` when a symbol has no interval or the value is no number."""
     symbolic = dace.symbolic.pystr_to_symbolic(expr) if isinstance(expr, str) else sympy.sympify(expr)
     names = sorted({str(sym) for sym in symbolic.free_symbols}) if isinstance(symbolic, sympy.Basic) else []
     if any(name not in env for name in names) or len(names) > MAX_CORNER_SYMBOLS:
@@ -60,8 +60,8 @@ def largest(expr: object, env: Mapping[str, Interval]) -> int | None:
 
 @dataclass(frozen=True, slots=True)
 class Frame:
-    """Where a node sits: how often one execution of it repeats (``None``: not countable), the interval of every
-    symbol in scope, and the key each container of the current SDFG has in the kernel's top SDFG."""
+    """Where a node sits. ``count`` says how often it runs (``None``: unknown). ``env`` holds the interval of each
+    symbol. ``names`` maps a container to its key in the top SDFG."""
 
     count: int | None
     env: Mapping[str, Interval]
@@ -80,8 +80,8 @@ class Frame:
 
 @dataclass(frozen=True, slots=True)
 class Write:
-    """One writer of a container: how often it runs (``None``: not countable), what it reads, and whether its memlet
-    accumulates (a WCR). A library node is taken as accumulating: most are reductions, and it is not countable."""
+    """One writer of a container: how often it runs (``None``: unknown), what it reads and whether it accumulates. A
+    library node counts as accumulating, because most are reductions."""
 
     count: int | None
     reads: tuple[str, ...]
@@ -90,8 +90,8 @@ class Write:
 
 @dataclass(slots=True)
 class Ledger:
-    """Per container: its writers, its size, and whether it is a transient (scratch the kernel owns, whose length an
-    output reading it inherits)."""
+    """The writers and the size of each container, and the transients. An output inherits the length of a transient it
+    reads."""
 
     writes: dict[str, list[Write]] = field(default_factory=dict)
     sizes: dict[str, int | None] = field(default_factory=dict)
@@ -105,8 +105,7 @@ class Ledger:
         return OrderedSet(name for write in self.writes.get(key, []) for name in write.reads)
 
     def reach(self, names: Sequence[str], through: str) -> OrderedSet[str]:
-        """Every container ``names`` are computed from: themselves, and what the writers of each transient among them
-        (and of ``through``) read, transitively."""
+        """``names`` and every container they come from, followed through transients and through ``through``."""
         seen: OrderedSet[str] = OrderedSet([])
         stack = list(names)
         while stack:
@@ -123,7 +122,7 @@ class Ledger:
         return key in self.reach(write.reads, key)
 
     def cycle(self, key: str) -> OrderedSet[str]:
-        """``key`` and the transients its value goes round through: each is computed from ``key`` and feeds it."""
+        """``key`` and the transients that both read it and feed it."""
         members = OrderedSet([key])
         for name in self.reach(list(self.reads(key)), key):
             if name in self.transients and key in self.reach(list(self.reads(name)), key):
@@ -131,8 +130,7 @@ class Ledger:
         return members
 
     def starts(self, key: str) -> int:
-        """How many chains through ``key`` begin afresh: writes into its cycle that read nothing the cycle holds (an
-        initialization), however many of its members they write."""
+        """How many chains through ``key`` start new: writes into its cycle that read nothing of the cycle."""
         members = self.cycle(key)
         return sum(
             write.count or 0
@@ -159,10 +157,10 @@ def map_frame(entry: nodes.MapEntry, frame: Frame) -> Frame:
 def loop_frame(loop: LoopRegion, frame: Frame) -> Frame:
     """``frame`` inside ``loop``: repeated by its largest trip count, its iterator in scope. Not countable when the
     loop has no counted bounds (a while loop)."""
-    start, end = loop_analysis.get_init_assignment(loop), loop_analysis.get_loop_end(loop)
-    stride = loop_analysis.get_loop_stride(loop)
-    if not loop.loop_variable or start is None or end is None or stride is None:
+    bounds = loop_analysis.loop_range(loop)
+    if not loop.loop_variable or bounds is None:
         return frame.times(None, {})
+    start, end, stride = bounds
     step = corners(stride, frame.env)
     if step is None or step[0] != step[1] or step[0] == 0:
         return frame.times(None, {})
@@ -220,18 +218,21 @@ def count_state(state: SDFGState, frame: Frame, ledger: Ledger) -> None:
 
 
 def count_copies(state: SDFGState, node: nodes.AccessNode, frame: Frame, ledger: Ledger) -> None:
-    """A direct copy into another container writes each element it moves once, per execution of its scope."""
+    """A copy writes each element it moves once per run of its scope."""
     for edge in state.out_edges(node):
-        if not isinstance(edge.dst, nodes.AccessNode):
+        if not isinstance(edge.dst, (nodes.AccessNode, nodes.MapExit)):
+            continue
+        key = None if edge.data.is_empty() else sink_key(state, edge, frame)
+        if key is None:
             continue
         volume = largest(edge.data.volume, frame.env)
         count = None if frame.count is None or volume is None else frame.count * volume
-        ledger.write(frame.key(edge.dst.data), Write(count, (frame.key(node.data),), edge.data.wcr is not None))
+        wcr = any(e.data.wcr is not None for e in state.memlet_path(edge))
+        ledger.write(key, Write(count, (frame.key(node.data),), wcr))
 
 
 def count_nested(state: SDFGState, node: nodes.NestedSDFG, frame: Frame, ledger: Ledger) -> None:
-    """Descend into a nested SDFG: its connectors take the keys of the containers they bind, its symbols the
-    intervals of the expressions they are bound to."""
+    """Count a nested SDFG. Its connectors take the outer keys and its symbols the outer intervals."""
     names: dict[str, str] = {}
     for edge in state.in_edges(node):
         key = source_key(state, edge, frame)
@@ -275,9 +276,8 @@ def count_sdfg(sdfg: dace.SDFG, frame: Frame, ledger: Ledger) -> None:
 
 
 def own_length(ledger: Ledger, key: str, fallback: int) -> int:
-    """``l`` of ``key`` from its own writers: the accumulating writes (a WCR, or a write that reads ``key``) over the
-    chains they extend, at least one per element and one per initialization of the cycle the value goes round
-    (:meth:`Ledger.starts`). At least 1."""
+    """``l`` of ``key`` from its own writers: the accumulating writes divided by the chains. There is at least one chain
+    per element and per initialization (:meth:`Ledger.starts`). At least 1."""
     writes = ledger.writes.get(key, [])
     chained = [write for write in writes if write.accumulates or ledger.feeds(write, key)]
     if not chained:
@@ -297,10 +297,9 @@ def accumulation_lengths(
 ) -> dict[str, int]:
     """``l`` for each of ``outputs`` of the kernel ``sdfg`` at ``sizes``.
 
-    :param arrays: The kernel's arrays at ``sizes`` (inputs and outputs), by top-level name. Their sizes stand in for
-        the declared ones.
-    :param inputs: The names of ``arrays`` that are the kernel's inputs. The largest of them is the length of a writer
-        that cannot be counted, as the bench's ``largest_input_extent`` takes it."""
+    :param arrays: The inputs and outputs at ``sizes``, by name. Their sizes replace the declared ones.
+    :param inputs: The inputs among ``arrays``. An uncountable writer gets the size of the largest one, as in the
+        bench."""
     env = {name: (int(value), int(value)) for name, value in sizes.items() if isinstance(value, (int, np.integer))}
     ledger = Ledger(sizes={name: int(array.size) for name, array in arrays.items()})
     count_sdfg(sdfg, Frame(1, env, {name: name for name in sdfg.arrays}, ""), ledger)

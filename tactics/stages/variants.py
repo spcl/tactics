@@ -1,6 +1,6 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Stage 6, configuration sweep: build a kernel per compiler x FP mode x cost model, keep the fastest correct build."""
+"""Stage 6, the sweep: build a kernel per compiler, FP mode and cost model and keep the fastest correct build."""
 
 from __future__ import annotations
 
@@ -9,19 +9,19 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from dace.codegen import cpf
-from dace.codegen.common import get_gpu_backend
-
+from tactics.answer_models import Device
 from tactics.build import flags
+from tactics.build.flags import CostModel, FpMode
 from tactics.build.isolation import process_cpus
+from tactics.build.pipelines import PipelineIr
 from tactics.build.toolchain import (
-    CudaToolchain,
-    HipToolchain,
+    DEVICE_COMPILERS,
+    DeviceToolchain,
     Toolchain,
-    discover_cuda_toolchains,
-    discover_hip_toolchains,
+    discover_device_toolchains,
     discover_toolchains,
 )
+from tactics.stages.expand import gpu_backend
 from tactics.stages.kernel import (
     KernelSource,
     KernelVerdict,
@@ -37,8 +37,9 @@ class Variant:
     """One sweep cell: a compiler, the compile flags its axes compose to, and the toolchain name reports use."""
 
     compiler: str
-    fp_mode: str
-    cost_model: str
+    fp_mode: FpMode
+    #: The cell's cost model, or the IR of a pass pipeline build, whose ``flags`` hold the pipeline's text.
+    cost_model: CostModel | PipelineIr
     flags: tuple[str, ...]
     toolchain: str
 
@@ -71,16 +72,15 @@ class VariantResult:
 
 
 def enumerate_cells[Tc](
-    toolchains: Sequence[Tc], matrix: Callable[[Tc], Iterable[tuple[str, str, str, Sequence[str], str]]]
+    toolchains: Sequence[Tc], matrix: Callable[[Tc], Iterable[tuple[str, flags.Cell, str]]]
 ) -> list[Variant]:
-    """Every sweep cell of ``toolchains``, one per distinct flag set: ``matrix(tc)`` yields each cell's compiler,
-    FP mode, cost model, flags and toolchain name."""
-    variants: dict[tuple[str, str, tuple[str, ...]], Variant] = {}
+    """Every sweep cell of ``toolchains``, one per distinct flag set."""
+    variants: dict[tuple[str, FpMode, tuple[str, ...]], Variant] = {}
     for tc in toolchains:
-        for compiler, fp_mode, cost_model, flags_, name in matrix(tc):
+        for compiler, cell, name in matrix(tc):
             # a cost model the family has no knob for composes its default flags: no second build of them
             variants.setdefault(
-                (compiler, fp_mode, tuple(flags_)), Variant(compiler, fp_mode, cost_model, tuple(flags_), name)
+                (compiler, cell.fp_mode, cell.flags), Variant(compiler, cell.fp_mode, cell.cost_model, cell.flags, name)
             )
     return list(variants.values())
 
@@ -89,32 +89,14 @@ def enumerate_variants(toolchains: Sequence[Toolchain]) -> list[Variant]:
     """Every compiler x FP mode x cost model cell the toolchains support, one per distinct flag set."""
     # flag_matrix already dedups a cost model the family has no knob for onto its default flags
     return enumerate_cells(
-        toolchains,
-        lambda tc: (
-            (tc.cxx, fp_mode, cost_model, composed, Path(tc.cxx).name)
-            for fp_mode, cost_model, composed in flags.flag_matrix(tc.fp_family)
-        ),
+        toolchains, lambda tc: ((tc.cxx, cell, Path(tc.cxx).name) for cell in flags.flag_matrix(tc.fp_family))
     )
 
 
-def enumerate_cuda_variants(toolchains: Sequence[CudaToolchain]) -> list[Variant]:
-    """Every nvcc x GPU FP rung cell. A GPU cell has no cost model to sweep."""
+def enumerate_device_variants(toolchains: Sequence[DeviceToolchain]) -> list[Variant]:
+    """Every nvcc or hipcc x GPU FP rung cell. A GPU cell has no cost model to sweep."""
     return enumerate_cells(
-        toolchains,
-        lambda tc: (
-            (tc.nvcc, fp_mode, flags.NO_COST_MODEL, composed, tc.name)
-            for fp_mode, composed in flags.cuda_flag_matrix(cpf.CUDA_BUILD_FLAGS)
-        ),
-    )
-
-
-def enumerate_hip_variants(toolchains: Sequence[HipToolchain]) -> list[Variant]:
-    """Every hipcc x GPU FP rung cell. A GPU cell has no cost model to sweep."""
-    return enumerate_cells(
-        toolchains,
-        lambda tc: (
-            (tc.hipcc, fp_mode, flags.NO_COST_MODEL, composed, tc.name) for fp_mode, composed in flags.hip_flag_matrix()
-        ),
+        toolchains, lambda tc: ((tc.compiler, cell, tc.name) for cell in flags.device_flag_matrix(tc.backend))
     )
 
 
@@ -124,26 +106,21 @@ def cpu_variants(compilers: Sequence[str] | None) -> list[Variant]:
 
 
 def gpu_variants(compilers: Sequence[str] | None) -> list[Variant]:
-    """The GPU cells of every compiler on PATH for this machine's GPU backend: nvcc for CUDA, hipcc for HIP.
-    ``compilers`` names one (``nvcc-13.1``, ``hipcc-6.3``) or all of a kind (``nvcc``, ``hipcc``)."""
-    if get_gpu_backend() == "hip":
-        hipccs = discover_hip_toolchains()
-        return enumerate_hip_variants(
-            [tc for tc in hipccs if compilers is None or "hipcc" in compilers or tc.name in compilers]
-        )
-    nvccs = discover_cuda_toolchains()
-    return enumerate_cuda_variants(
-        [tc for tc in nvccs if compilers is None or "nvcc" in compilers or tc.name in compilers]
+    """The GPU cells of every compiler for this GPU backend. ``compilers`` names one version or all of a kind."""
+    backend = gpu_backend()
+    exe, found = DEVICE_COMPILERS[backend].exe, discover_device_toolchains(backend)
+    return enumerate_device_variants(
+        [tc for tc in found if compilers is None or exe in compilers or tc.name in compilers]
     )
 
 
-VARIANTS_BY_DEVICE: dict[str, Callable[[Sequence[str] | None], list[Variant]]] = {
-    "cpu": cpu_variants,
-    "gpu": gpu_variants,
+VARIANTS_BY_DEVICE: dict[Device, Callable[[Sequence[str] | None], list[Variant]]] = {
+    Device.CPU: cpu_variants,
+    Device.GPU: gpu_variants,
 }
 
 
-def device_variants(device: str, compilers: Sequence[str] | None = None) -> list[Variant]:
+def device_variants(device: Device, compilers: Sequence[str] | None = None) -> list[Variant]:
     """Every sweep cell this machine offers for a kernel on ``device``."""
     return VARIANTS_BY_DEVICE[device](compilers)
 
@@ -178,12 +155,10 @@ def select_variant(
     out_dir: Path,
     done: dict[Variant, VariantCell] | None = None,
 ) -> VariantResult:
-    """Build every variant of ``src`` under ``out_dir``, time each against the NumPy oracle at its own FP rung, and
-    return all cells with the fastest correct one as winner. A failed build is a cell without an archive. The builds
-    run in parallel, the timings one after another, so no timed run shares the machine with a compiler.
+    """Build every variant of ``src``, time each against the oracle and return all cells with the fastest correct
+    winner. Builds run in parallel, timings one by one.
 
-    :param done: Cells of an earlier sweep of the same source that was stopped. Each new cell joins them, so the next
-        sweep goes on from there."""
+    :param done: Cells of a stopped sweep of the same source, which this sweep resumes."""
     finished = done if done is not None else {}
     todo = [variant for variant in dict.fromkeys(variants) if variant not in finished]
     out_dir.mkdir(parents=True, exist_ok=True)

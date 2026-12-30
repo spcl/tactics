@@ -34,6 +34,7 @@ from tactics.schedule_phase import (
 from tactics.server import TOOL_PHASES, answer, phase_refusal
 from tactics.session import CheckData, Session
 from tactics.stages.canonicalize import Targets
+from tactics.stages.categories import MoveName
 from tactics.stages.performance import Reference, program_buffers
 from tactics.stages.phases import PhaseName
 from tactics.stages.schedule import (
@@ -52,7 +53,6 @@ from tactics.wire import StressMode
 N = dace.symbol("N", dtype=dace.int64)
 T = dace.symbol("T", dtype=dace.int64)
 SIZE, STEPS = 24, 4
-MANUAL = "manual"
 #: What the agent asserts for an assumed schedule move.
 BECAUSE = "a barrier more orders more; it cannot break an order"
 
@@ -173,7 +173,7 @@ def two_gpu_kernels(host_reads: bool = False) -> dace.SDFG:
     return sdfg
 
 
-def edit(kind: str, label: str, stream: int | None = None, sync: str | None = None) -> ScheduleEdit:
+def edit(kind: MoveName, label: str, stream: int | None = None, sync: SyncScope | None = None) -> ScheduleEdit:
     return ScheduleEdit("k", kind, label, "", stream, sync)
 
 
@@ -254,7 +254,7 @@ def test_happens_before_flags_cross_stream_raw() -> None:
     sdfg = two_gpu_kernels()
     consumer = label_of(sdfg, "doall consumer")
 
-    applied = apply_edit(sdfg, edit("assign-stream", consumer, stream=1))
+    applied = apply_edit(sdfg, edit(MoveName.ASSIGN_STREAM, consumer, stream=1))
     found = check_happens_before(sdfg)
 
     assert applied is None
@@ -266,7 +266,7 @@ def test_assign_stream_refused_on_race() -> None:
     sdfg = two_gpu_kernels()
     before = check_happens_before(sdfg)
 
-    apply_edit(sdfg, edit("assign-stream", label_of(sdfg, "doall producer"), stream=2))
+    apply_edit(sdfg, edit(MoveName.ASSIGN_STREAM, label_of(sdfg, "doall producer"), stream=2))
 
     assert before == [], "every doall on stream 0, DaCe's default, races nothing"
     assert any("(B)" in v.where for v in check_happens_before(sdfg))
@@ -275,9 +275,11 @@ def test_assign_stream_refused_on_race() -> None:
 def test_happens_before_accepts_synced_streams() -> None:
     sdfg = two_gpu_kernels()
     pristine = copy.deepcopy(sdfg)
-    apply_edit(sdfg, edit("assign-stream", label_of(sdfg, "doall consumer"), stream=1))
+    apply_edit(sdfg, edit(MoveName.ASSIGN_STREAM, label_of(sdfg, "doall consumer"), stream=1))
 
-    synced = apply_edit(sdfg, edit("insert-sync", label_of(sdfg, "edge producer_map -> B"), sync="stream"))
+    synced = apply_edit(
+        sdfg, edit(MoveName.INSERT_SYNC, label_of(sdfg, "edge producer_map -> B"), sync=SyncScope.STREAM)
+    )
 
     (wait,) = [n for n in sdfg.start_block.nodes() if isinstance(n, Sync)]
     assert synced is None
@@ -288,10 +290,10 @@ def test_happens_before_accepts_synced_streams() -> None:
 
 def test_happens_before_host_read_without_wait() -> None:
     sdfg = two_gpu_kernels(host_reads=True)
-    apply_edit(sdfg, edit("assign-stream", label_of(sdfg, "doall producer"), stream=1))
+    apply_edit(sdfg, edit(MoveName.ASSIGN_STREAM, label_of(sdfg, "doall producer"), stream=1))
 
     found = check_happens_before(sdfg)
-    apply_edit(sdfg, edit("insert-sync", label_of(sdfg, "edge producer_map -> B"), sync="device"))
+    apply_edit(sdfg, edit(MoveName.INSERT_SYNC, label_of(sdfg, "edge producer_map -> B"), sync=SyncScope.DEVICE))
 
     assert [v.where for v in found] == ["producer_map -> copy B -> hostB in launch (B)"]
     assert check_happens_before(sdfg) == [], "a device wait orders the copy back after the producer"
@@ -348,11 +350,11 @@ def test_happens_before_flags_loop_carried_race_in_one_state() -> None:
 
 def test_insert_sync_then_remove_sync_roundtrip() -> None:
     sdfg = two_gpu_kernels()
-    apply_edit(sdfg, edit("assign-stream", label_of(sdfg, "doall consumer"), stream=1))
+    apply_edit(sdfg, edit(MoveName.ASSIGN_STREAM, label_of(sdfg, "doall consumer"), stream=1))
     racing = copy.deepcopy(sdfg)
-    apply_edit(sdfg, edit("insert-sync", label_of(sdfg, "edge producer_map -> B"), sync="stream"))
+    apply_edit(sdfg, edit(MoveName.INSERT_SYNC, label_of(sdfg, "edge producer_map -> B"), sync=SyncScope.STREAM))
 
-    removed = apply_edit(sdfg, edit("remove-sync", label_of(sdfg, "stream 0 sync")))
+    removed = apply_edit(sdfg, edit(MoveName.REMOVE_SYNC, label_of(sdfg, "stream 0 sync")))
 
     assert removed is None
     assert not any(isinstance(n, Sync) for n in sdfg.start_block.nodes())
@@ -518,7 +520,7 @@ def test_stress_builds_both_schedules_afresh(tmp_path: Path, monkeypatch: pytest
 
     monkeypatch.setattr(Session, "trial", kept_trial)
     (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
-    edits = (ScheduleEdit(kernel, "insert-sync", edge.labels[0], edge.current, None, "grid"),)
+    edits = (ScheduleEdit(kernel, MoveName.INSERT_SYNC, edge.labels[0], edge.current, None, SyncScope.GRID),)
 
     stress = stress_check(sut, edits, check)
 
@@ -547,7 +549,7 @@ def test_serial_digest_is_built_once_per_program(tmp_path: Path, monkeypatch: py
     sut, kernel = persistent_jacobi(tmp_path)
     check = jacobi_data()
     (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
-    edits = (ScheduleEdit(kernel, "insert-sync", edge.labels[0], edge.current, None, "grid"),)
+    edits = (ScheduleEdit(kernel, MoveName.INSERT_SYNC, edge.labels[0], edge.current, None, SyncScope.GRID),)
     stress_check(sut, edits, check)
     runs: list[int] = []
     program_runs = schedule_phase.program_runs
@@ -562,6 +564,14 @@ def test_serial_digest_is_built_once_per_program(tmp_path: Path, monkeypatch: py
 
     assert stress_check(sut, edits, check).refusal == ""
     assert runs == [1], "only the manual schedule builds again; the serial digest is kept"
+
+    # Reproducer (never remove): an applied schedule move counted as a new program and dropped the serial digest.
+    applied = apply_schedule_move(
+        sut, "insert-sync", list(edge.labels), scope=kernel, sync="grid", because=BECAUSE, check=check
+    )
+    assert applied.status is MoveStatus.APPLIED, applied.reason
+    assert stress_check(sut, edits, check).refusal == ""
+    assert runs == [1, 1, 1], "a schedule move leaves the serial schedule as it was"
 
 
 def noisy_digests(offsets: list[float]) -> Callable[..., list[str] | str]:
@@ -591,7 +601,7 @@ def noisy_digests(offsets: list[float]) -> Callable[..., list[str] | str]:
 
 def racy_edits(sut: Session, kernel: str) -> tuple[ScheduleEdit, ...]:
     (edge,) = [m for m in list_schedule_moves(sut, "insert-sync", scope=kernel) if "team_size" in m.current]
-    return (ScheduleEdit(kernel, "insert-sync", edge.labels[0], edge.current, None, "grid"),)
+    return (ScheduleEdit(kernel, MoveName.INSERT_SYNC, edge.labels[0], edge.current, None, SyncScope.GRID),)
 
 
 # Reproducer (never remove): stress compared the scheduled runs with one serial run bit for bit, so a program whose
@@ -714,7 +724,7 @@ def test_persistent_jacobi2d_needs_two_syncs_per_timestep_gpu(tmp_path: Path) ->
 def test_a_schedule_without_a_needed_barrier_is_refused_before_it_is_built(tmp_path: Path) -> None:
     sut, kernel = persistent_jacobi(tmp_path, gpu=True)
     (between,) = [m.labels[0] for m in list_schedule_moves(sut, "remove-sync", scope=kernel)][:1]
-    racy = (*sut.schedule, ScheduleEdit(kernel, "remove-sync", between, ""))
+    racy = (*sut.schedule, ScheduleEdit(kernel, MoveName.REMOVE_SYNC, between, ""))
 
     with pytest.raises(
         ValueError, match=f"kernel {kernel} is not built: its schedule races.*no grid barrier separates"

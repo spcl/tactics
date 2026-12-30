@@ -1,7 +1,5 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
-# pyright: reportInvalidTypeForm=false
 """The performance defaults: a plain ``get_performance`` only checks correctness at the small check sizes, and
 measure is asked for explicitly (``half`` at half the run's preset, ``full`` at it, as ``score`` grades)."""
 
@@ -14,18 +12,15 @@ from typing import Any, cast
 import dace
 import numpy as np
 import pytest
+from helpers import canonical_session_of, doubled
 from pydantic import ValidationError
 
-from tactics import server
+from tactics import bench_data, server
 from tactics.answer_models import OffloadReport, Performance, ProgramReport
+from tactics.bench_data import HALF_REPS, Setup
 from tactics.corpus.bench import corpus_kernel
-from tactics.server import FEEDBACK_CODEGEN, HALF_REPS, HalfBundle, Setup, timed_call
+from tactics.server import FEEDBACK_CODEGEN, timed_call
 from tactics.session import (
-    MEASURE_CORRECTNESS,
-    MEASURE_DEFAULT,
-    MEASURE_FULL,
-    MEASURE_HALF,
-    MEASURE_MODES,
     CheckData,
     Codegen,
     Session,
@@ -34,21 +29,15 @@ from tactics.session import (
 from tactics.stages.authored import AuthoredMove
 from tactics.stages.canonicalize import Targets
 from tactics.stages.performance import Reference
-from tactics.wire import TOOLS, GetPerformance, MeasureData
-
-N = dace.symbol("N", dtype=dace.int64)
-
-
-@dace.program
-def doubled(a: dace.float64[N], b: dace.float64[N]) -> None:
-    for i in dace.map[0:N]:
-        b[i] = 2.0 * a[i] + 1.0
+from tactics.wire import TOOLS, GetPerformance, Measure
 
 
 def test_measure_defaults_to_correctness_and_spells_all_three_modes() -> None:
-    assert MEASURE_DEFAULT == MEASURE_CORRECTNESS == "correctness"
-    assert MEASURE_MODES == ("correctness", "half", "full")
-    assert MEASURE_HALF == "half" and MEASURE_FULL == "full"
+    assert {mode.name: mode.value for mode in Measure} == {
+        "CORRECTNESS": "correctness",
+        "HALF": "half",
+        "FULL": "full",
+    }
     assert TOOLS["get_performance"].args is GetPerformance
     assert GetPerformance().measure == "correctness"
 
@@ -74,7 +63,7 @@ class RecordingSession(Session):
         self.calls["performance"] = (args, kwargs)
         return untimed_report()
 
-    def keep_fastest(self, report: ProgramReport, measure: MeasureData = MEASURE_FULL) -> None:
+    def keep_fastest(self, report: ProgramReport, measure: Measure = Measure.FULL) -> None:
         self.calls["keep_fastest"] = (report, measure)
 
     def correctness(self, *args: Any, **kwargs: Any) -> Performance:
@@ -88,8 +77,8 @@ def recording_stub(calls: dict[str, Any]) -> Session:
 
 # Reproducer: every layer re-checked the measure its own way (tactics/server.py parse_measure).
 def test_parse_measure_takes_the_three_spellings_and_defaults_to_correctness() -> None:
-    assert server.parse_measure({}) == MEASURE_CORRECTNESS
-    assert [server.parse_measure({"measure": mode}) for mode in MEASURE_MODES] == list(MEASURE_MODES)
+    assert server.parse_measure({}) == Measure.CORRECTNESS
+    assert [server.parse_measure({"measure": mode}) for mode in Measure] == list(Measure)
     with pytest.raises(ValueError, match="measure takes"):
         server.parse_measure({"measure": "Full"})
 
@@ -153,31 +142,25 @@ def test_a_half_call_times_once_at_half_the_sizes_with_its_own_guard(monkeypatch
     )
 
     assert calls["performance"] == ((inputs, None, HALF_REPS, FEEDBACK_CODEGEN), {"sizes": half})
-    assert calls["keep_fastest"][1] == MEASURE_HALF, "half times never compare with full ones"
+    assert calls["keep_fastest"][1] == Measure.HALF, "half times never compare with full ones"
     assert reply.performance is not None
 
 
 # Reproducer: a second half call remeasured on fresh data (tactics/server.py timed_performance, spcl/tactics#131).
 def test_a_half_call_reuses_its_bundle_instead_of_reloading(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: dict[str, Any] = {}
-    bundle: HalfBundle = ({"a": np.zeros(50)}, None, {"N": 50})
+    _, draws = stubbed_half_data(monkeypatch, {"N": 4})
+    session = recording_stub(calls)
+    session.sizes, session.check_sizes, session.half_draw = {"N": 100}, {"N": 4}, None
+    session.sdfg = cast("dace.SDFG", SimpleNamespace(free_symbols=set()))
+    setup = Setup(kernel="k", preset="L", datatype="float64", gpu=False)
 
-    def no_load(setup: Setup, session: Session) -> HalfBundle:
-        raise AssertionError("a cached half bundle is measured on, not reloaded")
+    for _ in range(2):
+        reply = timed_call(session, "get_performance", {"measure": "half"}, None, setup=setup)
+        assert calls.pop("performance") == (({}, None, HALF_REPS, FEEDBACK_CODEGEN), {"sizes": {"N": 50}})
+        assert reply.performance is not None
 
-    monkeypatch.setattr(server, "half_data", no_load)
-
-    reply = timed_call(
-        recording_stub(calls),
-        "get_performance",
-        {"measure": "half"},
-        None,
-        setup=Setup(kernel="k", preset="L", datatype="float64", gpu=False),
-        half=bundle,
-    )
-
-    assert calls["performance"] == ((bundle[0], bundle[1], HALF_REPS, FEEDBACK_CODEGEN), {"sizes": bundle[2]})
-    assert reply.performance is not None
+    assert draws == [{"N": 50}], "one draw, kept on the session and measured on again"
 
 
 # Reproducer: the full measure stopped measuring at the session's sizes (tactics/server.py timed_performance,
@@ -191,7 +174,7 @@ def test_a_full_call_times_the_programs_own_sizes_for_its_own_guard() -> None:
 
     assert calls["performance"] == ((inputs, reference), {"codegen": FEEDBACK_CODEGEN})
     assert "sizes" not in calls["performance"][1], "full measures at the session's own sizes"
-    assert calls["keep_fastest"][1] == MEASURE_FULL
+    assert calls["keep_fastest"][1] == Measure.FULL
     assert reply.performance is not None
 
 
@@ -200,16 +183,16 @@ def test_half_times_keep_their_own_fastest_version(tmp_path: Path) -> None:
     sut = doubled_session(tmp_path)
     before = sut.describe()
 
-    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), MEASURE_HALF) is None
-    assert sut.fastest is None and sut.fastest_half is not None and sut.fastest_half[0] == 10.0
+    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), Measure.HALF) is None
+    assert Measure.FULL not in sut.fastest and sut.fastest[Measure.HALF].time_us == 10.0
 
     move = sut.list_moves("tile-doall")[0]
     sut.apply_move("tile-doall", move.labels, tile_sizes=[8])
-    restored = sut.keep_fastest(ProgramReport(time_us=30.0, correct=True), MEASURE_HALF)
+    restored = sut.keep_fastest(ProgramReport(time_us=30.0, correct=True), Measure.HALF)
 
     assert restored is not None and restored.rolled_back == 1
     assert sut.describe() == before, "a slow half measure rolls back to the fastest half one"
-    assert sut.fastest is None, "half times never touch the full version"
+    assert Measure.FULL not in sut.fastest, "half times never touch the full version"
 
 
 # Reproducer: a rollback past the half version orphaned its bucket, neutering the guard (spcl/tactics#131).
@@ -217,29 +200,27 @@ def test_a_rollback_past_the_half_version_adopts_what_stands(tmp_path: Path) -> 
     sut = doubled_session(tmp_path)
     move = sut.list_moves("tile-doall")[0]
     sut.apply_move("tile-doall", move.labels, tile_sizes=[8])
-    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), MEASURE_HALF) is None
+    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), Measure.HALF) is None
     sut.undo()
 
-    assert sut.keep_fastest(ProgramReport(time_us=50.0, correct=True), MEASURE_HALF) is None
-    assert sut.fastest_half is not None and sut.fastest_half[0] == 50.0
+    assert sut.keep_fastest(ProgramReport(time_us=50.0, correct=True), Measure.HALF) is None
+    assert sut.fastest[Measure.HALF].time_us == 50.0
     assert sut.applied == [], "adopting the version that stands changes nothing"
 
 
 def test_a_correctness_and_a_full_time_leave_the_other_buckets_alone(tmp_path: Path) -> None:
     sut = doubled_session(tmp_path)
 
-    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), MEASURE_HALF) is None
-    assert sut.keep_fastest(ProgramReport(time_us=1000.0, correct=True), MEASURE_FULL) is None
-    assert sut.keep_fastest(ProgramReport(time_us=5.0, correct=True), MEASURE_CORRECTNESS) is None
+    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), Measure.HALF) is None
+    assert sut.keep_fastest(ProgramReport(time_us=1000.0, correct=True), Measure.FULL) is None
+    assert sut.keep_fastest(ProgramReport(time_us=5.0, correct=True), Measure.CORRECTNESS) is None
 
-    assert sut.fastest_half is not None and sut.fastest_half[0] == 10.0
-    assert sut.fastest is not None and sut.fastest[0] == 1000.0
+    assert sut.fastest[Measure.HALF].time_us == 10.0
+    assert sut.fastest[Measure.FULL].time_us == 1000.0
 
 
 def doubled_session(tmp_path: Path) -> Session:
-    sut = Session(doubled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": 8})
-    sut.canonicalize()
-    return sut
+    return canonical_session_of(doubled, tmp_path, {"N": 8})
 
 
 # Reproducer: the default get_performance had no correctness-only path (tactics/session.py correctness,
@@ -290,9 +271,9 @@ def test_half_sizes_are_the_benchs_scaled_sizes_and_keep_a_trip_count_at_its_val
 
     kernel = corpus_kernel(JACOBI)
     assert kernel is not None
-    half = server.half_sizes(Setup(kernel=JACOBI, preset="L", datatype="float64", gpu=False))
+    half = bench_data.half_sizes(Setup(kernel=JACOBI, preset="L", datatype="float64", gpu=False))
 
-    assert half == scaled_sizes(kernel.spec, "L", server.HALF_FACTOR).sizes
+    assert half == scaled_sizes(kernel.spec, "L", bench_data.HALF_FACTOR).sizes
     assert "TSTEPS" not in half, "a declared trip count stays at the rung's value, which the bench guarantees"
     assert half and all(size < kernel.spec.parameters["L"][name] for name, size in half.items())
 
@@ -300,16 +281,16 @@ def test_half_sizes_are_the_benchs_scaled_sizes_and_keep_a_trip_count_at_its_val
 # Reproducer: halving scaled a kernel the bench never scales (tactics/server.py halving_refusal, spcl/tactics#131).
 def test_half_sizes_refuse_with_the_benchs_reason_not_a_fallback() -> None:
     with pytest.raises(ValueError, match=r"seissol_batched_gemm is in NO_SCALE.*measure correctness only"):
-        server.half_sizes(Setup(kernel=NO_SCALE_KERNEL, preset="L", datatype="float64", gpu=False))
+        bench_data.half_sizes(Setup(kernel=NO_SCALE_KERNEL, preset="L", datatype="float64", gpu=False))
 
 
 # Reproducer: the prompts open with measure=half, which 47 kernels refuse, and nothing said so before the call
-# (tactics/server.py half_availability, spcl/tactics#135 review).
+# (tactics/bench_data.py half_availability, spcl/tactics#135 review).
 def test_half_availability_says_available_or_why_refused() -> None:
-    assert server.half_availability(Setup(kernel=JACOBI, preset="L", datatype="float64", gpu=False)) == (
+    assert bench_data.half_availability(Setup(kernel=JACOBI, preset="L", datatype="float64", gpu=False)) == (
         "measure=half: available for this kernel, at half this run's sizes"
     )
-    assert server.half_availability(
+    assert bench_data.half_availability(
         Setup(kernel=NO_SCALE_KERNEL, preset="L", datatype="float64", gpu=False)
     ).startswith("measure=half: refused for this kernel (seissol_batched_gemm is in NO_SCALE")
 
@@ -345,32 +326,31 @@ def test_a_half_rollback_restores_the_program_a_full_measure_then_measures(tmp_p
     sut = doubled_session(tmp_path)
     before = sut.describe()
 
-    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), MEASURE_HALF) is None
+    assert sut.keep_fastest(ProgramReport(time_us=10.0, correct=True), Measure.HALF) is None
     move = sut.list_moves("tile-doall")[0]
     sut.apply_move("tile-doall", move.labels, tile_sizes=[8])
     assert len(sut.applied) == 1
-    restored = sut.keep_fastest(ProgramReport(time_us=30.0, correct=True), MEASURE_HALF)
+    restored = sut.keep_fastest(ProgramReport(time_us=30.0, correct=True), Measure.HALF)
 
     assert restored is not None and restored.rolled_back == 1
     assert sut.describe() == before, "the half guard restores the program"
-    assert sut.fastest is None, "the half guard never touches the full version"
-    assert sut.keep_fastest(ProgramReport(time_us=1000.0, correct=True), MEASURE_FULL) is None
-    assert sut.fastest is not None and sut.fastest[0] == 1000.0
+    assert Measure.FULL not in sut.fastest, "the half guard never touches the full version"
+    assert sut.keep_fastest(ProgramReport(time_us=1000.0, correct=True), Measure.FULL) is None
+    assert sut.fastest[Measure.FULL].time_us == 1000.0
 
 
 def stubbed_half_data(monkeypatch: pytest.MonkeyPatch, check_sizes: dict[str, int] | None) -> tuple[Any, list[Any]]:
-    """A session stand-in and the draws :func:`server.half_data` makes on it, with the bench stubbed out."""
+    """A session stand-in and the draws :func:`bench_data.half_data` makes on it, with the bench stubbed out."""
     draws: list[Any] = []
 
     def draw(setup: Setup, sizes: dict[str, int] | None = None) -> tuple[dict[str, np.ndarray], None]:
         draws.append(sizes)
         return {}, None
 
-    monkeypatch.setattr(server, "half_sizes", lambda setup: {"N": 50})
-    monkeypatch.setattr(server, "bench_data", draw)
-    monkeypatch.setattr(server, "with_closure", lambda setup, session, drawn: drawn)
-    monkeypatch.setattr(server, "check_rung_sizes", lambda setup, session: {"N": 4})
-    monkeypatch.setattr(server, "keep_check_rung_inputs", lambda setup, session: None)
+    monkeypatch.setattr(bench_data, "half_sizes", lambda setup: {"N": 50})
+    monkeypatch.setattr(bench_data, "bench_data", draw)
+    monkeypatch.setattr(bench_data, "with_closure", lambda setup, session, drawn: drawn)
+    monkeypatch.setattr(bench_data, "keep_check_rung", lambda setup, session: setattr(session, "check_sizes", {"N": 4}))
     session = SimpleNamespace(
         sizes={"N": 100}, sdfg=SimpleNamespace(free_symbols=set()), check_sizes=check_sizes, half_draw=None
     )
@@ -378,11 +358,11 @@ def stubbed_half_data(monkeypatch: pytest.MonkeyPatch, check_sizes: dict[str, in
 
 
 # Reproducer: a first half measure left the session without check sizes, so its kernels were probed uncapped on seeded
-# inputs and minife's oracle failed the whole call (tactics/server.py half_data, T50-44).
+# inputs and minife's oracle failed the whole call (tactics/bench_data.py half_data, T50-44).
 def test_a_half_bundle_gives_a_session_without_its_data_its_check_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
     session, _ = stubbed_half_data(monkeypatch, None)
 
-    _, _, sizes = server.half_data(
+    _, _, sizes = bench_data.half_data(
         Setup(kernel="k", preset="L", datatype="float64", gpu=False), cast("Session", session)
     )
 
@@ -392,21 +372,21 @@ def test_a_half_bundle_gives_a_session_without_its_data_its_check_sizes(monkeypa
 
 def test_a_half_bundle_keeps_check_sizes_the_session_data_set(monkeypatch: pytest.MonkeyPatch) -> None:
     session, _ = stubbed_half_data(monkeypatch, {"N": 4})
-    monkeypatch.setattr(server, "check_rung_sizes", lambda setup, session: {"N": 1})
+    monkeypatch.setattr(bench_data, "keep_check_rung", lambda setup, session: setattr(session, "check_sizes", {"N": 1}))
 
-    server.half_data(Setup(kernel="k", preset="L", datatype="float64", gpu=False), cast("Session", session))
+    bench_data.half_data(Setup(kernel="k", preset="L", datatype="float64", gpu=False), cast("Session", session))
 
     assert session.check_sizes == {"N": 4}
 
 
 # Reproducer: every program change redrew the half data and ran the bench's reference again, where the check bundle
-# draws once per session (tactics/server.py half_data, roadmap W1).
+# draws once per session (tactics/bench_data.py half_data, roadmap W1).
 def test_a_half_bundle_draws_the_bench_data_once_per_session(monkeypatch: pytest.MonkeyPatch) -> None:
     session, draws = stubbed_half_data(monkeypatch, {"N": 4})
     setup = Setup(kernel="k", preset="L", datatype="float64", gpu=False)
 
-    server.half_data(setup, cast("Session", session))
-    server.half_data(setup, cast("Session", session))
+    bench_data.half_data(setup, cast("Session", session))
+    bench_data.half_data(setup, cast("Session", session))
 
     assert draws == [{"N": 50}], "one draw at the half sizes, reused for the next program"
 
@@ -477,9 +457,9 @@ def test_origins_are_listed_again_when_state_the_listing_reads_is_replaced(
     sut.origins()
     calls = counted_listings(monkeypatch)
 
-    sut.gpu_choices = dict(sut.gpu_choices)
+    sut.tune("extcall_doall0", gpu_choices={})
     sut.origins()
-    sut.kernel_modes = frozenset({("extcall_doall0", "strict-ieee")})
+    sut.tune("extcall_doall0", fp_mode="strict-ieee")
     sut.origins()
 
     assert len(calls) == 2, "a GPU choice or a kernel mode can change which moves are offered"

@@ -17,6 +17,7 @@ import pytest
 from comm_programs import residual_in_time_loop
 from dace import dtypes
 from dace.frontend.python.parser import DaceProgram
+from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
 
 from tactics.answer_models import Legality
@@ -112,6 +113,20 @@ def resummed(a: dace.float64[N], total: dace.float64[1]) -> None:
             total[0] += a[i]
         for i in dace.map[0:N]:
             a[i] = min(a[i], total[0])
+
+
+@dace.program
+def adding_products(a: dace.float64[N], c: dace.float64[N, N], one: dace.float64[N, N]) -> None:
+    lowest = np.zeros_like(a)
+    for _ in range(T):
+        for i in range(N):
+            for j in range(N):
+                for k in range(N):
+                    c[i, j] += one[i, k] * one[k, j]
+        for i in dace.map[1:N]:
+            lowest[i] = min(a[i], a[i - 1])
+        for i in dace.map[1:N]:
+            a[i] = lowest[i]
 
 
 @dace.program
@@ -310,10 +325,12 @@ def test_a_total_the_body_adds_onto_is_carried_and_keeps_its_value(tmp_path: Pat
     sut = session(summing, tmp_path)
     (loop,) = [r for r in sut.sdfg.all_control_flow_regions() if isinstance(r, LoopRegion)]
     assert list(carried(loop)) == ["a", "total"]
-    full, _ = run(sut.sdfg)
+    # Threads add up the total in any order, so its terms are multiples of 1/1024, whose sums never round
+    given = {"a": np.random.default_rng(0).integers(1, 1024, SIZE) / 1024, "total": np.array([0.5])}
+    full, _ = run(sut.sdfg, **given)
 
     reason = exit_loop(sut)
-    early, stopped = run(sut.sdfg)
+    early, stopped = run(sut.sdfg, **given)
 
     assert "proven" in reason, reason
     assert stopped == ITERATIONS
@@ -325,6 +342,33 @@ def test_a_total_the_body_starts_over_is_not_carried() -> None:
     (loop,) = [r for r in sdfg.all_control_flow_regions() if isinstance(r, LoopRegion)]
 
     assert list(carried(loop)) == ["a"]
+
+
+# Reproducer (never remove): canonicalize lifts the product to a contraction with beta 1, which adds onto c without a
+# read edge, so the exit was proven without c and c lost all but the first products
+def test_a_total_a_contraction_adds_onto_is_carried_and_keeps_its_value(tmp_path: Path) -> None:
+    sut = session(adding_products, tmp_path)
+    ones = np.ones((SIZE, SIZE))
+    given = {"c": np.zeros((SIZE, SIZE)), "one": ones}
+    full, _ = run(sut.sdfg, **given)
+
+    reason = exit_loop(sut)
+    early, stopped = run(sut.sdfg, **given)
+
+    assert "proven" in reason and "c" in reason.split("watching")[1], reason
+    assert stopped == ITERATIONS
+    assert_bitwise(early, full)
+
+
+# Reproducer (never remove): the kernel of that contraction names c as an output only, which hid the addition again
+def test_a_total_a_kernel_adds_onto_is_carried(tmp_path: Path) -> None:
+    sut = session(adding_products, tmp_path)
+    rows = sut.row_index().items()
+    (call,) = [label for label, (obj, _) in rows if isinstance(obj, nodes.LibraryNode) and obj.folds_onto_output()]
+    assert sut.set_scope([call]).status is MoveStatus.APPLIED
+    (loop,) = [region for region in sut.sdfg.all_control_flow_regions() if isinstance(region, LoopRegion)]
+
+    assert "c" in carried(loop)
 
 
 def hand_loop(update: str = "t = t + 1") -> tuple[dace.SDFG, LoopRegion]:
@@ -352,6 +396,17 @@ def test_a_counter_read_on_an_interstate_edge_is_not_proven() -> None:
     sdfg, loop = hand_loop()
     sdfg.add_symbol("k", dace.int64)
     loop.add_state_after(loop.start_block, "next", assignments={"k": "t"})
+
+    assert exit_of(loop).unproven() == "the body reads the loop counter t"
+
+
+# Reproducer (never remove): DaCe names no loop counter among the symbols of a C++ tasklet, so the exit was proven
+def test_a_counter_read_in_a_cpp_tasklet_is_not_proven() -> None:
+    sdfg, loop = hand_loop()
+    sdfg.add_array("last", [1], dace.float64)
+    state = loop.add_state_after(loop.start_block, "cpp")
+    task = state.add_tasklet("keep", {}, {"_out"}, "_out = t;", language=dtypes.Language.CPP)
+    state.add_edge(task, "_out", state.add_write("last"), None, dace.Memlet("last[0]"))
 
     assert exit_of(loop).unproven() == "the body reads the loop counter t"
 
@@ -472,7 +527,7 @@ def test_a_loop_with_the_exit_is_costed_at_all_its_iterations(tmp_path: Path) ->
     (body,) = [r for r in sut.sdfg.nodes() if isinstance(r, LoopRegion)]
 
     assert body.has_break
-    assert "no work or depth" not in sut.metrics(loop_labels(sut)[0])
+    assert "no work or depth" not in sut.work_depth([loop_labels(sut)[0]])
 
 
 def test_rollback_takes_the_exit_back(tmp_path: Path) -> None:

@@ -11,12 +11,15 @@ import dace
 import numpy as np
 import pytest
 from bench_run import SetConfig
+from dace.frontend.python.parser import DaceProgram
+from helpers import canonical_session_of
 from relayout.ops import Unzip
 
 from tactics.records import MoveStatus
 from tactics.session import Codegen, Session
+from tactics.stages.categories import MoveName
 from tactics.stages.finalize import BenchTarget
-from tactics.stages.layout import COMPLEX_TO_REAL, RELAYOUT, logical_outputs
+from tactics.stages.layout import logical_outputs
 from tactics.stages.performance import Reference
 
 M = dace.symbol("M", dace.int64, positive=True)
@@ -53,13 +56,6 @@ def elementwise(  # noqa: N803
 @dace.program
 def spectrum(A: dace.complex128[N], B: dace.complex128[N]) -> None:  # noqa: N803
     B[:] = np.fft.fft(A)
-
-
-def session(program: object, tmp_path: Path, name: str = "") -> Session:
-    sdfg = program.to_sdfg(simplify=True)  # type: ignore[attr-defined]
-    sut = Session(sdfg, work_dir=str(tmp_path / name), sizes=SIZES)
-    sut.canonicalize()
-    return sut
 
 
 def draw(shape: tuple[int, ...], seed: int) -> np.ndarray:
@@ -105,13 +101,13 @@ def complex_containers(sut: Session) -> list[str]:
 
 @pytest.mark.parametrize(("program", "data"), [(products, product_data), (elementwise, elementwise_data)])
 def test_complex_data_becomes_real_parts_and_the_program_stays_correct(
-    program: object, data: Callable[[], tuple[dict[str, np.ndarray], Reference]], tmp_path: Path
+    program: DaceProgram, data: Callable[[], tuple[dict[str, np.ndarray], Reference]], tmp_path: Path
 ) -> None:
-    sut = session(program, tmp_path)
+    sut = canonical_session_of(program, tmp_path, SIZES)
     arguments = set(sut.sdfg.arglist())
-    assert [m.kind for m in sut.list_moves(COMPLEX_TO_REAL)] == [COMPLEX_TO_REAL]
+    assert [m.kind for m in sut.list_moves(MoveName.COMPLEX_TO_REAL)] == [MoveName.COMPLEX_TO_REAL]
 
-    result = sut.apply_move(COMPLEX_TO_REAL, [])
+    result = sut.apply_move(MoveName.COMPLEX_TO_REAL, [])
 
     assert (result.status, result.reason) == (MoveStatus.APPLIED, "complex data stored as real parts"), result
     # no bench: the call keeps its arguments, which the program copies into their parts and back
@@ -121,19 +117,19 @@ def test_complex_data_becomes_real_parts_and_the_program_stays_correct(
 
 
 def test_what_has_no_split_form_is_refused_by_name_and_nothing_changes(tmp_path: Path) -> None:
-    sut = session(spectrum, tmp_path)
+    sut = canonical_session_of(spectrum, tmp_path, SIZES)
     before = sut.sdfg.hash_sdfg()
 
-    refused = sut.apply_move(COMPLEX_TO_REAL, [])
+    refused = sut.apply_move(MoveName.COMPLEX_TO_REAL, [])
 
     assert refused.status is MoveStatus.ILLEGAL and "(FFT)" in refused.reason, refused
     assert sut.sdfg.hash_sdfg() == before and sut.applied == []
 
 
 def test_rollback_brings_the_complex_program_back(tmp_path: Path) -> None:
-    sut = session(products, tmp_path)
+    sut = canonical_session_of(products, tmp_path, SIZES)
     before = sorted(complex_containers(sut))
-    sut.apply_move(COMPLEX_TO_REAL, [])
+    sut.apply_move(MoveName.COMPLEX_TO_REAL, [])
 
     sut.apply_move("rollback", [])
 
@@ -143,7 +139,7 @@ def test_rollback_brings_the_complex_program_back(tmp_path: Path) -> None:
 
 def bench_session(tmp_path: Path) -> Session:
     """A session of :func:`products` the judge checks requests for as a bench kernel with arguments of those types."""
-    sut = session(products, tmp_path)
+    sut = canonical_session_of(products, tmp_path, SIZES)
     sut.bench = BenchTarget("omen_batched_gemm", "float64", gpu=False, names={"A": "Gb", "B": "Hb", "C": "out"})
     return sut
 
@@ -152,14 +148,16 @@ def test_arguments_the_judge_takes_an_unzip_of_are_passed_as_two_arrays(tmp_path
     run_config({"requests.allow": ["layout"]})
     sut = bench_session(tmp_path)
 
-    result = sut.apply_move(COMPLEX_TO_REAL, [])
+    result = sut.apply_move(MoveName.COMPLEX_TO_REAL, [])
 
     assert result.status is MoveStatus.APPLIED, result
     split = {Unzip(name, (f"{name}_re", f"{name}_im")) for name in ("A", "B", "C")}
     assert split <= set(sut.layout)
     assert {"A_re", "A_im", "B_re", "B_im", "C_re", "C_im", "R"} <= set(sut.sdfg.arglist())
     assert_correct(sut, *product_data())
-    refused = sut.apply_move(RELAYOUT, [], operation={"action": "permute", "array": "R", "order": ["i1", "i0"]})
+    refused = sut.apply_move(
+        MoveName.RELAYOUT, [], operation={"action": "permute", "array": "R", "order": ["i1", "i0"]}
+    )
     assert refused.status is MoveStatus.ILLEGAL and "complex-to-real" in refused.reason, refused
 
 
@@ -167,7 +165,7 @@ def test_arguments_stay_complex_where_the_setup_allows_no_layout_request(tmp_pat
     run_config({"requests.allow": []})
     sut = bench_session(tmp_path)
 
-    result = sut.apply_move(COMPLEX_TO_REAL, [])
+    result = sut.apply_move(MoveName.COMPLEX_TO_REAL, [])
 
     assert result.status is MoveStatus.APPLIED, result
     assert sut.layout == () and {"A", "B", "C", "D"} <= set(sut.sdfg.arglist())

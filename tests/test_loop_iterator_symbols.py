@@ -19,8 +19,9 @@ import sympy
 from dace.sdfg.state import LoopRegion
 from dace.symbolic_facts import Relation, RelationKind
 from dace.transformation.passes.analysis import loop_analysis
+from helpers import compile_linked_program
 
-from tactics.build.sdfg import compile_linked_program, generate_program
+from tactics.build.sdfg import generate_program
 from tactics.ir.extract import find_state_of_node, iterator_range
 from tactics.ir.loops import enclosing_loops, loop_symbol_values
 from tactics.session import Session

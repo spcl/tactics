@@ -4,9 +4,8 @@
 User moves
 ==========
 
-A user move packages a DaCe ``PatternTransformation`` in a catalogue directory. Tactics exposes it as
-``authored``: ``list_moves`` matches it via DaCe's pattern matcher, ``apply_move`` runs ``can_be_applied`` and
-applies it, and the oracle verifies the result.
+A user move is a DaCe ``PatternTransformation`` in a catalogue folder. ``list_moves`` finds its sites with DaCe's
+pattern matcher. ``apply_move`` runs ``can_be_applied`` and applies it. The oracle checks the result.
 
 Catalogue entry
 ---------------
@@ -24,9 +23,11 @@ Create ``<catalogue>/<kind>/move.py``:
 Loading and testing locally
 ---------------------------
 
-Set ``TACTICS_CATALOGUE=<folder>`` in a packet's ``env`` (forwarded via MCP ``_meta`` and locked on the first call;
-broken entries raise ``CatalogueError``). The files run in the judge, so the judge's own environment must name a parent
-folder in ``TACTICS_CATALOGUE_ROOT``: it refuses every other folder. Or load directly in Python:
+Set ``TACTICS_CATALOGUE=<folder>`` in the ``env`` of a packet. The first call fixes it. A broken entry, a missing folder
+or an entry with the name of a built-in move raises ``CatalogueError``. The files run inside the judge. The judge
+therefore accepts only folders under its own ``TACTICS_CATALOGUE_ROOT``.
+
+Or load the folder in Python:
 
 .. code-block:: python
 
@@ -41,9 +42,9 @@ folder in ``TACTICS_CATALOGUE_ROOT``: it refuses every other folder. Or load dir
 Workflow from transformation requests
 -------------------------------------
 
-1. Episodes record ``request_transformation`` calls in ``requests-<episode>@<kernel>.jsonl``.
-2. ``scripts/cluster_requests.py <run-folder> --out clusters.json`` groups structurally equivalent requests.
-3. Author ``<folder>/<kind>/move.py`` for a cluster.
-4. Validate with ``scripts/gate_authored_move.py <folder>/<kind> --examples <pairs>`` (tests cluster examples, corpus
-   matches against references, and the unit suite).
-5. Point ``TACTICS_CATALOGUE`` at ``<folder>`` for subsequent runs.
+1. An episode records each ``request_transformation`` in ``requests-<episode>@<kernel>.jsonl``.
+2. ``scripts/cluster_requests.py <run-folder> --out clusters.json`` groups requests with the same structure.
+3. Write ``<folder>/<kind>/move.py`` for a cluster.
+4. Check it with ``scripts/gate_authored_move.py <folder>/<kind> --examples <pairs>``. The gate tests the examples, the
+   matches in the corpus and the unit suite.
+5. Point ``TACTICS_CATALOGUE`` at ``<folder>`` for the next runs.

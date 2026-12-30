@@ -4,42 +4,43 @@
 Build and runtime linking
 =========================
 
-``tactics/build/`` compiles programs and kernels with explicit compilers, flags, and runtimes, invoking kernels through
-``ctypes`` to avoid ``CompiledSDFG`` marshaling overhead during timing.
+``tactics/build/`` compiles programs and kernels with explicit compilers, flags and runtimes. It calls kernels
+through ``ctypes``. The timing therefore excludes the argument handling of ``CompiledSDFG``.
 
 Program and kernel builds
 -------------------------
 
-- **Whole programs** (``compile_linked_program``): builds via DaCe's CMake with LLVM ``libomp`` as the sole OpenMP
-  runtime and binds ``__dace_init_*``, ``__program_*``, and ``__dace_exit_*`` (``BuiltSDFG``).
-- **Kernel archives** (``build_archive``): compiles each kernel's CPF unit into its own static archive ``lib<kernel>.a``
-  (linked by ``ExternalCall``) plus a ``--whole-archive`` shared library for standalone ``ctypes`` validation and
-  timing. Separate archives prevent DaCe's flag sorting from dropping object members.
+- **Whole programs** (``build_linked_program``). DaCe's CMake builds them with LLVM ``libomp`` as the only OpenMP
+  runtime. ``BuiltSDFG`` binds ``__dace_init_*``, ``__program_*`` and ``__dace_exit_*``.
+- **Kernel archives** (``build_archive``). Each kernel becomes a static archive ``lib<kernel>.a``, which the program
+  links. A shared library of the same kernel serves checks and timing. Separate archives keep DaCe's flag sorting
+  from dropping objects.
 
 Register arrays
 ---------------
 
-On CPU, register-bound and scope-lived arrays inside maps are pinned to ``Register(force=True)``
-(``force_register_arrays``) so they stay stack-allocated instead of heap-allocated per call. GPU builds select DaCe's
-``experimental`` CUDA codegen so ``MoveArrayOutOfKernel`` hoists symbolic-size per-thread arrays to global memory.
+On the CPU, Tactics keeps register-bound and scope-lived arrays of a map on the stack. This avoids a heap allocation
+per call. GPU builds use DaCe's ``experimental`` CUDA code generator. It moves per-thread arrays of symbolic size
+to global memory.
 
 Process isolation
 -----------------
 
-- **CPU** (``run_isolated`` in ``isolation.py``): executes generated code in a forked child under a wall-clock timeout,
-  returning a validated pydantic ``Result`` or ``Failure``. ``pause_openmp_pools`` shuts down active OpenMP pools before
-  ``os.fork()``.
-- **GPU** (``run_spawned``): executes in a freshly spawned interpreter because CUDA/HIP contexts do not survive fork.
+Generated code never runs in the session process.
+
+- **CPU** (``run_isolated``): a forked child with a time limit. Tactics stops the OpenMP thread pools before the fork.
+- **GPU** (``run_spawned``): a new interpreter, because a CUDA or HIP context does not survive a fork.
+
+A child returns a validated ``Result`` or ``Failure``.
 
 Runtime libraries (Linux)
 -------------------------
 
-All links pass ``-Wl,--as-needed`` and link required runtimes explicitly:
+Every link passes ``-Wl,--as-needed`` and names its runtimes.
 
-- **OpenMP**: LLVM ``libomp`` is used across GNU (``GOMP_*``), LLVM, and oneAPI (``__kmpc_*``) so all compilers share
-  one thread pool. Discovered via compiler/LLVM driver, ``llvm-config``, ``LD_LIBRARY_PATH``, or ``LIBRARY_PATH``;
-  missing ``libomp`` raises ``LookupError``.
-- **Vendor libraries**: top-level library nodes refuse silent fallback to serial ``pure`` loops
-  (``SilentPureLowering``). CPU tensor transposes require HPTT (``scripts/setup_hptt.sh``, ``HPTT_ROOT``); BLAS nodes
-  require OpenBLAS (``scripts/setup_apt.sh`` or ``CPATH``/``LIBRARY_PATH``/``LD_LIBRARY_PATH``).
-- **CUDA / HIP**: GPU kernels link the device runtime from the active compiler toolchain.
+- **OpenMP.** GNU, LLVM and oneAPI code all use LLVM ``libomp``, so they share one thread pool. Tactics asks the
+  compiler, then ``llvm-config``, ``LD_LIBRARY_PATH`` and ``LIBRARY_PATH``.
+- **Vendor libraries.** A top-level library node never falls back to serial loops silently. CPU tensor transposes
+  need HPTT (``scripts/setup_hptt.sh``, ``HPTT_ROOT``). BLAS nodes need OpenBLAS (``scripts/setup_apt.sh``, or
+  ``CPATH``, ``LIBRARY_PATH`` and ``LD_LIBRARY_PATH``).
+- **CUDA and HIP.** GPU kernels link the device runtime of their own compiler.

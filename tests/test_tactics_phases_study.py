@@ -10,6 +10,7 @@ from types import ModuleType
 from typing import Any, cast
 
 import pytest
+import yaml
 from hpcagent_agent import judge_mcp, prompt_blocks
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import packets, prompt_build
@@ -20,11 +21,12 @@ from hpcagent_bench.vocabulary import PACKETS
 
 from tactics import wire
 from tactics.answer_models import Device
+from tactics.build.toolchain import Backend
 from tactics.paths import REPO_ROOT
 from tactics.run_settings import RunSettings
 from tactics.server import kind_phases, kinds_offered
 from tactics.stages.categories import MOVES
-from tactics.stages.moves import MOVE_SHAPES
+from tactics.stages.moves import SPECS
 from tactics.stages.phases import AUTO_PHASE_ORDER, PhaseName
 
 GUIDES_DIR = REPO_ROOT / "plugin" / "tactics" / "guides"
@@ -32,9 +34,9 @@ GUIDES_DIR = REPO_ROOT / "plugin" / "tactics" / "guides"
 
 @pytest.fixture(scope="module")
 def plugin_answers(tactics_plugin: tuple[Plugin, ...]) -> ModuleType:
-    from hpcagent_bench_plugins.tactics import answers
+    from hpcagent_bench_plugins.tactics import judge_answers
 
-    return answers
+    return judge_answers
 
 
 def test_the_cpu_structured_packet_runs_structured_moves_only(
@@ -141,7 +143,7 @@ def test_a_missing_study_folder_raises(
 
 
 # Reproducer (never remove): a study folder without a phase's guide showed the shipped guide in its place
-# (plugin/tactics/answers.py guide_text).
+# (plugin/tactics/judge_answers.py guide_text).
 def test_a_study_without_a_phase_guide_raises(
     plugin_answers: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -235,7 +237,7 @@ def test_the_judge_reads_no_tool_texts_from_outside_the_plugin(
 
 # Reproducer (never remove): a call could name any folder of the judge, which returned its <phase>.md to the agent.
 def test_phase_guides_outside_the_plugin_are_refused(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> None:
-    from hpcagent_bench_plugins.tactics.answers import guide_text
+    from hpcagent_bench_plugins.tactics.judge_answers import guide_text
 
     (tmp_path / "scopes.md").write_text("held out", encoding="utf-8")
 
@@ -255,8 +257,18 @@ def test_an_unknown_tactics_variable_is_refused_by_name(tactics_plugin: tuple[Pl
             agent_tools.check_environment(packet_env(name))
 
 
+def test_both_transports_carry_the_same_packet_settings(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench_plugins.tactics.tools import tactics as agent_tools
+
+    manifest = yaml.safe_load((REPO_ROOT / "plugin" / "tactics" / "plugin.yaml").read_text(encoding="utf-8"))
+    meta = manifest["judge_mcp"]["meta"]
+    assert agent_tools.PACKET_SETTINGS.items() <= meta.items()
+    assert meta.keys() <= wire.IDENTITY
+    assert {variable for variable in meta.values() if variable.startswith("TACTICS_")} <= agent_tools.KNOWN_ENV
+
+
 def test_study_guides_reach_advance_phase(tactics_plugin: tuple[Plugin, ...], monkeypatch: pytest.MonkeyPatch) -> None:
-    from hpcagent_bench_plugins.tactics.answers import PHASE_GUIDES_ENV
+    from hpcagent_bench_plugins.tactics.judge_answers import PHASE_GUIDES_ENV
     from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
 
     monkeypatch.delenv(wire.TOOL_TEXTS_ENV, raising=False)
@@ -446,7 +458,7 @@ def test_every_tactics_study_packet_disables_numerics_and_communication_moves(
 
 def kinds_named(text: str) -> set[str]:
     """The move kinds ``text`` names in backticks or at the start of a line, as the skill page does."""
-    return {kind for kind in MOVE_SHAPES if f"`{kind}`" in text or f"\n{kind}(" in text}
+    return {kind for kind in SPECS if f"`{kind}`" in text or f"\n{kind}(" in text}
 
 
 # Reproducer (never remove): the arm 2 and arm 3 pages and list_move_kinds offered the kinds of phases the arm does
@@ -464,7 +476,7 @@ def test_a_study_arm_prompt_names_the_kinds_its_session_lists_and_no_other(
             RunSettings.model_validate({"disabled": env["TACTICS_DISABLED_MOVES"].split(",")}).disabled,
             gpu,
             phases,
-            "hip",
+            Backend.HIP,
         )
     }
     agent, task = arm_texts(tactics_plugin, packet)

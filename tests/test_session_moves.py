@@ -24,13 +24,22 @@ from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, LoopRegion, SDFG
 from dace.sdfg.utils import set_nested_sdfg_parent_references
 from dace.transformation.helpers import nest_state_subgraph
 from dace.transformation.passes.canonicalize.guards import hoist_map_invariant_guards
-from helpers import apply_listed, assert_same_values, canonicalize_unfused, listed_move, session_and_reference
+from helpers import (
+    apply_listed,
+    assert_same_values,
+    canonicalize_unfused,
+    listed_move,
+    scatter,
+    session_and_reference,
+    vertical_pair,
+)
 
 from tactics.answer_models import MoveResult
 from tactics.ir.names import normalize_labels, top_level_map_entries
 from tactics.records import MoveStatus, Refusal
 from tactics.session import Session
-from tactics.stages.moves import guarded_doalls, state_of_map
+from tactics.stages.moves import guarded_doalls
+from tactics.stages.rewrite import state_of_map
 
 N = dace.symbol("N", dtype=dace.int64)
 T = dace.symbol("T", dtype=dace.int64)
@@ -69,15 +78,6 @@ def read_ahead(a: dace.float64[N], b: dace.float64[N]) -> None:
         a[i] = a[i - 1] + 1.0
     for i in range(1, N - 1):
         b[i] = b[i - 1] + a[i + 1]
-
-
-@dace.program
-def vertical_pair(A: dace.float64[N], B: dace.float64[N], C: dace.float64[N]) -> None:
-    tmp = np.empty_like(A)
-    for i in dace.map[0:N]:
-        tmp[i] = A[i] + B[i]
-    for i in dace.map[0:N]:
-        C[i] = tmp[i] * 2.0
 
 
 @dace.program
@@ -311,15 +311,6 @@ def loops(sdfg: dace.SDFG) -> list[LoopRegion]:
     ]
 
 
-def conditionals(sdfg: dace.SDFG) -> list[ConditionalBlock]:
-    return [
-        b
-        for cfg in sdfg.all_control_flow_regions(recursive=True)
-        for b in cfg.nodes()
-        if isinstance(b, ConditionalBlock)
-    ]
-
-
 def top_level_maps(sdfg: dace.SDFG) -> list[nodes.MapEntry]:
     return [entry for state in sdfg.states() for entry in top_level_map_entries(state)]
 
@@ -495,8 +486,8 @@ def test_a_map_fusion_inside_a_nested_sdfg_is_listed_and_applies() -> None:
 def test_map_fusion_fuses_in_place_on_the_fly_and_two_reductions_into_one_map(
     program: DaceProgram, fusion: str
 ) -> None:
-    """In place: the first map updates the array the second reads. On the fly: the second reads a window of the
-    first's output, recomputed per element. Two reductions: two nested bodies, each leaving through ``-wcr->``."""
+    """In place: the second map reads the updated array. On the fly: it recomputes a window of the first output. Two
+    reductions: two nested bodies with ``-wcr->``."""
     sut, reference = session_and_reference(program)
     canonicalize_unfused(sut)
 
@@ -859,8 +850,8 @@ def test_map_loop_interchange_of_a_loop_whose_bound_reads_the_map_parameter_is_i
 
 
 def test_the_loop_moves_out_of_the_point_map_of_a_tile_and_stays_inside_the_tile_map() -> None:
-    """A tile's point map sits inside the tile map, so MapLoopInterchange cannot split its state; the move nests the
-    point map first. Result: tile doall, then the loop, then the point doall (tsvc_2_s233, fuse_physics_into_scan)."""
+    """MapLoopInterchange cannot split the state of a point map inside a tile map, so the move nests the point map
+    first."""
     sut, reference = session_and_reference(map_loop)
     (entry,) = top_level_maps(sut.sdfg)
     assert sut.apply_move("tile-doall", [entry.map.label], [4]).status is MoveStatus.APPLIED
@@ -986,7 +977,7 @@ def counted_program_copies(monkeypatch: pytest.MonkeyPatch, program: dace.SDFG) 
             copies.append(1)
         return original(value, memo)
 
-    monkeypatch.setattr("tactics.stages.moves.copy.deepcopy", counted)
+    monkeypatch.setattr("tactics.stages.rewrite.copy.deepcopy", counted)
     return copies
 
 
@@ -1023,10 +1014,7 @@ def test_a_guarded_doall_is_listed_exactly_when_a_full_trial_hoists_it(program: 
         entry, state = rows[0]
         assert state is not None, "a guarded doall is a node of a state"
         trial = copy.deepcopy(state.sdfg.root_sdfg)
-        trial_state = state_of_map(trial, entry.map.label)
-        (trial_entry,) = [
-            n for n in trial_state.nodes() if isinstance(n, nodes.MapEntry) and n.map.label == entry.map.label
-        ]
+        trial_state, trial_entry = state_of_map(trial, entry.map.label)
         hoists = bool(hoist_map_invariant_guards(trial_state.sdfg, target=trial_entry))
 
         assert ((entry.map.label,) in listed) == hoists, entry.map.label
@@ -1061,8 +1049,8 @@ def species_sedimentation(q: dace.float64[NLEV, N, NSPEC], pr: dace.float64[N]) 
 
 
 def test_the_canonical_form_splits_the_column_map_into_two_maps_each_with_its_own_nested_body() -> None:
-    """Exact distribution splits the column map around its level-loop nest in canonicalize: both maps in one state,
-    every map body one nested SDFG with no write-conflict resolution inside it, and nothing left to cut."""
+    """Canonicalization splits the column map around its level loop: two maps, each with one nested body and nothing
+    left to cut."""
     sut, _ = session_and_reference(species_sedimentation)
 
     canonicalize_unfused(sut)
@@ -1079,8 +1067,8 @@ def test_the_canonical_form_splits_the_column_map_into_two_maps_each_with_its_ow
 
 # Reproducer: level loop stuck innermost under a column map (#29, species_sedimentation)
 def test_a_level_loop_under_a_column_map_moves_out_of_the_canonical_form() -> None:
-    """#29: the level loop under the column map stayed innermost. The canonical form splits the map around the loop,
-    so the loop-map interchange applies (DaCe had called a scalar the canonical form reads twice loop-carried)."""
+    """#29: the level loop under a column map stayed innermost. The canonical form splits the map, so the interchange
+    applies."""
     sut, reference = session_and_reference(species_sedimentation)
     canonicalize_unfused(sut)
 
@@ -1153,15 +1141,6 @@ def test_doalls_whose_columns_cross_are_not_offered_and_nothing_changes() -> Non
     assert sut.list_moves("interchange-for-doall") == []
     assert result.status is MoveStatus.ILLEGAL and "MoveLoopIntoMap" in result.reason, result
     assert digest(sut.sdfg) == before
-
-
-def test_a_map_that_is_not_inside_the_loop_is_not_a_target() -> None:
-    sut = Session(sweep_two_maps.to_sdfg(simplify=True))
-    (loop,) = loops(sut.sdfg)
-
-    result = sut.apply_move("interchange-for-doall", [loop.label, "doall_nowhere"])
-
-    assert result.status is not MoveStatus.APPLIED, result
 
 
 # doall-to-for, for-fusion of loops that hold doalls, dead writes after doall-fusion (the route of
@@ -1258,12 +1237,6 @@ def test_for_to_doall_on_a_recurrence_is_refused_with_the_compilers_reason() -> 
     assert (result.status, result.refusal) == (MoveStatus.ILLEGAL, Refusal.DEPENDENCE), result
     assert result.reason.startswith(f"blocked by LoopToMap: {loop.label}: ")
     assert digest(sut.sdfg) == before
-
-
-@dace.program
-def scatter(perm: dace.int64[N], x: dace.float64[N], out: dace.float64[N]) -> None:
-    for i in range(N):
-        out[perm[i]] = x[i] * 2.0
 
 
 def test_forced_for_to_doall_makes_a_scatter_through_a_permutation_a_doall_and_warns() -> None:

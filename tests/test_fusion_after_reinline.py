@@ -13,11 +13,10 @@ import dace
 import numpy as np
 from dace import SDFG
 from dace.libraries.standard.nodes.external_call import ExternalCall
-from helpers import fission_to_fixpoint
+from helpers import fission_to_fixpoint, lower_nests_to_external_call
 
 from tactics.ir.extract import Boundary
 from tactics.stages.canonicalize import Targets, canonicalize, fuse_and_finish
-from tactics.stages.scopes import lower_nests_to_external_call
 
 N = dace.symbol("N")
 

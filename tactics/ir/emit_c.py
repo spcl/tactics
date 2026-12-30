@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from typing import cast
 
 import dace
-from dace import dtypes, subsets, symbolic
+from dace import dtypes, subsets
 from dace.codegen import cppunparse
 from dace.codegen.common import sym2cpp
 from dace.codegen.cppunparse import py2cpp
@@ -26,8 +26,9 @@ from dace.sdfg.state import (
     LoopRegion,
     SDFGState,
 )
+from dace.transformation.passes.analysis.loop_analysis import innermost_loop
 
-from tactics.ir.names import in_order, ordered_scope_children
+from tactics.ir.names import in_order, ordered_scope_children, passes_through
 
 __all__ = ["body_c"]
 
@@ -156,11 +157,6 @@ def indent(lines: list[str]) -> list[str]:
     return [INDENT + line for line in lines]
 
 
-def passes_through(name: str, value: object) -> bool:
-    """Whether a symbol mapping entry hands the nest the outer ``name`` unchanged."""
-    return bool(name == symbolic.symstr(symbolic.pystr_to_symbolic(value)))
-
-
 def nested_binding_lines(node: nodes.NestedSDFG) -> list[str]:
     """The nest's symbol bindings as C assignments, so the body it prints refers to bound names."""
     lines: list[str] = []
@@ -168,14 +164,6 @@ def nested_binding_lines(node: nodes.NestedSDFG) -> list[str]:
         if not passes_through(str(inner), outer):
             lines.append(f"{inner} = {sym2cpp(outer)};")
     return lines
-
-
-def enclosing_loop(block: ControlFlowBlock) -> LoopRegion | None:
-    """The loop a ``break`` or ``continue`` in ``block`` targets, within its SDFG."""
-    region = block.parent_graph
-    while region is not None and not isinstance(region, (LoopRegion, dace.SDFG)):
-        region = region.parent_graph
-    return region if isinstance(region, LoopRegion) else None
 
 
 def inverted_loop_body(block: LoopRegion, body: list[str], cond: str) -> list[str]:
@@ -196,7 +184,7 @@ def loop_c(block: LoopRegion) -> list[str]:
     if not block.inverted:
         return [f"for ({init}; {cond}; {step}) {{", *indent(body), "}"]
     continues = any(
-        isinstance(inner, ContinueBlock) and enclosing_loop(inner) is block for inner in block.all_control_flow_blocks()
+        isinstance(inner, ContinueBlock) and innermost_loop(inner) is block for inner in block.all_control_flow_blocks()
     )
     if continues:
         raise ValueError(f"do-while loop {block.label} holds a continue, which would skip its exit test")

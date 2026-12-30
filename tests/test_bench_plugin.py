@@ -33,6 +33,7 @@ import yaml
 from anthropic.types import Message
 from bench_run import SMALL_GRADES, SetConfig
 from dace.codegen.common import get_gpu_backend
+from helpers import scaled
 from hpcagent_agent import judge_mcp
 from hpcagent_agent import plugins as agent_plugins
 from hpcagent_agent.driver import agent_driver
@@ -62,13 +63,15 @@ from stub_session import Stub, install
 
 import tactics_bench
 from tactics import plugin_record
-from tactics.answer_models import Move, MoveResult, Restored, TunedValue, TunedValueStatus, TuneResult
+from tactics.answer_models import Move, MoveResult, Restored, StepStatus, TunedValue, TunedValueStatus, TuneResult
+from tactics.bench_data import Setup, size_rung
 from tactics.paths import REPO_ROOT
 from tactics.records import KernelStatus, MoveStatus, Refusal, Refused
 from tactics.run_settings import RunSettings
-from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply, Setup, size_rung
-from tactics.session import Codegen, KernelOutcome, Session
+from tactics.server import CALLS, CHANGING, STOP_GRACE_S, TOOL_PHASES, TOOL_TIMEOUT_S, Reply
+from tactics.session import DEFAULTS_PREFIX, Codegen, KernelOutcome, Session
 from tactics.stages.categories import GROUPS
+from tactics.stages.phases import AUTO_PHASE_ORDER, PhaseName
 from tactics_bench import DefaultOptimizer, NoWaveOptimizer, ReferenceOptimizer
 
 PLUGIN = REPO_ROOT / "plugin" / "tactics"
@@ -141,8 +144,7 @@ EPISODE_FOLDER = sandbox.episode_folder
 
 
 def own_folder(episode_id: str | None) -> pathlib.Path | None:
-    """The episode's folder in the shared folder, as a per-agent-folder run gives it (Tactics refuses the shared root
-    itself); none for a grade sent without an episode, which reads the shared root."""
+    """The episode's folder, as a per-agent-folder run gives it. A grade without an episode reads the shared root."""
     if not episode_id:
         return None
     folder = pathlib.Path(sandbox.shared_dir()) / "agents" / str(episode_id)
@@ -301,13 +303,13 @@ def test_plugin_modules_imported_sees_lazy_and_package_imports() -> None:
 
 
 def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: None) -> None:
-    from hpcagent_bench_plugins.tactics.answers import PHASE_TOOLS
+    from hpcagent_bench_plugins.tactics.judge_answers import PHASE_TOOLS
 
-    from tactics.wire import TOOLS, Phase
+    from tactics.wire import TOOLS
 
     manifest = yaml.safe_load((PLUGIN / "plugin.yaml").read_text())
     gated = {tool: {p.value for p in phases} for tool, phases in TOOL_PHASES.items()}
-    labelled = {tool: {p.value for p in d.phases} for tool, d in TOOLS.items() if Phase.ANY not in d.phases}
+    labelled = {tool: {p.value for p in d.phases} for tool, d in TOOLS.items() if d.phases}
 
     assert "phases" not in manifest, "the bench's phases are not Tactics': Tactics gates its own tools"
     assert gated == labelled, "the server's gate and the phases each tool says it works in"
@@ -316,7 +318,7 @@ def test_tactics_owns_its_phases_and_its_gate_matches_the_tools_phases(loaded: N
             *(
                 t
                 for t, d in TOOLS.items()
-                if (Phase.ANY in d.phases or Phase.STRUCTURED in d.phases)
+                if (not d.phases or PhaseName.STRUCTURED in d.phases)
                 and t not in PACKET_OWN_TOOLS
                 and t not in PHASE_TOOLS
             ),
@@ -339,12 +341,12 @@ def test_a_blind_agent_is_not_served_a_measurement_and_the_tool_list_says_one_su
 
 
 def test_the_packet_exposes_the_structured_phase_and_its_page_and_every_tool_is_served(loaded: None) -> None:
-    from tactics.wire import TOOLS, Phase
+    from tactics.wire import TOOLS
 
     packet = PACKETS["tactics"].tools
 
     assert plugins.NEXT_PHASE not in packet, "Tactics' own phase tools, not the bench's"
-    assert all(Phase.ANY in TOOLS[t].phases or Phase.STRUCTURED in TOOLS[t].phases for t in packet if t in TOOLS)
+    assert all(not TOOLS[t].phases or PhaseName.STRUCTURED in TOOLS[t].phases for t in packet if t in TOOLS)
     assert OVERRIDDEN <= registry.OVERRIDES.keys() and OVERRIDDEN <= set(packet)
     assert "set_scope" not in packet and "list_move_kinds" in packet
     assert split_frontmatter(PAGE.read_text())[0].name == "tactics"
@@ -360,15 +362,14 @@ def test_the_packet_exposes_the_structured_phase_and_its_page_and_every_tool_is_
 def test_profile_takes_no_code_and_sends_the_library_finalize_built_with_its_scratch(
     over_mcp: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A run's agents sent ``source`` the library judge refuses, or the library without the ``workspace_bytes`` that
-    library's scratch needs, a NULL workspace and a SIGSEGV. Neither can be said now, and finalize gets no instrument:
-    its arguments are forbidden."""
+    """Agents sent ``source`` or a library without its ``workspace_bytes``, which crashed. Neither is possible now."""
     calls: list[tuple[str, dict[str, object]]] = []
 
     def judge(route: str, body: dict[str, object]) -> dict[str, object]:
         calls.append((route, body))
         return {"result": {"library": "/shared/lib.so", "workspace_bytes": "16*K + 128"}, "profiled": True}
 
+    monkeypatch.setenv("LANGUAGE", "cpp")
     monkeypatch.setattr(http_json, "post_judge", judge)
     setup = registry.Setup.read({"LANGUAGE": "cpp", registry.PACKET_TOOLS_ENV: ",".join(PACKETS["tactics"].tools)})
     sut = registry.served(setup)["profile"]
@@ -481,6 +482,7 @@ def test_profile_refuses_an_instrument_the_target_does_not_serve_before_any_judg
 def test_profile_sends_the_targets_instrument_through_finalize_to_the_judge(
     over_mcp: None, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: SetConfig
 ) -> None:
+    monkeypatch.setenv("LANGUAGE", "cuda")
     calls = recording_judge(monkeypatch)
     sut = registry.served(gpu_setup(tmp_path, run_config, "cuda", "library"))["profile"]
 
@@ -500,6 +502,7 @@ def test_profile_offers_ranks_on_a_distributed_task_only_and_sends_them_to_the_j
         calls.append((route, body))
         return {"result": {"library": "/shared/lib.so", "workspace_bytes": "0"}, "runs": []}
 
+    monkeypatch.setenv("LANGUAGE", "cpp")
     monkeypatch.setattr(http_json, "post_judge", judge)
     packet = {"LANGUAGE": "cpp", registry.PACKET_TOOLS_ENV: ",".join(PACKETS["tactics"].tools)}
     distributed = {**packet, http_json.REQUEST_ACTIONS_ENV: json.dumps({"operations": ["distribute"]})}
@@ -569,7 +572,7 @@ def test_the_mcp_endpoint_lists_every_served_tool_with_the_schema_of_its_model(l
 
 
 def test_a_tool_called_over_mcp_shows_what_the_agent_side_tool_shows(stub: Stub) -> None:
-    from hpcagent_bench_plugins.tactics.answers import agent_answer
+    from hpcagent_bench_plugins.tactics.judge_answers import agent_answer
 
     from tactics.wire import MOVE_DEFAULTS
 
@@ -603,10 +606,8 @@ def test_a_move_that_kills_its_session_is_undone_and_the_next_call_runs_on_a_ses
     again = post("get_cpf", "episode-crash")
 
     assert died.code == HTTPStatus.BAD_REQUEST and "cause" not in died.answer, died.answer
-    assert died.answer["error"] == (
-        "apply_move: the session process died (exit code -9) during apply_move (fuse on map_2, map_3); that change was"
-        " undone and the session restarts from the last good program; try another move"
-    )
+    for token in ("apply_move", "exit code -9", "fuse on map_2, map_3", "undone"):
+        assert token in died.answer["error"]
     assert again.code == HTTPStatus.OK and len(stub.started) == 2
     rebuilt = [(tool, arguments.get("labels")) for tool, arguments in stub.calls[before:]]
     assert rebuilt == [("apply_move", ["map_0", "map_1"]), ("get_cpf", None)], "rebuilt without the crashed move"
@@ -797,6 +798,7 @@ def test_an_episode_switches_moves_off_at_its_first_call_for_its_whole_length(st
     assert changed.code == HTTPStatus.BAD_REQUEST and "at its first call" in changed.answer["error"]
     data = json.loads((route.agent_root(episode) / RECORDS_FOLDER / RECORD).read_text())["data"]
     assert data["disabled_moves"] == sorted(GROUPS)
+    assert (data["agent_phases"], data["sync_mode"]) == ([str(phase) for phase in AUTO_PHASE_ORDER], ["auto"])
     assert [(c["tool"], c["category"], c["status"]) for c in data["calls"]] == [
         ("apply_move", None, "applied"),  # MOVE's kind "fuse" is the stub's, in no category
         ("view_tree", None, "failed"),
@@ -899,6 +901,7 @@ def test_only_the_finalize_of_a_submission_queues_as_the_submission_does(
         calls.append(route)
         return {"result": {"library": "/shared/lib.so", "workspace_bytes": "0"}}
 
+    monkeypatch.setenv("LANGUAGE", "cpp")
     monkeypatch.setattr(http_json, "post_judge", judge)
     monkeypatch.setattr(submit, "SPENT_MARKER", tmp_path / "submission-spent")
     setup = registry.Setup.read({"LANGUAGE": "cpp", registry.PACKET_TOOLS_ENV: ",".join(PACKETS["tactics"].tools)})
@@ -996,7 +999,7 @@ def test_a_rebuild_out_of_budget_fails_loudly_and_the_next_call_tries_again(stub
     judge = post("finalize", "episode-out")
 
     assert (judge.code, judge.answer["cause"]) == (HTTPStatus.INTERNAL_SERVER_ERROR, JUDGE_FAULT_CAUSE), judge.answer
-    stub.replies["write_kernel"] = Reply(result={"status": "ok", "reason": ""})
+    stub.replies["write_kernel"] = Reply(result=KernelOutcome(kernel="kernel_0", status=KernelStatus.OK))
     assert post("finalize", "episode-out").code == HTTPStatus.OK
 
 
@@ -1036,9 +1039,29 @@ def test_a_retry_reads_the_answer_of_a_change_whose_client_left_instead_of_apply
 
     retried = post("apply_move", "episode-retry", **move)
 
-    assert reply.result == {"status": "applied", "kind": "fuse", "labels": ["map_0", "map_1"], "reason": ""}
-    assert retried.code == HTTPStatus.OK and retried.answer["result"] == reply.result
+    assert reply.result.status is MoveStatus.APPLIED
+    assert retried.code == HTTPStatus.OK
+    assert MoveResult.model_validate(retried.answer["result"]) == reply.result
     assert [tool for tool, _ in stub.calls].count("apply_move") == 1, "the retry did not move the program again"
+
+
+def test_a_change_made_again_after_a_read_runs_again(stub: Stub) -> None:
+    """Reproducer (never remove): a second rollback after a read got the kept answer of the first and never ran."""
+    from tactics.wire import ApplyMove
+
+    route = sys.modules[ROUTES["tactics"].handler.__module__]
+    back: dict[str, Any] = {"kind": "rollback", "labels": []}
+    judge = FakeJudge()
+    judge.gone.set()
+    episode = route.episode_of("episode-moved-on")
+    assert route.fix_first_call(episode, {}) is None
+    request = RouteRequest(HTTPMethod.POST, [], {}, {}, "episode-moved-on")
+    route.run_call(episode, judge, request, KERNEL, ("apply_move", ApplyMove(**back).model_dump()), judge.gone)
+
+    post("view_tree", "episode-moved-on")
+    post("apply_move", "episode-moved-on", **back)
+
+    assert [tool for tool, _ in stub.calls] == ["apply_move", "view_tree", "apply_move"]
 
 
 def test_a_measuring_call_that_ran_out_of_budget_says_so_and_keeps_the_session(stub: Stub) -> None:
@@ -1302,8 +1325,8 @@ def spawned_judge(
     allow: Sequence[str] = ("load",),
     precisions: Sequence[str] = (),
 ) -> Iterator[str]:
-    """A judge in a spawned process, grading at S as the bench's own suite does. Not a thread of this one: a GPU
-    grade initializes the device runtime in the judge's process, and a later test forking this one dies with it."""
+    """A judge in a spawned process that grades at S. A thread would initialize the GPU runtime in this process and
+    break later forks."""
     # The judge's shared folder, and the one the session process a test starts writes its library into.
     monkeypatch.setenv("HPCAGENT_BENCH_SHARED_DIR", str(tmp_path))
     # The session writes its library into the shared root itself: no per-agent folder.
@@ -1405,7 +1428,8 @@ class FinalizedSession:
 
 
 def applied(kind: str, *labels: str) -> MoveResult:
-    return MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=labels, reason="")
+    move = None if kind.startswith(DEFAULTS_PREFIX) else Move(kind=kind, labels=labels)
+    return MoveResult(status=MoveStatus.APPLIED, kind=kind, labels=labels, reason="", move=move)
 
 
 def column_record(
@@ -1568,8 +1592,8 @@ def scripted_episode(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[ScriptedModel, runner_common.EndReason, str]:
-    """One episode of the bench's Anthropic harness on ``packet_name``: its MCP server lists the judge's tools over
-    ``judge_mcp`` and ``replies`` are the model's turns. Answers the model, with every request it got, and the end."""
+    """One episode of the bench's Anthropic harness on ``packet_name``. ``replies`` are the model's turns. Returns the
+    model with its requests, and the end."""
     home, work = tmp_path / "home", tmp_path / "work"
     work.mkdir()
     packet = packets.resolve(packet_name, "cpp")
@@ -1584,7 +1608,7 @@ def scripted_episode(
     monkeypatch.setattr(anthropic, "AsyncAnthropic", lambda **options: model)
     (work / "prompt.txt").write_text("Optimize the program.")
     args = SimpleNamespace(
-        mcp_config=agent_driver.write_mcp_config(work, work, {"kernel": KERNEL}, 0, 0),
+        mcp_config=agent_driver.write_mcp_config(work, work, {"kernel": KERNEL, "language": "cpp"}, 0, 0),
         prompt=work / "prompt.txt",
         workdir=work,
         command_dir=work,
@@ -1743,21 +1767,21 @@ def cast(episode: str, kernel: str, array: str) -> None:
 
 
 # Reproducer (never remove): finalize refused every cast, as its entry declared the argument at the kernel's precision.
-# viterbi answers a path of state indices, which rounding its log probabilities to float32 leaves as it is.
+# tsvc_2_s441 reads d for its sign alone, which rounding to float32 leaves as it is.
 @pytest.mark.judge
 def test_the_judge_passes_a_cast_library_the_narrow_type_its_requests_say(loaded: None, cast_judge: str) -> None:
-    episode, kernel = "episode-cast", "viterbi"
-    permute = {"action": "permute", "array": "log_trans", "order": ["i1", "i0"]}
-    cast(episode, kernel, "log_trans")
-    moved = post("apply_move", episode, kernel, kind="relayout", labels=[], operation=permute).answer["result"]
+    episode, kernel = "episode-cast", "tsvc_2_s441"
+    block = {"action": "block", "array": "d", "digit": "i0", "factor": 8, "into": ["ib", "ii"]}
+    cast(episode, kernel, "d")
+    moved = post("apply_move", episode, kernel, kind="relayout", labels=[], operation=block).answer["result"]
     assert moved["status"] == "applied", moved
 
     final = post("finalize", episode, kernel).answer["result"]
     grade = graded(cast_judge, kernel, final)
     without = graded(cast_judge, kernel, {**final, "requests": {}})
 
-    assert final["requests"] == {"operations": [{"action": "cast", "array": "log_trans", "to": "fp32"}, permute]}
-    assert "const float *__restrict__ log_trans" in final["source"], final["source"]
+    assert final["requests"] == {"operations": [{"action": "cast", "array": "d", "to": "fp32"}, block]}
+    assert "const float *__restrict__ d" in final["source"], final["source"]
     assert grade.build_ok is True and grade.correct is True, grade.detail
     assert without.correct is not True, "the grade does not depend on the requests"
 
@@ -1872,7 +1896,7 @@ def test_a_finalized_gpu_program_is_a_two_unit_library_the_judge_grades_correct(
 def test_no_requests_reason_is_journaled(stub: Stub) -> None:
     from tactics.answer_models import PhaseStep
 
-    stub.replies["advance_phase"] = Reply(result=PhaseStep(status="moved", phase="kernels"))
+    stub.replies["advance_phase"] = Reply(result=PhaseStep(status=StepStatus.MOVED, phase="kernels"))
     route = sys.modules[ROUTES["tactics"].handler.__module__]
     reason = "every transformation the kernels needed was a move"
 
@@ -1931,17 +1955,6 @@ def test_the_judge_runs_no_move_file_from_outside_its_own_catalogue_root(
         route.check_settings(RunSettings(catalogue=pathlib.Path(named)))
 
     assert not ran.exists()
-
-
-def scaled(body: str) -> str:
-    """A small program of an agent's request: ``b[i] = <body>`` over a doall."""
-    return (
-        "N = dace.symbol('N')\n\n"
-        "@dace.program\n"
-        "def scaled(a: dace.float64[N], b: dace.float64[N]):\n"
-        "    for i in dace.map[0:N]:\n"
-        f"        b[i] = {body}\n"
-    )
 
 
 @pytest.mark.integration

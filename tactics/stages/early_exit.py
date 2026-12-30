@@ -1,9 +1,9 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``early-exit``: a sequential loop stops once a condition holds, ``for i: B`` becomes ``for i: B; if c: break``.
+"""``early-exit``: a sequential loop stops once a condition holds. ``for i: B`` becomes ``for i: B; if c: break``.
 
-The condition is the agent's, over the values the body holds when an iteration ends. That the iterations it skips
-change nothing beyond the task's tolerance is the agent's assumption: nothing here checks it."""
+The agent gives the condition, over the values at the end of an iteration. The agent also assumes that the skipped
+iterations change nothing beyond the task's tolerance. Nothing checks that."""
 
 from __future__ import annotations
 
@@ -21,9 +21,8 @@ from ordered_set import OrderedSet
 from tactics.ir.comm import comm_class
 from tactics.records import Refusal, Refused
 
-#: What a condition is made of, besides names, elements, numbers and ``abs``. No division: DaCe's C++ divides two
-#: integers as C does, not as the Python it prints in the tree. No ``min`` or ``max``: DaCe compiles neither on an
-#: integer and a float.
+#: What a condition may contain besides names, elements, numbers and ``abs``. No division: C++ and Python divide
+#: integers differently. No ``min`` or ``max``: DaCe compiles neither for mixed types.
 OPERATORS = (ast.And, ast.Or, ast.Not, ast.USub, ast.Add, ast.Sub, ast.Mult)
 COMPARISONS = (ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq)
 
@@ -33,8 +32,7 @@ class Unreadable(Exception):
 
 
 def before(loop: LoopRegion) -> tuple[OrderedSet[str], OrderedSet[str]]:
-    """The symbols and containers that have a value when an iteration of ``loop`` ends: what the program takes, and
-    what the loop, the blocks before it and the loops around it assign and write."""
+    """The symbols and containers that have a value when an iteration of ``loop`` ends."""
     sdfg = loop.sdfg
     symbols = OrderedSet([*sorted(map(str, sdfg.free_symbols)), *sdfg.constants])
     written = OrderedSet(name for name, desc in sdfg.arrays.items() if not desc.transient)
@@ -137,9 +135,10 @@ def check(node: ast.expr, sdfg: dace.SDFG, symbols: OrderedSet[str], written: Or
 
 
 def parse_condition(text: str, loop: LoopRegion) -> ast.expr:
-    """``text`` as the Python expression it is.
+    """``text`` as a Python expression.
 
-    :raises Unreadable: it does not parse, is no test, or reads what has no value when an iteration of ``loop`` ends."""
+    :raises Unreadable: ``text`` does not parse, is no test, or reads something without a value at the end of an
+        iteration."""
     try:
         node = ast.parse(text.strip(), mode="eval").body
     except SyntaxError as err:
@@ -153,8 +152,7 @@ def parse_condition(text: str, loop: LoopRegion) -> ast.expr:
 
 
 def read_after(loop: LoopRegion) -> Iterator[str]:
-    """The symbols read where the program goes on after ``loop``: in the blocks that follow it, and, inside a loop, in
-    every other block of that loop, which its next iteration runs."""
+    """The symbols read after ``loop``, and in the rest of an enclosing loop."""
     block = loop
     while block is not loop.sdfg:
         region = block.parent_graph
@@ -180,8 +178,7 @@ def read_after(loop: LoopRegion) -> Iterator[str]:
 
 
 def counters(loop: LoopRegion) -> OrderedSet[str]:
-    """The symbols whose value says how many iterations ran: the loop variable, and every symbol the body advances
-    from its own value."""
+    """The symbols that tell how many iterations ran: the loop variable and every symbol that the body advances."""
     found = OrderedSet([loop.loop_variable] if loop.loop_variable else [])
     for edge, _ in loop.all_edges_recursive():
         if isinstance(edge.data, dace.InterstateEdge):

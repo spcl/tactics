@@ -6,33 +6,19 @@ another (R1), and a wait moves only where no block touches what is in flight (R3
 answer is the plan, made on the program and checked before anything changes."""
 
 import dace
+from comm_programs import doall, scalar_input
 from comm_rank_programs import halo_overlap
 from dace.libraries.comm.nodes import Barrier, Irecv, Isend, Waitall
-from dace.sdfg import nodes
+from helpers import canonical_session_of
 
-from tactics.ir.comm import CommClass, comm_class, in_flight
-from tactics.session import Session
+from tactics.ir.comm import CommClass, Place, collect_between, comm_class, in_flight
+from tactics.ir.introspect import Row
 from tactics.stages.lib_motion import accessed, plan_lib_motion
 
 N = 16
 
 
-def scalar_input(state: dace.SDFGState, node: nodes.LibraryNode, connector: str, name: str) -> None:
-    state.add_edge(state.add_read(name), None, node, connector, dace.Memlet(f"{name}[0]"))
-
-
-def doall(state: dace.SDFGState, read: str, write: str) -> None:
-    state.add_mapped_tasklet(
-        f"from_{read}_to_{write}",
-        {"i": f"0:{N}"},
-        {"x": dace.Memlet(f"{read}[i]")},
-        "y = x + 1.0",
-        {"y": dace.Memlet(f"{write}[i]")},
-        external_edges=True,
-    )
-
-
-def halo() -> tuple[dace.SDFG, dict[str, tuple[nodes.Node, dace.SDFGState]], dict[str, dace.SDFGState]]:
+def halo() -> tuple[dace.SDFG, dict[str, Row], dict[str, dace.SDFGState]]:
     """``send``: Isend of A; ``recv``: Irecv into ghost; ``compute``: B from A; ``wait``: Waitall of both;
     ``use``: C from ghost; ``barrier``: a Barrier at the end. One state each, in that order."""
     sdfg = dace.SDFG("halo")
@@ -47,7 +33,7 @@ def halo() -> tuple[dace.SDFG, dict[str, tuple[nodes.Node, dace.SDFGState]], dic
     for label in labels:
         states[label] = sdfg.add_state_after(previous, label) if previous is not None else sdfg.add_state(label)
         previous = states[label]
-    rows: dict[str, tuple[nodes.Node, dace.SDFGState]] = {}
+    rows: dict[str, Row] = {}
 
     send, state = Isend("send_A"), states["send"]
     state.add_node(send)
@@ -55,7 +41,7 @@ def halo() -> tuple[dace.SDFG, dict[str, tuple[nodes.Node, dace.SDFGState]], dic
     scalar_input(state, send, "_dest", "peer")
     scalar_input(state, send, "_tag", "tag")
     state.add_edge(send, "_request", state.add_write("req"), None, dace.Memlet("req[0]"))
-    rows["send"] = (send, state)
+    rows["send"] = Row(send, state)
 
     recv, state = Irecv("recv_ghost"), states["recv"]
     state.add_node(recv)
@@ -63,20 +49,20 @@ def halo() -> tuple[dace.SDFG, dict[str, tuple[nodes.Node, dace.SDFGState]], dic
     scalar_input(state, recv, "_tag", "tag")
     state.add_edge(recv, "_buffer", state.add_write("ghost"), None, dace.Memlet(f"ghost[0:{N}]"))
     state.add_edge(recv, "_request", state.add_write("req"), None, dace.Memlet("req[1]"))
-    rows["recv"] = (recv, state)
+    rows["recv"] = Row(recv, state)
 
     doall(states["compute"], "A", "B")
 
     wait, state = Waitall("wait_all"), states["wait"]
     state.add_node(wait)
     state.add_edge(state.add_read("req"), None, wait, "_request", dace.Memlet("req[0:2]"))
-    rows["wait"] = (wait, state)
+    rows["wait"] = Row(wait, state)
 
     doall(states["use"], "ghost", "C")
 
     barrier = Barrier("barrier")
     states["barrier"].add_node(barrier)
-    rows["barrier"] = (barrier, states["barrier"])
+    rows["barrier"] = Row(barrier, states["barrier"])
     return sdfg, rows, states
 
 
@@ -96,7 +82,7 @@ def test_every_row_of_the_halo_has_its_class() -> None:
 def test_a_barrier_stays() -> None:
     _, rows, states = halo()
 
-    refused = plan_lib_motion(rows["barrier"], (states["use"], None), "before")
+    refused = plan_lib_motion(rows["barrier"], Row(states["use"]), Place.BEFORE)
 
     assert isinstance(refused, str) and "it stays" in refused
 
@@ -104,7 +90,7 @@ def test_a_barrier_stays() -> None:
 def test_a_receive_does_not_overtake_the_send_that_starts_before_it() -> None:
     _, rows, states = halo()
 
-    refused = plan_lib_motion(rows["recv"], (states["send"], None), "before")
+    refused = plan_lib_motion(rows["recv"], Row(states["send"]), Place.BEFORE)
 
     assert isinstance(refused, str) and "would overtake send_A" in refused
 
@@ -112,7 +98,7 @@ def test_a_receive_does_not_overtake_the_send_that_starts_before_it() -> None:
 def test_a_wait_moves_earlier_past_compute_that_touches_nothing_in_flight() -> None:
     _, rows, states = halo()
 
-    move = plan_lib_motion(rows["wait"], (states["compute"], None), "before")
+    move = plan_lib_motion(rows["wait"], Row(states["compute"]), Place.BEFORE)
 
     assert callable(move), move
 
@@ -120,7 +106,7 @@ def test_a_wait_moves_earlier_past_compute_that_touches_nothing_in_flight() -> N
 def test_a_wait_does_not_move_past_a_reader_of_what_it_receives() -> None:
     _, rows, states = halo()
 
-    refused = plan_lib_motion(rows["wait"], (states["use"], None), "after")
+    refused = plan_lib_motion(rows["wait"], Row(states["use"]), Place.AFTER)
 
     assert isinstance(refused, str) and "ghost" in refused
 
@@ -128,7 +114,7 @@ def test_a_wait_does_not_move_past_a_reader_of_what_it_receives() -> None:
 def test_a_communication_row_keeps_a_state_of_its_own() -> None:
     _, rows, states = halo()
 
-    refused = plan_lib_motion(rows["wait"], (states["compute"], None), "into")
+    refused = plan_lib_motion(rows["wait"], Row(states["compute"]), Place.INTO)
 
     assert isinstance(refused, str) and "a state of its own" in refused
 
@@ -151,17 +137,16 @@ def test_a_communication_row_in_a_loop_stays_in_the_loop() -> None:
     scalar_input(body, send, "_tag", "tag")
     body.add_edge(send, "_request", body.add_write("req"), None, dace.Memlet("req[0]"))
 
-    refused = plan_lib_motion((send, body), (before, None), "after")
+    refused = plan_lib_motion(Row(send, body), Row(before), Place.AFTER)
 
     assert isinstance(refused, str) and "how often it communicates" in refused
 
 
-def frontend_halo() -> tuple[dace.SDFG, tuple[nodes.Node, dace.SDFGState], list[dace.SDFGState]]:
+def frontend_halo() -> tuple[dace.SDFG, Row, list[dace.SDFGState]]:
     """``halo_overlap`` as the frontend builds it, canonical: its ``Waitall`` row and the states after it that read
     a ghost cell. The frontend binds every buffer and request through a view."""
-    session = Session(halo_overlap.to_sdfg(simplify=True))
-    session.canonicalize()
-    (wait,) = [(n, s) for n, s in session.sdfg.all_nodes_recursive() if isinstance(n, Waitall)]
+    session = canonical_session_of(halo_overlap)
+    (wait,) = [Row(n, s) for n, s in session.sdfg.all_nodes_recursive() if isinstance(n, Waitall)]
     order = list(session.sdfg.bfs_nodes(wait[1]))
     readers = [s for s in order[1:] if isinstance(s, dace.SDFGState) and "ghost" in accessed(s)[0]]
     return session.sdfg, wait, readers
@@ -179,7 +164,7 @@ def test_a_wait_does_not_move_past_a_reader_of_a_ghost_cell_received_through_a_v
     _, wait, readers = frontend_halo()
     assert readers, "a state after the wait reads ghost"
 
-    refused = plan_lib_motion(wait, (readers[0], None), "after")
+    refused = plan_lib_motion(wait, Row(readers[0]), Place.AFTER)
 
     assert isinstance(refused, str) and "ghost" in refused
 
@@ -193,3 +178,26 @@ def test_a_wait_completes_starts_whose_requests_an_assignment_forwards() -> None
     sent, received = in_flight(sdfg, state, wait)
 
     assert "a" in sent and received == frozenset({"ghost"})
+
+
+# Reproducer: paths_between iterated a plain set, order depended on PYTHONHASHSEED (tactics/ir/comm.py)
+def test_paths_between_collects_states_in_deterministic_label_order() -> None:
+    sdfg = dace.SDFG("deterministic_paths")
+    late = sdfg.add_state("b_state")
+    early = sdfg.add_state("a_state")
+    start = sdfg.add_state("start")
+    wait = sdfg.add_state("wait")
+    key_late: tuple[int, bool, frozenset[str]] = (id(late), False, frozenset())
+    key_early: tuple[int, bool, frozenset[str]] = (id(early), True, frozenset())
+    nodes_of = {
+        key_late: late,
+        key_early: early,
+        (id(start), False, frozenset()): start,
+        (id(wait), False, frozenset()): wait,
+    }
+
+    first = collect_between({key_late, key_early}, nodes_of, start, wait)
+    second = collect_between({key_early, key_late}, nodes_of, start, wait)
+
+    assert [state.label for state, stepped in first] == ["a_state", "b_state"]
+    assert first == second

@@ -10,8 +10,9 @@ import numpy as np
 import pytest
 from helpers import corpus_kernel
 
+from tactics.bench_data import Setup, session_data, symbol_inputs
 from tactics.corpus.bench import preset_sizes
-from tactics.server import Setup, session_data, started_session, symbol_inputs
+from tactics.server import started_session
 from tactics.session import Codegen
 
 

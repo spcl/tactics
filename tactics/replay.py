@@ -1,10 +1,11 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Replay a reference-solution script (``reference_solutions/<kernel>.py``) next to ``default_moves()``, verifying
-against the benchmark oracle and reporting timings::
+"""Replay a reference solution script next to ``default_moves()``, check it and report timings::
 
     python -m tactics.replay reference_solutions/tsvc_2_s231.py
     python -m tactics.replay <solution.py> --config cpu:72:M --md <note>.md
+
+``--md`` also writes the timing table into a note.
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ from __future__ import annotations
 import argparse
 import datetime
 import importlib.metadata
-import importlib.util
 import os
 import resource
 import subprocess
@@ -26,10 +26,12 @@ from dace.sdfg.state import ControlFlowBlock
 from pydantic import BaseModel, ConfigDict
 
 from tactics.answer_models import Move
+from tactics.bench_data import Setup
+from tactics.corpus.bench import CORPUS_DATATYPE
 from tactics.ir.introspect import Row, nest_reads_writes
-from tactics.paths import REPO_ROOT
+from tactics.paths import REPO_ROOT, module_from_file
 from tactics.records import MoveStatus, Record
-from tactics.server import Setup, start
+from tactics.server import start
 from tactics.session import Codegen, Session
 from tactics.settings import TacticsSettings
 from tactics.stages.performance import Reference
@@ -44,14 +46,10 @@ DESCRIPTION = "Replay a benchmark's reference solution: a Python script of stage
 US_PER_MS = 1e3
 #: Whole-program calls timed per variant (each time is their mean).
 DEFAULT_REPS = 5
-#: The datatype the bench oracle grades.
-DATATYPE = "float64"
 #: Where the records go, one folder per kernel. Kept out of the repository like quickstart's runs.
 REPLAY_DIR = REPO_ROOT / "experiments" / "replay"
 #: Thread placement of every timed run, as the benchmark records were measured.
 OMP_PLACEMENT = {"OMP_PROC_BIND": "close", "OMP_PLACES": "cores"}
-#: Overrides the Tactics commit a record names, for a tree copied without its ``.git``.
-COMMIT_ENV = "TACTICS_COMMIT"
 #: Spaces per level of a written record.
 JSON_INDENT = 2
 #: Fields of a ``--config`` spelling: device, threads, preset.
@@ -66,8 +64,6 @@ FULL_SHA = 40
 DIRTY_SUFFIX = "+dirty"
 #: The characters of a git SHA.
 HEX_DIGITS = frozenset("0123456789abcdef")
-#: Variants the report checks: the baseline and the reference, in run order.
-CHECKED_VARIANTS = 2
 
 
 class ReplayError(RuntimeError):
@@ -109,10 +105,8 @@ class AppliedMove(Move):
     reason: str
 
 
-#: The fields of a listed move a script passes on to ``apply_move``: every :class:`Move` field but ``current``,
-#: which names what the call had, not what it should apply, plus the run's own ``reason`` on :class:`AppliedMove`.
-#: A ``set`` (not ``frozenset``): pydantic's ``model_dump(include=...)`` takes a ``set``. Order is irrelevant here,
-#: it only filters fields.
+#: The fields of a listed move that a script passes to ``apply_move``. It is a ``set`` because
+#: ``model_dump(include=...)`` needs one.
 REPLAYED: set[str] = set(Move.model_fields) - {"current"}
 
 
@@ -165,11 +159,10 @@ class Script:
         where: Callable[[Sequence[Row]], bool] | None = None,
         scope: str | None = None,
     ) -> Move:
-        """The one legal move of ``kind`` whose rows read ``reads`` and write ``writes`` (all of them) and satisfy
-        ``where``. With ``scope``, a move inside that kernel's body (``set-schedule-*``).
+        """The one legal move of ``kind`` with these ``reads``, ``writes`` and ``where``. ``scope`` looks inside a
+        kernel.
 
-        :raises ReplayError: No move or several moves match. The message lists what is offered and the tree.
-        """
+        :raises ReplayError: No move or several match."""
         rows = self.session.move_rows(kind, scope)
         offered = self.session.list_moves(kind, scope)
         hits = [m for m in offered if move_matches([rows[label] for label in m.labels], reads, writes, where)]
@@ -182,12 +175,13 @@ class Script:
             + self.session.describe()
         )
 
-    def apply(self, move: Move, *, scope: str | None = None) -> AppliedMove:
-        """Apply ``move``, inside kernel ``scope`` when :meth:`pick` took it from there. Raises :class:`ReplayError`
-        unless it applied. A move inside a kernel follows the scopes, so it applies after :meth:`finish` too."""
-        if self.finished and scope is None:
+    def apply(self, move: Move) -> AppliedMove:
+        """Apply ``move``, inside its kernel if it came from one.
+
+        :raises ReplayError: The move did not apply."""
+        if self.finished and move.scope is None:
             raise ReplayError(f"{move.kind} after finish(): stage 2 is closed")
-        arguments = {**move.model_dump(include=REPLAYED), "scope": scope}
+        arguments = move.model_dump(include=REPLAYED)
         result = self.session.apply_move(**arguments)
         if result.status is not MoveStatus.APPLIED:
             raise ReplayError(f"{move.kind} {list(move.labels)}: {result.status.name.lower()}: {result.reason}")
@@ -202,13 +196,9 @@ class Script:
         writes: Iterable[str] = (),
         where: Callable[[Sequence[Row]], bool] | None = None,
     ) -> AppliedMove:
-        """Stage 3: make one kernel of the one top-level block (a loop or a branch of the program) that reads ``reads``,
-        writes ``writes`` and satisfies ``where`` (:meth:`~tactics.session.Session.set_scope`). Works after
-        :meth:`defaults` or
-        :meth:`finish`, because the default scopes leave a block that already is a kernel alone.
+        """Stage 3: make one kernel of the one top-level block with these ``reads``, ``writes`` and ``where``.
 
-        :raises ReplayError: No block or several match, or the scope was not made.
-        """
+        :raises ReplayError: No block or several match, or the scope failed."""
         rows = self.session.row_index()
         top = set(map(id, self.session.sdfg.nodes()))
         hits = [label for label, row in rows.items() if id(row[0]) in top and move_matches([row], reads, writes, where)]
@@ -254,14 +244,8 @@ class Solution:
 
 
 def load_solution(path: Path) -> Solution:
-    """Import a solution script: ``KERNEL``, ``CONFIGS``, ``solve``, optional ``CI_SKIP``. Loaded by
-    file path, as :meth:`CorpusKernel.module` loads a ``_dace.py``: a benchmark folder is not a package."""
-    spec = importlib.util.spec_from_file_location(f"tactics_solution_{path.stem}", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"{path} is not importable")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    names = vars(module)
+    """Import a solution script by path: ``KERNEL``, ``CONFIGS``, ``solve`` and optional ``CI_SKIP``."""
+    names = vars(module_from_file(f"tactics_solution_{path.stem}", path))
     missing = [name for name in ("KERNEL", "CONFIGS", "solve") if name not in names]
     if missing:
         raise ImportError(f"{path} defines no {', '.join(missing)}")
@@ -322,9 +306,7 @@ def run_variant(
     data: tuple[dict[str, np.ndarray], Reference | None],
     reps: int,
 ) -> VariantRecord:
-    """``steps`` on a copy of the canonicalized session, then timed and checked: ``finish`` closes stage 2 unless the
-    script did, and :meth:`~tactics.session.Session.performance` takes the program through the default scopes, placement
-    and builds on its own trial. The recorded tree is the stage 2 program, before those defaults."""
+    """Run ``steps`` on a copy of the canonical session, then time and check it. The tree shows the stage 2 program."""
     try:
         script = Script(session.trial())
     except Exception as err:  # noqa: BLE001 -- one variant failing is its record, the others still run
@@ -406,7 +388,7 @@ def tactics_commit() -> str:
 def pins() -> dict[str, str]:
     return {
         "tactics": tactics_commit(),
-        "dace": distribution_commit("dace"),
+        "dace": distribution_commit("dace-extended"),
         "hpcagent_bench": distribution_commit("hpcagent_bench"),
     }
 
@@ -420,7 +402,8 @@ def started(solution: Solution, ctx: Context) -> tuple[Session, dict[str, np.nda
     """The canonicalized session of ``solution``'s kernel on ``ctx`` and its data."""
     # the first configuration per kernel: a replay compares moves, not compiler sweeps
     return start(
-        Setup(kernel=solution.kernel, preset=ctx.preset, datatype=DATATYPE, gpu=ctx.device == "gpu"), Codegen.FIRST
+        Setup(kernel=solution.kernel, preset=ctx.preset, datatype=CORPUS_DATATYPE, gpu=ctx.device == "gpu"),
+        Codegen.FIRST,
     )
 
 
@@ -517,8 +500,7 @@ def splice(document: str, kernel: str, section: str) -> str:
 
 
 def openmp_env(ctx: Context) -> dict[str, str]:
-    """The OpenMP variables ``ctx`` runs under: the thread count and placement, and the launch environment the bench
-    oracle refuses to run without (:func:`hpcagent_bench.flags.openmp_launch_env`)."""
+    """The OpenMP variables of ``ctx``, with the launch environment the bench oracle needs."""
     # deferred like every hpcagent_bench import, so importing tactics never loads it
     from hpcagent_bench.flags import openmp_launch_env
 
@@ -550,7 +532,7 @@ def run_config(solution: Solution, ctx: Context, reps: int) -> int:
     report = replay(solution, ctx, reps)
     write_report(report, report_path(solution, ctx))
     print(markdown([report]))
-    checked = all(v.correct is True and not v.error for v in report.variants[:CHECKED_VARIANTS])
+    checked = all(v.correct is True and not v.error for v in report.variants)
     return 0 if checked else 1
 
 
@@ -580,4 +562,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # by its import name: a solution's Context is tactics.replay's, and python -m runs this file as another module
+    from tactics import replay as imported
+
+    sys.exit(imported.main())

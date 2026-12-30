@@ -7,23 +7,18 @@ import dace
 import pytest
 from helpers import corpus_kernel
 
+from tactics.answer_models import Move
+from tactics.ir.names import tree_label
 from tactics.records import CRASHES, MoveStatus, Refusal, refusal_of
 from tactics.session import Session
-from tactics.stages.moves import (
-    CANDIDATES,
-    PROPAGATE_CONFIG,
-    Rewrite,
-    plan_move,
-    probe_implementation,
-    probe_sizes,
-    tree_label,
-)
-from tactics.stages.vectorize import VECTORIZE_DOALL
+from tactics.stages.categories import MoveName
+from tactics.stages.moves import SPECS, plan_move, probe_implementation, probe_sizes
+from tactics.stages.rewrite import Rewrite
 
 #: Corpus programs whose canonical forms offer loops, doalls, guards, and library calls to every kind.
 KERNELS = ("jacobi_1d", "tsvc_2_s231", "loop_level_reasoning/fuse_diamond/fuse_diamond", "gramschmidt")
 #: Kinds listed without a probe: no values to plan with, or too costly to plan per candidate.
-UNPROBED = frozenset({PROPAGATE_CONFIG, VECTORIZE_DOALL})
+UNPROBED = frozenset({MoveName.PROPAGATE_CONFIG, MoveName.VECTORIZE_DOALL})
 
 
 def canonical_program(name: str) -> dace.SDFG:
@@ -39,12 +34,13 @@ def test_every_refusal_a_listed_candidate_meets_carries_a_class(name: str) -> No
     unclassed: list[tuple[str, tuple[str, ...], str]] = []
     refused = 0
 
-    for kind, candidates in CANDIDATES.items():
-        if kind in UNPROBED:
+    for kind, spec in SPECS.items():
+        if spec.candidates is None or kind in UNPROBED:
             continue
-        for rows in candidates(sdfg):
+        for rows in spec.candidates(sdfg):
             try:
-                plan = plan_move(kind, rows, probe_sizes(kind, rows), probe_implementation(kind, rows))
+                sizes, implementation = probe_sizes(kind, rows), probe_implementation(kind, rows)
+                plan = plan_move(Move(kind=kind, labels=(), tile_sizes=sizes, implementation=implementation), rows)
             except CRASHES:  # a check that raises is not a refusal; listing skips it the same way
                 continue
             if isinstance(plan, Rewrite):
@@ -59,9 +55,11 @@ def test_every_refusal_a_listed_candidate_meets_carries_a_class(name: str) -> No
 
 def test_a_move_on_rows_of_the_wrong_kind_is_refused_as_such() -> None:
     sdfg = canonical_program("jacobi_1d")
-    loops = next(CANDIDATES["tile-for"](sdfg))
+    offered = SPECS["tile-for"].candidates
+    assert offered is not None, "tile-for is listed on loops"
+    loops = next(offered(sdfg))
 
-    plan = plan_move("doall-fission", loops)
+    plan = plan_move(Move(kind="doall-fission", labels=()), loops)
 
     assert isinstance(plan, str) and refusal_of(plan) is Refusal.WRONG_ROW_KIND
 

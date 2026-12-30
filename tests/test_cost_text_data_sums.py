@@ -10,7 +10,7 @@ Each names a shape the tests of the fix itself do not carry."""
 import dace
 import sympy
 
-from tactics.ir import introspect
+from tactics.ir import costs
 
 
 def facts() -> dace.symbolic.Facts:
@@ -20,7 +20,7 @@ def facts() -> dace.symbolic.Facts:
 
 def report(work: object, sizes: dict[str, int]) -> str:
     """``work`` costed at ``sizes``, the whole adversarial entry point."""
-    return introspect.cost_text(work, facts(), sizes)
+    return costs.cost_text(work, facts(), sizes)
 
 
 # Reproducer: a size named like the summation variable had to bind the variable, not the data (spcl/tactics#127)

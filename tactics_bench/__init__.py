@@ -15,7 +15,6 @@ import shutil
 import sys
 import tempfile
 import weakref
-from collections.abc import Sequence
 from typing import Any, ClassVar
 
 import pydantic
@@ -31,14 +30,15 @@ from hpcagent_bench.harness.tools import JudgeClient
 from hpcagent_bench.spec import resolve_preset
 
 import reference_solutions
-from tactics.plugin_record import SCHEMA, JournalCall, episode_record, keep_capped
+from tactics.plugin_record import SCHEMA, JournalCall, episode_record, journal_entry, keep_capped
 from tactics.replay import Context, Script, Solution, baseline, load_solution
-from tactics.records import KernelStatus, MoveStatus, spelled
+from tactics.records import KernelStatus, MoveStatus
 from tactics.run_settings import RunSettings
-from tactics.server import Setup, session_preset, start
-from tactics.stages.categories import Group
-from tactics.session import DEFAULTS_PREFIX
-from tactics.answer_models import MoveResult
+from tactics.server import start
+from tactics.stages.categories import Group, MoveName
+from tactics.session import DEFAULTS_PREFIX, KernelFocus, KernelInfo, KernelOutcome, Session
+from tactics.answer_models import Move, MoveResult, PhaseStep, StepStatus
+from tactics.bench_data import Setup, session_preset
 
 __all__ = [
     "DefaultOptimizer",
@@ -65,14 +65,25 @@ def reference_solution(kernel: str) -> Solution | None:
     return load_solution(path) if path.is_file() else None
 
 
-def applied_journal(applied: Sequence[MoveResult]) -> list[JournalCall]:
+def applied_journal(session: Session) -> list[JournalCall]:
     """The changes a column made, as the plugin record's journal holds an agent's tool calls."""
-    return [
-        ("run_defaults", {"stage": move.kind.removeprefix(DEFAULTS_PREFIX)})
-        if move.kind.startswith(DEFAULTS_PREFIX)
-        else ("apply_move", {"kind": move.kind, "labels": list(move.labels)})
-        for move in applied
-    ]
+    return [journal_call(session, done) for done in session.applied]
+
+
+def journal_call(session: Session, done: MoveResult) -> JournalCall:
+    """The tool call that makes the change ``done``, with its arguments. A written kernel's files are the last ones."""
+    if done.move is not None:
+        return "apply_move", done.move.model_dump(mode="json", exclude_defaults=True)
+    if done.kind.startswith(DEFAULTS_PREFIX):
+        return "run_defaults", {"stage": done.kind.removeprefix(DEFAULTS_PREFIX)}
+    match done.kind:
+        case MoveName.DEFINE_SCOPE:
+            return "set_scope", {"labels": list(done.labels)}
+        case MoveName.UNSET_SCOPE:
+            return "unset_scope", {"name": done.labels[0]}
+        case MoveName.WRITE_KERNEL:
+            return journal_entry("write_kernel", {"files": session.kernel_files(done.labels[0])})
+    raise ValueError(f"no tool call makes the change {done.kind}")
 
 
 class ReferenceOptimizer(FlavorOptimizer):
@@ -105,9 +116,7 @@ class ReferenceOptimizer(FlavorOptimizer):
         root.mkdir(parents=True, exist_ok=True)
         out = pathlib.Path(tempfile.mkdtemp(prefix=f"reference-{pathlib.PurePath(task.kernel).name}-", dir=root))
         final = session.finalize(out)
-        self.keep_episode_record(
-            task.kernel, applied_journal(session.applied), len(final.kernels), solution is not None
-        )
+        self.keep_episode_record(task.kernel, applied_journal(session), len(final.kernels), solution is not None)
         submission = Submission(
             language=task.language,
             library=str(final.library),
@@ -124,7 +133,7 @@ class ReferenceOptimizer(FlavorOptimizer):
         if self._workdir is None:
             return
         reference = replayed if self.references else None
-        record = episode_record(kernel, [], journal, kernels, reference, disabled_moves=sorted(self.settings.disabled))
+        record = episode_record(kernel, [], journal, kernels, self.settings, reference)
         try:
             keep_capped(lambda data: self.keep_record(SCHEMA, data), record)
         except ValueError as err:
@@ -155,19 +164,28 @@ ANSWER: pydantic.TypeAdapter[dict[str, Any]] = pydantic.TypeAdapter(dict[str, An
 STUB_MOVES = 3
 
 
-def tool(name: str, kernel: str, /, **args: object) -> dict[str, Any]:
-    """One Tactics tool call as the agent's tool makes it (``POST /tactics/<name>`` under the episode's identity).
-    Raises with the judge's error."""
+class Finalized(pydantic.BaseModel):
+    """What a submission takes of ``finalize``'s answer, whose ``requests`` travel as relayout's JSON."""
+
+    library: str
+    workspace_bytes: str
+    requests: dict[str, object] = {}
+
+
+def tool[T](name: str, kernel: str, answer: type[T], /, **args: object) -> T:
+    """One Tactics tool call as the agent's tool makes it (``POST /tactics/<name>`` under the episode's identity), its
+    result read as an ``answer``. Raises with the judge's error."""
     # the bench's own client: it proves this process to the judge, by the episode's token or the harness's key
     client = JudgeClient(rank=http_json.judge_rank(), timeout=http_json.judge_timeout())
-    return ANSWER.validate_json(client.post(f"/tactics/{name}", {**args, "kernel": kernel}))
+    sent = ANSWER.validate_json(client.post(f"/tactics/{name}", {**args, "kernel": kernel}))
+    return pydantic.TypeAdapter(answer).validate_python(sent["result"])
 
 
 def advance_phase(kernel: str, phase: str) -> None:
     """End the kernel's phase as the agent's ``advance_phase`` tool does. Raises unless Tactics moved it to
     ``phase``."""
-    step = tool("advance_phase", kernel)["result"]
-    if not isinstance(step, dict) or step.get("status") != "moved" or step.get("phase") != phase:
+    step = tool("advance_phase", kernel, PhaseStep)
+    if step.status is not StepStatus.MOVED or step.phase != phase:
         raise RuntimeError(f"advance_phase, expected {phase}: {step}")
 
 
@@ -178,49 +196,48 @@ def seeded(kernel: str) -> random.Random:
 
 def apply_moves(kernel: str, pick: random.Random) -> None:
     """Up to :data:`STUB_MOVES` legal moves, chosen by ``pick``."""
-    tool("get_cpf", kernel)
+    tool("get_cpf", kernel, str)
     for _ in range(STUB_MOVES):
-        moves = tool("list_moves", kernel)["result"]
-        if not isinstance(moves, list) or not moves:
+        moves = tool("list_moves", kernel, list[Move])
+        if not moves:
             break
         move = pick.choice(moves)
-        tool("apply_move", kernel, kind=move["kind"], labels=move["labels"])
+        tool("apply_move", kernel, MoveResult, kind=move.kind, labels=move.labels)
 
 
 def finalized(task: Task) -> Submission:
     """The library ``finalize`` builds from the kernel's session, as the submission."""
-    final = tool("finalize", task.kernel)["result"]
-    assert isinstance(final, dict), final
+    final = tool("finalize", task.kernel, Finalized)
     return Submission(
         language=task.language,
-        library=str(final["library"]),
-        workspace_bytes=str(final["workspace_bytes"]),
-        requests=Requests.validate(final.get("requests") or {}),
+        library=final.library,
+        workspace_bytes=final.workspace_bytes,
+        requests=Requests.validate(final.requests),
     )
 
 
 def doalls(kernel: str) -> list[str]:
     """The labels of the top-level doalls, read from the tree with its states open."""
-    states = re.findall(r"\bstate\d+\b", str(tool("view_tree", kernel)["result"]))
-    return re.findall(r"\bdoall\d+\b", str(tool("view_tree", kernel, expand=states)["result"]))
+    states = re.findall(r"\bstate\d+\b", tool("view_tree", kernel, str))
+    return re.findall(r"\bdoall\d+\b", tool("view_tree", kernel, str, expand=states))
 
 
 def set_one_scope(kernel: str, pick: random.Random) -> None:
     """Make one doall, chosen by ``pick``, a kernel, when the program has a doall."""
     labels = doalls(kernel)
     if labels:
-        done = tool("set_scope", kernel, labels=[pick.choice(labels)])["result"]
-        if done["status"] != spelled(MoveStatus.APPLIED):
+        done = tool("set_scope", kernel, MoveResult, labels=[pick.choice(labels)])
+        if done.status is not MoveStatus.APPLIED:
             raise RuntimeError(f"set_scope: {done}")
 
 
-def write_back(kernel: str, info: dict[str, str]) -> None:
-    """``write_kernel`` of the units ``focus_kernel`` showed, unchanged. Refused or wrong raises."""
-    name = info["name"]
-    focused = tool("focus_kernel", kernel, name=name)["result"]
-    units = {file: text for file, text in focused["files"].items() if file not in focused["read_only"]}
-    done = tool("write_kernel", kernel, files=units)["result"]
-    if done["status"] not in (spelled(KernelStatus.OK), spelled(KernelStatus.UNCHECKED)):
+def write_back(kernel: str, name: str) -> None:
+    """``write_kernel`` of the units ``focus_kernel`` showed of the kernel ``name``, unchanged. Refused or wrong
+    raises."""
+    focused = tool("focus_kernel", kernel, KernelFocus, name=name)
+    units = {file: text for file, text in focused.files.items() if file not in focused.read_only}
+    done = tool("write_kernel", kernel, KernelOutcome, files=units)
+    if done.status not in (KernelStatus.OK, KernelStatus.UNCHECKED):
         raise RuntimeError(f"write_kernel {name}: {done}")
 
 
@@ -251,8 +268,6 @@ class TwoStageStub(FlavorOptimizer):
         set_one_scope(kernel, pick)
         advance_phase(kernel, "scoped")
         advance_phase(kernel, "kernels")
-        kernels = tool("list_kernels", kernel)["result"]
-        assert isinstance(kernels, list), kernels
-        for info in kernels:
-            write_back(kernel, info)
+        for info in tool("list_kernels", kernel, list[KernelInfo]):
+            write_back(kernel, info.name)
         return finalized(task)

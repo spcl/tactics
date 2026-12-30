@@ -1,8 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The kernel DAG: for every ``ExternalCall`` argument, the producers whose value can reach it (the program, a
-kernel output, or a host state) and the loops it is carried around. Whole containers only: a read reads all of
-it, a write replaces all of it."""
+"""The kernel DAG. It names the producers that can reach every ``ExternalCall`` argument, and the loops that carry
+them. It tracks whole containers only: a write replaces all of one."""
 
 from __future__ import annotations
 
@@ -163,8 +162,9 @@ def record(tracker: Tracker, consumer: str, arg: str, role: Role, fact: Fact) ->
 
 
 def view_roots(state: SDFGState) -> tuple[OrderedSet[int], dict[int, str]]:
-    """View-binding edges (they move no data) and each view node's viewed container. A view with no binding is
-    skipped when it carries no memlet. One that does is refused."""
+    """The view-binding edges, which move no data, and the viewed container of each view node.
+
+    :raises UnsupportedProgram: A view with a memlet has no binding."""
     bindings: OrderedSet[int] = OrderedSet([])
     roots: dict[int, str] = {}
     for node in state.data_nodes():
@@ -314,7 +314,7 @@ def block_flow(block: ControlFlowBlock, env: Env, tracker: Tracker) -> Outcome:
 
 
 def kernel_dependencies(sdfg: dace.SDFG) -> KernelGraph:
-    """The producers reaching every ``ExternalCall`` argument of ``sdfg``, and every program output at exit.
+    """Find the producers of every ``ExternalCall`` argument of ``sdfg`` and of every program output.
 
     :param sdfg: The top-level SDFG holding the kernels. It is not modified.
     :returns: The kernel graph, in kernel program order, then role, then argument name.

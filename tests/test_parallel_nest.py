@@ -13,10 +13,10 @@ import dace
 import numpy as np
 from dace.sdfg import nodes
 from dace.transformation.passes.canonicalize.pipeline import canonicalize
-from helpers import corpus_kernel, extract_nest_to_sdfg, sdfg_to_python
+from helpers import corpus_kernel, extract_nest_to_sdfg, parallel_top_level_maps, sdfg_to_python
 
 from tactics.ir.emit_python import load_emitted
-from tactics.stages.scopes import is_parallel_nest, parallel_top_level_maps
+from tactics.stages.scopes import is_parallel_nest
 
 
 def nest_refs(key: str) -> tuple[dace.SDFG, list[tuple[dace.SDFG, nodes.MapEntry]]]:

@@ -20,6 +20,7 @@ from helpers import (
     build_sdfg,
     c_argtypes,
     corpus_kernel,
+    run_built,
     run_emitted,
     sdfg_to_python,
     signature_order,
@@ -131,7 +132,7 @@ def run_oracle_nest(make_sdfg: Callable[[], SDFG], sizes: dict[str, int], base: 
     """Build the SDFG through Tactics (no dace.compile) and run it; returns the mutated buffers."""
     built = build_sdfg(make_sdfg(), tmp / "oracle", BuildOptions(compiler="g++"))
     out = {k: v.copy() for k, v in base.items()}
-    built.run(out, sizes)
+    run_built(built, out, sizes)
     built.unload()
     return out
 
@@ -215,10 +216,9 @@ def test_emit_compiled_matches_sdfg_across_compilers(kind: str, short: str, lang
     def work() -> MaxDiff:
         import subprocess
 
-        from helpers import emit_sources
+        from helpers import emit_sources, lower_nests_to_external_call
 
         from tactics.build.arena import call_native, make_inputs
-        from tactics.stages.scopes import lower_nests_to_external_call
 
         make_sdfg, sizes, _ = builder_for(kind, short)
         nests = lower_nests_to_external_call(make_sdfg())
@@ -234,7 +234,7 @@ def test_emit_compiled_matches_sdfg_across_compilers(kind: str, short: str, lang
                 built = build_sdfg(b.standalone_sdfg, d / f"{name}_o", BuildOptions(compiler="g++"))
                 inp = make_inputs(b, nsizes, seed=0)
                 oracle = {k: v.copy() for k, v in inp.items()}
-                built.run(oracle, nsizes)
+                run_built(built, oracle, nsizes)
                 built.unload()
                 src = next(p for p in emit_sources(prep, d / f"{name}_{lang}", target=lang) if p.suffix == suffix)
                 so = d / f"{name}_{lang}_{compiler}.so"

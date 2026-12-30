@@ -21,14 +21,14 @@ from dace.config import set_temporary
 from dace.frontend.python.parser import DaceProgram
 from dace.sdfg import nodes
 from dace.sdfg.state import ContinueBlock, LoopRegion
-from helpers import run_emitted, sdfg_to_python
+from helpers import labels_of, run_emitted, sdfg_to_python
 
 from tactics.ir.introspect import tree_rows
 from tactics.records import MoveStatus, Refusal
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.early_exit import loop_exit_refusal
-from tactics.stages.moves import MOVE_SHAPES
+from tactics.stages.moves import SPECS
 from tactics.stages.performance import Reference
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -153,12 +153,8 @@ def session(program: DaceProgram, tmp_path: Path, gpu: bool = False) -> Session:
     return sut
 
 
-def labels(sut: Session, kind: type) -> list[str]:
-    return [label for label, (obj, _) in sut.row_index().items() if isinstance(obj, kind)]
-
-
 def the_loop(sut: Session) -> str:
-    (loop,) = labels(sut, LoopRegion)
+    (loop,) = labels_of(sut, LoopRegion)
     return loop
 
 
@@ -280,35 +276,36 @@ def test_an_exit_without_because_is_refused(tmp_path: Path) -> None:
     assert done.status is MoveStatus.ILLEGAL and "because" in done.reason, done
 
 
-@pytest.mark.parametrize(
-    ("condition", "why"),
-    [
-        (None, "takes condition"),
-        ("rs <", "does not parse"),
-        ("rs", "is no test"),
-        ("residual < tol", "no scalar, symbol or array"),
-        ("y[0] < tol", "is no array"),
-        ("x < tol", "is an array"),
-        ("rs[0] < tol", "is a scalar"),
-        ("x[0, 0] < tol", "does not name one element"),
-        ("x[0:2] < tol", "takes symbols"),
-        ("x[rs] < tol", "no symbol"),
-        ("x[-1] < tol", "takes symbols"),
-        ("rs / tol < 1", "not supported"),
-        ("min(rs, tol) < 1", "not supported"),
-        ("x.sum() < tol", "not supported"),
-        ("0 < rs < tol", "not supported"),
-    ],
-)
-def test_a_condition_the_host_cannot_test_is_refused(condition: str | None, why: str, tmp_path: Path) -> None:
+#: A condition the host cannot test, and what the refusal says about it.
+UNTESTABLE: list[tuple[str | None, str]] = [
+    (None, "takes condition"),
+    ("rs <", "does not parse"),
+    ("rs", "is no test"),
+    ("residual < tol", "no scalar, symbol or array"),
+    ("y[0] < tol", "is no array"),
+    ("x < tol", "is an array"),
+    ("rs[0] < tol", "is a scalar"),
+    ("x[0, 0] < tol", "does not name one element"),
+    ("x[0:2] < tol", "takes symbols"),
+    ("x[rs] < tol", "no symbol"),
+    ("x[-1] < tol", "takes symbols"),
+    ("rs / tol < 1", "not supported"),
+    ("min(rs, tol) < 1", "not supported"),
+    ("x.sum() < tol", "not supported"),
+    ("0 < rs < tol", "not supported"),
+]
+
+
+def test_a_condition_the_host_cannot_test_is_refused_and_changes_nothing(tmp_path: Path) -> None:
     sut = session(conjugate_gradient, tmp_path)
     before = sut.view()
 
-    done = sut.apply_move(EXIT, [the_loop(sut)], condition=condition, because=BECAUSE)
+    for condition, why in UNTESTABLE:
+        done = sut.apply_move(EXIT, [the_loop(sut)], condition=condition, because=BECAUSE)
 
-    assert (done.status, done.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT), done
-    assert why in done.reason
-    assert sut.view() == before
+        assert (done.status, done.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT), (condition, done)
+        assert why in done.reason, (condition, done.reason)
+        assert sut.view() == before, condition
 
 
 def test_an_array_in_gpu_memory_is_not_read(tmp_path: Path) -> None:
@@ -361,7 +358,7 @@ def test_a_loop_that_skips_iterations_takes_no_exit() -> None:
 
 def test_a_row_that_is_no_loop_is_refused(tmp_path: Path) -> None:
     sut = session(conjugate_gradient, tmp_path)
-    state = labels(sut, dace.SDFGState)[0]
+    state = labels_of(sut, dace.SDFGState)[0]
 
     done = sut.apply_move(EXIT, [state], condition="rs < tol", because=BECAUSE)
 
@@ -380,8 +377,8 @@ LEAVING = {
 #: Every move kind that takes a loop, or moves a row past one.
 LOOP_KINDS = sorted(
     kind
-    for kind, shape in MOVE_SHAPES.items()
-    if kind != EXIT and (any(LoopRegion in (t if isinstance(t, tuple) else (t,)) for t in shape) or "lib-" in kind)
+    for kind, spec in SPECS.items()
+    if kind != EXIT and (any(LoopRegion in (t if isinstance(t, tuple) else (t,)) for t in spec.shape) or "lib-" in kind)
 )
 
 
@@ -397,7 +394,7 @@ def attempts(sut: Session) -> Iterator[tuple[str, tuple[str, ...], dict[str, obj
     for kind in LOOP_KINDS:
         if kind == "persistent-kernel":
             continue  # takes a kernel: test_a_persistent_kernel_and_an_exit_exclude_each_other
-        slots = [[label for label, (obj, _) in rows.items() if isinstance(obj, wanted)] for wanted in MOVE_SHAPES[kind]]
+        slots = [[label for label, (obj, _) in rows.items() if isinstance(obj, wanted)] for wanted in SPECS[kind].shape]
         for chosen in itertools.product(*slots):
             if len(set(chosen)) == len(chosen):
                 for extra in extras.get(kind, [{}]):
@@ -408,7 +405,7 @@ def attempts(sut: Session) -> Iterator[tuple[str, tuple[str, ...], dict[str, obj
 def test_every_loop_move_on_a_loop_with_an_exit_is_refused_or_keeps_the_results(name: str, tmp_path: Path) -> None:
     program, which, condition = LEAVING[name]
     sut = session(program, tmp_path)
-    leave(sut, condition, labels(sut, LoopRegion)[which])
+    leave(sut, condition, labels_of(sut, LoopRegion)[which])
     want = outputs(sut.sdfg)
 
     tried = list(attempts(sut))
@@ -426,8 +423,8 @@ def test_every_loop_move_on_a_loop_with_an_exit_is_refused_or_keeps_the_results(
 # Reproducer (never remove): lib-after put a doall's copy after the break, so the last iteration skipped it.
 def test_a_call_does_not_move_past_the_break(tmp_path: Path) -> None:
     sut = session(sweeps, tmp_path)
-    leave(sut, "a[0] > -1.0", labels(sut, LoopRegion)[0])
-    (guard,) = labels(sut, dace.sdfg.state.ConditionalBlock)
+    leave(sut, "a[0] > -1.0", labels_of(sut, LoopRegion)[0])
+    (guard,) = labels_of(sut, dace.sdfg.state.ConditionalBlock)
     copies = [label for label, (obj, _) in sut.row_index().items() if isinstance(obj, nodes.LibraryNode)]
 
     refused = [sut.apply_move("lib-after", [call, guard]) for call in copies]
@@ -439,12 +436,12 @@ def test_a_call_does_not_move_past_the_break(tmp_path: Path) -> None:
 # Reproducer (never remove): one break anywhere and DaCe's work-depth analysis costed no row of the program.
 def test_a_loop_with_an_exit_is_costed_at_all_its_iterations(tmp_path: Path) -> None:
     sut = session(sweeps, tmp_path)
-    loop = labels(sut, LoopRegion)[0]
-    full = sut.metrics(loop).split(": ")[1]
+    loop = labels_of(sut, LoopRegion)[0]
+    full = sut.work_depth([loop]).splitlines()[1].removeprefix(loop)
     leave(sut, "a[0] > -1.0", loop)
-    loop = labels(sut, LoopRegion)[0]  # a move renames the rows
+    loop = labels_of(sut, LoopRegion)[0]  # a move renames the rows
 
-    assert sut.metrics(loop).split(": ")[1] == full
+    assert sut.work_depth([loop]).splitlines()[1].removeprefix(loop) == full
     assert f"{loop}  work=" in sut.work_depth()
     assert "a loop with a break is costed at all its iterations" in sut.work_depth()
 
@@ -465,7 +462,7 @@ def test_a_loop_over_kernels_leaves_on_the_host(tmp_path: Path) -> None:
 def kernel_loop(tmp_path: Path, gpu: bool = False) -> tuple[Session, str]:
     """:func:`sweeps`' first loop as one kernel: the session and the kernel."""
     sut = session(sweeps, tmp_path, gpu)
-    done = sut.set_scope([labels(sut, LoopRegion)[0]])
+    done = sut.set_scope([labels_of(sut, LoopRegion)[0]])
     assert done.status is MoveStatus.APPLIED, done
     return sut, str(done.reason)
 

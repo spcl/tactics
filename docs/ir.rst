@@ -4,12 +4,11 @@
 The structure tree: Tactics' summary IR
 =======================================
 
-Tactics owns one DaCe SDFG per session and presents it as a **structure tree**: a deterministic text summary with one
-labeled row per control-flow block, parallel map (``doall``), and library call. Agents reason on this tree and target
-moves by row label.
+Tactics shows the SDFG of a session as a **structure tree**. It is a deterministic text with one labeled row per block,
+parallel map (``doall``) and library call. Agents reason on this tree and name rows by label.
 
 Code: ``tactics/ir/introspect.py`` (``describe_graph``), ``tactics/ir/names.py`` (``Namer``),
-``tactics/ir/emit_python.py``, ``tactics/ir/emit_c.py``, ``Session.describe`` / ``Session.view``.
+``tactics/ir/lower.py``, ``tactics/ir/emit_python.py``, ``tactics/ir/emit_c.py``, ``Session.describe`` / ``Session.view``.
 
 Example
 -------
@@ -21,8 +20,8 @@ Closed, a program prints one line per top-level block:
    SDFG 'axpy_then_reverse'
    `- state2  doalls=4  reads=['x', 'y', 'z'] writes=['s', 'y', 'z']
 
-``view_tree expand=[state2, doall2, doall3, doall4]`` opens states and maps (Python bodies by default; ``c=[state2]``
-switches to C):
+``view_tree expand=[state2, doall2, doall3, doall4]`` opens states and maps. Bodies are Python by default, and
+``c=[state2]`` switches to C:
 
 .. code-block:: text
 
@@ -38,7 +37,7 @@ switches to C):
       |- lib_reduce0  LIBNODE Reduce [CPU]  reads=['z'] writes=['tmp3']
       `- lib_copy0  LIBNODE Copy [tasklet]  reads=['tmp3'] writes=['s']
 
-``get_work_depth labels=[...]`` computes symbolic or evaluated work and depth separately so tree rendering stays fast.
+``get_work_depth labels=[...]`` computes work and depth on request, so the tree stays fast.
 
 Rows and fields
 ---------------
@@ -79,8 +78,7 @@ Children print in deterministic topological order (``names.in_order``).
      - Leaf doall body
      - Per-iteration computation in Python or C
 
-Opened doalls whose body is a nested SDFG also show their nested states underneath so ``subgraph-fission`` can target
-cut points.
+An open doall with a nested SDFG body also shows its states. ``subgraph-fission`` cuts between them.
 
 .. list-table::
    :header-rows: 1
@@ -109,15 +107,15 @@ Symbolic expressions use DaCe/SymPy syntax (``int_floor``, ``Max``, ``Min``, ``_
 Programs that communicate
 -------------------------
 
-Distributed programs enforce four post-move invariants (``Session.comm_refusal``,
-:doc:`/design/comm-nodes`); any violating move is undone as ``illegal``:
+A distributed program keeps four rules (``Session.comm_refusal``, :doc:`/design/comm-nodes`). Tactics undoes a move
+that breaks one and reports ``illegal``.
 
-1. **Skeleton**: control-flow structure and order around communication rows stay intact.
-2. **In-flight buffers**: no block between a nonblocking start and its wait writes a sent buffer or touches a received
+1. **Skeleton**: the control flow around communication rows stays the same.
+2. **In-flight buffers**: between a nonblocking start and its wait, nothing writes a send buffer or touches a receive
    buffer.
-3. **Isolation**: every non-query communication row stays alone in its own state outside all doalls.
-4. **Kernels**: communication rows never enter kernels (``set_scope`` refuses them; ``write_kernel`` refuses
-   MPI/NCCL/RCCL calls; distributed programs stay on CPU).
+3. **Isolation**: each communication row that is no query stays alone in its state, outside every doall.
+4. **Kernels**: communication never enters a kernel. ``set_scope`` and ``write_kernel`` refuse it. Distributed
+   programs stay on the CPU.
 
 
 .. _ir-labels-and-names:
@@ -125,42 +123,37 @@ Distributed programs enforce four post-move invariants (``Session.comm_refusal``
 Labels and names
 ----------------
 
-Labels (``<kind><n>``) are unique across the whole SDFG, stored on the SDFG object itself (surviving deep copies), and
-allocated monotonically by ``Namer``: a retired label is never reused. A surviving row keeps its label across moves.
+A label (``<kind><n>``) is unique in the whole SDFG. The SDFG stores it, so it survives copies. ``Namer`` never reuses
+a retired label. A row that survives a move keeps its label.
 
-Container names are normalized once in the SDFG: program arguments keep their names, DaCe-generated temporaries are
-shortened monotonically to ``tmp<n>`` (scalars) or ``Tmp<n>`` (arrays), and shadowing nested connectors are renamed to
-match their bound outer container (``unshadow_connectors``). Tree printing also folds trivial symbol renames and
-shortens statement-local temporaries to ``v<n>``.
+Arguments keep their names. Tactics shortens DaCe temporaries to ``tmp<n>`` for scalars and ``Tmp<n>`` for arrays. A
+nested connector takes the name of the container bound to it. The tree also hides trivial symbol renames and shortens
+statement-local temporaries to ``v<n>``.
 
 .. _body-languages-python-vs-c:
 
 Body languages: Python vs. C
 ----------------------------
 
-Each leaf doall prints its body in its configured language (inherited from enclosing rows, defaulting to Python):
+Each leaf doall prints its body in the language of its row. A row takes the language of its parent, Python by default.
 
-- **Python** (``emit_python.body_lines``): NumPy-style statements emitted from a lowered copy; C++ tasklets (e.g., SIMD
-  intrinsics) print as ``<not emitted: ...>``.
-- **C** (``emit_c.body_c``): printed directly from the live SDFG with memlet-indexed array accesses, compound
-  accumulations, and verbatim C++ tasklets.
+- **Python** (``emit_python.body_lines``): NumPy style. A C++ tasklet prints as ``<not emitted: ...>``.
+- **C** (``emit_c.body_c``): printed from the SDFG, with array indices and the original C++ tasklets.
 
 .. _read-calls-vs-mutating-calls:
 
 Read calls vs. mutating calls
 -----------------------------
 
-Read calls (``view_tree``, ``get_work_depth``, ``list_move_kinds``, ``list_moves``) never mutate the SDFG. View state
-(``expanded``, ``languages``) persists across moves for surviving rows and restores on ``rollback``.
+Read calls (``view_tree``, ``get_work_depth``, ``list_move_kinds``, ``list_moves``) never change the SDFG. Open rows
+and languages survive moves, and ``rollback`` restores them.
 
-``view_tree`` accepts ``expand``, ``collapse``, ``c``, ``python``, and ``root`` (to print one subtree).
+``view_tree`` takes ``expand``, ``collapse``, ``c``, ``python`` and ``root``, which prints one subtree.
 
-``get_performance`` and ``tune_move`` are mutating calls because their regression guards may roll back or commit a
-winning configuration.
+``get_performance`` and ``tune_move`` count as changing calls, because they can roll back or apply a change.
 
 What the tree omits
 -------------------
 
-The tree intentionally omits non-body memlet subsets, access nodes, ordering edges, general interstate edge conditions,
-and container storage/schedule details. Move legality always runs on the full SDFG. For exact generated code of a
-kernel, use ``focus_kernel``.
+The tree omits memlets outside bodies, access nodes, ordering edges, most edge conditions, storage and schedules. Move
+checks always use the full SDFG. ``focus_kernel`` shows the generated code of a kernel.

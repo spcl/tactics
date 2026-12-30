@@ -61,3 +61,15 @@ def test_casting_without_fp_arena_names_the_missing_extra() -> None:
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=REPO_ROOT)
     assert result.returncode == 0, result.stderr
     assert "fp_arena" in result.stdout, (result.stdout, result.stderr)
+
+
+# Reproducer (never remove): the PR #141 merge imported dace.ordered, which dace-extended 1.2.0 deletes (tactics/session.py and ten more, 0.3.0 review)
+def test_no_source_file_reads_dace_ordered() -> None:
+    sources = [
+        path
+        for folder in ("tactics", "tactics_bench", "plugin", "scripts")
+        for path in (REPO_ROOT / folder).rglob("*.py")
+    ]
+
+    assert len(sources) > 0
+    assert [str(path) for path in sources if "dace.ordered" in path.read_text(encoding="utf-8")] == []

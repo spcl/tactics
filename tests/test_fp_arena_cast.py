@@ -131,7 +131,7 @@ def test_a_cast_argument_whose_working_name_is_taken_gets_a_fresh_name() -> None
 
     assert working == "A_float32_0" and working != "A_float32"
     assert sdfg.arrays["A_float32"] is existing, "the existing transient keeps its descriptor"
-    assert existing.dtype == dace.float64 and existing.transient
+    assert existing.dtype == dace.float32 and existing.transient, "the cast reaches it, so its type changes with it"
     assert access_count(sdfg, "A_float32") == accesses, "the existing transient keeps its uses"
     assert sdfg.arrays[working].dtype == dace.float32 and sdfg.arrays[working].transient
     assert sdfg.arrays["A"].dtype == dace.float64, "the interface keeps its declared type"
@@ -250,15 +250,15 @@ def test_a_non_cast_layout_applies_without_fp_arena(tmp_path: Path) -> None:
         "import dace\n"
         "\n"
         "@dace.program\n"
-        "def scaled(A: dace.float64[20], B: dace.float64[20]) -> None:\n"
-        "    for i in dace.map[0:20]:\n"
-        "        B[i] = 2.0 * A[i]\n"
+        "def scaled(A: dace.float64[20, 10], B: dace.float64[20, 10]) -> None:\n"
+        "    for i, j in dace.map[0:20, 0:10]:\n"
+        "        B[i, j] = 2.0 * A[i, j]\n"
         "\n"
         "from relayout.requests import parse_requests\n"
         "from tactics.stages.layout import laid_out\n"
-        "request = parse_requests({'operations': [{'action': 'zip', 'arrays': ['A', 'B'], 'into': 'Z'}]})\n"
+        "request = parse_requests({'operations': [{'action': 'permute', 'array': 'A', 'order': ['i1', 'i0']}]})\n"
         "laid = laid_out(scaled.to_sdfg(simplify=True), request.operations)\n"
-        "sys.stdout.write('ok' if 'Z' in laid.arrays else 'no Z')\n"
+        "sys.stdout.write('ok' if any(d.shape == (10, 20) for d in laid.arrays.values()) else 'not laid out')\n"
     )
     # a file, not ``-c``: dace.program needs retrievable source
     script_file = tmp_path / "scaled_layout.py"

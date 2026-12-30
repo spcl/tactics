@@ -31,7 +31,6 @@ CfgNest: TypeAlias = LoopRegion | ConditionalBlock  # noqa: UP040
 
 #: ``dace.int64``, which DaCe annotates as the NumPy type rather than its typeclass.
 INT64 = cast(dace.dtypes.typeclass, dace.int64)
-NestNode: TypeAlias = nodes.MapEntry | CfgNest  # noqa: UP040
 
 
 @dataclass(slots=True)
@@ -152,20 +151,52 @@ def find_state_of_node(sdfg: dace.SDFG, node: nodes.Node) -> SDFGState:
     raise ValueError(f"node {node} not found in any state of SDFG {sdfg.label}")
 
 
-def start_reductions(nsdfg_node: nodes.NestedSDFG, state: SDFGState) -> None:
-    """A reduction leaving a nest through one element is combined into the target outside, and a kernel's call takes
-    that element from a local nothing sets: the nest starts it at the reduction's identity."""
+def custom_reduction(state: SDFGState, node: nodes.Node) -> str | None:
+    """Why the nest ``node`` ends (a map's exit, or the nested SDFG it became) is no kernel, or ``None``: it reduces
+    into one element by an operator without a known identity, which a kernel would have to start from."""
+    for edge in state.out_edges(node):
+        memlet = edge.data
+        if memlet.wcr is None or not one_element(memlet):
+            continue
+        kind = detect_reduction_type(memlet.wcr)
+        if kind is dtypes.ReductionType.Exchange:  # it replaces the target, so nothing is started
+            continue
+        if dtypes.reduction_identity(state.sdfg.arrays[memlet.data].dtype, kind) is None:
+            return (
+                f"the nest reduces into {memlet.data!r} through {memlet.wcr!r}, which has no known identity to start a "
+                "kernel from. It stays outside kernels."
+            )
+    return None
+
+
+def separate_reductions(nsdfg_node: nodes.NestedSDFG, state: SDFGState) -> None:
+    """Let the nest reduce into a transient of its own, which the program then combines into the target. A kernel's call
+    takes a one-element output from a local nothing sets, so the nest has to start it at the reduction's identity. In
+    the target itself, which the nest reaches through a pointer on a GPU or expanded in place, that start would erase
+    the value from before the nest."""
+    inner = nsdfg_node.sdfg
     for edge in state.out_edges(nsdfg_node):
-        if edge.data.wcr is None or not one_element(edge.data) or edge.src_conn in nsdfg_node.in_connectors:
+        memlet, connector = edge.data, edge.src_conn
+        if memlet.wcr is None or not one_element(memlet) or connector in nsdfg_node.in_connectors:
             continue
-        dtype = nsdfg_node.sdfg.arrays[edge.src_conn].dtype
-        identity = dtypes.reduction_identity(dtype, detect_reduction_type(edge.data.wcr))
-        if identity is None:  # a custom reduction names no identity
+        kind = detect_reduction_type(memlet.wcr)
+        if kind is dtypes.ReductionType.Exchange:  # it replaces the target, so nothing is started
             continue
-        start = nsdfg_node.sdfg.add_state_before(nsdfg_node.sdfg.start_block, is_start_block=True)
+        identity = dtypes.reduction_identity(inner.arrays[connector].dtype, kind)
+        if identity is None:
+            raise ValueError(f"{inner.name}: {custom_reduction(state, nsdfg_node)}")
+        start = inner.add_state_before(inner.start_block, is_start_block=True)
         tasklet = start.add_tasklet("start_reduction", {}, {"out"}, f"out = {identity}")
-        memlet = dace.Memlet(data=edge.src_conn, subset=edge.data.subset)
-        start.add_edge(tasklet, "out", start.add_write(edge.src_conn), None, memlet)
+        started = dace.Memlet(data=connector, subset=copy.deepcopy(memlet.subset))
+        start.add_edge(tasklet, "out", start.add_write(connector), None, started)
+        partial = copy.deepcopy(state.sdfg.arrays[memlet.data])
+        partial.transient = True
+        name = state.sdfg.add_datadesc(f"{memlet.data}_reduced", partial, find_new_name=True)
+        access = state.add_access(name)
+        state.add_edge(nsdfg_node, connector, access, None, dace.Memlet(data=name, subset=copy.deepcopy(memlet.subset)))
+        memlet.other_subset = copy.deepcopy(memlet.subset)
+        state.add_edge(access, None, edge.dst, edge.dst_conn, memlet)
+        state.remove_edge(edge)
 
 
 def inherit_symbol_predicates(standalone: dace.SDFG, nsdfg_node: nodes.NestedSDFG, state: SDFGState) -> None:
@@ -190,11 +221,10 @@ def inherit_symbol_predicates(standalone: dace.SDFG, nsdfg_node: nodes.NestedSDF
 def iterator_range(loop: LoopRegion) -> tuple[sympy.Expr, sympy.Expr] | None:
     """``(low, high)`` with ``low <= iterator <= high`` in every iteration of ``loop``, or ``None`` for a loop that is
     not a counted range with a constant, nonzero step."""
-    start = loop_analysis.get_init_assignment(loop)
-    end = loop_analysis.get_loop_end(loop)
-    stride = loop_analysis.get_loop_stride(loop)
-    if start is None or end is None or stride is None:
+    bounds = loop_analysis.loop_range(loop)
+    if bounds is None:
         return None
+    start, end, stride = bounds
     step = sympy.sympify(stride)
     if not step.is_number or step == 0:
         return None
@@ -221,7 +251,7 @@ def inherit_loop_ranges(standalone: dace.SDFG, nsdfg_node: nodes.NestedSDFG, sta
 
 
 def boundary_from_nsdfg(nsdfg_node: nodes.NestedSDFG, state: SDFGState) -> Boundary:
-    start_reductions(nsdfg_node, state)
+    separate_reductions(nsdfg_node, state)
     inputs = sorted(nsdfg_node.in_connectors.keys())
     outputs = sorted(nsdfg_node.out_connectors.keys())
     symbols = sorted(str(s) for s in nsdfg_node.symbol_mapping.keys())
@@ -277,13 +307,15 @@ def export_outside_reads(
 
 
 def assignment_dtype(rhs: str, table: dict[str, dace.dtypes.typeclass]) -> dace.dtypes.typeclass:
-    """dtype of an interstate assignment's right-hand side over ``table``, ``int64`` when it cannot be inferred."""
+    """dtype of an interstate assignment's right-hand side over ``table``."""
+    reason = "cannot tell the type of the expression"
     try:
         inferred = infer_expr_type(rhs, table)
-    except (TypeError, SyntaxError, ValueError, KeyError, AttributeError):
-        # inference walks arbitrary expression ASTs; an untypeable RHS keeps the default
-        return INT64
-    return inferred if isinstance(inferred, dace.dtypes.typeclass) else INT64
+    except (TypeError, SyntaxError, ValueError, KeyError, AttributeError) as err:
+        raise ValueError(f"{reason} {rhs!r} on an interstate edge: {err}") from err
+    if not isinstance(inferred, dace.dtypes.typeclass):
+        raise ValueError(f"{reason} {rhs!r} on an interstate edge.")
+    return inferred
 
 
 def symbol_table(sdfg: dace.SDFG) -> dict[str, dace.dtypes.typeclass]:
@@ -319,11 +351,6 @@ def nest_defined_symbol_dtypes(
             if target not in loop_variables:
                 define_symbol(dtypes, table, target, str(rhs))  # a later right-hand side may read this target
     return dtypes
-
-
-def extract_cfg_nest(parent_sdfg: dace.SDFG, region: CfgNest, name: str | None = None) -> Boundary:
-    """Outline a ``LoopRegion``, or a ``ConditionalBlock`` with all its branches, into a nested SDFG."""
-    return extract_blocks(parent_sdfg, [region], name)
 
 
 def blocks_defined_symbol_dtypes(

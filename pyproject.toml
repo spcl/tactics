@@ -35,7 +35,7 @@ dependencies = [
     "ordered-set>=4.1.0",
     # DaCe's einsum of three or more operands imports it, but DaCe lists it only under its testing extras.
     "opt-einsum>=3.4.0",
-    "dace-relayout>=0.6.0",
+    "dace-relayout>=0.8.0",
     # tactics.mcp_server: the tools as an MCP server (the low-level Server of the 2.x SDK) and its anyio event loop.
     "mcp>=2.3.0",
     "anyio>=4.16.0",
@@ -47,18 +47,17 @@ tactics-mcp = "tactics.mcp_server:main"
 [project.optional-dependencies]
 # The one supported install is dace-tactics[dace-extended]: the extra names the DaCe Tactics works on (import dace).
 # spcl's PyPI `dace` installs the same package and lacks its passes, so there is no extra for it.
-dace-extended = ["dace-extended>=1.2.0", "dace-relayout[dace-extended]>=0.6.0"]
-# Tactics supplies the SDFG cast callback it injects into relayout's `apply_requests`, and the blocked-FP
-# composition over FP-Arena's lowering (DaCe comes with the dace-extended extra).
-fparena = ["fp-arena[dace-extended]>=0.4.0"]
+dace-extended = ["dace-extended>=1.2.1", "dace-relayout[dace-extended]>=0.8.0"]
+# FP-Arena does the casts: Tactics hands relayout's `apply_requests` a cast callback built on it.
+fparena = ["fp-arena[dace-extended]>=0.8.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench. tactics_bench imports
 # hpcagent_agent, the bench's agent package (the bench pins its exact version).
-bench = ["hpcagent-bench[dace-extended]>=1.2.0", "hpcagent-agent>=1.2.0"]
+bench = ["hpcagent-bench[dace-extended]>=1.2.1", "hpcagent-agent>=1.2.1"]
 
 [dependency-groups]
 dev = [
-    "fp-arena>=0.4.0",
+    "fp-arena[dace-extended]>=0.8.0",
     "pre-commit",
     "mypy>=2.4.1",
     "pyright[nodejs]",
@@ -92,17 +91,7 @@ Changelog = "https://github.com/spcl/tactics/blob/main/CHANGELOG.md"
 
 [tool.uv]
 # spcl's PyPI `dace` installs the same `dace` package as dace-extended: never install it.
-# The bench's v1.2.1 branch pins its own dace-extended candidate; the port's candidate wins.
-override-dependencies = ["dace ; sys_platform == 'never'",
-    "dace-extended @ git+https://github.com/spcl/dace@28e9dd28a288507f68890dd3d3f6a4db6ccfb86b"]
-
-# The v1.2.0 port tests against the unreleased dace-extended v1.2.0 candidate and HPCAgent-Bench's v1.2.1 port of it; the
-# release replaces these with the PyPI floors.
-[tool.uv.sources]
-fp-arena = { git = "https://github.com/spcl/FP-Arena", rev = "a9f12a4ecf12cd3402ee5325113a492987fd3a2a" }
-dace-extended = { git = "https://github.com/spcl/dace", rev = "28e9dd28a288507f68890dd3d3f6a4db6ccfb86b" }
-hpcagent-bench = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "cbe1e40a222fa15ec01981c4cbf273230b9752a5" }
-hpcagent-agent = { git = "https://github.com/spcl/HPCAgent-Bench", rev = "cbe1e40a222fa15ec01981c4cbf273230b9752a5", subdirectory = "agent" }
+override-dependencies = ["dace ; sys_platform == 'never'"]
 
 [tool.setuptools.packages.find]
 include = ["tactics*", "reference_solutions"]
@@ -133,7 +122,7 @@ exclude = ["*.ipynb"]
 python_version = "3.12"
 strict = true
 # tests run on their own (`mypy tests`): they hold a second conftest module
-files = ["tactics", "tactics_bench", "scripts", "examples", "conftest.py"]
+files = ["tactics", "tactics_bench", "reference_solutions", "scripts", "examples", "conftest.py"]
 # tests import their shared helpers as top-level modules, as pytest's rootdir insertion does; typings holds the
 # DaCe stub (typings/dace) and the Any stubs of the plugin modules and CuPy the tests import
 mypy_path = ["tests", "typings"]
@@ -157,7 +146,7 @@ disable_error_code = ["call-arg"]
 [tool.pyright]
 typeCheckingMode = "standard"
 pythonVersion = "3.12"
-include = ["tactics", "tactics_bench", "scripts", "examples", "conftest.py", "tests"]
+include = ["tactics", "tactics_bench", "reference_solutions", "scripts", "examples", "conftest.py", "tests"]
 # tests import their shared helpers as top-level modules (as mypy_path does); stubPath holds the DaCe stub and the
 # Any stubs of the plugin modules and CuPy
 extraPaths = ["tests"]
@@ -200,6 +189,8 @@ filterwarnings = [
     "ignore:(?s).*MoveIfIntoLoop. refusing to distribute guard:UserWarning:dace\\.",
     # a copy into or out of a reshaping view whose sizes DaCe cannot prove equal stays: the redundant-copy match refuses it aloud
     "ignore:(?s)validate_subsets failed. (Source|Destination) subset is missing:UserWarning:dace\\.",
+    # canonicalization stops fusing a large program after a fixed number of rounds, and says so since dace-extended 1.2.1
+    "ignore:\\w+. round limit \\d+ reached, still changing:UserWarning:dace\\.",
     # Tactics relays a compiler's own warnings (generated code, a missing device for -arch=native) to the user
     "ignore:[\\w+.-]+ warnings \\[:UserWarning:tactics\\.build\\.toolchain",
 ]

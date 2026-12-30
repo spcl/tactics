@@ -1,11 +1,9 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The ``snapshot-reads`` move: a doall that reads a slice of an array which another doall of the same state writes
-(``outer = path[:, k] + path[k, :]`` beside ``path = min(path, outer)``) first copies the slice into a transient, so
-the two doalls no longer touch the same array and ``doall-fusion`` can merge them.
+"""``snapshot-reads``: a doall that reads a slice of an array that another doall of its state writes copies the slice
+first. ``doall-fusion`` can then merge them.
 
-The copy is a doall of its own, because the cleanup that follows every move folds a plain copy between two arrays back
-into a read of the source."""
+The copy is a doall of its own, since cleanup folds a plain copy back into a read of the source."""
 
 from __future__ import annotations
 
@@ -42,8 +40,7 @@ REFUSED = Refused(
 
 @dataclass(frozen=True, slots=True)
 class SliceRead:
-    """One use of a slice inside ``entry``: the array, the dimensions that walk a map parameter and the ones that stay
-    fixed, the edge that carries the array into ``entry`` and the edge that reads the slice."""
+    """One slice use inside ``entry``: array, walked and fixed dimensions, the edge into ``entry`` and the reading edge."""
 
     data: str
     #: ``(dimension, map parameter)`` of every dimension the read walks.
@@ -67,8 +64,7 @@ def written_by_another_doall(state: SDFGState, entry: nodes.MapEntry) -> set[str
 
 
 def reads_another_doalls_write(state: SDFGState, entry: nodes.MapEntry) -> bool:
-    """Whether ``entry`` reads an array another top-level doall of ``state`` writes. Inlining the body leaves these
-    outer reads alone, so without one :func:`snapshot` has nothing to copy."""
+    """Whether ``entry`` reads an array that another top-level doall writes."""
     written = written_by_another_doall(state, entry)
     return any(e.data.data in written for e in state.in_edges(entry) if isinstance(e.src, nodes.AccessNode))
 
@@ -91,8 +87,7 @@ def is_snapshot_doall(state: SDFGState, entry: nodes.MapEntry) -> bool:
 
 
 def inline_body(state: SDFGState, entry: nodes.MapEntry) -> None:
-    """Inline the nested SDFG that is the body of ``entry``, when it is one, so the reads inside are plain memlets. The
-    cleanup after the move nests it again."""
+    """Inline the nested SDFG body of ``entry``, so its reads are plain memlets."""
     bodies = [n for n in state.all_nodes_between(entry, state.exit_node(entry)) if isinstance(n, nodes.NestedSDFG)]
     for body in bodies:
         if InlineSDFG.can_be_applied_to(state.sdfg, nested_sdfg=body):
@@ -102,8 +97,7 @@ def inline_body(state: SDFGState, entry: nodes.MapEntry) -> None:
 def classify(
     entry: nodes.MapEntry, subset: Range
 ) -> tuple[tuple[tuple[int, str], ...], tuple[tuple[int, symbolic.SymbolicType], ...]] | None:
-    """The dimensions of ``subset`` that walk a parameter of ``entry`` and the ones that stay fixed. ``None`` when a
-    dimension is a range, mixes a parameter with other terms, or two dimensions walk one parameter."""
+    """The walked and fixed dimensions of ``subset``, or ``None`` for ranges, mixed terms or a parameter walked twice."""
     params = {symbolic.pystr_to_symbolic(p): p for p in entry.map.params}
     walked: list[tuple[int, str]] = []
     fixed: list[tuple[int, symbolic.SymbolicType]] = []
@@ -161,9 +155,8 @@ def copy_slice(state: SDFGState, entry: nodes.MapEntry, read: SliceRead) -> str:
 
 
 def snapshot(state: SDFGState, entry: nodes.MapEntry, written: set[str] | None = None) -> bool:
-    """Copy every slice ``entry`` reads of an array another doall of ``state`` writes (``written``, by default read
-    from ``state``) into a transient, in a doall of its own, and make ``entry`` read the transient instead. Whether
-    anything was copied."""
+    """Copy every slice that ``entry`` reads of a ``written`` array into a transient, and read the transient. Returns
+    whether anything was copied."""
     if is_snapshot_doall(state, entry):
         return False
     inline_body(state, entry)
@@ -197,14 +190,12 @@ def snapshot(state: SDFGState, entry: nodes.MapEntry, written: set[str] | None =
 
 
 def snapshot_applies(state: SDFGState, entry: nodes.MapEntry) -> bool:
-    """Whether :func:`snapshot` has something to copy. Read from the doall's own memlets, with its body inlined on a
-    copy of the doall alone. A doall that reads no array another doall writes is refused without the copy."""
-    written = written_by_another_doall(state, entry)
-    if not any(e.data.data in written for e in state.in_edges(entry) if isinstance(e.src, nodes.AccessNode)):
+    """Whether :func:`snapshot` has something to copy, checked on a copy of the doall."""
+    if not reads_another_doalls_write(state, entry):
         return False
     twin_state, twin_entry = scope_twin(state, entry)
     try:
-        applied = snapshot(twin_state, twin_entry, written)
+        applied = snapshot(twin_state, twin_entry, written_by_another_doall(state, entry))
         # the twin lacks the doalls that write the transients it reads, which validation warns of
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", "WARNING: Use of uninitialized transient", UserWarning)

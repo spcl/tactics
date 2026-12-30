@@ -4,8 +4,8 @@
 Phases
 ======
 
-Tactics manages its own ordered optimization phases. Canonicalization runs once at session start; the agent then
-progresses through the phases enabled by its packet:
+An agent works through ordered phases. The session canonicalizes the program once at the start. The packet selects
+the phases of the agent.
 
 .. list-table::
    :header-rows: 1
@@ -14,70 +14,65 @@ progresses through the phases enabled by its packet:
      - Agent decides
      - Default when skipped
    * - ``structured``
-     - Whole-program loop/dataflow moves, layouts, array precision
+     - Loop and dataflow moves on the whole program, layouts, array precision
      - ``default_moves()``
    * - ``scopes``
-     - Kernel boundaries, device placement, CPU/GPU schedules, persistent kernels
+     - Kernel boundaries, devices, CPU and GPU schedules, persistent kernels
      - ``default_scopes()``
    * - ``schedule``
-     - *(Only with ``TACTICS_SYNC_MODE=manual``)* GPU streams, host waits, persistent barriers
-     - Automatic DaCe streams/syncs
+     - GPU streams, host waits, barriers (only with ``TACTICS_SYNC_MODE=manual``)
+     - DaCe places streams and syncs
    * - ``scoped``
-     - In-kernel moves: vectorization, shared-memory staging, TMA, pipelining, library impls, FP mode
+     - Moves inside kernels: vectorization, staging, TMA, pipelining, library implementations, FP mode
      - None
    * - ``kernels``
-     - Direct editing and timing of individual kernel sources
+     - The source of single kernels
      - None (``finalize`` sweeps all)
 
-Leaving ``scopes`` automatically assigns default scopes and placement to any uncovered regions.
+Leaving ``scopes`` gives every uncovered region its default scope and device.
 
 Phase transitions
 -----------------
 
-- ``advance_phase``: moves to the agent's next enabled phase, running defaults for any skipped intermediate phases, and
-  returns a compact summary of applied moves/kernels plus the next phase's guide.
-- ``undo_phase``: reverts the current phase (and any defaults run upon entering it), returning to the previous phase's
-  exit checkpoint. Refused in the first phase.
-- ``return_to_phase(phase=...)``: unwinds back to an earlier phase.
+- ``advance_phase`` moves to the next phase of the agent. It runs the defaults of skipped phases. It returns the
+  applied moves, the kernels and the guide of the next phase.
+- ``undo_phase`` reverts the current phase and returns to the end of the previous one. The first phase refuses it.
+- ``return_to_phase(phase=...)`` goes back to an earlier phase.
 
-``rollback`` undoes individual changes within the current phase only; changing phases clears the rollback stack and
-saves a phase exit checkpoint.
+``rollback`` undoes single changes of the current phase only. A phase change clears its history.
 
 Batching, tuning, and scoping tools
 -----------------------------------
 
-- ``apply_moves``: applies a small sequence of moves atomically (all or nothing) and verifies the final result (or each
-  prefix with ``verify=each``, or skips checking with ``verify=none``) against a cached check-size reference. Applied
-  moves remain individually undoable via ``rollback``.
-- ``tune_move``: trials candidate parameter values (e.g., tile sizes, vector lanes) at full sizes and
-  keeps the fastest valid choice that beats the baseline beyond the regression guard margin, leaving rollback history
-  and labels clean as if only the winning move ran.
-- ``apply_scope_move`` / ``finalize_scope``: in ``scopes``, places kernels (``run-on-cpu``, ``run-on-gpu``, persistent
-  variants) and configures schedules; ``finalize_scope`` completes default placement and lifts host/device copies into
-  the program.
+- ``apply_moves`` applies a short sequence of moves, all or nothing. It checks the result against a reference at
+  small sizes. ``verify=each`` checks every prefix, and ``verify=none`` skips the check. ``rollback`` still undoes
+  the moves one by one.
+- ``tune_move`` tries parameter values, such as tile sizes or vector lanes, at full size. It keeps the fastest
+  correct value that clearly beats the current program. The history shows only that move.
+- ``apply_scope_move`` places a kernel (``run-on-cpu``, ``run-on-gpu`` and the persistent forms) or sets its schedule.
+- ``finalize_scope`` scopes and places what is left, and moves the host and device copies into the program.
 
-See :doc:`moves` for the exact phase of every move kind.
+:doc:`moves` names the phase of every move kind.
 
 Manual streams and synchronization (``schedule``)
 -------------------------------------------------
 
-Controlled by ``TACTICS_SYNC_MODE`` (``auto`` by default; ``manual`` in ``tactics-full-manual-sync``). In ``manual``
-mode, the ``schedule`` phase sits between ``scopes`` and ``scoped`` and offers ``list_schedule_moves`` /
-``apply_schedule_move`` for GPU kernels and persistent CPU kernels:
+``TACTICS_SYNC_MODE`` is ``auto`` by default. The packet ``tactics-full-manual-sync`` sets ``manual``. The phase
+``schedule`` then runs between ``scopes`` and ``scoped``. It offers ``list_schedule_moves`` and
+``apply_schedule_move`` for GPU kernels and persistent CPU kernels.
 
-- **Moves**: ``assign-stream``, ``insert-sync`` (``stream``, ``device``, or ``grid``), and ``remove-sync``. All three
-  are assumed moves requiring a ``because`` rationale. Edits are replayed whenever the kernel rebuilds; later structural
-  moves that invalidate an edit are refused.
-- **Static happens-before check**: ``check_happens_before`` runs after every move and before every build, refusing
-  unsynchronized cross-stream/host conflicts, missing persistent-stage grid barriers, and unsafe ``nowait`` overlaps
-  (DaCe drops the implicit barrier of every worksharing loop in a persistent team that has a team barrier).
-- **Stress verification**: by default (``verify=stress``), runs the scheduled program repeatedly at check sizes and
-  compares against a serial baseline (bitwise if serial runs are deterministic, else within oracle tolerance).
+- **Moves.** ``assign-stream``, ``insert-sync`` (``stream``, ``device`` or ``grid``) and ``remove-sync``. Each needs a
+  ``because``. Tactics replays them at every rebuild. It refuses a later move that would break one.
+- **Static check.** ``check_happens_before`` runs after every move and before every build. It refuses unordered
+  accesses between streams or with the host. It refuses missing barriers and unsafe ``nowait`` loops in persistent
+  kernels.
+- **Stress check.** By default (``verify=stress``), Tactics runs the program many times at check sizes. It compares
+  each run with a serial run, bit for bit if the serial runs agree. Otherwise it uses the oracle tolerance.
 
 Kernels phase: single-kernel focus
 ----------------------------------
 
-Agents edit one kernel at a time:
+The agent edits one kernel at a time.
 
 .. list-table::
    :header-rows: 1
@@ -85,28 +80,28 @@ Agents edit one kernel at a time:
    * - Tool
      - Purpose
    * - ``list_kernels``
-     - Lists kernels with device, arguments, status (``untouched``, ``edited``, ``done``), and last timing
+     - Lists kernels with device, arguments, status (``untouched``, ``edited``, ``done``) and last time
    * - ``focus_kernel``
-     - Focuses one kernel and returns its source units plus a read-only ``<kernel>.contract.md``
+     - Focuses one kernel and returns its sources and a read-only ``<kernel>.contract.md``
    * - ``write_kernel``
-     - Replaces source units of the focused kernel, checks against its oracle, and links if valid
+     - Replaces the sources of the focused kernel, checks them against its oracle and links them if they pass
    * - ``time_kernel``
-     - Times the focused kernel as-is
+     - Times the focused kernel
    * - ``done_kernel``
-     - Marks the focused kernel done, clears focus, and names the next untouched kernel
+     - Marks the kernel done and names the next untouched one
 
-Leaving ``kernels`` clears focus, done marks, and kernel timings.
+Leaving ``kernels`` clears the focus, the done marks and the kernel times.
 
 .. _transformation-requests--study-overlays:
 
 Transformation requests & study overlays
 ----------------------------------------
 
-- **Missed-move requests**: when moving from ``scoped`` to ``kernels``, packets offering ``request_transformation``
-  prompt for any transformations no move covered. With ``TACTICS_REQUESTS_AT=kernels``, ``advance_phase`` gates entry
-  until a request or ``no_requests`` reason is recorded.
-- **Configuration via packet env**: ``TACTICS_AGENT_PHASES``, ``TACTICS_SYNC_MODE``, ``TACTICS_PHASE_GUIDES``, and
-  ``TACTICS_TOOL_TEXTS`` travel from packet definitions to the judge via MCP ``_meta`` (``judge_mcp.meta`` in
-  ``plugin.yaml``). Paths are relative to the plugin's folder. The ``tactics-phases-*`` packets are the arms of the
-  tactics-phases study. The server gates every tool against ``TOOL_PHASES`` (``tactics/server.py``) except during journal
-  replay.
+- **Missed-move requests.** A packet with ``request_transformation`` asks for missing moves when the agent leaves
+  ``scoped``. With ``TACTICS_REQUESTS_AT=kernels``, ``advance_phase`` waits for a request or a ``no_requests`` reason.
+- **Packet settings.** ``TACTICS_AGENT_PHASES``, ``TACTICS_SYNC_MODE``, ``TACTICS_PHASE_GUIDES`` and
+  ``TACTICS_TOOL_TEXTS`` come from the packet (``judge_mcp.meta`` in ``plugin.yaml``). Their paths are relative to the
+  plugin folder. The ``tactics-phases-*`` packets explain all phases at the start, with texts under
+  ``plugin/tactics/guides``.
+- **Phase gates.** The server checks every call against ``TOOL_PHASES`` (``tactics/server.py``), except during
+  journal replay.

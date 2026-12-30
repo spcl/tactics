@@ -5,6 +5,8 @@ repos:
     rev: v6.0.0
     hooks:
       - id: check-yaml
+      - id: check-added-large-files
+        args: [--maxkb=500, --enforce-all]
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.30.1
     hooks:
@@ -23,7 +25,3 @@ repos:
         language: system
         require_serial: true
         files: '\.py$'
-      - id: tactics-large-files
-        name: block files > 500 KiB
-        entry: python scripts/check_large_files.py
-        language: system

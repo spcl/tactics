@@ -18,7 +18,7 @@ from tactics.answer_models import Move
 from tactics.ir.names import in_order
 from tactics.records import KernelStatus, MoveStatus
 from tactics.session import Codegen, Session
-from tactics.stages.moves import MOVE_SHAPES
+from tactics.stages.moves import SPECS
 from tactics.stages.performance import Reference
 
 pytestmark = pytest.mark.cloudsc
@@ -57,7 +57,7 @@ def test_listed_moves_grow_with_the_maps_not_with_their_pairs(cloudsc_monolith: 
 
     kinds = Counter(move.kind for move in listed)
 
-    assert set(kinds) <= set(MOVE_SHAPES)
+    assert set(kinds) <= set(SPECS)
     # the program starts fused, so few pairs or none are left; test_session_moves lists many on an unfused one
     assert kinds["doall-fusion"] <= 2 * maps, kinds
 

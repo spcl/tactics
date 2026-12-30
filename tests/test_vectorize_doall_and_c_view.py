@@ -8,16 +8,22 @@
 shows a vectorized body's tile functions. Printing never changes the program."""
 
 from pathlib import Path
+from typing import Any, NoReturn
 
 import dace
 import numpy as np
+import pytest
 from dace.libraries.tileops.dispatch import widest_function_isa
+from dace.sdfg import nodes
+from helpers import canonical_session_of, doall_labels, wide
 
 from tactics.ir.emit_c import body_c
 from tactics.records import MoveStatus
 from tactics.session import Codegen, Session
+from tactics.stages import vectorize as vectorize_module
+from tactics.stages.categories import MoveName
 from tactics.stages.performance import Reference
-from tactics.stages.vectorize import DEFAULT_LANES, VECTORIZE_DOALL, tile_lanes, vectorize_config
+from tactics.stages.vectorize import DEFAULT_LANES, tile_lanes, vectorize_config, vectorize_refusal
 
 N = dace.symbol("N", dace.int64, positive=True)
 SIZE = 37  # not a multiple of the lanes: the masked remainder tile runs too
@@ -62,9 +68,7 @@ def absolute(x: dace.float64[N], y: dace.float64[N]) -> None:
 
 
 def session(tmp_path: Path) -> Session:
-    sut = Session(axpy_then_reverse.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
-    return sut
+    return canonical_session_of(axpy_then_reverse, tmp_path, {"N": SIZE})
 
 
 def state_of(sut: Session, label: str) -> str:
@@ -87,11 +91,6 @@ def doall_writing(sut: Session, name: str) -> str:
             if name in {e.data.data for e in state.out_edges(state.exit_node(obj))}:
                 return label
     raise AssertionError(f"no top-level doall writes {name}")
-
-
-def doall_labels(sut: Session) -> list[str]:
-    """Every doall row: a doall shows its body only once opened itself."""
-    return [label for label, (obj, _) in sut.row_index().items() if isinstance(obj, dace.nodes.MapEntry)]
 
 
 def tile_call(node: dace.nodes.Node) -> bool:
@@ -117,10 +116,10 @@ def correct(sut: Session) -> bool:
 def test_vectorizing_one_doall_tiles_it_and_leaves_the_other_scalar(tmp_path: Path) -> None:
     sut = session(tmp_path)
     axpy, reverse = doall_writing(sut, "y"), doall_writing(sut, "z")
-    listed = {m.labels[0]: m.lanes for m in sut.list_moves(VECTORIZE_DOALL)}
+    listed = {m.labels[0]: m.lanes for m in sut.list_moves(MoveName.VECTORIZE_DOALL)}
     assert listed == {axpy: (DEFAULT_LANES,), reverse: (DEFAULT_LANES,)}
 
-    result = sut.apply_move(VECTORIZE_DOALL, [axpy], lanes=[4], isa="scalar")
+    result = sut.apply_move(MoveName.VECTORIZE_DOALL, [axpy], lanes=[4], isa="scalar")
 
     assert (result.status, result.reason) == (MoveStatus.APPLIED, "VectorizeMap"), result
     assert tile_calls(sut.sdfg) > 0
@@ -135,8 +134,8 @@ def test_an_unknown_isa_or_lane_count_is_refused_and_changes_nothing(tmp_path: P
     sut = session(tmp_path)
     axpy = doall_writing(sut, "y")
 
-    wrong_isa = sut.apply_move(VECTORIZE_DOALL, [axpy], lanes=[4], isa="mmx")
-    no_lanes = sut.apply_move(VECTORIZE_DOALL, [axpy], lanes=[], isa="avx2")
+    wrong_isa = sut.apply_move(MoveName.VECTORIZE_DOALL, [axpy], lanes=[4], isa="mmx")
+    no_lanes = sut.apply_move(MoveName.VECTORIZE_DOALL, [axpy], lanes=[], isa="avx2")
 
     assert wrong_isa.status is MoveStatus.ILLEGAL and "avx512" in wrong_isa.reason, wrong_isa
     assert no_lanes.status is MoveStatus.ILLEGAL and "lanes" in no_lanes.reason, no_lanes
@@ -147,17 +146,15 @@ def test_lanes_passed_as_tile_sizes_are_refused_naming_the_argument_the_move_tak
     sut = session(tmp_path)
     axpy = doall_writing(sut, "y")
 
-    result = sut.apply_move(VECTORIZE_DOALL, [axpy], tile_sizes=[4], isa="scalar")
+    result = sut.apply_move(MoveName.VECTORIZE_DOALL, [axpy], tile_sizes=[4], isa="scalar")
 
     assert result.status is MoveStatus.ILLEGAL, result
     assert "takes its sizes as lanes, not tile_sizes" in result.reason
     assert tile_calls(sut.sdfg) == 0
 
 
-def test_a_scalable_isa_takes_its_own_lanes_and_a_fixed_one_the_given_ones() -> None:
-    assert tile_lanes("sve", [3]) == (DEFAULT_LANES,)
-    assert tile_lanes("sve", [3, 5]) == (DEFAULT_LANES, DEFAULT_LANES)
-    assert tile_lanes("avx512", [8, 2]) == (8, 2)
+def test_the_lanes_are_the_given_ones() -> None:
+    assert tile_lanes([8, 2]) == (8, 2)
 
 
 def test_auto_targets_the_widest_isa_whose_tiles_a_standalone_kernel_renders() -> None:
@@ -189,7 +186,7 @@ def test_the_c_view_prints_a_scalar_body_with_its_accesses(tmp_path: Path) -> No
 def test_the_c_view_shows_a_vectorized_body_as_tile_functions(tmp_path: Path) -> None:
     sut = session(tmp_path)
     axpy = doall_writing(sut, "y")
-    sut.apply_move(VECTORIZE_DOALL, [axpy], lanes=[4], isa="scalar")
+    sut.apply_move(MoveName.VECTORIZE_DOALL, [axpy], lanes=[4], isa="scalar")
     state = state_of(sut, doall_writing(sut, "z"))
 
     c_tree, python_tree = sut.view(expand=[state, *doall_labels(sut)], c=[state]), sut.view(python=[state])
@@ -229,7 +226,7 @@ def test_rollback_restores_the_body_language_the_program_had(tmp_path: Path) -> 
     axpy = doall_writing(sut, "y")
     state = state_of(sut, axpy)
     sut.set_language([state], "c")
-    sut.apply_move(VECTORIZE_DOALL, [axpy], lanes=[4], isa="scalar")
+    sut.apply_move(MoveName.VECTORIZE_DOALL, [axpy], lanes=[4], isa="scalar")
     sut.set_language([state], "python")
 
     sut.apply_move("rollback", [])
@@ -276,10 +273,10 @@ def test_a_doall_inside_another_is_refused_and_the_program_is_unchanged(tmp_path
     ]
     before = sut.sdfg.hash_sdfg()
 
-    result = sut.apply_move(VECTORIZE_DOALL, [inner], lanes=[4], isa="scalar")
+    result = sut.apply_move(MoveName.VECTORIZE_DOALL, [inner], lanes=[4], isa="scalar")
 
     assert result.status is MoveStatus.ILLEGAL and "inside another doall" in result.reason, result
-    assert inner not in {m.labels[0] for m in sut.list_moves(VECTORIZE_DOALL)}
+    assert inner not in {m.labels[0] for m in sut.list_moves(MoveName.VECTORIZE_DOALL)}
     assert sut.sdfg.hash_sdfg() == before and tile_calls(sut.sdfg) == 0
 
 
@@ -288,7 +285,7 @@ def test_a_doall_whose_body_branches_vectorizes_and_stays_correct(tmp_path: Path
     sut.canonicalize()
     doall = doall_writing(sut, "y")
 
-    result = sut.apply_move(VECTORIZE_DOALL, [doall], lanes=[4], isa="scalar")
+    result = sut.apply_move(MoveName.VECTORIZE_DOALL, [doall], lanes=[4], isa="scalar")
 
     assert (result.status, result.reason) == (MoveStatus.APPLIED, "VectorizeMap"), result
     assert tile_calls(sut.sdfg) > 0
@@ -312,8 +309,75 @@ def test_a_doall_shorter_than_a_vector_is_not_offered_and_is_refused(tmp_path: P
     sut.canonicalize()
     (doall,) = doall_labels(sut)
 
-    offered = sut.list_moves(VECTORIZE_DOALL)
-    done = sut.apply_move(VECTORIZE_DOALL, [doall], lanes=[DEFAULT_LANES])
+    offered = sut.list_moves(MoveName.VECTORIZE_DOALL)
+    done = sut.apply_move(MoveName.VECTORIZE_DOALL, [doall], lanes=[DEFAULT_LANES])
 
     assert offered == []
     assert done.status is MoveStatus.ILLEGAL and "fewer than 8 lanes" in str(done.reason)
+
+
+#: Size of the maps and arrays the C-emitter tests build.
+TEST_SIZE = 10
+
+
+# Reproducer (never remove): the C view of such a body raised, and so did every later view of the program.
+def test_a_body_c_cannot_show_is_named_in_the_tree(tmp_path: Path) -> None:
+    inner = dace.SDFG("inner_continue")
+    inner.add_array("y", [1], dace.float64)
+    loop = dace.sdfg.state.LoopRegion("again", inner)
+    loop.loop_variable = "k"
+    loop.init_statement = dace.properties.CodeBlock("k = 0")
+    loop.loop_condition = dace.properties.CodeBlock("k < 10")
+    loop.update_statement = dace.properties.CodeBlock("k = k + 1")
+    loop.inverted = True
+    inner.add_node(loop, is_start_block=True)
+    body = loop.add_state("body", is_start_block=True)
+    write = body.add_tasklet("one", {}, {"out"}, "out = 1.0")
+    body.add_edge(write, "out", body.add_write("y"), None, dace.Memlet("y[0]"))
+    loop.add_edge(body, loop.add_continue("cont"), dace.InterstateEdge())
+    outer = dace.SDFG("outer_continue")
+    outer.add_array("y", [TEST_SIZE], dace.float64)
+    state = outer.add_state()
+    entry, exit_node = state.add_map("fill", {"i": f"0:{TEST_SIZE}"})
+    nest = state.add_nested_sdfg(inner, {}, {"y"})
+    state.add_nedge(entry, nest, dace.Memlet())
+    state.add_memlet_path(nest, exit_node, state.add_write("y"), src_conn="y", memlet=dace.Memlet("y[i]"))
+    sut = Session(outer, work_dir=str(tmp_path))
+    rows = {id(row): label for label, (row, _) in sut.row_index().items()}
+
+    assert "<not emitted: do-while loop for0 holds a continue" in sut.view(
+        expand=[rows[id(state)], rows[id(entry)]], c=[rows[id(entry)]]
+    )
+
+
+# Reproducer: vectorize caught CRASHES on the trial (stages review, vectorize.py).
+def test_vectorize_refusal_propagates_non_vectorizer_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*args: Any, **kwargs: Any) -> NoReturn:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(vectorize_module, "VectorizeMap", boom)
+    config = vectorize_config("auto", [8])
+    assert not isinstance(config, str)
+    sdfg = wide.to_sdfg(simplify=True)
+    (state,) = sdfg.states()
+    (entry,) = [n for n in state.nodes() if isinstance(n, nodes.MapEntry)]
+
+    with pytest.raises(RuntimeError, match="boom"):
+        vectorize_refusal(state, entry, config)
+
+
+# Reproducer: vectorize refusals stay refusals (stages review, vectorize.py).
+def test_vectorize_refusal_keeps_narrow_refusals(monkeypatch: pytest.MonkeyPatch) -> None:
+    def nope(*args: Any, **kwargs: Any) -> NoReturn:
+        raise ValueError("nope")
+
+    monkeypatch.setattr(vectorize_module, "VectorizeMap", nope)
+    config = vectorize_config("auto", [8])
+    assert not isinstance(config, str)
+    sdfg = wide.to_sdfg(simplify=True)
+    (state,) = sdfg.states()
+    (entry,) = [n for n in state.nodes() if isinstance(n, nodes.MapEntry)]
+
+    refused = vectorize_refusal(state, entry, config)
+
+    assert refused is not None and "blocked by VectorizeMap" in refused and "nope" in refused

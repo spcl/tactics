@@ -15,13 +15,14 @@ import pytest
 from dace.frontend.python.parser import DaceProgram
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
+from helpers import canonical_session_of
 from test_failed_calls import program
 
 from tactics.records import MoveStatus, Refusal
 from tactics.run_settings import RunSettings
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
-from tactics.stages.moves import SKEW_WAVEFRONT
+from tactics.stages.categories import MoveName
 from tactics.wire import Stage
 
 N = dace.symbol("N")
@@ -61,12 +62,6 @@ def time_steps(aa: dace.float64[N]) -> None:
             aa[i] = aa[i] + aa[i - 1] * aa[i - 1]
 
 
-def canonical(prog: dace.frontend.python.parser.DaceProgram, wavefront: bool = False, gpu: bool = False) -> Session:
-    sut = Session(prog.to_sdfg(simplify=True), Targets(gpu=gpu, wavefront=wavefront))
-    sut.canonicalize()
-    return sut
-
-
 def loops_and_maps(sut: Session) -> tuple[int, int]:
     assert sut.sdfg is not None, "a session holds its program"
     loops = [r for r in sut.sdfg.all_control_flow_regions(recursive=True) if isinstance(r, LoopRegion)]
@@ -75,7 +70,7 @@ def loops_and_maps(sut: Session) -> tuple[int, int]:
 
 
 def skew_labels(sut: Session) -> list[tuple[str, ...]]:
-    return [move.labels for move in sut.list_moves(SKEW_WAVEFRONT)]
+    return [move.labels for move in sut.list_moves(MoveName.SKEW_WAVEFRONT)]
 
 
 def reference(aa: np.ndarray) -> np.ndarray:
@@ -87,11 +82,11 @@ def reference(aa: np.ndarray) -> np.ndarray:
 
 
 def test_a_session_starts_without_wavefronts_and_the_move_skews_the_nest_it_lists() -> None:
-    sut = canonical(wavefront_2d)
+    sut = canonical_session_of(wavefront_2d)
     assert loops_and_maps(sut) == (2, 0), "the canonical form of a session leaves the wavefront to the moves"
     (labels,) = skew_labels(sut)
 
-    done = sut.apply_move(SKEW_WAVEFRONT, list(labels))
+    done = sut.apply_move(MoveName.SKEW_WAVEFRONT, list(labels))
 
     assert (done.status, done.reason) == (MoveStatus.APPLIED, "WavefrontSkew")
     assert loops_and_maps(sut)[1] == 1, "one doall runs each diagonal"
@@ -102,9 +97,9 @@ def test_a_session_starts_without_wavefronts_and_the_move_skews_the_nest_it_list
 
 @pytest.mark.e2e
 def test_the_skewed_program_computes_the_reference() -> None:
-    sut = canonical(wavefront_2d)
+    sut = canonical_session_of(wavefront_2d)
     (labels,) = skew_labels(sut)
-    sut.apply_move(SKEW_WAVEFRONT, list(labels))
+    sut.apply_move(MoveName.SKEW_WAVEFRONT, list(labels))
     aa = np.random.default_rng(2111).standard_normal((SIZE, SIZE))
     got = aa.copy()
 
@@ -115,10 +110,10 @@ def test_the_skewed_program_computes_the_reference() -> None:
 
 @pytest.mark.e2e
 def test_a_diagonal_of_many_tiles_run_by_several_threads_computes_the_reference() -> None:
-    sut = canonical(wavefront_2d)
+    sut = canonical_session_of(wavefront_2d)
     (labels,) = skew_labels(sut)
     # tiles of 8 at an extent of 40 put up to five tiles on a diagonal, where the default tile holds the whole array
-    sut.apply_move(SKEW_WAVEFRONT, list(labels), tile_sizes=[TILE, TILE])
+    sut.apply_move(MoveName.SKEW_WAVEFRONT, list(labels), tile_sizes=[TILE, TILE])
     aa = np.random.default_rng(2111).standard_normal((SIZE, SIZE))
     got = aa.copy()
     compiled = sut.sdfg.compile()
@@ -132,10 +127,10 @@ def test_a_diagonal_of_many_tiles_run_by_several_threads_computes_the_reference(
 
 
 def test_on_the_gpu_target_tile_sizes_set_the_extents_of_the_gpu_tiles() -> None:
-    sut = canonical(wavefront_2d, gpu=True)
+    sut = canonical_session_of(wavefront_2d, targets=Targets(gpu=True))
     (labels,) = skew_labels(sut)
 
-    done = sut.apply_move(SKEW_WAVEFRONT, list(labels), tile_sizes=[GPU_TILE, GPU_TILE])
+    done = sut.apply_move(MoveName.SKEW_WAVEFRONT, list(labels), tile_sizes=[GPU_TILE, GPU_TILE])
 
     assert (done.status, done.reason) == (MoveStatus.APPLIED, "WavefrontSkew")
     assert sut.sdfg is not None
@@ -145,10 +140,10 @@ def test_on_the_gpu_target_tile_sizes_set_the_extents_of_the_gpu_tiles() -> None
 
 
 def test_tile_sizes_set_the_extents_of_the_tiles() -> None:
-    sut = canonical(wavefront_2d)
+    sut = canonical_session_of(wavefront_2d)
     (labels,) = skew_labels(sut)
 
-    sut.apply_move(SKEW_WAVEFRONT, list(labels), tile_sizes=[32, 32])
+    sut.apply_move(MoveName.SKEW_WAVEFRONT, list(labels), tile_sizes=[32, 32])
 
     steps = {str(loop.loop_condition.as_string) for loop in sut.sdfg.all_control_flow_regions(recursive=True)
              if isinstance(loop, LoopRegion)}  # fmt: skip
@@ -156,10 +151,10 @@ def test_tile_sizes_set_the_extents_of_the_tiles() -> None:
 
 
 def test_tile_sizes_other_than_two_positive_extents_are_refused() -> None:
-    sut = canonical(wavefront_2d)
+    sut = canonical_session_of(wavefront_2d)
     (labels,) = skew_labels(sut)
 
-    refused = sut.apply_move(SKEW_WAVEFRONT, list(labels), tile_sizes=[32])
+    refused = sut.apply_move(MoveName.SKEW_WAVEFRONT, list(labels), tile_sizes=[32])
 
     assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
 
@@ -175,12 +170,12 @@ def test_tile_sizes_other_than_two_positive_extents_are_refused() -> None:
 def test_a_loop_that_is_no_wavefront_is_refused_with_daces_sentence_and_the_program_stays(
     prog: DaceProgram, sentence: str
 ) -> None:
-    sut = canonical(prog)
+    sut = canonical_session_of(prog)
     loops = [row for row, (obj, _) in sut.row_index().items() if isinstance(obj, LoopRegion)]
     assert loops, "the fixture keeps a loop"
     before = program(sut)
 
-    refused = [sut.apply_move(SKEW_WAVEFRONT, [row]) for row in loops]
+    refused = [sut.apply_move(MoveName.SKEW_WAVEFRONT, [row]) for row in loops]
 
     assert any(sentence in result.reason for result in refused), [result.reason for result in refused]
     assert all(result.refusal is Refusal.DEPENDENCE for result in refused)
@@ -188,10 +183,10 @@ def test_a_loop_that_is_no_wavefront_is_refused_with_daces_sentence_and_the_prog
 
 
 def test_rollback_after_the_skew_restores_the_program_and_its_labels() -> None:
-    sut = canonical(wavefront_2d)
+    sut = canonical_session_of(wavefront_2d)
     (labels,) = skew_labels(sut)
     before, rows = program(sut), set(sut.row_index())
-    sut.apply_move(SKEW_WAVEFRONT, list(labels))
+    sut.apply_move(MoveName.SKEW_WAVEFRONT, list(labels))
 
     sut.undo()
 
@@ -199,8 +194,8 @@ def test_rollback_after_the_skew_restores_the_program_and_its_labels() -> None:
 
 
 def test_the_default_moves_skew_as_canonicalization_with_wavefronts_does() -> None:
-    today = canonical(wavefront_2d, wavefront=True)
-    sut = canonical(wavefront_2d)
+    today = canonical_session_of(wavefront_2d, targets=Targets(wavefront=True))
+    sut = canonical_session_of(wavefront_2d)
 
     sut.run_defaults(Stage.MOVES)
     today.run_defaults(Stage.MOVES)

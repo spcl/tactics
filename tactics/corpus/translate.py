@@ -6,15 +6,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from tactics.ir.emit_python import (
-    RuntimeSizedScratch,
-    UnsupportedNest,
-    kernel_args,
-    kernel_arrays,
-    oracle_sdfg,
-    render,
-)
+from tactics.ir.emit_python import kernel_args, kernel_arrays, render
 from tactics.ir.extract import Boundary
+from tactics.ir.lower import RuntimeSizedScratch, oracle_sdfg
+from tactics.ir.python_text import UnsupportedNest
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,8 +29,7 @@ class Prepared:
 
 
 def prepare(boundary: Boundary, name: str) -> Prepared:
-    """The NumPy oracle of one extracted kernel. One whose body NumPy cannot spell, or whose temporaries are sized
-    while it runs, keeps its arguments, no source."""
+    """The NumPy oracle of one extracted kernel. Without a NumPy spelling it keeps its arguments and has no source."""
     try:
         sdfg = oracle_sdfg(boundary)
     except RuntimeSizedScratch as err:
@@ -50,8 +44,7 @@ def prepare(boundary: Boundary, name: str) -> Prepared:
 
 
 def runtime_sized_scratch(boundary: Boundary) -> tuple[str, ...]:
-    """The temporaries of the kernel ``boundary`` bounds that it sizes while it runs. Empty when a caller can size
-    every one."""
+    """The temporaries the kernel sizes at run time. Empty when a caller can size every one."""
     try:
         oracle_sdfg(boundary)
     except RuntimeSizedScratch as err:

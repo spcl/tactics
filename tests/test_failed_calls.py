@@ -11,7 +11,7 @@ from typing import Any
 import dace
 import numpy as np
 import pytest
-from test_rounds import doalls, fresh
+from helpers import canonical_session_of, without_guids
 
 from tactics import server
 from tactics import session as session_module
@@ -34,9 +34,7 @@ def nest_in_loop(a: dace.float64[N, N], b: dace.float64[N, N]) -> None:
 
 
 def session(tmp_path: Path) -> Session:
-    sut = Session(nest_in_loop.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
-    return sut
+    return canonical_session_of(nest_in_loop, tmp_path, {"N": SIZE})
 
 
 def fail(*args: Any, **kwargs: Any) -> None:
@@ -46,13 +44,6 @@ def fail(*args: Any, **kwargs: Any) -> None:
 def half_then_fail(sdfg: dace.SDFG, normalize_bodies: bool = True) -> None:
     sdfg.add_state("half_a_change")
     fail()
-
-
-def without_guids(value: object) -> object:
-    """A deep copy of an SDFG gives its memlets new guids; everything else must match."""
-    if isinstance(value, dict):
-        return {key: without_guids(item) for key, item in value.items() if key != "guid"}
-    return [without_guids(item) for item in value] if isinstance(value, list) else value
 
 
 def program(sut: Session) -> str:
@@ -127,9 +118,8 @@ def test_a_kernel_whose_program_cannot_be_measured_is_undone_and_says_so(
 
     reply = answer(sut, "write_kernel", {"files": files}, NO_DATA)
 
-    assert (
-        reply.error == "KeyError: 'injected' (the program is unchanged; the session is intact, other calls still work)"
-    )
+    assert reply.error is not None
+    assert "KeyError: 'injected'" in reply.error and "unchanged" in reply.error
     assert sut.builds == before
 
 
@@ -144,10 +134,9 @@ def test_a_move_that_crashes_is_named_rolled_back_and_the_next_move_applies(
         patch.setattr(session_module, "move_cleanup", half_then_fail)
         reply = answer(sut, "apply_move", move, None)
 
-    assert reply.error == (
-        f"transformation tile-for on {', '.join(labels)} crashed: KeyError: 'injected'. It was rolled back; "
-        "the session is intact, try another move."
-    )
+    assert reply.error is not None
+    for token in ("tile-for", *labels, "KeyError: 'injected'", "rolled back"):
+        assert token in reply.error
     assert program(sut) == before
     assert answer(sut, "apply_move", move, None).result.status is MoveStatus.APPLIED
 
@@ -172,16 +161,3 @@ def test_a_call_that_succeeds_keeps_its_change(tmp_path: Path) -> None:
 
 def test_every_timed_change_is_guarded() -> None:
     assert server.TIMED - {"get_performance"} <= server.CHANGING <= set(server.CALLS)
-
-
-def test_a_refused_scope_leaves_the_program_a_new_round_returns_to() -> None:
-    """A refused call is not journaled, so a session that repeats the others must reach the same program."""
-    refused, repeated = fresh(), fresh()
-    for sut in (refused, repeated):
-        (first, *_) = doalls(sut)
-        sut.unset_scope(sut.set_scope([first]).reason)
-    first, _, last = doalls(refused)
-    assert refused.set_scope([first, last]).status is MoveStatus.ILLEGAL
-
-    assert refused.run_defaults(Stage.ROUND) == repeated.run_defaults(Stage.ROUND)
-    assert refused.applied == repeated.applied

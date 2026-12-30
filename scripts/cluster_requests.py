@@ -1,6 +1,6 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Cluster recorded ``requests-*.jsonl`` transformation requests by canonicalized structural equivalence::
+"""Cluster the transformation requests of ``requests-*.jsonl`` files by canonical structure::
 
 python scripts/cluster_requests.py <run folder>... --out clusters.json
 """
@@ -65,7 +65,7 @@ def summary(cluster: Cluster) -> ClusterSummary:
             AskedSummary(episode=a.episode, kernel=a.kernel, name=a.request.name, description=a.request.description)
             for a in cluster.asked
         ],
-        failed_examples=[list(failure) for failure in cluster.failed],
+        failed_examples=[[f.episode, f.kernel, f.request, f.error] for f in cluster.failed],
     )
 
 

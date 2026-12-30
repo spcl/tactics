@@ -1,9 +1,9 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Transformation request validation and clustering (``docs/design/transformation-requests.rst``).
+"""Transformation requests: validate and cluster them (``docs/design/transformation-requests.rst``).
 
-Validates agent-submitted before/after Python or C example pairs without mutating the program, and clusters recorded
-requests by canonicalized structural equivalence via :func:`cluster_requests`."""
+Each request holds before/after Python or C examples. Validation never changes the program. :func:`cluster_requests`
+groups by canonical structure."""
 
 import copy
 import hashlib
@@ -19,14 +19,14 @@ from typing import Any, Literal
 import dace
 import numpy as np
 from dace.frontend.python.parser import DaceProgram
+from networkx.utils import UnionFind
 
 from tactics.build.isolation import Failure, Result, run_spawned
 from tactics.build.toolchain import captured
-from tactics.records import Record, Refusal, RefusalOutcome
+from tactics.records import Name, Record, Refusal
 from tactics.stages.canonicalize import Targets, canonicalize
+from tactics.wire import MIN_EXAMPLES
 
-#: The fewest example pairs a request takes: fewer cannot pin down a pattern.
-MIN_EXAMPLES = 3
 #: The extent every symbol of an example takes when its pair is run on random inputs.
 EXAMPLE_SIZE = 7
 #: Consecutive lines of the task's reference source that, found in an example, refuse it as a copy of the task.
@@ -40,23 +40,30 @@ C_COMPILE_TIMEOUT_S = 30
 
 
 class Example(Record):
-    """One pair of a request: a small program before the transformation and the same program after it, as a Python
-    module with one ``@dace.program`` (``python``) or a C translation unit (``c``)."""
+    """One example pair: a program before and after the transformation, as a Python module with one ``@dace.program`` or
+    a C translation unit."""
 
     before: str
     after: str
     language: Literal["python", "c"] = "python"
 
 
-class RequestResult(Record):
-    """What :meth:`~tactics.session.Session.request_transformation` did: ``recorded``, or ``refused`` with the reason
-    and its class. Either way the program is unchanged."""
+class RequestStatus(Name):
+    """Whether a transformation request was kept."""
 
-    status: Literal["recorded", "refused"]
+    RECORDED = "recorded"
+    REFUSED = "refused"
+
+
+class RequestResult(Record):
+    """The result of :meth:`~tactics.session.Session.request_transformation`: ``recorded`` or ``refused`` with reason
+    and class. The program stays unchanged."""
+
+    status: RequestStatus
     name: str
     rows: tuple[str, ...]
     reason: str = ""
-    refusal: RefusalOutcome | None = None
+    refusal: Refusal | None = None
 
 
 class Request(Record):
@@ -73,9 +80,9 @@ class ExampleError(Exception):
 
 
 def program_of(source: str, where: str) -> tuple[DaceProgram, dict[str, Any]]:
-    """The one ``@dace.program`` ``source`` defines, and the namespace it was defined in.
+    """The one ``@dace.program`` of ``source`` and its namespace.
 
-    :raises ExampleError: The source does not run, or defines no program or several."""
+    :raises ExampleError: The source does not run or does not define exactly one program."""
     namespace: dict[str, Any] = {"dace": dace, "np": np, "numpy": np}
     # DaCe's frontend reads a program's source through inspect, which finds an exec'd module only in linecache
     filename = f"<{where}>"
@@ -119,23 +126,27 @@ def runnable(program: DaceProgram, namespace: dict[str, Any]) -> Callable[..., A
 
 @dataclass(frozen=True, slots=True)
 class Compared:
-    """Two runs of the same inputs, each on its own copy: the first argument they left different (``None`` when
-    none), and whether what they returned differs (``None`` matches only ``None``)."""
+    """Two runs of the same inputs: the first argument left different and whether the returns differ."""
 
     mismatched: str | None
     returns_differ: bool
 
 
 def same_result(first: Any, second: Any) -> bool:
-    """Whether two argument values or two returns match: ``None`` matches only ``None``, else plain ``allclose``."""
+    """Whether two values or returns match. Arrays need one shape, a scalar has shape ``(1,)``."""
     if first is None or second is None:
         return first is None and second is None
+    if isinstance(first, tuple) or isinstance(second, tuple):
+        paired = isinstance(first, tuple) and isinstance(second, tuple) and len(first) == len(second)
+        return paired and all(same_result(a, b) for a, b in zip(first, second, strict=True))
+    if np.atleast_1d(first).shape != np.atleast_1d(second).shape:
+        return False
     return bool(np.allclose(first, second, rtol=RTOL, atol=ATOL, equal_nan=True))
 
 
 def compare_runnables(first: Callable[..., Any], second: Callable[..., Any], args: dict[str, Any]) -> Compared:
-    """Run ``first`` and ``second`` each on its own copy of ``args``: the first argument they leave different, and
-    whether what they return differs. Either runnable may raise, as before."""
+    """Run ``first`` and ``second`` on copies of ``args``. Returns the first differing argument and whether returns
+    differ. Either may raise."""
     left, right = copy.deepcopy(args), copy.deepcopy(args)
     first_returned, second_returned = first(**left), second(**right)
     for name in args:
@@ -147,8 +158,7 @@ def compare_runnables(first: Callable[..., Any], second: Callable[..., Any], arg
 def outputs_match(
     before: tuple[DaceProgram, dict[str, Any]], after: tuple[DaceProgram, dict[str, Any]], where: str
 ) -> str:
-    """Empty when ``before`` and ``after`` leave the same values in every argument and return the same, on one draw of
-    random inputs, else why not."""
+    """Empty when ``before`` and ``after`` agree on one random input, else why not."""
     parameters = inspect.signature(before[0].f).parameters
     if list(parameters) != list(inspect.signature(after[0].f).parameters):
         return f"{where}: before and after take different parameters"
@@ -167,8 +177,7 @@ def outputs_match(
 
 
 def render(program: DaceProgram, targets: Targets) -> dace.SDFG:
-    """``program`` after canonicalization, under one fixed name, so two programs that canonicalize alike compare
-    equal."""
+    """``program`` canonicalized under a fixed name, so equal programs compare equal."""
     sdfg = program.to_sdfg(simplify=True)
     canonicalize(sdfg, targets)
     sdfg.name = "example"
@@ -181,13 +190,11 @@ def generated(sdfg: dace.SDFG) -> str:
 
 
 def canonical_code(program: DaceProgram, targets: Targets) -> str:
-    """The C++ DaCe generates for ``program`` after canonicalization, under one fixed name, so two programs that
-    canonicalize alike compare equal."""
+    """The C++ DaCe generates for :func:`render` of ``program``."""
     return generated(render(program, targets))
 
 
-#: A floating-point literal of the generated code: the values of a pattern, which clustering ignores. Integer literals
-#: stay, since offsets and bounds (``a[i - 1]`` against ``a[i + 1]``) are the pattern's structure.
+#: Floating-point literals are pattern values that clustering ignores. Integer literals are pattern structure and stay.
 FLOAT_LITERAL = re.compile(r"(?<![\w.])(?:\d+\.\d*|\.\d+|\d+(?=[eE]))(?:[eE][+-]?\d+)?[fFlL]?(?![\w.])")
 
 
@@ -223,9 +230,8 @@ def c_refusal(example: Example, where: str) -> str:
 
 
 def pattern_key(example: Example, targets: Targets) -> str:
-    """The pair as a pattern: the canonical code of ``before`` and of ``after``, with every array and symbol renamed
-    ``v<n>`` in the order the two codes first use them (in the identifiers derived from them too) and every
-    floating-point constant as ``<c>``, hashed.
+    """The hash of both canonical codes, with arrays and symbols renamed ``v<n>`` in order of first use and floats as
+    ``<c>``.
 
     :raises ExampleError: A side does not define, build or run one program."""
     if example.language == "c":
@@ -256,13 +262,23 @@ class Asked:
     request: Request
 
 
+@dataclass(frozen=True, slots=True)
+class FailedExample:
+    """An example of a recorded request that did not build."""
+
+    episode: str
+    kernel: str
+    request: str
+    error: str
+
+
 @dataclass(slots=True)
 class Cluster:
     """Requests that ask for one transformation, as far as their examples show."""
 
     asked: list[Asked] = field(default_factory=list)
-    #: Examples that did not build, ``(episode, kernel, request name, error)``: kept out of every key.
-    failed: list[tuple[str, str, str, str]] = field(default_factory=list)
+    #: Examples that did not build, kept out of every key.
+    failed: list[FailedExample] = field(default_factory=list)
 
     @property
     def kernels(self) -> frozenset[str]:
@@ -274,38 +290,30 @@ class Cluster:
 
 
 def cluster_requests(requests: Iterable[Asked], targets: Targets) -> list[Cluster]:
-    """The requests grouped into clusters (shared pattern keys, transitively), the most asked first: by kernels, then
-    episodes, then requests. A request whose examples all fail to build is a cluster of its own."""
+    """The requests grouped by shared pattern keys, most asked first: by kernels, episodes, requests. A request whose
+    examples all fail to build stands alone."""
     asked = list(requests)
-    parent = list(range(len(asked)))
-
-    def root(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
+    sets = UnionFind(range(len(asked)))
     owner: dict[str, int] = {}
-    failures: dict[int, list[tuple[str, str, str, str]]] = {}
+    failures: dict[int, list[FailedExample]] = {}
     for i, one in enumerate(asked):
         for example in one.request.examples:
             try:
                 key = pattern_key(example, targets)
             except Exception as err:  # noqa: BLE001 -- a recorded example DaCe cannot build is reported, not fatal
-                failures.setdefault(i, []).append((one.episode, one.kernel, one.request.name, str(err)))
+                failures.setdefault(i, []).append(FailedExample(one.episode, one.kernel, one.request.name, str(err)))
                 continue
-            parent[root(i)] = root(owner.setdefault(key, i))
+            sets.union(owner.setdefault(key, i), i)
     groups: dict[int, Cluster] = {}
     for i, one in enumerate(asked):
-        cluster = groups.setdefault(root(i), Cluster())
+        cluster = groups.setdefault(sets[i], Cluster())
         cluster.asked.append(one)
         cluster.failed += failures.get(i, [])
     return sorted(groups.values(), key=lambda c: (-len(c.kernels), -len(c.episodes), -len(c.asked)))
 
 
 def copied_lines(text: str, reference: str) -> bool:
-    """Whether ``text`` holds :data:`LEAK_LINES` consecutive lines of ``reference`` in order, blank lines and comment
-    lines of either left out."""
+    """Whether ``text`` holds :data:`LEAK_LINES` consecutive lines of ``reference``, blank and comment lines aside."""
     ours, theirs = (
         [line.strip() for line in source.splitlines() if line.strip() and not line.strip().startswith(("#", "//"))]
         for source in (text, reference)
@@ -318,9 +326,7 @@ class ExampleCheck(Result):
     """What a spawned child needs to run the examples: the examples and the targets, never the task's reference."""
 
     examples: list[Example]
-    gpu: bool
-    max_statements: int
-    wavefront: bool
+    targets: Targets
 
 
 class ExampleVerdict(Result):
@@ -330,25 +336,21 @@ class ExampleVerdict(Result):
 
 
 def example_refusal(examples: Sequence[Example], targets: Targets, reference: str) -> str:
-    """Empty when every example passes the checks of the module docstring, else the first failure. The examples are
-    agent code: they run in a spawned child (sealed once the session holds agent code), which holds only the
-    examples, so neither the session's memory nor the task's reference is in reach of them."""
+    """Empty when every example passes, else the first failure. The examples are agent code, so they run in a spawned
+    child that cannot reach the session or the reference."""
     if len(examples) < MIN_EXAMPLES:
         return f"a request takes at least {MIN_EXAMPLES} examples; it has {len(examples)}"
     for index, example in enumerate(examples):
         if reference and (copied_lines(example.before, reference) or copied_lines(example.after, reference)):
             return f"example {index} copies the task's reference source; write small programs of your own"
-    check = ExampleCheck(
-        examples=list(examples), gpu=targets.gpu, max_statements=targets.max_statements, wavefront=targets.wavefront
-    )
+    check = ExampleCheck(examples=list(examples), targets=targets)
     verdict = run_spawned(checked_examples, check, ExampleVerdict, gpu=targets.gpu)
     return f"the examples could not be checked: {verdict.error}" if isinstance(verdict, Failure) else verdict.reason
 
 
 def checked_examples(check: ExampleCheck) -> ExampleVerdict:
     """The spawned child's side of :func:`example_refusal`: the examples run and compared."""
-    targets = Targets(gpu=check.gpu, max_statements=check.max_statements, wavefront=check.wavefront)
-    return ExampleVerdict(reason=examples_reason(check.examples, targets))
+    return ExampleVerdict(reason=examples_reason(check.examples, check.targets))
 
 
 def examples_reason(examples: Sequence[Example], targets: Targets) -> str:
@@ -379,4 +381,4 @@ def examples_reason(examples: Sequence[Example], targets: Targets) -> str:
 
 
 def refused(name: str, rows: Sequence[str], reason: str, refusal: Refusal) -> RequestResult:
-    return RequestResult(status="refused", name=name, rows=tuple(rows), reason=reason, refusal=refusal)
+    return RequestResult(status=RequestStatus.REFUSED, name=name, rows=tuple(rows), reason=reason, refusal=refusal)

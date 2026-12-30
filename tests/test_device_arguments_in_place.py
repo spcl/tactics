@@ -3,9 +3,12 @@
 """Reproducer (never remove): the finalized GPU library copied each device argument into a buffer and back."""
 
 import dace
+import pytest
 from dace import dtypes
+from dace.properties import CodeBlock
+from dace.sdfg.state import ConditionalBlock, ControlFlowRegion, ReturnBlock
 
-from tactics.stages.finalize import device_arguments
+from tactics.stages.finalize import device_arguments, host_touched
 
 GPU = dtypes.StorageType.GPU_Global
 
@@ -90,3 +93,66 @@ def test_a_buffer_copied_in_again_after_its_write_stays() -> None:
 
     sdfg.validate()
     assert copies(sdfg) == [("b", "b_gpu"), ("b", "b_gpu"), ("b_gpu", "b")]
+
+
+# Reproducer (never remove): an argument only a branch or loop condition reads went to device memory, where the host's
+# condition cannot read it.
+@pytest.mark.parametrize("where", ["branch", "loop"])
+def test_an_argument_a_host_condition_reads_is_touched_by_the_host(where: str) -> None:
+    sdfg = dace.SDFG("guarded")
+    sdfg.add_array("flag", [1], dace.int64)
+    sdfg.add_array("other", [1], dace.int64)
+    if where == "branch":
+        block = dace.sdfg.state.ConditionalBlock("guard")
+        sdfg.add_node(block, is_start_block=True)
+        body = dace.sdfg.state.ControlFlowRegion("then", sdfg=sdfg)
+        body.add_state("work", is_start_block=True)
+        block.add_branch(CodeBlock("flag[0] > 0"), body)
+    else:
+        loop = dace.sdfg.state.LoopRegion("until", condition_expr="flag[0] > 0")
+        sdfg.add_node(loop, is_start_block=True)
+        loop.add_state("work", is_start_block=True)
+
+    assert host_touched(sdfg, "flag")
+    assert not host_touched(sdfg, "other")
+
+
+# Reproducer (never remove): the copies back to the caller's device arrays sat only after the last block, so a program
+# that returned early left the caller without what it had written.
+def test_an_early_return_copies_the_written_arguments_back_to_the_device() -> None:
+    sdfg = dace.SDFG("early_return")
+    sdfg.add_symbol("stop", dace.int32)
+    sdfg.add_array("a", [4], dace.float64)
+    written = sdfg.add_state("written", is_start_block=True)
+    task = written.add_tasklet("one", {}, {"out"}, "out = 1.0")
+    written.add_edge(task, "out", written.add_write("a"), None, dace.Memlet("a[0]"))
+    branch = ConditionalBlock("maybe_return")
+    body = ControlFlowRegion("leave", sdfg=sdfg)
+    leave = ReturnBlock("return")
+    body.add_node(leave, is_start_block=True)
+    branch.add_branch(CodeBlock("stop > 0"), body)
+    sdfg.add_node(branch)
+    sdfg.add_edge(written, branch, dace.InterstateEdge())
+    sdfg.add_edge(branch, sdfg.add_state("rest"), dace.InterstateEdge())
+
+    device_arguments(sdfg)
+    sdfg.validate()
+
+    (before,) = body.predecessors(leave)
+    ends = [before, *sdfg.sink_nodes()]
+    assert all([node.data for node in end.sink_nodes()] == ["a"] for end in ends), ends
+    assert body.start_block is before
+
+
+# Reproducer: host_touched counted empty (ordering-only) memlets (stages review, finalize.py).
+def test_host_touched_ignores_an_ordering_only_edge() -> None:
+    sdfg = dace.SDFG("ordering")
+    sdfg.add_array("x", [4], dace.float64)
+    sdfg.add_array("d", [4], dace.float64, storage=dace.StorageType.GPU_Global)
+    state = sdfg.add_state("s", is_start_block=True)
+    x = state.add_access("x")
+    d = state.add_access("d")
+    state.add_nedge(x, d, dace.Memlet())
+
+    assert host_touched(sdfg, "x") is False
+    assert host_touched(sdfg, "d") is False

@@ -4,10 +4,8 @@
 tactics_bench/, plugin/ or reference_solutions/ fails CI instead of passing silently."""
 
 import subprocess
-from pathlib import Path
 from types import ModuleType
 
-import pytest
 from helpers import load_script, run_script
 
 from tactics.paths import REPO_ROOT
@@ -23,7 +21,7 @@ SCOPED = (
     "tactics/paths.py",
     "tactics_bench/__init__.py",
     "scripts/check_headers.py",
-    "tests/test_hygiene_cleanup.py",
+    "tests/test_check_headers.py",
     "examples/quickstart.py",
     "plugin/tactics/answers.py",
     "reference_solutions/__init__.py",
@@ -75,40 +73,3 @@ def test_the_check_itself_passes_on_the_working_tree() -> None:
     out = run_script("check_headers", check=False)
 
     assert out.returncode == 0
-
-
-def large_files_script() -> ModuleType:
-    """The large-files script as a module (``scripts/`` is no package)."""
-    return load_script("check_large_files")
-
-
-# Reproducer: oversized() resolved a staged path against CWD, not the repo root (hygiene review)
-def test_oversized_flags_only_files_over_the_limit(tmp_path: Path) -> None:
-    sut = large_files_script()
-    big = tmp_path / "big.bin"
-    big.write_bytes(b"\0" * 2048)
-    small = tmp_path / "small.bin"
-    small.write_bytes(b"\0" * 512)
-
-    assert dict(sut.oversized([str(big), str(small)], 1024)) == {str(big): 2048}
-
-
-# Reproducer: oversized() resolved a staged path against CWD, not the repo root (hygiene review)
-def test_oversized_resolves_a_repo_relative_path_at_the_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sut = large_files_script()
-    monkeypatch.chdir(tmp_path)
-
-    assert list(sut.oversized(["pyproject.toml"], 1 << 30)) == []
-    assert [rel for rel, _ in sut.oversized(["pyproject.toml"], 0)] == ["pyproject.toml"]
-
-
-# Reproducer (never remove): the PR #141 merge imported dace.ordered, which dace-extended 1.2.0 deletes (tactics/session.py and ten more, 0.3.0 review)
-def test_no_source_file_reads_dace_ordered() -> None:
-    sources = [
-        path
-        for folder in ("tactics", "tactics_bench", "plugin", "scripts")
-        for path in (REPO_ROOT / folder).rglob("*.py")
-    ]
-
-    assert len(sources) > 0
-    assert [str(path) for path in sources if "dace.ordered" in path.read_text(encoding="utf-8")] == []

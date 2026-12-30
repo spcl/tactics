@@ -4,14 +4,14 @@
 Packages
 ========
 
-Tactics sits at the top of a strict dependency hierarchy. Packages may only import packages above them.
+Tactics sits at the bottom of the dependency tree. A package imports only packages above it.
 
 .. code-block:: text
 
    dace-extended
     ├── dace-fortran        (2.x)
     └── dace-relayout
-         ├── fp-arena       (blocked FP layouts + precision casts)
+         ├── fp-arena       (precision casts, blocked storage)
          ├── hpcagent-bench
          └── dace-tactics   (also imports fp-arena and hpcagent-bench)
 
@@ -27,7 +27,7 @@ Tactics sits at the top of a strict dependency hierarchy. Packages may only impo
    * - ``dace-relayout`` (``relayout``)
      - Layout transformations for DaCe and NumPy (zip/unzip, blocking, MPI layouts)
    * - ``fp-arena`` (``fp_arena``)
-     - Precision transformations, sensitivity analysis, and blocked-FP lowering
+     - Precision changes, sensitivity analysis and blocked floating-point storage
    * - ``hpcagent-bench`` (``hpcagent_bench``)
      - Benchmark corpus, reference data, timing, and grading infrastructure
    * - ``dace-tactics`` (``tactics``)
@@ -36,7 +36,7 @@ Tactics sits at the top of a strict dependency hierarchy. Packages may only impo
 Rules
 -----
 
-- **Acyclic imports**: ``hpcagent-bench`` never imports ``dace-tactics`` (it discovers ``plugin/tactics`` via
-  ``HPCAGENT_BENCH_USER_PLUGIN_DIRS``), and ``dace-relayout`` never imports ``fp-arena``.
-- **Release order**: ``dace-extended`` -> ``dace-fortran`` -> ``dace-relayout`` -> ``fp-arena`` -> ``hpcagent-bench`` ->
-  ``dace-tactics``. Each package pins minimum (``>=``) floors to the latest releases (``helpers/release_patch.sh``).
+- **No cycles.** ``hpcagent-bench`` never imports ``dace-tactics``. It finds ``plugin/tactics`` through
+  ``HPCAGENT_BENCH_USER_PLUGIN_DIRS``. ``dace-relayout`` never imports ``fp-arena``.
+- **Release order.** ``dace-extended``, ``dace-fortran``, ``dace-relayout``, ``fp-arena``, ``hpcagent-bench``, then
+  ``dace-tactics``. Each package requires at least the latest releases (``helpers/release_patch.sh``).

@@ -12,9 +12,10 @@ import dace
 import numpy as np
 import pytest
 from dace.sdfg.performance_evaluation import work_depth
+from helpers import canonical_session_of
 
 from tactics.corpus.bench import corpus_kernel, preset_sizes
-from tactics.ir.introspect import guarded_work_depth
+from tactics.ir.costs import guarded_work_depth
 from tactics.ir.names import top_level_nsdfgs
 from tactics.records import MoveStatus
 from tactics.session import Codegen, Session
@@ -106,14 +107,8 @@ def carried_rows(P: dace.float64[N, N], Q: dace.float64[N, N]) -> None:
             Q[i, j] = np.sin(Q[i - 1, j]) + P[i, j]
 
 
-def session(program: dace.frontend.python.parser.DaceProgram, tmp_path: Path) -> Session:
-    sut = Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE})
-    sut.canonicalize()
-    return sut
-
-
 def test_two_reduction_kernels_each_start_from_nothing_not_from_the_stack(tmp_path: Path) -> None:
-    sut = session(two_sums, tmp_path)
+    sut = canonical_session_of(two_sums, tmp_path, {"N": SIZE})
     a, zero = np.arange(1.0, SIZE + 1), np.zeros(SIZE)
     expected = {"b": np.array([a.sum(), *zero[1:]]), "d": np.array([a.sum(), *zero[1:]])}
 
@@ -134,7 +129,7 @@ def test_a_max_kernel_of_negative_values_starts_below_them(tmp_path: Path) -> No
 
 
 def test_doall_fission_leaves_no_nest_at_the_top_and_the_overwriting_map_runs_once(tmp_path: Path) -> None:
-    sut = session(fission_then_overwrite, tmp_path)
+    sut = canonical_session_of(fission_then_overwrite, tmp_path, {"N": SIZE})
     (move,) = sut.list_moves("doall-fission")
 
     assert sut.apply_move("doall-fission", move.labels).status is MoveStatus.APPLIED
@@ -150,7 +145,7 @@ def test_doall_fission_leaves_no_nest_at_the_top_and_the_overwriting_map_runs_on
 
 
 def test_a_loop_with_a_break_is_not_offered_tile_for_and_refuses_it(tmp_path: Path) -> None:
-    sut = session(stops_early, tmp_path)
+    sut = canonical_session_of(stops_early, tmp_path, {"N": SIZE})
     (loop,) = (row for row in sut.row_index() if row.startswith("for"))
 
     assert sut.list_moves("tile-for") == []
@@ -160,7 +155,7 @@ def test_a_loop_with_a_break_is_not_offered_tile_for_and_refuses_it(tmp_path: Pa
 def test_doall_fission_refuses_a_body_bound_to_an_expression_of_the_map_but_subgraph_fission_stays(
     tmp_path: Path,
 ) -> None:
-    sut = session(stencil_of_a_local, tmp_path)
+    sut = canonical_session_of(stencil_of_a_local, tmp_path, {"N": SIZE})
     (fusion,) = sut.list_moves("doall-fusion")
     assert sut.apply_move("doall-fusion", fusion.labels).reason == "OTFMapFusion"
 
@@ -170,7 +165,7 @@ def test_doall_fission_refuses_a_body_bound_to_an_expression_of_the_map_but_subg
 
 
 def test_a_while_loop_inside_a_loop_gets_a_tree_without_costs_and_the_reason(tmp_path: Path) -> None:
-    sut = session(while_in_a_carried_loop, tmp_path)
+    sut = canonical_session_of(while_in_a_carried_loop, tmp_path, {"N": SIZE})
 
     tree = sut.describe(costs=True)
 
@@ -180,7 +175,7 @@ def test_a_while_loop_inside_a_loop_gets_a_tree_without_costs_and_the_reason(tmp
 
 
 def test_a_doall_tiled_twice_keeps_list_moves_costs_and_the_result(tmp_path: Path) -> None:
-    sut = session(stencil, tmp_path)
+    sut = canonical_session_of(stencil, tmp_path, {"N": SIZE})
     for size in (4, 2):
         sut.apply_move("tile-doall", sut.list_moves("tile-doall")[-1].labels, tile_sizes=[size])
 
@@ -193,7 +188,7 @@ def test_a_doall_tiled_twice_keeps_list_moves_costs_and_the_result(tmp_path: Pat
 
 
 def test_a_tiled_loop_over_a_map_is_not_offered_the_interchange_that_would_raise(tmp_path: Path) -> None:
-    sut = session(carried_rows, tmp_path)
+    sut = canonical_session_of(carried_rows, tmp_path, {"N": SIZE})
     assert sut.list_moves("interchange-for-doall")
     (tile,) = sut.list_moves("tile-for")[:1]
     sut.apply_move("tile-for", tile.labels, tile_sizes=[4])
@@ -250,7 +245,7 @@ def test_a_stop_iteration_out_of_sympys_sum_simplification_leaves_a_tree(
     def sum_add_failure(*args: Any) -> None:
         raise StopIteration  # sympy/simplify/simplify.py sum_add, on warpx_boris_push after tile-for
 
-    sut = session(stencil, tmp_path)
+    sut = canonical_session_of(stencil, tmp_path, {"N": SIZE})
     monkeypatch.setattr(work_depth, "analyze_sdfg", sum_add_failure)
     sut.bump()
 

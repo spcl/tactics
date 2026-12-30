@@ -1,10 +1,9 @@
 # Copyright 2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The tools of the ``schedule`` phase (``TACTICS_SYNC_MODE=manual``): ``list_schedule_moves`` and
-``apply_schedule_move`` on a :class:`~tactics.session.Session`. The moves and their static check are
-:mod:`tactics.stages.schedule`'s. This module lists them per kernel, gates them, runs the stress check and records
-each applied move as a change of the session, which ``rollback``, ``undo_phase`` and a journal's replay take back or
-repeat like any other."""
+"""The tools of the ``schedule`` phase (``TACTICS_SYNC_MODE=manual``).
+
+:mod:`tactics.stages.schedule` holds the moves and their static check. This module lists, gates and stress-checks them
+    and records each as a change that ``rollback`` and replay handle."""
 
 from __future__ import annotations
 
@@ -17,19 +16,17 @@ import dace
 import numpy as np
 from dace.libraries.standard.nodes.external_call import external_calls
 
-from tactics.answer_models import MoveResult
+from tactics.answer_models import Device, MoveResult
 from tactics.records import MoveStatus, Record, Refusal, Refused
 from tactics.session import CheckData, Codegen, Session, unknown_kernel
+from tactics.stages.categories import MoveName
 from tactics.stages.kernel import scheduled_kernel
-from tactics.stages.moves import ROLLBACK
 from tactics.stages.performance import Reference
 from tactics.stages.placement import kernel_device
 from tactics.stages.schedule import (
-    ASSIGN_STREAM,
     ASSUMED_KINDS,
-    INSERT_SYNC,
-    REMOVE_SYNC,
     SCHEDULE_KINDS,
+    SYNC_SCOPES,
     Doall,
     Item,
     ScheduleEdit,
@@ -41,6 +38,7 @@ from tactics.stages.schedule import (
     item_text,
     schedule_items,
     stream_of,
+    unknown_sync,
     violations_text,
 )
 from tactics.stages.scopes import node_boundary
@@ -53,8 +51,6 @@ from tactics.stages.stress import (
     serial_reference,
 )
 from tactics.wire import SCHEDULE_STREAMS, STRESS_RUNS, StressMode
-
-#: ``apply_schedule_move``'s check: ``stress`` runs the program :data:`STRESS_RUNS` times against the serial schedule.
 
 
 class ScheduleMove(Record):
@@ -70,7 +66,7 @@ class ScheduleMove(Record):
 
 def lock_refusal(session: Session, name: str) -> Refused | None:
     """Why kernel ``name`` has no schedule moves: the phase is open to GPU kernels and persistent CPU kernels only."""
-    if kernel_device(session.kernel(name)) == "gpu" or session.persistent_of(name):
+    if kernel_device(session.kernel(name)) is Device.GPU or session.persistent_of(name):
         return None
     return Refused(
         f"{name} runs on the CPU without a persistent run: the schedule phase orders GPU streams and the stages of "
@@ -90,20 +86,22 @@ def item_moves(name: str, label: str, item: Item) -> list[ScheduleMove]:
     text = item_text(item)
     if isinstance(item, Doall) and not item.persistent:
         others = [s for s in range(SCHEDULE_STREAMS) if s != stream_of(item.entry)]
-        return [ScheduleMove(kind=ASSIGN_STREAM, labels=(label,), scope=name, current=text, stream=s) for s in others]
+        return [
+            ScheduleMove(kind=MoveName.ASSIGN_STREAM, labels=(label,), scope=name, current=text, stream=s)
+            for s in others
+        ]
     if isinstance(item, Doall):
         return []
     if isinstance(item, SyncNode):
-        return [ScheduleMove(kind=REMOVE_SYNC, labels=(label,), scope=name, current=text)]
+        return [ScheduleMove(kind=MoveName.REMOVE_SYNC, labels=(label,), scope=name, current=text)]
     syncs = ("grid",) if isinstance(item, StageEdge) else ("stream", "device")
-    return [ScheduleMove(kind=INSERT_SYNC, labels=(label,), scope=name, current=text, sync=s) for s in syncs]
+    return [ScheduleMove(kind=MoveName.INSERT_SYNC, labels=(label,), scope=name, current=text, sync=s) for s in syncs]
 
 
 def list_schedule_moves(session: Session, kind: str | None = None, scope: str | None = None) -> list[ScheduleMove]:
-    """The schedule moves of every kernel the phase is open to, or of ``scope``. Of ``kind`` or every kind. A listed
-    move is a candidate: :func:`apply_schedule_move` checks it.
+    """The candidate schedule moves of the open kernels, or of ``scope``. :func:`apply_schedule_move` checks them.
 
-    :raises ValueError: ``scope`` names no kernel, or one the phase is not open to."""
+    :raises ValueError: ``scope`` is no open kernel."""
     kernels = session.kernels()
     if scope is not None and scope not in kernels:
         raise ValueError(unknown_kernel((scope,), kernels))
@@ -136,25 +134,23 @@ def apply_schedule_move(
     verify: StressMode = StressMode.STRESS,
     check: CheckData | None = None,
 ) -> MoveResult:
-    """Apply one schedule move to kernel ``scope``'s scheduled body (``rollback``: take the last change back). It is
-    refused, with nothing changed, when its label or arguments do not fit, when :func:`check_happens_before` finds a
-    race in the body it leaves, or, with ``verify`` stress and ``check`` data, when the program it leaves does not
-    reproduce the serial schedule's outputs in each of :data:`STRESS_RUNS` runs at the check sizes, by the comparison
-    :func:`stress_check` names in the answer.
+    """Apply one schedule move to kernel ``scope``. ``rollback`` takes the last one back. It is refused when the
+    arguments do not fit, a race remains, or the stress check fails.
 
-    :param because: Why the ordering stays correct: a schedule move is assumed (:data:`ASSUMED_KINDS`), so the
-        agent asserts it, and a move without it is refused.
-    :param check: The check sizes' data. ``None`` (a journal's repeat) runs no stress check."""
+    :param because: Why the ordering stays correct. A schedule move is assumed and needs it.
+    :param check: The data at check sizes. ``None`` (a replay) skips the stress check."""
     names = tuple(labels)
     if session.sync_mode is not SyncMode.MANUAL:
         why = Refused(
             "schedule moves need TACTICS_SYNC_MODE=manual; this run synchronizes automatically.", Refusal.ARGUMENT
         )
         return refused(kind, names, scope, why)
-    if kind == ROLLBACK:
+    if kind == MoveName.ROLLBACK:
         return session.undo()
     if kind not in SCHEDULE_KINDS:
-        raise ValueError(f"no schedule move {kind!r}; the moves are {', '.join(SCHEDULE_KINDS)} and {ROLLBACK}")
+        raise ValueError(
+            f"no schedule move {kind!r}; the moves are {', '.join(SCHEDULE_KINDS)} and {MoveName.ROLLBACK}"
+        )
     if kind in ASSUMED_KINDS and not because.strip():
         why = Refused(f"{kind} is an assumed move: say why the ordering stays correct (because).", Refusal.ARGUMENT)
         return refused(kind, names, scope, why)
@@ -177,7 +173,10 @@ def apply_schedule_move(
             f"{scope} has no schedule item {names[0]}; list_schedule_moves names them.", Refusal.UNKNOWN_LABEL
         )
         return refused(kind, names, scope, why, MoveStatus.NOT_FOUND)
-    edit = ScheduleEdit(scope, kind, names[0], item_text(item), stream, sync)
+    if sync is not None and sync not in SYNC_SCOPES:
+        return refused(kind, names, scope, unknown_sync(sync))
+    order = SYNC_SCOPES[sync] if sync is not None else None
+    edit = ScheduleEdit(scope, MoveName(kind), names[0], item_text(item), stream, order)
     if (broken := apply_edit(body, edit, items)) is not None:
         return refused(kind, names, scope, broken)
     if found := check_happens_before(body):
@@ -211,8 +210,7 @@ def apply_schedule_move(
 
 @dataclass(frozen=True, slots=True)
 class Runs:
-    """What :func:`program_runs` ran: each run's output digest and, when kept, the buffers it left, and the check's
-    reference laid out as the program takes its arguments."""
+    """The result of :func:`program_runs`: a digest per run, the kept buffers and the reference."""
 
     digests: list[str]
     buffers: list[dict[str, np.ndarray]]
@@ -222,8 +220,7 @@ class Runs:
 def program_runs(
     session: Session, edits: tuple[ScheduleEdit, ...], check: CheckData, runs: int, keep: bool
 ) -> Runs | str:
-    """``runs`` runs of the program with the schedule ``edits``, at the check sizes, built on a trial, each run's
-    buffers kept when ``keep``, or why it did not build or run."""
+    """Run the program with ``edits`` ``runs`` times on a trial, or say why it fails."""
     trial = session.trial()
     trial.schedule, trial.sizes, trial.codegen = edits, dict(check.sizes), Codegen.FIRST
     # the trial links the session's prebuilt kernels otherwise, so both schedules would run the same libraries
@@ -231,7 +228,7 @@ def program_runs(
     try:
         devices, _, inputs, reference = trial.whole_program_run(check.inputs, check.reference)
         trial.default_builds(ext.name for ext in external_calls(trial.sdfg))
-        gpu = "gpu" in devices.values()
+        gpu = Device.GPU in devices.values()
         out_dir = trial.work_dir / "program"
         kept = out_dir / "runs" if keep else None
         if kept is not None:
@@ -245,8 +242,7 @@ def program_runs(
 
 
 def serial_key(session: Session, check: CheckData) -> tuple[object, ...]:
-    """What the serial schedule's runs depend on: the program version, the persistent kernels, the check sizes, the
-    check inputs and the sources the agent wrote."""
+    """Everything the serial schedule's runs depend on."""
     written = hashlib.sha256()
     for name in sorted(session.builds):
         build = session.builds[name]
@@ -256,7 +252,7 @@ def serial_key(session: Session, check: CheckData) -> tuple[object, ...]:
                 written.update(unit.read_bytes())
     return (
         session.program_version,
-        session.persistent,
+        tuple(sorted((name, *sorted(tuned.persistent)) for name, tuned in session.tuning.items())),
         tuple(sorted(check.sizes.items())),
         digest(check.inputs),
         written.hexdigest(),
@@ -264,8 +260,7 @@ def serial_key(session: Session, check: CheckData) -> tuple[object, ...]:
 
 
 def serial_runs(session: Session, check: CheckData) -> SerialRuns | str:
-    """The serial schedule's runs (no schedule move, DaCe's syncs on stream 0), run twice and kept on the session
-    while :func:`serial_key` stays, or why they cannot serve as the stress check's oracle."""
+    """The serial schedule's runs, made twice and cached while :func:`serial_key` stays, or why they are no oracle."""
     key = serial_key(session, check)
     if session.serial_runs is not None and session.serial_runs.key == key:
         return session.serial_runs
@@ -295,16 +290,14 @@ ORACLE_TEXT: dict[StressOracle, str] = {
 
 @dataclass(frozen=True, slots=True)
 class Stress:
-    """What the stress check found: why it refused the schedule (empty: it passed), and the comparison it used
-    (``None``: the serial schedule gave none)."""
+    """The result of the stress check: why it refused (empty: passed) and the comparison used."""
 
     refusal: str
     oracle: StressOracle | None
 
 
 def stress_check(session: Session, edits: tuple[ScheduleEdit, ...], check: CheckData) -> Stress:
-    """The stress check of the program with the schedule ``edits``: it must build, run and, in every one of
-    :data:`STRESS_RUNS` runs, match the serial schedule (:func:`serial_runs`) by the oracle the serial runs set."""
+    """The program with ``edits`` must build, run and match the serial runs :data:`STRESS_RUNS` times."""
     serial = serial_runs(session, check)
     if isinstance(serial, str):
         return Stress(serial, None)

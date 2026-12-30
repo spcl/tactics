@@ -15,33 +15,19 @@ from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
 from dace.libraries.standard.nodes.external_call import ExternalCall, external_calls
 from dace.sdfg.nodes import MapEntry
-from helpers import dace_gpu_backend
+from helpers import add_then_double as chain
+from helpers import dace_gpu_backend, lower_nests_to_external_call, scaled_sum
 
+from tactics.answer_models import Device
 from tactics.ir.depends import KernelGraph, kernel_dependencies
 from tactics.records import MoveStatus
 from tactics.session import PlaceResult, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.kernel import with_default_blocks
 from tactics.stages.placement import OffloadKernels, Transfer, device_copies, transfers
-from tactics.stages.scopes import lower_nests_to_external_call
 from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
-
-
-@dace.program
-def scaled_sum(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
-    for i in dace.map[0:N]:
-        c[i] = 2.0 * a[i] + b[i]
-
-
-@dace.program
-def chain(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
-    t = np.empty_like(a)
-    for i in dace.map[0:N]:
-        t[i] = a[i] + b[i]
-    for i in dace.map[0:N]:
-        c[i] = t[i] * 2.0
 
 
 @dace.program
@@ -174,7 +160,7 @@ def test_default_scopes_after_gpu_placement_finds_no_further_scope(tmp_path: Pat
 def test_a_gpu_kernel_receives_its_program_inputs_and_returns_its_output_to_the_host() -> None:
     graph = lowered_graph(scaled_sum)
 
-    moves = transfers(graph, {"extcall_0": "gpu"})
+    moves = transfers(graph, {"extcall_0": Device.GPU})
 
     assert moves == [
         Transfer("to_gpu", "a", "program", "extcall_0"),
@@ -187,7 +173,7 @@ def test_a_host_kernel_feeding_a_gpu_kernel_moves_only_the_value_between_them() 
     graph = lowered_graph(chain)
     assert graph.kernels == ("extcall_0", "extcall_1")
 
-    moves = transfers(graph, {"extcall_0": "cpu", "extcall_1": "gpu"})
+    moves = transfers(graph, {"extcall_0": Device.CPU, "extcall_1": Device.GPU})
 
     assert moves == [
         Transfer("to_gpu", "t", "extcall_0.t", "extcall_1"),

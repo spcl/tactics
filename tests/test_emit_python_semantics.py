@@ -11,8 +11,9 @@ from dace.libraries.standard import Reduce
 from dace.sdfg.state import LoopRegion
 from helpers import run_emitted
 
-from tactics.ir.emit_python import hoist_nested_scratch, lower, render, scratch_arrays
+from tactics.ir.emit_python import render, scratch_arrays
 from tactics.ir.extract import blocks_defined_symbol_dtypes
+from tactics.ir.lower import hoist_nested_scratch, lower
 
 N = dace.symbol("N", dtype=dace.int64)
 SUM = "lambda x, y: x + y"
@@ -90,6 +91,23 @@ def test_a_library_subset_spelled_with_min_is_python() -> None:
     source = assert_oracle_matches_dace(sdfg, {"A": np.arange(5.0), "B": np.zeros(1)}, {"N": 5})
 
     assert "Min(" not in source
+
+
+def test_a_choice_in_an_index_and_the_parts_of_a_complex_value_are_python() -> None:
+    """Reproducer (never remove): the oracle stopped at the names ``ITE`` and ``real``, and its kernel went unchecked."""
+    sdfg = dace.SDFG("sem_choice")
+    sdfg.add_array("A", [4], dace.complex128)
+    sdfg.add_array("B", [4], dace.float64)
+    sdfg.add_state().add_mapped_tasklet(
+        "m",
+        {"i": "0:4"},
+        {"a": dace.Memlet("A[ITE(i > 0, i - 1, 0)]")},
+        "b = real(a) - imag(a)",
+        {"b": dace.Memlet("B[i]")},
+        external_edges=True,
+    )
+
+    assert_oracle_matches_dace(sdfg, {"A": np.array([1 + 2j, 3 - 1j, 0.5j, 7.0]), "B": np.zeros(4)}, {})
 
 
 def test_an_offset_array_is_indexed_from_its_offset() -> None:

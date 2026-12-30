@@ -4,8 +4,8 @@
 Upstream requests to HPCAgent-Bench
 ===================================
 
-Capabilities needed from HPCAgent-Bench to complete distributed support, mixed-precision finalization, and study
-baselines. Tactics does not monkey-patch these locally.
+Tactics needs these from HPCAgent-Bench for distributed support, mixed-precision finalization and study baselines.
+Tactics does not monkey-patch them.
 
 .. list-table::
    :header-rows: 1
@@ -82,20 +82,17 @@ baselines. Tactics does not monkey-patch these locally.
 Key design notes for open items
 -------------------------------
 
-- **B1 (Distributed entry)**: extend ``cpf.bridge.render_canonical`` with ``Target.DISTRIBUTED`` emitting
-  ``<base>_mpi(local tiles, local scalars, MPI_Fint comm, workspace, workspace_size)``, binding distributed axis symbols
-  to local extents, rejecting ``MPI_COMM_WORLD``, and returning MPI compile/link flags.
-- **B4 / B8 (Distributed tuners)**: propagate ``mpi.grade_distributed`` residency into ``task_of``, allow flavors to
-  declare supported ``residencies``, and provide ``plugin_api.Unsupported`` so unsupported tasks do not count as
-  crashes.
-- **B5 (Layout + distribution order)**: define requests as applying sequentially in list order so dimension names
-  reflect prior operations.
-- **B11 (Communication anti-cheat)**: verify submitted libraries introduce no undefined MPI/NCCL/RCCL symbols beyond the
-  canonical baseline build.
-- **B12 (ICON & OMEN tasks)**: add manifests, references, and an ``indexed`` unstructured distribution scheme (owned
-  index lists + neighbor halo lists) so the driver can scatter/gather unstructured grids.
-- **B13 / B15 (Baselines & build parity)**: add an ``llvm-passes`` baseline starting from Tactics' non-wavefront CPF C++
-  with OpenMP pragmas and Polly enabled; allow code-editing packets to opt into a named compiler/flag set or the shared
-  variant sweep so build configuration is not confounded with code quality.
-- **B16 (MLIR CUDA runtime)**: ship ``libmlir_cuda_runtime.so`` beside ``libmlir_c_runner_utils.so`` in the NVIDIA judge
-  image so ``gpu-to-llvm`` host code can link ``mgpu*`` runtime calls.
+- **B1 (distributed entry)**: add ``Target.DISTRIBUTED`` to ``cpf.bridge.render_canonical``. It emits
+  ``<base>_mpi(local tiles, local scalars, MPI_Fint comm, workspace, workspace_size)``. It binds distributed symbols to
+  local extents, rejects ``MPI_COMM_WORLD`` and returns the MPI flags.
+- **B4 and B8 (distributed tuners)**: pass ``mpi.grade_distributed`` into ``task_of``. A flavor declares its
+  ``residencies``. ``plugin_api.Unsupported`` keeps unsupported tasks from counting as crashes.
+- **B5 (layout and distribution order)**: requests apply in list order, so names reflect earlier requests.
+- **B11 (communication anti-cheat)**: a submitted library may add no MPI, NCCL or RCCL symbol to the baseline build.
+- **B12 (ICON and OMEN tasks)**: add manifests, references and an ``indexed`` distribution with owned index lists and
+  halo lists. The driver can then scatter and gather unstructured grids.
+- **B13 and B15 (baselines and build parity)**: add an ``llvm-passes`` baseline from the non-wavefront CPF C++ with
+  OpenMP and Polly. Let code agents pick a named build or the variant sweep, so the build does not confound code
+  quality.
+- **B16 (MLIR CUDA runtime)**: ship ``libmlir_cuda_runtime.so`` beside ``libmlir_c_runner_utils.so``. Host code of
+  ``gpu-to-llvm`` then links the ``mgpu*`` calls.

@@ -1,7 +1,7 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The answers the agent reads as lines (``plugin/tactics/answers.py``): every fact of the record stays, the JSON
-layout goes."""
+"""The answers the agent reads as lines (``plugin/tactics/answers.py`` and ``judge_answers.py``): every fact of the
+record stays, the JSON layout goes."""
 
 import json
 import shutil
@@ -30,6 +30,13 @@ def answers(tactics_plugin: tuple[Plugin, ...]) -> Iterator[ModuleType]:
     from hpcagent_bench_plugins.tactics import answers  # importable once the bench loaded the plugin
 
     yield answers
+
+
+@pytest.fixture(scope="module")
+def judge_answers(tactics_plugin: tuple[Plugin, ...]) -> Iterator[ModuleType]:
+    from hpcagent_bench_plugins.tactics import judge_answers  # importable once the bench loaded the plugin
+
+    yield judge_answers
 
 
 @pytest.fixture(scope="module")
@@ -62,7 +69,7 @@ def table_under(text: str, title: str) -> tuple[dict[str, str], list[dict[str, s
 
 
 def test_a_listed_move_is_its_kind_and_labels_then_the_arguments_it_was_checked_with(
-    answers: ModuleType, defaults: dict[str, object]
+    judge_answers: ModuleType, defaults: dict[str, object]
 ) -> None:
     moves = [
         {"kind": "doall-fusion", "labels": ["doall0", "doall1"], "tile_sizes": []},
@@ -71,7 +78,7 @@ def test_a_listed_move_is_its_kind_and_labels_then_the_arguments_it_was_checked_
         {"kind": "relayout", "labels": [], "operation": {"action": "permute", "array": "A", "order": ["i1", "i0"]}},
         {"kind": "unroll-for", "labels": ["for4"], "max_iterations": 8},
     ]
-    answer = answers.moves_answer({"tool": "list_moves", "result": moves, "performance": None}, defaults)
+    answer = judge_answers.moves_answer({"tool": "list_moves", "result": moves, "performance": None}, defaults)
     read = [([word for word in line.split() if "=" not in word], pairs(line)) for line in answer["text"].splitlines()]
     assert set(answer) == {"text"}
     assert read[0] == (["doall-fusion", "doall0", "doall1"], {})
@@ -86,22 +93,22 @@ def test_a_listed_move_is_its_kind_and_labels_then_the_arguments_it_was_checked_
 
 
 def test_every_value_of_a_move_that_is_not_its_default_can_be_read_back_from_its_line(
-    answers: ModuleType, defaults: dict[str, object]
+    judge_answers: ModuleType, defaults: dict[str, object]
 ) -> None:
     move = {"kind": "set-schedule-cpu", "labels": ["doall7"], "schedule": "dynamic", "chunk": 16, "threads": 8}
-    head, label, *fields = answers.move_line(Move.model_validate(move), defaults).split(" ")
+    head, label, *fields = judge_answers.move_line(Move.model_validate(move), defaults).split(" ")
     read = dict(field.split("=", 1) for field in fields)
     assert (head, label) == ("set-schedule-cpu", "doall7")
     assert read == {"chunk": "16", "schedule": "dynamic", "threads": "8"}
 
 
-def test_no_moves_and_an_error_answer(answers: ModuleType, defaults: dict[str, object]) -> None:
-    assert answers.moves_answer({"tool": "list_moves", "result": []}, defaults) == {"text": "none"}
+def test_no_moves_and_an_error_answer(judge_answers: ModuleType, defaults: dict[str, object]) -> None:
+    assert judge_answers.moves_answer({"tool": "list_moves", "result": []}, defaults) == {"text": "none"}
     error = {"ok": False, "error": "Bad Request: list_moves: no such kind", "status": 400}
-    assert answers.moves_answer(error, defaults) is error
+    assert judge_answers.moves_answer(error, defaults) is error
 
 
-def test_an_applied_list_keeps_status_reason_and_warning(answers: ModuleType) -> None:
+def test_an_applied_list_keeps_status_reason_and_warning(judge_answers: ModuleType) -> None:
     applied = [
         {"kind": "defaults-moves", "labels": [], "reason": "", "status": "applied"},
         {"kind": "doall-fission", "labels": ["doall1000"], "reason": "MapFission", "status": "applied"},
@@ -121,7 +128,7 @@ def test_an_applied_list_keeps_status_reason_and_warning(answers: ModuleType) ->
             "refusal": "dependence",
         },
     ]
-    lines = answers.results_answer({"tool": "applied_moves", "result": applied})["text"].splitlines()
+    lines = judge_answers.results_answer({"tool": "applied_moves", "result": applied})["text"].splitlines()
     read = [(head.split(), said) for head, _, said in (line.partition(": ") for line in lines)]
     assert read == [
         (["applied", "defaults-moves"], ""),
@@ -178,7 +185,7 @@ def test_a_score_reads_speedup_and_correctness_first_and_keeps_every_measured_fi
 
 
 def test_a_performance_report_is_hints_kernels_and_program_and_says_where_data_moves_only_off_the_cpu(
-    answers: ModuleType,
+    judge_answers: ModuleType,
 ) -> None:
     kernel = {"name": "k0", "device": "cpu", "correct": True, "time_us": 81323.94, "share": 0.77, "error": ""}
     report = {
@@ -188,7 +195,7 @@ def test_a_performance_report_is_hints_kernels_and_program_and_says_where_data_m
         "structured": {"time_us": 105612.3, "correct": True, "mismatched": [], "error": ""},
     }
     answer = {"tool": "get_performance", "result": None, "performance": report}
-    text = answers.performance_answer(answer)["text"]
+    text = judge_answers.performance_answer(answer)["text"]
     lines = text.splitlines()
     assert lines[0] == report["hints"]
     kernel_row = {"name": "k0", "device": "cpu", "correct": "true", "share": "0.77", "time": "81.3ms"}
@@ -198,7 +205,7 @@ def test_a_performance_report_is_hints_kernels_and_program_and_says_where_data_m
 
     moved = {"direction": "h2d", "arg": "A", "producer": "host", "consumer": "k0", "bytes": 4096}
     report["offloading"] = {"devices": {"k0": "gpu"}, "transfers": [moved], "transfer_bytes": 4096}
-    text = answers.performance_answer(answer)["text"]
+    text = judge_answers.performance_answer(answer)["text"]
     offloading = next(line for line in text.splitlines() if line.startswith("offloading"))
     assert pairs(offloading) == {"devices": "k0:gpu", "transfer_bytes": "4096"}
     transfer_row = {"arg": "A", "direction": "h2d", "bytes": "4096", "consumer": "k0", "producer": "host"}
@@ -242,11 +249,11 @@ def test_a_profile_at_ranks_is_one_row_per_rank_count_with_the_time_inside_mpi(a
     assert rows[1]["error"] == "oom" and rows[1][mpi_name] == "-", rows
 
 
-def test_a_failed_measurement_reaches_the_agent_as_it_came(answers: ModuleType) -> None:
+def test_a_failed_measurement_reaches_the_agent_as_it_came(answers: ModuleType, judge_answers: ModuleType) -> None:
     timed_out = {"ok": False, "timed_out": True, "error": "The judge did not answer within 1800s"}
     assert answers.score_answer(timed_out) is timed_out
     assert answers.profile_answer(timed_out) is timed_out
-    assert answers.performance_answer(timed_out) is timed_out
+    assert judge_answers.performance_answer(timed_out) is timed_out
 
 
 def test_a_score_leaves_out_the_kernel_and_hidden_counts_of_zero_but_keeps_the_language(answers: ModuleType) -> None:
@@ -315,7 +322,7 @@ def test_a_measurement_answer_has_no_quotes_and_a_value_with_spaces_gets_its_own
     assert pairs(inline) == {"baselines": "c:10ns", "shape": "N:4"} and own == "note: two words"
 
 
-def test_a_refused_batch_names_the_move_and_substep_first_then_each_result(answers: ModuleType) -> None:
+def test_a_refused_batch_names_the_move_and_substep_first_then_each_result(judge_answers: ModuleType) -> None:
     applied = {"kind": "tile-for", "labels": ["for0"], "reason": "LoopTiling", "status": "applied"}
     batch = {
         "status": "refused",
@@ -325,42 +332,44 @@ def test_a_refused_batch_names_the_move_and_substep_first_then_each_result(answe
         "reason": "wrong at the check sizes: mismatched ['A']",
         "unchecked": "",
     }
-    answer = answers.batch_answer({"tool": "apply_moves", "result": batch, "performance": None})
+    answer = judge_answers.batch_answer({"tool": "apply_moves", "result": batch, "performance": None})
     head, *rest = answer["text"].splitlines()
     assert set(answer) == {"text"}
     status, _, reason = head.partition(": ")
     assert status.split() == ["refused", "failed_at=1", "substep=check"] and reason == batch["reason"]
-    assert rest == [answers.result_line(MoveResult.model_validate(applied))]
+    assert rest == [judge_answers.result_line(MoveResult.model_validate(applied))]
 
 
 # Reproducer (never remove): the server names no results on a refused batch, and the agent read that answer as raw JSON.
-def test_a_refused_batch_without_results_is_text_as_well(answers: ModuleType) -> None:
+def test_a_refused_batch_without_results_is_text_as_well(judge_answers: ModuleType) -> None:
     batch = {"status": "refused", "failed_at": 0, "substep": "apply", "reason": "no such row"}
-    answer = answers.batch_answer({"tool": "apply_moves", "result": batch})
+    answer = judge_answers.batch_answer({"tool": "apply_moves", "result": batch})
     assert set(answer) == {"text"}
     head, _, reason = answer["text"].partition(": ")
     assert head.split() == ["refused", "failed_at=0", "substep=apply"] and reason == "no such row"
 
 
-def test_a_batch_refused_at_its_first_move_says_so_and_says_why_nothing_was_checked(answers: ModuleType) -> None:
+def test_a_batch_refused_at_its_first_move_says_so_and_says_why_nothing_was_checked(judge_answers: ModuleType) -> None:
     batch = {"status": "refused", "results": [], "failed_at": 0, "substep": "apply", "reason": "no such row"}
-    head = answers.batch_answer({"tool": "apply_moves", "result": batch})["text"].splitlines()[0]
+    head = judge_answers.batch_answer({"tool": "apply_moves", "result": batch})["text"].splitlines()[0]
     assert head.partition(": ")[0].split() == ["refused", "failed_at=0", "substep=apply"]
     unchecked = {"status": "applied", "results": [], "unchecked": "the bench has no reference"}
-    assert answers.batch_answer({"tool": "apply_moves", "result": unchecked})["text"].splitlines() == [
+    assert judge_answers.batch_answer({"tool": "apply_moves", "result": unchecked})["text"].splitlines() == [
         "applied",
         "unchecked: the bench has no reference",
     ]
 
 
-def test_a_tune_is_the_move_then_one_row_per_value_tried_the_program_as_it_stands_first(answers: ModuleType) -> None:
+def test_a_tune_is_the_move_then_one_row_per_value_tried_the_program_as_it_stands_first(
+    judge_answers: ModuleType,
+) -> None:
     values = [
         {"sizes": [], "status": "measured", "time_us": 1200.0, "correct": True, "reason": ""},
         {"sizes": [32], "status": "kept", "time_us": 800.0, "correct": True, "reason": ""},
         {"sizes": [64], "status": "illegal", "time_us": None, "correct": None, "reason": "64 | 100 leaves a tail"},
     ]
     tuned = {"kind": "tile-for", "labels": ["for0"], "values": values}
-    head, title, *table = answers.tune_answer({"tool": "tune_move", "result": tuned, "performance": None})[
+    head, title, *table = judge_answers.tune_answer({"tool": "tune_move", "result": tuned, "performance": None})[
         "text"
     ].split("\n")
     assert (head, title) == ("tile-for for0", "values:")
@@ -373,20 +382,22 @@ def test_a_tune_is_the_move_then_one_row_per_value_tried_the_program_as_it_stand
     assert rows[2]["reason"] == "64 / 100 leaves a tail"
 
 
-def test_a_phase_step_is_status_and_phase_then_the_summary_left_then_the_guide_reached(answers: ModuleType) -> None:
+def test_a_phase_step_is_status_and_phase_then_the_summary_left_then_the_guide_reached(
+    judge_answers: ModuleType,
+) -> None:
     summary = "structured: 1 move(s) applied\n  tile-for for0\nkernels: k0 on cpu"
     step = {"status": "moved", "phase": "scopes", "reason": "", "ran": ["moves"], "undone": [], "summary": summary}
-    answer = answers.phase_answer({"tool": "advance_phase", "result": step})
+    answer = judge_answers.phase_answer({"tool": "advance_phase", "result": step})
     assert set(answer) == {"text"}
     assert answer["text"].splitlines() == [
         "moved scopes",
         "ran=[moves]",
         *summary.splitlines(),
-        *answers.guide_text("scopes").splitlines(),
+        *judge_answers.guide_text("scopes").splitlines(),
     ]
     refused = {"status": "refused", "phase": "structured", "reason": "structured is the first phase"}
     assert (
-        answers.phase_answer({"tool": "return_to_phase", "result": refused})["text"]
+        judge_answers.phase_answer({"tool": "return_to_phase", "result": refused})["text"]
         == "refused structured: structured is the first phase"
     )
 
@@ -397,10 +408,10 @@ def test_only_a_json_field_is_unpacked_and_a_reason_that_looks_like_json_stays_a
     assert pairs(inline) == {"shape": "N:4"} and own == f"note: {grade['note']}"
 
 
-def test_the_move_kinds_answer_is_one_compact_line_per_kind_within_its_size(answers: ModuleType) -> None:
+def test_the_move_kinds_answer_is_one_compact_line_per_kind_within_its_size(judge_answers: ModuleType) -> None:
     kinds = [kind.model_dump(mode="json") for kind in move_kinds()]
 
-    sut = answers.kinds_answer({"tool": "list_move_kinds", "result": kinds})["text"]
+    sut = judge_answers.kinds_answer({"tool": "list_move_kinds", "result": kinds})["text"]
 
     assert len(sut) <= KINDS_ANSWER_MAX_CHARS
     assert len(sut.splitlines()) == len(kinds)
@@ -416,10 +427,10 @@ def test_the_move_kinds_answer_is_one_compact_line_per_kind_within_its_size(answ
     ],
 )
 def test_an_answer_that_does_not_fit_its_model_names_the_tool_and_is_not_shown(
-    answers: ModuleType, defaults: dict[str, object], tool: str, result: object
+    judge_answers: ModuleType, defaults: dict[str, object], tool: str, result: object
 ) -> None:
     with pytest.raises(ValueError, match=f"{tool}: the judge's answer does not fit its model"):
-        answers.agent_answer(tool, {"tool": tool, "result": result}, defaults)
+        judge_answers.agent_answer(tool, {"tool": tool, "result": result}, defaults)
 
 
 def test_the_answers_import_from_the_agents_view_without_dace_or_tactics(tmp_path: Path) -> None:
@@ -432,3 +443,67 @@ def test_the_answers_import_from_the_agents_view_without_dace_or_tactics(tmp_pat
     blocked = "import sys; sys.modules.update(dict.fromkeys(['dace', 'tactics'])); sys.path.insert(0, sys.argv[1])"
 
     subprocess.run([sys.executable, "-c", f"{blocked}; import agent_view.answers", str(tmp_path)], check=True)
+
+
+# Reproducer: score_answer dropped the wrapper identity its siblings keep (plugin/tactics/answers.py score_answer).
+def test_a_score_keeps_the_kernel_beside_the_text(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench_plugins.tactics import answers
+
+    answer = answers.score_answer({"speedup": 1.5, "correct": True, "kernel": "s231"})
+    assert "speedup=1.5" in answer["text"] and "kernel" not in answer["text"]
+    assert answer["kernel"] == "s231"
+
+
+#: How the judge grades: the fields of a grade no agent may read.
+GRADING = {
+    "grading_protocol": "sealed-nonce-v1",
+    "seed_nonce": 71077345,
+    "timing_reduction": "mwd-v3",
+    "baseline_policy": "fastest-v2",
+}
+
+
+@pytest.mark.parametrize("speedup", [{"speedup": 1.5}, {}], ids=["score", "raw-preview"])
+def test_a_score_shows_no_grading_protocol_nonce_or_raw_cells(
+    tactics_plugin: tuple[Plugin, ...], speedup: dict[str, float]
+) -> None:
+    """Reproducer (never remove): the agent got the grading protocol, the seed nonce and the cells' JSON beside the
+    text, and a cell's timing_reduction in the text when it differed from the grade's."""
+    from hpcagent_bench_plugins.tactics import answers
+
+    cell = {"label": "cfg0:large0", "correct": True, "native_ns": 40.0, "timing_reduction": "mw4x5"}
+    grade = {**speedup, "correct": True, "kernel": "s231", "cells": [cell], **GRADING}
+
+    answer = answers.score_answer(grade)
+
+    assert set(answer) == {"kernel", "text"}
+    assert "cfg0:large0" in answer["text"] and '"' not in answer["text"]
+    assert not [word for word in (*GRADING, *map(str, GRADING.values()), "mw4x5") if word in answer["text"]]
+
+
+def test_submit_answers_the_verdict_alone_from_a_judge_that_sends_the_whole_grade(
+    tactics_plugin: tuple[Plugin, ...],
+) -> None:
+    """Reproducer (never remove): under service.submit_feedback full, submit handed the agent the whole grade: its
+    protocol, nonce, cells and repetitions."""
+    from hpcagent_bench_plugins.tactics import answers
+
+    refused = {"ok": False, "error": "single-submission mode"}
+
+    assert answers.submit_answer({"correct": True, "request_id": "r1", "cells": [{}], "speedup": 2.0, **GRADING}) == {
+        "correct": True,
+        "request_id": "r1",
+    }
+    assert answers.submit_answer(refused) is refused
+
+
+# Reproducer: every phase guide read hit the disk (plugin/tactics/judge_answers.py guide_text).
+def test_guides_are_read_once_and_as_utf8(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench_plugins.tactics import judge_answers
+
+    judge_answers.guide_text.cache_clear()
+    first = judge_answers.guide_text("structured")
+    assert isinstance(first, str) and first
+    assert judge_answers.guide_text("structured") == first
+    assert judge_answers.guide_text.cache_info().hits >= 1
+    assert judge_answers.guide_text("no-such-phase") is None

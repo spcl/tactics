@@ -13,12 +13,19 @@ import dace
 import numpy as np
 import pytest
 from dace.libraries.standard.nodes.external_call import external_calls
+from dace.sdfg import nodes
+from dace.sdfg.state import LoopRegion
 
+from tactics.bench_data import Setup
+from tactics.ir.extract import Boundary
+from tactics.ir.introspect import tree_rows
 from tactics.records import MoveStatus, Refusal
-from tactics.server import Setup, started_session
+from tactics.server import started_session
 from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
+from tactics.stages.kernel import scheduled_kernel, with_megakernel_blocks
 from tactics.stages.performance import Reference
+from tactics.stages.scopes import node_boundary
 from tactics.wire import Stage
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -67,6 +74,14 @@ def offered(sut: Session, kernel: str) -> list[tuple[str, ...]]:
     return [move.labels for move in sut.list_moves("persistent-kernel", scope=kernel)]
 
 
+def loops(sut: Session, kernel: str) -> list[str]:
+    return [label for label in tree_rows(sut.move_programs(kernel)[0]) if label.startswith("for")]
+
+
+def tree_doalls(sut: Session, kernel: str) -> list[str]:
+    return [label for label in tree_rows(sut.move_programs(kernel)[0]) if label.startswith("doall")]
+
+
 def two_loops_scoped(tmp_path: Path) -> tuple[Session, str, str, str]:
     """``two_loops`` with both time loops in one kernel: the session, the kernel, the first and the second loop."""
     sut = Session(two_loops.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE, "T": STEPS})
@@ -112,21 +127,83 @@ def data(size: int = SIZE) -> tuple[dict[str, np.ndarray], Reference]:
     return {"a": a, "b": np.zeros(size)}, Reference({"a": want}, 1e-12, 1e-12)
 
 
-def test_a_doall_of_the_persistent_run_takes_a_schedule_but_no_team_size(tmp_path: Path) -> None:
-    """The persistent kernel's team runs its doalls, so code generation writes no num_threads there."""
+def test_a_doall_and_its_persistent_kernel_do_not_both_set_a_schedule(tmp_path: Path) -> None:
+    """Reproducer (never remove): the move applied by losing the persistent run, since DaCe's team shares the work of
+    its doalls out statically."""
     sut, kernel = scoped(tmp_path)
     ((loop,),) = offered(sut, kernel)
-    sut.apply_move("persistent-kernel", [loop], scope=kernel)
     first = sut.list_moves("set-schedule-cpu", scope=kernel)[0]
+    sut.apply_move("persistent-kernel", [loop], scope=kernel)
 
-    team = sut.apply_move("set-schedule-cpu", first.labels, scope=kernel, schedule="dynamic", threads=4)
+    inside = sut.apply_move("set-schedule-cpu", first.labels, scope=kernel, schedule="dynamic")
+
+    assert (inside.status, inside.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT), inside
+    assert sut.list_moves("set-schedule-cpu", scope=kernel) == [], "what is refused is not offered"
+    assert sut.persistent_of(kernel) == {loop}
+    assert parallel_regions(sut.default_kernel(kernel).unit.read_text()) == 1
+
+    sut.apply_move("rollback", [])
     scheduled = sut.apply_move("set-schedule-cpu", first.labels, scope=kernel, schedule="dynamic")
+    assert offered(sut, kernel) == [], "what is refused is not offered"
+    (loop,) = loops(sut, kernel)  # the move renamed the rows
+    after = sut.apply_move("persistent-kernel", [loop], scope=kernel)
 
-    assert (team.status, team.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT), team
-    assert "persistent kernel" in team.reason
     assert scheduled.status is MoveStatus.APPLIED, scheduled
-    # the worksharing loop inside the team carries the schedule: the generated pragma is the move's product
+    assert (after.status, after.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT), after
+    # the pragma is the move's product
     assert sut.default_kernel(kernel).unit.read_text().count("schedule(dynamic)") == 1
+
+
+def test_a_schedule_set_before_the_kernel_moved_to_the_gpu_still_counts(tmp_path: Path) -> None:
+    """Reproducer (never remove): the kernel became persistent on the GPU, and back on the CPU its schedule was gone."""
+    sut = Session(
+        steps.to_sdfg(simplify=True), Targets(gpu=True), work_dir=str(tmp_path), sizes={"N": SIZE, "T": STEPS}
+    )
+    sut.canonicalize()
+    assert sut.set_scope([label for label in sut.row_index() if label.startswith("for")]).status is MoveStatus.APPLIED
+    (kernel,) = sut.kernels()
+    first = sut.list_moves("set-schedule-cpu", scope=kernel)[0]
+    sut.apply_move("set-schedule-cpu", first.labels, scope=kernel, schedule="dynamic")
+    assert sut.apply_move("run-on-gpu", [kernel]).status is MoveStatus.APPLIED
+
+    done = sut.apply_move("persistent-kernel", loops(sut, kernel), scope=kernel)
+
+    assert (done.status, done.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT), done
+
+
+def test_a_persistent_loop_inside_another_keeps_its_schedule(tmp_path: Path) -> None:
+    """Reproducer (never remove): the check looked at the outermost loop only, and tiling puts the persistent one in
+    another."""
+    sut, kernel = scoped(tmp_path)
+    sut.apply_move("persistent-kernel", loops(sut, kernel), scope=kernel)
+
+    tiled = sut.apply_move("tile-for", loops(sut, kernel), scope=kernel, tile_sizes=[2])
+
+    assert tiled.status is MoveStatus.APPLIED, tiled
+    assert len(loops(sut, kernel)) == 2
+    assert sut.list_moves("set-schedule-cpu", scope=kernel) == []
+    (doall, *_) = tree_doalls(sut, kernel)
+    refused = sut.apply_move("set-schedule-cpu", [doall], scope=kernel, schedule="dynamic")
+    assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT), refused
+
+
+@pytest.mark.parametrize("placed", [False, True], ids=["unplaced", "placed"])
+def test_a_move_in_a_persistent_kernel_keeps_it_persistent(placed: bool, tmp_path: Path) -> None:
+    """Reproducer (never remove): any later move relabeled the blocks, and the persistent run was silently lost. In a
+    placed kernel the move was refused, since the check read the body from before it."""
+    sut, kernel = scoped(tmp_path)
+    if placed:
+        assert sut.apply_move("run-on-cpu", [kernel]).status is MoveStatus.APPLIED
+    ((loop,),) = offered(sut, kernel)
+    sut.apply_move("persistent-kernel", [loop], scope=kernel)
+
+    row = sut.list_moves("tile-doall", scope=kernel)[0]
+    moved = sut.apply_move("tile-doall", row.labels, scope=kernel, tile_sizes=[8])
+
+    assert moved.status is MoveStatus.APPLIED, moved
+    assert len(sut.persistent_of(kernel)) == 1
+    assert parallel_regions(sut.default_kernel(kernel).unit.read_text()) == 1
+    assert sut.performance(*data()).structured.correct is True
 
 
 def test_the_time_loop_runs_in_one_parallel_region_and_computes_the_same(tmp_path: Path) -> None:
@@ -148,7 +225,7 @@ def test_the_time_loop_runs_in_one_parallel_region_and_computes_the_same(tmp_pat
     assert row.endswith(f"persistent: {loop}"), "the tree names the loop that runs persistent"
     assert offered(sut, kernel) == [], "a kernel holds one persistent run"
     sut.apply_move("rollback", [])
-    assert sut.persistent == frozenset()
+    assert sut.persistent_of(kernel) == frozenset()
 
 
 def test_only_the_named_loop_runs_persistent(tmp_path: Path) -> None:
@@ -159,7 +236,7 @@ def test_only_the_named_loop_runs_persistent(tmp_path: Path) -> None:
 
     source = sut.default_kernel(kernel).unit.read_text()
     assert done.status is MoveStatus.APPLIED
-    assert sut.persistent == frozenset({(kernel, second)})
+    assert sut.persistent_of(kernel) == {second}
     assert source.count("nowait") == 2, "only the second loop's two doalls share work without an implicit barrier"
 
 
@@ -170,7 +247,7 @@ def test_two_consecutive_loops_run_as_one_persistent_kernel_and_compute_the_same
 
     source = sut.default_kernel(kernel).unit.read_text()
     assert done.status is MoveStatus.APPLIED
-    assert sut.persistent == frozenset({(kernel, first), (kernel, second)})
+    assert sut.persistent_of(kernel) == {first, second}
     assert parallel_regions(source) == 1 and source.count("nowait") == 4, "one team runs both loops' four doalls"
     assert sut.performance(*two_loops_data()).structured.correct is True
 
@@ -194,6 +271,45 @@ def test_rows_of_two_regions_a_second_run_and_an_unknown_kernel_are_refused(tmp_
     assert (split.status, split.refusal) == (MoveStatus.ILLEGAL, Refusal.WRONG_ROW_KIND)
     assert (unknown.status, unknown.refusal) == (MoveStatus.NOT_FOUND, Refusal.UNKNOWN_LABEL)
     assert (again.status, again.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
+
+
+def gpu_steps(tmp_path: Path) -> tuple[Session, str, str, str]:
+    """``steps``' time loop as one GPU kernel: the session, the kernel, the loop and one of its doalls."""
+    sut = Session(steps.to_sdfg(simplify=True), targets=Targets(gpu=True), work_dir=str(tmp_path))
+    sut.canonicalize()
+    (loop,) = [label for label in sut.row_index() if label.startswith("for")]
+    kernel = sut.set_scope([loop]).reason
+    assert sut.apply_move("run-on-gpu", [kernel]).status is MoveStatus.APPLIED
+    ((inner,),) = {run for run in sut.runs_of(kernel) if len(run) == 1}
+    doall = sut.list_moves("set-schedule-gpu", scope=kernel)[0].labels[0]
+    return sut, kernel, inner, doall
+
+
+# Reproducer (never remove): a block chosen for a doall of a persistent run was kept and had no effect
+def test_a_doall_takes_no_block_of_its_own_inside_a_persistent_gpu_kernel(tmp_path: Path) -> None:
+    sut, kernel, loop, doall = gpu_steps(tmp_path)
+    assert sut.apply_move("persistent-kernel", [loop], scope=kernel).status is MoveStatus.APPLIED
+
+    refused = sut.apply_move("set-schedule-gpu", [doall], scope=kernel, block=[128])
+
+    assert (refused.status, refused.refusal) == (MoveStatus.ILLEGAL, Refusal.ARGUMENT)
+    assert "persistent kernel" in str(refused.reason)
+    assert sut.list_moves("set-schedule-gpu", scope=kernel) == []
+
+
+@pytest.mark.parametrize("persistent", ["persistent-kernel", "run-on-gpu-persistent"])
+def test_a_loop_whose_doall_has_a_block_of_its_own_does_not_run_persistent(persistent: str, tmp_path: Path) -> None:
+    sut, kernel, loop, doall = gpu_steps(tmp_path)
+    assert sut.apply_move("set-schedule-gpu", [doall], scope=kernel, block=[128]).status is MoveStatus.APPLIED
+
+    refused = (
+        sut.apply_move(persistent, [loop], scope=kernel)
+        if persistent == "persistent-kernel"
+        else sut.apply_move(persistent, [kernel])
+    )
+
+    assert refused.status is MoveStatus.ILLEGAL
+    assert doall in str(refused.reason) and sut.persistent_of(kernel) == frozenset()
 
 
 # 2**20 doalls' iterations exceed the threads a GPU holds at once, so the size test takes the kernel-per-doall path
@@ -248,3 +364,45 @@ def test_a_kernel_whose_time_loop_holds_an_if_lists_its_moves(tmp_path: Path) ->
     assert offered(sut, ext.name) == [(loop,)], "the time loop holding the if is offered whole"
     assert sut.list_scope_moves(scope=ext.name), "the kernel's scope moves are listed"
     assert sut.list_scope_moves(), "and so are every kernel's"
+
+
+@pytest.mark.parametrize("blocks", [{"gone"}, {"gone", "loop"}])
+def test_a_kernel_whose_persistent_blocks_are_gone_is_not_built_without_them(blocks: set[str], tmp_path: Path) -> None:
+    """Reproducer (never remove): a move renamed the loop, and the kernel was built as if it had never been persistent."""
+    sut, kernel = scoped(tmp_path)
+    (loop,) = [run for run in offered(sut, kernel) if len(run) == 1]
+    ext = sut.kernels()[kernel]
+    named = frozenset(loop[0] if block == "loop" else block for block in blocks)
+
+    with pytest.raises(ValueError, match="no persistent kernel any more"):
+        scheduled_kernel(ext, node_boundary(ext), named)
+    scheduled_kernel(ext, node_boundary(ext), frozenset(loop))
+
+
+# Reproducer: a 0-D map got a 1-D thread block (stages review, kernel.py).
+def test_with_megakernel_blocks_leaves_a_dimensionless_map_without_a_block() -> None:
+    sdfg = dace.SDFG("zerod")
+    sdfg.add_array("a", [1], dace.float64)
+    loop = LoopRegion("loop", "loop_i < 4", "loop_i", "loop_i = 0", "loop_i = loop_i + 1")
+    sdfg.add_node(loop, is_start_block=True)
+    body = loop.add_state("body", is_start_block=True)
+    (entry, _) = body.add_map("flat", {})
+    boundary = Boundary(inputs=[], outputs=[], symbols=[], nsdfg_node=None, state=None, standalone_sdfg=sdfg)
+
+    with_megakernel_blocks(boundary, {"loop"})
+
+    assert not entry.map.gpu_block_size
+
+
+# Reproducer: MAX_BLOCK_DIMS was defined twice (stages review, kernel.py).
+def test_a_megakernel_block_of_a_four_dimensional_doall_has_the_three_dimensions_a_gpu_offers() -> None:
+    sdfg = dace.SDFG("deep")
+    loop = LoopRegion("loop", "i < 4", "i", "i = 0", "i = i + 1")
+    sdfg.add_node(loop, is_start_block=True)
+    loop.add_state("body", is_start_block=True).add_map("deep", dict.fromkeys("abcd", "0:4"))
+    boundary = Boundary(inputs=[], outputs=[], symbols=[], nsdfg_node=None, state=None, standalone_sdfg=sdfg)
+
+    blocked = with_megakernel_blocks(boundary, {"loop"}).standalone_sdfg
+
+    (entry,) = [node for node, _ in blocked.all_nodes_recursive() if isinstance(node, nodes.MapEntry)]
+    assert len(entry.map.gpu_block_size) == 3

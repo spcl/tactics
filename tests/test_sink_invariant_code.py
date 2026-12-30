@@ -12,10 +12,11 @@ import copy
 import dace
 import numpy as np
 import pytest
-from dace.sdfg import nodes
-from dace.sdfg.state import LoopRegion
+from dace.memlet import Memlet
+from dace.sdfg import InterstateEdge, nodes
+from dace.sdfg.state import LoopRegion, SDFGState
 
-from tactics.stages.sinking import sink_into_loop, sink_into_map
+from tactics.stages.sinking import SinkPlan, plan_loop, plan_map, sink_into_loop, sink_into_map
 
 N = dace.symbol("N")
 SIZE = 7
@@ -154,3 +155,42 @@ def test_an_argument_or_an_unknown_name_does_not_sink(name: str) -> None:
 
     assert reason is not None and name in reason, reason
     assert sut.to_json() == before
+
+
+def computed_reader() -> tuple[dace.SDFG, SDFGState, nodes.MapEntry]:
+    """A top-level map reading a transient its own state computes."""
+    sdfg = dace.SDFG("sinkplan")
+    sdfg.add_array("c", [8], dace.float64)
+    sdfg.add_array("o", [8], dace.float64)
+    sdfg.add_array("t", [8], dace.float64, transient=True)
+    state = sdfg.add_state("work", is_start_block=True)
+    task = state.add_tasklet("double", {"a"}, {"b"}, "b = 2 * a")
+    state.add_edge(state.add_read("c"), None, task, "a", Memlet(data="c", subset="0:8"))
+    both = state.add_access("t")
+    state.add_edge(task, "b", both, None, Memlet(data="t", subset="0:8"))
+    _, entry, _ = state.add_mapped_tasklet(
+        "m",
+        {"i": "0:8"},
+        {"x": Memlet(data="t", subset="0:8")},
+        "y = x",
+        {"y": Memlet(data="o", subset="0:8")},
+        input_nodes={"t": both},
+        output_nodes={"o": state.add_write("o")},
+        external_edges=True,
+    )
+    return sdfg, state, entry
+
+
+# Reproducer: plan mixed statement search with conflict checks (stages review, sinking.py).
+def test_plan_map_sinks_statements_and_plan_loop_refuses_no_container() -> None:
+    _, state, entry = computed_reader()
+    loop_sdfg = dace.SDFG("sinkloop")
+    pre = loop_sdfg.add_state("pre", is_start_block=True)
+    loop = LoopRegion("lp", "i < 4", "i", "i = 0", "i = i + 1")
+    loop_sdfg.add_node(loop, is_start_block=False)
+    loop_sdfg.add_edge(pre, loop, InterstateEdge())
+
+    planned = plan_map(state, entry, "t")
+
+    assert isinstance(planned, SinkPlan) and planned.computed == {"t"} and planned.inputs == {"c"}
+    assert plan_loop(loop, "missing") == "missing is no container of sinkloop."

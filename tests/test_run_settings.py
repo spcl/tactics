@@ -8,7 +8,7 @@ import pytest
 
 from tactics.run_settings import RunSettings
 from tactics.stages.categories import GROUPS, Category, Group, MoveName
-from tactics.stages.phases import AUTO_PHASE_ORDER, PHASE_ORDER, PhaseName
+from tactics.stages.phases import AUTO_PHASE_ORDER, PHASE_ORDER, PhaseName, checked_phases
 from tactics.stages.schedule import SyncMode
 
 FIELDS: dict[str, object] = {
@@ -57,3 +57,24 @@ def test_a_call_without_fields_fixes_the_defaults() -> None:
 def test_a_field_that_names_nothing_is_refused_with_the_valid_names(fields: dict[str, object], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         RunSettings.parse(fields)
+
+
+def test_a_requests_gate_the_agent_never_enters_is_refused() -> None:
+    """Reproducer (never remove): requests_at naming a phase the agent does not run was accepted, never asked, and
+    switched off the judge's other question for missed moves."""
+    with pytest.raises(ValueError, match="requests_at is scoped, which advance_phase never enters"):
+        RunSettings.parse({"requests_at": ["scoped"], "agent_phases": ["structured"]})
+    with pytest.raises(ValueError, match="requests_at is structured"):
+        RunSettings.parse({"requests_at": ["structured"]})
+
+
+# Reproducer: checked-name validation was duplicated (stages review, categories.py and phases.py).
+def test_checked_names_refuse_unknown_names() -> None:
+    with pytest.raises(ValueError, match="no move category"):
+        RunSettings.model_validate({"disabled": ["nope"]})
+    with pytest.raises(ValueError, match="no phase"):
+        checked_phases(["nope"])
+    assert RunSettings.model_validate({"disabled": [Group.ALL]}).disabled == frozenset(GROUPS)
+    assert checked_phases([]) == AUTO_PHASE_ORDER
+    assert checked_phases([], manual=True) == PHASE_ORDER
+    assert [p.value for p in checked_phases(["scopes", "structured"])] == ["structured", "scopes"]

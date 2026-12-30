@@ -43,7 +43,7 @@ jobs:
           TACTICS_CI_NO_SKIP: '1'
         run: |
           ulimit -s "$(ulimit -H -s)"
-          pytest -m "not integration and not judge and not bench_episodes and not cloudsc and not gpu and not vendor" -n auto --timeout=900 --durations=15 --cov=tactics --cov-report=term
+          pytest -m "not integration and not judge and not bench_episodes and not cloudsc and not gpu and not vendor" -n auto --timeout=900 --durations=15
 
   # The integration tests, then every phase through the plugin route with finalize's library graded by an
   # in-process bench judge: one runner, as the judge tests alone take minutes.
@@ -56,7 +56,7 @@ jobs:
       - name: pytest
         run: |
           ulimit -s "$(ulimit -H -s)"
-          pytest -m "integration and not cloudsc and not gpu and not vendor" --ignore=tests/test_replay.py -n 2 --timeout=900 --durations=15 --cov=tactics --cov-report=term
+          pytest -m "integration and not cloudsc and not gpu and not vendor" --ignore=tests/test_replay.py -n auto --dist loadgroup --timeout=900 --durations=15
       - name: pytest (judge)
         run: |
           ulimit -s "$(ulimit -H -s)"
@@ -84,31 +84,19 @@ jobs:
           ulimit -s "$(ulimit -H -s)"
           export HPCAGENT_BENCH_RUN="$(python -m hpcagent_bench.run_file derive --out "$RUNNER_TEMP/run.json" \
             "ml.kernelbench_dir=$GITHUB_WORKSPACE/kernelbench/KernelBench")"
-          pytest tests/test_replay.py -m integration -n auto --timeout=900 --durations=15 --cov=tactics --cov-report=term
+          pytest tests/test_replay.py -m integration -n auto --timeout=900 --durations=15
 
   cloudsc:
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    # The tests share nothing but the canonicalized program, which each runner builds in minutes: three runners of
-    # 20-30 minutes each cut the wall time to the slowest (one runner for performance and moves took 43 minutes).
-    strategy:
-      fail-fast: false
-      matrix:
-        shard:
-          - name: performance
-            select: tests/test_cloudsc_phases.py -k test_performance_reports
-          - name: phases
-            select: tests/test_cloudsc_phases.py -k "not test_performance_reports"
-          - name: moves
-            select: tests/test_cloudsc_moves.py
-    name: cloudsc (${{ matrix.shard.name }})
+    # One runner: canonicalizing the program takes 17 to 24 minutes, the tests that share it 8.
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
       - name: pytest (every phase and random moves on canonicalized cloudsc_monolith)
         run: |
           ulimit -s "$(ulimit -H -s)"
-          pytest -m cloudsc ${{ matrix.shard.select }} --timeout=5400 --durations=15 -s
+          pytest -m cloudsc tests/test_cloudsc_phases.py tests/test_cloudsc_moves.py --timeout=5400 --durations=15 -s
 
 
   # Tactics as a bench user plugin, tested against the bench its `bench` extra resolves to (PyPI): the plugin installed

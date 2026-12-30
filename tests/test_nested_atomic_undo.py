@@ -9,8 +9,9 @@ kept the outer block's program, and the change after an undo rewrote it in place
 from pathlib import Path
 
 import dace
-from helpers import canonicalize_unfused
+from helpers import unfused_session_of
 
+from tactics.answer_models import BatchStatus
 from tactics.records import MoveStatus
 from tactics.session import Session
 
@@ -26,9 +27,7 @@ def two_doalls(x: dace.float64[N, N], y: dace.float64[N, N], z: dace.float64[N, 
 
 
 def session(tmp_path: Path) -> Session:
-    sut = Session(two_doalls.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": 32})
-    canonicalize_unfused(sut)
-    return sut
+    return unfused_session_of(two_doalls, tmp_path, {"N": 32})
 
 
 def doalls(sut: Session) -> list[str]:
@@ -64,6 +63,6 @@ def test_rollback_after_a_batch_in_a_block_takes_back_its_last_move(tmp_path: Pa
                 {"kind": "tile-doall", "labels": [second], "tile_sizes": [4, 4]},
             ]
         )
-    assert batch.status == "applied", batch
+    assert batch.status == BatchStatus.APPLIED, batch
     sut.undo()
     assert sut.sdfg.hash_sdfg() == only_first.sdfg.hash_sdfg(), "rollback did not take back exactly the last move"

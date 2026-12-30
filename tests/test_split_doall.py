@@ -11,14 +11,16 @@ import dace
 import numpy as np
 import pytest
 from dace.sdfg import nodes
+from helpers import canonical_session_of
 
 from tactics.records import MoveStatus, Refusal
 from tactics.session import Session
-from tactics.stages.moves import SPLIT_DOALL
+from tactics.stages.categories import MoveName
 
 N = dace.symbol("N", dace.int64, positive=True)
 M = dace.symbol("M", dace.int64, positive=True)
 SIZE = 12
+SIZES = {"N": SIZE, "M": 5}
 
 
 @dace.program
@@ -33,18 +35,12 @@ def plane(a: dace.float64[N, M], b: dace.float64[N, M]) -> None:
         b[i, j] = a[i, j] + 1.0
 
 
-def session(program: dace.frontend.python.parser.DaceProgram, tmp_path: Path) -> Session:
-    sut = Session(program.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": SIZE, "M": 5})
-    sut.canonicalize()
-    return sut
-
-
 def doalls(sut: Session) -> dict[str, nodes.MapEntry]:
     """The top-level doall rows, by label."""
     return {
-        label: row[0]
+        label: row.obj
         for label, row in sut.row_index().items()
-        if isinstance(row[0], nodes.MapEntry) and row[1] is not None and row[1].entry_node(row[0]) is None
+        if isinstance(row.obj, nodes.MapEntry) and row.state is not None and row.state.entry_node(row.obj) is None
     }
 
 
@@ -74,38 +70,38 @@ def only_doall(sut: Session) -> tuple[str, str]:
 
 
 def test_two_splits_give_the_first_row_the_interior_and_the_last_row(tmp_path: Path) -> None:
-    sut = session(stencil, tmp_path)
-    expected = stencil_result(session(stencil, tmp_path / "base"))
+    sut = canonical_session_of(stencil, tmp_path, SIZES)
+    expected = stencil_result(canonical_session_of(stencil, tmp_path / "base", SIZES))
     label, i = only_doall(sut)
 
     # canonicalization starts the doall at 0: i = 1 .. N - 2 runs as 0 .. N - 3
-    assert sut.apply_move(SPLIT_DOALL, [label], at={i: "1"}).status is MoveStatus.APPLIED
+    assert sut.apply_move(MoveName.SPLIT_DOALL, [label], at={i: "1"}).status is MoveStatus.APPLIED
     second = next(
         lab for lab, entry in doalls(sut).items() if dace.symbolic.evaluate(entry.map.range[0][0], {N: SIZE}) == 1
     )
     i = doalls(sut)[second].map.params[0]
-    assert sut.apply_move(SPLIT_DOALL, [second], at={i: "N - 3"}).status is MoveStatus.APPLIED
+    assert sut.apply_move(MoveName.SPLIT_DOALL, [second], at={i: "N - 3"}).status is MoveStatus.APPLIED
 
     assert ranges(sut) == [((0, 0),), ((1, 8),), ((9, 9),)]
     np.testing.assert_array_equal(stencil_result(sut), expected)
 
 
 def test_a_cut_outside_the_range_leaves_one_empty_part_and_the_same_output(tmp_path: Path) -> None:
-    sut = session(stencil, tmp_path)
-    expected = stencil_result(session(stencil, tmp_path / "base"))
+    sut = canonical_session_of(stencil, tmp_path, SIZES)
+    expected = stencil_result(canonical_session_of(stencil, tmp_path / "base", SIZES))
     label, i = only_doall(sut)
 
-    assert sut.apply_move(SPLIT_DOALL, [label], at={i: "N + 5"}).status is MoveStatus.APPLIED
+    assert sut.apply_move(MoveName.SPLIT_DOALL, [label], at={i: "N + 5"}).status is MoveStatus.APPLIED
 
     assert ranges(sut) == [((0, 9),), ((10, 9),)]
     np.testing.assert_array_equal(stencil_result(sut), expected)
 
 
 def test_a_two_dimensional_doall_is_cut_along_the_named_parameter_only(tmp_path: Path) -> None:
-    sut = session(plane, tmp_path)
+    sut = canonical_session_of(plane, tmp_path, SIZES)
     ((label, entry),) = doalls(sut).items()
 
-    assert sut.apply_move(SPLIT_DOALL, [label], at={entry.map.params[1]: "3"}).status is MoveStatus.APPLIED
+    assert sut.apply_move(MoveName.SPLIT_DOALL, [label], at={entry.map.params[1]: "3"}).status is MoveStatus.APPLIED
 
     assert ranges(sut) == [((0, 11), (0, 2)), ((0, 11), (3, 4))]
     a, b = np.arange(SIZE * 5, dtype=np.float64).reshape(SIZE, 5).copy(), np.zeros((SIZE, 5))
@@ -118,11 +114,11 @@ def test_a_two_dimensional_doall_is_cut_along_the_named_parameter_only(tmp_path:
     [({}, "pass at"), ({"k": "2"}, "k is not a parameter"), ({"{i}": "K + 1"}, "not defined")],
 )
 def test_split_doall_refuses_a_cut_it_cannot_make(at: dict[str, str], reason: str, tmp_path: Path) -> None:
-    sut = session(stencil, tmp_path)
+    sut = canonical_session_of(stencil, tmp_path, SIZES)
     label, i = only_doall(sut)
     before = ranges(sut)
 
-    result = sut.apply_move(SPLIT_DOALL, [label], at={key.format(i=i): value for key, value in at.items()})
+    result = sut.apply_move(MoveName.SPLIT_DOALL, [label], at={key.format(i=i): value for key, value in at.items()})
 
     assert result.status is not MoveStatus.APPLIED and reason in str(result.reason), result
     assert result.refusal is Refusal.ARGUMENT
@@ -131,12 +127,12 @@ def test_split_doall_refuses_a_cut_it_cannot_make(at: dict[str, str], reason: st
 
 def test_split_doall_refuses_a_doall_with_a_step(tmp_path: Path) -> None:
     """Canonicalization leaves every doall at step 1; one stepped otherwise (by a later move) is refused."""
-    sut = session(stencil, tmp_path)
+    sut = canonical_session_of(stencil, tmp_path, SIZES)
     label, i = only_doall(sut)
     entry = doalls(sut)[label]
     lo, hi, _ = entry.map.range[0]
     entry.map.range[0] = (lo, hi, 2)
 
-    result = sut.apply_move(SPLIT_DOALL, [label], at={i: "4"})
+    result = sut.apply_move(MoveName.SPLIT_DOALL, [label], at={i: "4"})
 
     assert result.refusal is Refusal.ARGUMENT and "step 1" in str(result.reason), result

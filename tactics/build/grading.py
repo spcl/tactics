@@ -1,9 +1,9 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Grade kernel outputs against Python oracles and whole programs against benchmark references using HPCAgent-Bench's
-``compare_arrays`` / ``grade_outputs`` and SDFG-derived accumulation lengths (:mod:`tactics.ir.accumulation`).
+"""Grade kernels against their oracles and whole programs against benchmark references.
 
-HPCAgent-Bench is imported lazily inside functions so importing ``tactics`` does not load it."""
+HPCAgent-Bench grades. :mod:`tactics.ir.accumulation` gives the accumulation lengths. The bench imports are local so
+that ``import tactics`` does not load it."""
 
 from __future__ import annotations
 
@@ -21,10 +21,6 @@ if TYPE_CHECKING:
     from hpcagent_bench.spec import BenchSpec
 
 
-#: The graded datatype the bench oracle grades, by default. Shared by the scripts that start a session.
-DEFAULT_DATATYPE = "float64"
-
-
 @dataclass(frozen=True, slots=True)
 class Expected:
     """What a kernel's outputs must reproduce: the oracle's outputs, and the accumulation length of each."""
@@ -34,9 +30,8 @@ class Expected:
 
 
 class Grade(Result):
-    """One kernel's outputs against :class:`Expected`. ``error`` is the bench's max relative error over every output,
-    and ``detail`` says which outputs fail. ``ungradeable`` is set when the bench refuses the band at an output's
-    length, which leaves the kernel to the whole program's check."""
+    """One kernel's outputs against :class:`Expected`. ``error`` is the maximum relative error and ``detail`` names the
+    failures. ``ungradeable`` means the bench refuses the band, so only the program check applies."""
 
     ok: bool
     error: float
@@ -45,26 +40,22 @@ class Grade(Result):
 
 
 def output_precision(array: np.ndarray) -> Precision:
-    """The bench ``Precision`` an output is graded at: its float format (a complex output's component's). fp64 for an
-    integer or bool output, which compares exactly whatever the band."""
+    """The bench ``Precision`` of an output, from its float format. Integer and bool outputs take fp64 and compare
+    exactly.
+
+    :raises ValueError: The bench has no such float format."""
     from hpcagent_bench.precision import Precision, precision_from_datatype
 
     kind = array.dtype
     if not np.issubdtype(kind, np.inexact):
         return Precision.FP64
-    name = np.finfo(kind).dtype.name if np.issubdtype(kind, np.complexfloating) else kind.name
-    try:
-        return precision_from_datatype(name)
-    except ValueError:
-        return Precision.FP64
+    return precision_from_datatype(np.finfo(kind).dtype.name)
 
 
 def grade_kernel(expected: Expected, outputs: Mapping[str, np.ndarray]) -> Grade:
-    """``outputs`` graded against ``expected`` by the bench's rule. A missing output, and a comparison of no
-    elements at all, fail.
+    """Grade every output by the bench rule. A missing output fails, and so does an empty comparison.
 
-    :param expected: The oracle's outputs and their accumulation lengths. An output with no length takes the bench's
-        default, its own size.
+    :param expected: The oracle's outputs and their accumulation lengths. Without a length the bench uses the size.
     :param outputs: The kernel's outputs, by name."""
     from hpcagent_bench import config
     from hpcagent_bench.frameworks.utilities import compare_arrays
@@ -74,7 +65,7 @@ def grade_kernel(expected: Expected, outputs: Mapping[str, np.ndarray]) -> Grade
     checks = config.current().grading.fp_checks
     gate = StrictSmall.of(checks.enabled, checks.sign_margin, checks.l2_factor)
     relative_atol = "relative_atol" in checks.enabled
-    worst, failures = 0.0, []
+    worst, failures, ungradeable = 0.0, [], []
     for name, want in expected.outputs.items():
         if name not in outputs:
             failures.append(f"{name}: missing output")
@@ -94,12 +85,15 @@ def grade_kernel(expected: Expected, outputs: Mapping[str, np.ndarray]) -> Grade
                 relative_atol=relative_atol,
             )
         except UngradeableTolerance as err:
-            return Grade(ok=False, error=math.inf, ungradeable=f"{name}: {err}")
+            ungradeable.append(f"{name}: {err}")
+            continue
         worst = max(worst, float(verdict.error))
         if not verdict.ok:
             failures.append(f"{name}: {verdict.detail}")
     if not any(np.size(want) for want in expected.outputs.values()):
         return Grade(ok=False, error=math.inf, detail="no output element to compare")
+    if ungradeable and not failures:
+        return Grade(ok=False, error=math.inf, ungradeable="; ".join(ungradeable))
     return Grade(ok=not failures, error=worst, detail="; ".join(failures))
 
 
@@ -123,10 +117,9 @@ def grade_program(
     rtol: float,
     atol: float,
 ) -> tuple[list[str], str]:
-    """The program outputs the bench's ``grade_outputs`` fails, with the error it measured for each. Each output is
-    graded alone.
+    """The program outputs that the bench fails, with their errors. It grades each output alone.
 
-    :param rule: The kernel's grading rule (:func:`tactics.server.bench_data` builds it).
+    :param rule: The kernel's grading rule (:func:`tactics.bench_data.bench_data` builds it).
     :param expected: The reference outputs, by program name.
     :param actual: The program's outputs in their logical shape, by program name.
     :param rtol: The kernel's relative tolerance (``frameworks.test.kernel_tolerances``).

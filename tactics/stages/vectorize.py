@@ -1,8 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``vectorize-doall``: DaCe's vectorizer on one top-level doall (``VectorizeMap``), every other doall left
-scalar. Its innermost maps become tiles of ``tile_sizes`` lanes for ``isa``. The body becomes tile loads, tile
-operations and tile stores, which the C view of the tree shows as the ISA's tile functions over its intrinsics."""
+"""``vectorize-doall``: DaCe's ``VectorizeMap`` on one top-level doall. Its innermost maps become tiles of
+``tile_sizes`` lanes for ``isa``, shown as intrinsic tile functions."""
 
 import copy
 from collections.abc import Sequence
@@ -18,22 +17,17 @@ from dace.transformation.passes.vectorization.enums import ISA
 from dace.transformation.passes.vectorization.vectorize_multi_dim import VectorizeMap
 
 from tactics.records import Refusal, Refused
-from tactics.stages.categories import MoveName
 
 __all__ = [
-    "VECTORIZE_DOALL",
     "DEFAULT_LANES",
     "ISAS",
     "MAX_TILE_DIMS",
-    "SCALABLE",
     "UNRENDERED",
     "tile_lanes",
     "vectorize_config",
     "vectorize_refusal",
 ]
 
-#: The move kind. It takes ``tile_sizes`` (lanes per vectorized dimension) and ``isa``.
-VECTORIZE_DOALL = MoveName.VECTORIZE_DOALL
 #: The ISA names the move takes, by DaCe's tile-op ISA.
 ISAS: dict[str, ISA] = {
     "auto": ISA.AUTO,
@@ -43,31 +37,27 @@ ISAS: dict[str, ISA] = {
     "neon": ISA.ARM_NEON,
     "scalar": ISA.SCALAR,
 }
-#: The ISAs whose vector length is the hardware's: their tiles take :data:`DEFAULT_LANES`, never ``tile_sizes``.
-SCALABLE = frozenset({"sve"})
-#: The ISAs whose tiles the standalone C++ (CPF) cannot render: they have no inline tile functions, so their tiles
-#: would call DaCe's runtime header (``dace::tileops``), which a self-contained kernel may not.
+#: The ISAs without inline tile functions. Their tiles need DaCe's runtime header, which a self-contained kernel may
+#: not include.
 UNRENDERED = frozenset({"sve"})
-#: The lanes of a tile listed by default, and of every tile of a scalable ISA.
+#: The lanes of a tile listed by default.
 DEFAULT_LANES = 8
 #: The most dimensions DaCe's vectorizer tiles at once (the innermost ones).
 MAX_TILE_DIMS = 3
 
 
-def tile_lanes(isa: str, tile_sizes: Sequence[int]) -> tuple[int, ...] | str:
+def tile_lanes(tile_sizes: Sequence[int]) -> tuple[int, ...] | Refused:
     """The lanes per vectorized dimension, innermost last, or why ``tile_sizes`` gives none."""
-    if isa in SCALABLE:
-        return (DEFAULT_LANES,) * max(1, min(len(tile_sizes), MAX_TILE_DIMS))
     if not 1 <= len(tile_sizes) <= MAX_TILE_DIMS or any(size < 1 for size in tile_sizes):
         return Refused(
             f"pass lanes: the lanes of each vectorized dimension, innermost last, 1 to {MAX_TILE_DIMS} sizes "
-            f"(e.g. [{DEFAULT_LANES}]); a scalable ISA ({sorted(SCALABLE)}) takes its own vector length instead.",
+            f"(e.g. [{DEFAULT_LANES}]).",
             Refusal.ARGUMENT,
         )
     return tuple(tile_sizes)
 
 
-def vectorize_config(isa: str, tile_sizes: Sequence[int]) -> VectorizeConfig | str:
+def vectorize_config(isa: str, tile_sizes: Sequence[int]) -> VectorizeConfig | Refused:
     """The vectorizer configuration for ``isa`` and ``tile_sizes``, or why there is none."""
     if isa not in ISAS:
         return Refused(f"isa takes one of {list(ISAS)}; not {isa!r}.", Refusal.ARGUMENT)
@@ -77,23 +67,25 @@ def vectorize_config(isa: str, tile_sizes: Sequence[int]) -> VectorizeConfig | s
             "use 'neon' or 'auto' on this host.",
             Refusal.ARGUMENT,
         )
-    lanes = tile_lanes(isa, tile_sizes)
-    # auto is the widest ISA with tile functions the host runs (DaCe's own AUTO would pick SVE on an SVE host,
-    # which renders through the runtime header), so the kernel stays self-contained
+    lanes = tile_lanes(tile_sizes)
+    # auto is the widest host ISA with tile functions. DaCe's AUTO would pick SVE, which needs the runtime header.
     target = widest_function_isa() if ISAS[isa] is ISA.AUTO else ISAS[isa]
     # the tiles are expanded: the body is the ISA's tile functions over its intrinsics, as the C view prints it
-    return lanes if isinstance(lanes, str) else VectorizeConfig(widths=lanes, target_isa=target, expand_tile_nodes=True)
+    return (
+        lanes
+        if isinstance(lanes, Refused)
+        else VectorizeConfig(widths=lanes, target_isa=target, expand_tile_nodes=True)
+    )
 
 
 def shorter_than_lanes(entry: nodes.MapEntry, lanes: int) -> int | None:
-    """The innermost dimension's trip count of ``entry`` when it is a constant below ``lanes``, else ``None``: such a
-    doall fills no vector."""
+    """The constant trip count of the innermost dimension of ``entry`` when below ``lanes``, else ``None``."""
     begin, end, step = entry.map.range[-1]
     trips = symbolic.simplify((end - begin + step) // step)
     return int(trips) if trips.is_number and int(trips) < lanes else None
 
 
-def vectorize_refusal(state: SDFGState, entry: nodes.MapEntry, config: VectorizeConfig) -> str | None:
+def vectorize_refusal(state: SDFGState, entry: nodes.MapEntry, config: VectorizeConfig) -> Refused | None:
     """Why :class:`VectorizeMap` cannot vectorize ``entry``, found on a copy of the whole program. None when it can."""
     if state.entry_node(entry) is not None:
         return Refused(

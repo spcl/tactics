@@ -8,7 +8,7 @@ openmp: libomp
 # The routes import hpcagent_bench through its plugin_api only; `plugins check` enforces it.
 api: 2
 # Beyond the folders every agent container binds (tools, prompt, agents): what the agent-side tools import.
-agent_paths: [answers.py, answer_models.py, records.py]
+agent_paths: [answers.py]
 
 # The repository's packages, built into the judge's interpreter with the dependencies hpcagent_bench pins.
 # Every tool but submit, score and profile is served by the judge route POST /tactics/mcp; the agent's MCP server

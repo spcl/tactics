@@ -3,13 +3,13 @@
 """The ordered phases: ``structured``, ``scopes``, optional ``schedule`` (``TACTICS_SYNC_MODE=manual``), ``scoped``,
 ``kernels``."""
 
-import enum
 from collections.abc import Iterable
 
+from tactics.records import Name
 from tactics.stages.categories import partition_known
 
 
-class PhaseName(enum.StrEnum):
+class PhaseName(Name):
     """A phase the agent can be in, in order."""
 
     STRUCTURED = "structured"
@@ -31,9 +31,9 @@ def phase_order(manual: bool) -> tuple[PhaseName, ...]:
 
 
 def checked_phases(names: Iterable[str], manual: bool = False) -> tuple[PhaseName, ...]:
-    """``names`` as phases in their order. None named: every phase of the mode (:func:`phase_order`).
+    """``names`` as phases in order. No names: every phase of the mode.
 
-    :raises ValueError: A name is no phase, or names ``schedule`` outside the manual synchronization mode."""
+    :raises ValueError: A name is no phase, or ``schedule`` outside manual mode."""
     order = phase_order(manual)
     wanted, unknown = partition_known((str(name) for name in names), [phase.value for phase in PHASE_ORDER])
     if unknown:

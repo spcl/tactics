@@ -9,18 +9,17 @@ from pathlib import Path
 
 import dace
 import pytest
-from helpers import canonicalize_unfused
+from helpers import canonicalize_unfused, two_time_loops
 from hpcagent_agent.plugins import Plugin
 from hpcagent_bench import packets
 
+from tactics.answer_models import StepStatus
 from tactics.records import MoveStatus
 from tactics.run_settings import RunSettings
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
 
 N = dace.symbol("N", dtype=dace.int64)
-# More steps than canonicalization's unroll limit, so each time loop stays a loop a persistent kernel can run.
-STEPS = 12
 
 #: What every Tactics arm reads and finishes with.
 COMMON = ("get_cpf", "view_tree", "get_performance", "applied_moves", "finalize", "profile", "score", "submit")
@@ -85,16 +84,6 @@ def test_study_packets_offer_request_transformation(tactics_plugin: tuple[Plugin
     assert "request_transformation" in resolved.tools
 
 
-@dace.program
-def two_time_loops(A: dace.float64[N], B: dace.float64[N]) -> None:
-    for _t in range(STEPS):
-        for i in dace.map[0:N]:
-            A[i] = A[i] * 0.5 + 1.0
-    for _t in range(STEPS):
-        for i in dace.map[0:N]:
-            B[i] = B[i] * 0.5 + A[i]
-
-
 def cpu_offload_session(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> tuple[Session, list[str]]:
     """A CPU session with ``tactics-cpu-offload``'s phases and disabled moves, moved to the scopes phase with each time loop
     its own kernel; the kernels' names in program order."""
@@ -109,7 +98,7 @@ def cpu_offload_session(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> t
         ),
     )
     canonicalize_unfused(sut)  # fusion would run both time loops inside one doall
-    assert sut.next_phase().status == "moved"
+    assert sut.next_phase().status == StepStatus.MOVED
     sut.describe()
     loops = [label for label in sut.row_index() if label.startswith("for")]
     return sut, [str(sut.set_scope([loop]).reason) for loop in loops if sut.row_index().get(loop)]
@@ -122,7 +111,7 @@ def test_cpu_offload_packet_refuses_gpu_moves(tactics_plugin: tuple[Plugin, ...]
 
     assert done.status is MoveStatus.ILLEGAL and "no GPU target" in str(done.reason)
     assert not [move for move in sut.list_scope_moves() if "gpu" in move.kind]
-    assert sut.next_phase().status == "refused", "scopes is the packet's last phase: no moves inside kernels"
+    assert sut.next_phase().status == StepStatus.REFUSED, "scopes is the packet's last phase: no moves inside kernels"
 
 
 def test_cpu_offload_offers_run_on_cpu_persistent(tactics_plugin: tuple[Plugin, ...], tmp_path: Path) -> None:

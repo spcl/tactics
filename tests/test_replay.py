@@ -4,35 +4,50 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Never, cast
 
 import pytest
 from dace.sdfg.state import LoopRegion
-from helpers import s231_session
+from helpers import applied_move, one_kernel_session, s231_session
 from hpcagent_bench.flags import openmp_launch_env
 
 from tactics import session as session_module
+from tactics.answer_models import Move, MoveResult
 from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.paths import REPO_ROOT
 from tactics.records import MoveStatus
 from tactics.replay import (
+    DIRTY_SUFFIX,
+    REPLAYED,
+    AppliedMove,
     Context,
     ReplayError,
     Script,
+    VariantRecord,
+    distribution_commit,
     load_solution,
+    main,
     markdown,
     markers,
     openmp_env,
+    pins,
     replay_started,
+    run_variant,
+    short,
     splice,
     started,
+    with_speedups,
 )
 from tactics.session import Session
 from tactics.stages.canonicalize import Targets
-from tactics.stages.moves import ROLLBACK
+from tactics.stages.categories import MoveName
 from tactics_bench import solution_paths
 
-# a solution with CI_SKIP cannot load on the bench pin; its CI_SKIP says why
+# CI does not replay a solution with CI_SKIP, which says why
 SOLUTIONS = [path for path in solution_paths() if not load_solution(path).ci_skip]
 S231 = REPO_ROOT / "reference_solutions" / "tsvc_2_s231.py"
 #: Where CI replays every solution: correctness only, so the smallest preset on one CPU thread.
@@ -62,6 +77,23 @@ def test_context_parse_round_trip() -> None:
     assert ctx.key == "cpu-72-M"
     with pytest.raises(ValueError):
         Context.parse("tpu:1:M")
+
+
+def test_the_command_line_takes_a_solutions_configurations(tmp_path: Path) -> None:
+    # Reproducer (never remove): python -m tactics.replay refused every solution, since its Context came from
+    # tactics.replay and the check used the one of __main__.
+    solution = tmp_path / "unknown.py"
+    solution.write_text(
+        "from tactics.replay import Context\n"
+        'KERNEL = "no_such_kernel"\n'
+        'CONFIGS = (Context("cpu", 1, "S"),)\n'
+        "def solve(script, ctx): ...\n"
+    )
+
+    ran = subprocess.run([sys.executable, "-m", "tactics.replay", str(solution)], capture_output=True, text=True)
+
+    assert ran.returncode != 0
+    assert "no_such_kernel" in ran.stderr.splitlines()[-1], ran.stderr
 
 
 def test_pick_finds_the_one_interchange() -> None:
@@ -152,25 +184,20 @@ def test_every_solution_replays_correctly_and_rolls_back_to_the_canonical_progra
     before = (sut.sdfg.hash_sdfg(), sut.describe())
     solution.solve(Script(sut), CI_CONTEXT)
     changes = len(sut.history)
-    halfway = [sut.apply_move(ROLLBACK, []) for _ in range(changes // 2)]
+    halfway = [sut.apply_move(MoveName.ROLLBACK, []) for _ in range(changes // 2)]
     sut.sdfg.validate()
-    rest = [sut.apply_move(ROLLBACK, []) for _ in range(changes - changes // 2)]
+    rest = [sut.apply_move(MoveName.ROLLBACK, []) for _ in range(changes - changes // 2)]
 
     assert all(result.status is MoveStatus.APPLIED for result in halfway + rest)
     assert (sut.sdfg.hash_sdfg(), sut.describe()) == before
     assert sut.history == []
 
 
-#: Solutions whose ``KERNEL`` is not present in the current HPCAgent-Bench corpus.
-NOT_IN_BENCH = frozenset({"cloudsc_nproma"})
-
-
 def test_every_solution_names_its_file_and_a_bench_kernel() -> None:
-    for path in SOLUTIONS:
+    for path in solution_paths():
         kernel = load_solution(path).kernel
         assert path.stem == kernel, f"{path.name} solves {kernel}"
-        resolves, exempt = corpus_kernel(kernel) is not None, kernel in NOT_IN_BENCH
-        assert resolves != exempt, f"{kernel}: bench kernel {resolves}, exempt {exempt}"
+        assert corpus_kernel(kernel) is not None, f"{kernel} is no bench kernel"
 
 
 def test_splice_replaces_only_its_kernels_section() -> None:
@@ -187,3 +214,124 @@ def test_openmp_env_carries_the_bench_launch_env() -> None:
     env = openmp_env(Context("cpu", 72, "M"))
     assert env["OMP_NUM_THREADS"] == "72" and env["OMP_PROC_BIND"] == "close"
     assert openmp_launch_env().items() <= env.items()
+
+
+# Reproducer: Script.apply dropped Move.lanes (with block, depth, at, fp_mode, dtype), so replaying a listed
+# vectorize-doall passed lanes=() and was refused (tactics/replay.py AppliedMove).
+def test_apply_replays_a_vectorize_move_with_its_lanes() -> None:
+    script = Script(s231_session())
+    move = script.pick("vectorize-doall", reads=["bb"], writes=["aa"])
+
+    assert move.lanes == (8,)
+    done = script.apply(move)
+
+    assert done.lanes == (8,)
+    assert script.applied == [done]
+
+
+def test_every_move_field_replays() -> None:
+    assert set(Move.model_fields) == set(AppliedMove.model_fields) - {"reason"}
+
+
+# Reproducer: REPLAYED hand-mirrored AppliedMove and drifted (tactics/replay.py REPLAYED).
+def test_replayed_fields_are_move_fields_without_current() -> None:
+    assert REPLAYED == set(Move.model_fields) - {"current"}
+    assert set(AppliedMove.model_fields) - {"reason"} == set(Move.model_fields)
+
+
+# Reproducer: int() escaped Context.parse with the literal's message (tactics/replay.py Context.parse).
+def test_a_config_with_non_integer_threads_says_so() -> None:
+    with pytest.raises(ValueError, match="threads"):
+        Context.parse("cpu:x:M")
+    assert Context.parse("cpu:72:M") == Context("cpu", 72, "M")
+
+
+# Reproducer: short() kept a dirty SHA whole (tactics/replay.py short).
+def test_short_strips_the_dirty_suffix_before_cutting() -> None:
+    assert short("a" * 40 + DIRTY_SUFFIX) == "a" * 9
+    assert short("a" * 40) == "a" * 9
+    assert short("v1.2" + DIRTY_SUFFIX) == "v1.2" + DIRTY_SUFFIX
+
+
+# Reproducer: a trial that fails to copy escaped run_variant instead of becoming its record
+# (tactics/replay.py run_variant).
+def test_a_trial_that_fails_to_copy_is_the_variants_record() -> None:
+    from tactics.replay import run_variant
+
+    class UncopyableStub(Session):
+        def __init__(self) -> None:
+            pass
+
+        def trial(self, sizes: object = None) -> Session:
+            raise RuntimeError("no copy")
+
+    record = run_variant(
+        UncopyableStub(),
+        Context("cpu", 1, "S"),
+        "reference",
+        lambda script, ctx: None,
+        ({}, None),
+        1,
+    )
+    assert record.error == "RuntimeError: no copy" and record.moves == ()
+
+
+def make_variant(time_ms: float | None) -> VariantRecord:
+    return VariantRecord(name="reference", time_ms=time_ms)
+
+
+# Reproducer: with_speedups divided by a possibly-None time (tactics/replay.py with_speedups).
+def test_with_speedups_leaves_unmeasured_variants_alone() -> None:
+    assert with_speedups([make_variant(2.0), make_variant(1.0)])[1].speedup == pytest.approx(2.0)
+    assert with_speedups([make_variant(None), make_variant(1.0)])[1].speedup is None
+    assert with_speedups([make_variant(2.0), make_variant(None)])[1].speedup is None
+    assert with_speedups([make_variant(None), make_variant(None)])[0].speedup is None
+
+
+# Reproducer: max() over an empty config list failed with a bare ValueError (tactics/replay.py main).
+def test_main_without_configs_is_a_usage_error(tmp_path: Path) -> None:
+    solution = tmp_path / "no_configs.py"
+    solution.write_text('KERNEL = "tsvc_2_s231"\nCONFIGS = []\ndef solve(script, ctx):\n    return None\n')
+    assert main([str(solution)]) == 2
+
+
+# Reproducer: a solution's KERNEL reached the filesystem unchecked (tactics/replay.py load_solution).
+def test_load_solution_rejects_kernel_paths(tmp_path: Path) -> None:
+    traversal = tmp_path / "traversal.py"
+    traversal.write_text('KERNEL = "../evil"\nCONFIGS = []\ndef solve(script, ctx):\n    return None\n')
+    with pytest.raises(ImportError, match="not a kernel name"):
+        load_solution(traversal)
+    empty = tmp_path / "empty.py"
+    empty.write_text('KERNEL = ""\nCONFIGS = []\ndef solve(script, ctx):\n    return None\n')
+    with pytest.raises(ImportError, match="not a kernel name"):
+        load_solution(empty)
+
+
+def test_a_replay_report_names_the_dace_it_ran_on() -> None:
+    """Reproducer (never remove): the distribution is dace-extended, so every report said dace was not installed."""
+    assert pins()["dace"] == distribution_commit("dace-extended") != "not installed"
+
+
+def test_a_script_applies_a_move_in_the_kernel_it_was_picked_from() -> None:
+    """Reproducer (never remove): Script.apply sent its own scope argument (None), not the picked move's."""
+    sent: list[dict[str, Any]] = []
+
+    def apply_move(**arguments: Any) -> MoveResult:
+        sent.append(arguments)
+        return applied_move()
+
+    script = Script(cast(Any, SimpleNamespace(apply_move=apply_move)), finished=True)
+    script.apply(Move(kind="tile-doall", labels=("doall0",), scope="kernel_0"))
+
+    assert [arguments["scope"] for arguments in sent] == ["kernel_0"]
+
+
+def test_a_variant_that_raises_is_recorded_and_the_replay_goes_on(tmp_path: Path) -> None:
+    session, _ = one_kernel_session(tmp_path, 64)
+
+    def broken(script: object, ctx: object) -> Never:
+        raise ValueError("no such schedule")
+
+    record = run_variant(session, Context("cpu", 1, "S"), "broken", broken, ({}, None), 1)
+
+    assert record.error == "ValueError: no such schedule" and record.time_ms is None

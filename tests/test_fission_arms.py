@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""The stage 2 fission moves (:mod:`tactics.stages.moves`): ``for-fission`` and ``doall-fission`` applied until
+"""The stage 2 fission moves (:mod:`tactics.stages.fusion`): ``for-fission`` and ``doall-fission`` applied until
 nothing splits, and the agent's flow of fission then fusion. Value-preservation (bit-exact vs the un-fissioned
 reference) is the invariant on every case.
 """
@@ -16,8 +16,11 @@ from dace.sdfg.state import LoopRegion
 from dace.transformation.helpers import nest_state_subgraph
 from helpers import apply_move, fission_to_fixpoint, fusion_moves, random_vectors, run
 
+from tactics.ir.introspect import Row
 from tactics.ir.names import normalize_labels
+from tactics.stages.fusion import plan_map_fission
 from tactics.stages.moves import legal_moves
+from tactics.stages.rewrite import Rewrite
 
 N = dace.symbol("N")
 f64 = dace.float64
@@ -217,3 +220,36 @@ def test_fission_no_op_on_single_statement() -> None:
     got = run(sdfg, inputs, 48)
     for k in inputs:
         np.testing.assert_array_equal(got[k], ref[k], err_msg=k)
+
+
+WIDTH = 8
+
+
+def test_fission_splits_a_map_with_two_outputs() -> None:
+    sdfg = dace.SDFG("two_out")
+    sdfg.add_array("A", [WIDTH], dace.float64)
+    sdfg.add_array("B", [WIDTH], dace.float64)
+    sdfg.add_array("C", [WIDTH], dace.float64)
+    sdfg.add_array("D", [WIDTH], dace.float64)
+    state = sdfg.add_state("s")
+    entry, exit = state.add_map("m", {"i": f"0:{WIDTH}"})
+    entry.add_in_connector("IN_A")
+    entry.add_out_connector("OUT_A")
+    entry.add_in_connector("IN_B")
+    entry.add_out_connector("OUT_B")
+    exit.add_in_connector("IN_C")
+    exit.add_out_connector("OUT_C")
+    exit.add_in_connector("IN_D")
+    exit.add_out_connector("OUT_D")
+    first = state.add_tasklet("t1", {"a"}, {"c"}, "c = a + 1.0")
+    second = state.add_tasklet("t2", {"b"}, {"d"}, "d = b + 2.0")
+    state.add_edge(state.add_read("A"), None, entry, "IN_A", dace.Memlet(f"A[0:{WIDTH}]"))
+    state.add_edge(state.add_read("B"), None, entry, "IN_B", dace.Memlet(f"B[0:{WIDTH}]"))
+    state.add_edge(entry, "OUT_A", first, "a", dace.Memlet("A[i]"))
+    state.add_edge(entry, "OUT_B", second, "b", dace.Memlet("B[i]"))
+    state.add_edge(first, "c", exit, "IN_C", dace.Memlet("C[i]"))
+    state.add_edge(second, "d", exit, "IN_D", dace.Memlet("D[i]"))
+    state.add_edge(exit, "OUT_C", state.add_write("C"), None, dace.Memlet(f"C[0:{WIDTH}]"))
+    state.add_edge(exit, "OUT_D", state.add_write("D"), None, dace.Memlet(f"D[0:{WIDTH}]"))
+
+    assert isinstance(plan_map_fission(Row(entry, state)), Rewrite)

@@ -14,9 +14,10 @@ from dace.frontend.python.parser import DaceProgram
 from dace.libraries.standard.nodes.external_call import ExternalCall, in_conn, out_conn
 from dace.sdfg import nodes
 from dace.sdfg.state import LoopRegion
+from helpers import lower_nests_to_external_call
 
+from tactics.ir import depends
 from tactics.ir.depends import ArgEdge, KernelGraph, Producer, UnsupportedProgram, kernel_dependencies
-from tactics.stages.scopes import lower_nests_to_external_call
 
 N = dace.symbol("N")
 K = dace.symbol("K")
@@ -611,3 +612,30 @@ def test_two_runs_on_copies_give_the_same_graph() -> None:
     second = kernel_dependencies(copy.deepcopy(sdfg))
 
     assert first == second
+
+
+# Reproducer: an edgeless transient View aborted the whole run (tactics/ir/depends.py)
+def test_an_isolated_view_is_skipped_instead_of_aborting() -> None:
+    sdfg = dace.SDFG("isolated_view")
+    sdfg.add_array("a", [8], dace.float64)
+    sdfg.add_view("v", [4], dace.float64, strides=[2])
+    state = sdfg.add_state(is_start_block=True)
+    state.add_read("a")
+    state.add_access("v")
+
+    assert depends.kernel_dependencies(sdfg).kernels == ()
+
+
+# Reproducer: an edgeless View carrying a memlet is still refused (tactics/ir/depends.py)
+def test_a_view_carrying_a_memlet_but_bound_to_nothing_is_still_refused() -> None:
+    sdfg = dace.SDFG("dangling_view")
+    sdfg.add_array("a", [8], dace.float64)
+    sdfg.add_view("v", [4], dace.float64, strides=[2])
+    state = sdfg.add_state(is_start_block=True)
+    view = state.add_access("v")
+    task = state.add_tasklet("t", {"x"}, set(), "print(x)")
+    state.add_edge(state.add_read("a"), None, task, "x", dace.Memlet("a[0]"))
+    state.add_edge(task, None, view, None, dace.Memlet("v[0]"))
+
+    with pytest.raises(depends.UnsupportedProgram, match="binds no container"):
+        depends.kernel_dependencies(sdfg)

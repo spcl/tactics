@@ -1,7 +1,6 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What one run fixes for its session: the switched-off moves, the agent's phases, the synchronization mode, where
-requests are asked and the folder of user moves."""
+"""What one run fixes for its session."""
 
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -27,10 +26,9 @@ def names_in(sent: object) -> list[str]:
 
 
 class RunSettings(Record):
-    """One run's settings. Names are taken as their enum members, and an unknown one raises.
+    """The settings of one run. An unknown name raises.
 
-    :raises ValueError: A name in ``disabled`` cannot be switched off, one in ``phases`` or ``requests_at`` is no
-        phase of the mode, or ``sync_mode`` is no mode."""
+    :raises ValueError: A name cannot be switched off or is no phase of the mode, or ``sync_mode`` is no mode."""
 
     #: What is switched off: categories, move kinds and the authored moves. ``all`` stands for every category and them.
     disabled: frozenset[Category | MoveName | Group] = frozenset()
@@ -38,8 +36,7 @@ class RunSettings(Record):
     sync_mode: SyncMode = SyncMode.AUTO
     #: The phases the agent runs, in order. None named: every phase of the mode.
     phases: tuple[PhaseName, ...] = pydantic.Field(default=(), validate_default=True)
-    #: The phase that ``advance_phase`` enters only after a transformation request, or a reason for none, in the phase
-    #: before it. ``None``: never asked.
+    #: ``advance_phase`` enters this phase only after a request or a reason for none. ``None``: never asked.
     requests_at: PhaseName | None = None
     #: The folder of user moves (``TACTICS_CATALOGUE``). ``None``: the judge's own (``catalogue_dir``).
     catalogue: Path | None = None
@@ -70,7 +67,15 @@ class RunSettings(Record):
     @pydantic.field_validator("requests_at", mode="before")
     @classmethod
     def phase_of_the_mode(cls, name: str | None, info: pydantic.ValidationInfo) -> PhaseName | None:
-        return checked_phases([name], info.data.get("sync_mode") is SyncMode.MANUAL)[0] if name else None
+        if not name:
+            return None
+        (phase,) = checked_phases([name], info.data.get("sync_mode") is SyncMode.MANUAL)
+        entered = info.data.get("phases", ())[1:]
+        if phase not in entered:
+            raise ValueError(
+                f"requests_at is {phase}, which advance_phase never enters; it enters {[*map(str, entered)]}"
+            )
+        return phase
 
     @pydantic.field_validator("catalogue", mode="before")
     @classmethod
@@ -79,9 +84,9 @@ class RunSettings(Record):
 
     @classmethod
     def parse(cls, fields: Mapping[str, object]) -> Self:
-        """The settings a call carries: each field a list of names, those of one value at most one long.
+        """The settings a call carries. Each field is a list of names.
 
-        :raises ValueError: As the class, with the message alone, or a field is no list or names too much."""
+        :raises ValueError: A field is no list, or names too many or unknown values."""
         disabled = names_in(fields.get("disabled_moves"))
         modes = names_in(fields.get("sync_mode"))
         if len(modes) > 1:

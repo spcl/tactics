@@ -1,9 +1,9 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Stage 3: outline offloading scopes into standalone ``ExternalCall`` kernels (``docs/stages.rst``).
+"""Stage 3: outline scopes into ``ExternalCall`` kernels (``docs/stages.rst``).
 
-:func:`default_units` descends loops and conditionals so each top-level parallel map becomes a kernel while sequential
-loops stay whole. Oversized maps are split with ``subgraph-fission`` before outlining."""
+:func:`default_units` makes each top-level parallel map a kernel and keeps sequential loops whole. ``subgraph-fission``
+    splits large maps first."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ from tactics.ir.comm import comm_class
 from tactics.ir.dace_types import strings
 from tactics.ir.extract import (
     Boundary,
+    custom_reduction,
     extract_blocks,
     extract_map_nest,
     extract_state_nodes,
@@ -38,36 +39,34 @@ from tactics.ir.extract import (
     inherit_symbol_predicates,
 )
 from tactics.ir.introspect import Row
-from tactics.ir.names import in_order, is_call, top_level_doalls, top_level_map_entries
+from tactics.ir.names import in_order, is_call, top_level_doalls, top_level_map_entries, tree_label
 from tactics.records import Refusal, Refused
 from tactics.stages.canonicalize import Targets
-from tactics.stages.moves import map_body, plan_subgraph_fission, tree_label
+from tactics.stages.fusion import plan_subgraph_fission
+from tactics.stages.rewrite import map_body
 
 
 def is_parallel_nest(node: nodes.Node) -> bool:
-    """Whether ``node`` is a doall: a map not scheduled sequentially, or a library call (a black-box doall, but a kernel
-    Tactics built is not one)."""
+    """Whether ``node`` is a doall: a parallel map, or a library call that is no Tactics kernel."""
     if isinstance(node, nodes.MapEntry):
         return node.map.schedule is not dace.ScheduleType.Sequential
     return isinstance(node, nodes.LibraryNode) and not isinstance(node, ExternalCall)
 
 
-def parallel_top_level_maps(sdfg: dace.SDFG) -> list[tuple[dace.SDFG, nodes.MapEntry]]:
-    """The default scopes: every parallel top-level map, wherever it sits in the control flow."""
-    return [
-        (sdfg, entry) for state in sdfg.states() for entry in top_level_map_entries(state) if is_parallel_nest(entry)
-    ]
-
-
 def is_parallel_kernel(ext: ExternalCall) -> bool:
-    """Whether the kernel's body is only parallel maps: no control flow and no work outside a map."""
+    """Whether the body is only parallel maps. A tasklet without inputs sets a constant and is no work."""
     body = ext.standalone_sdfg
     if body is None:
         return False
     for block in body.nodes():
         if not isinstance(block, SDFGState):
             return False
-        work = [node for node in block.scope_children()[None] if not isinstance(node, nodes.AccessNode)]
+        work = [
+            node
+            for node in block.scope_children()[None]
+            if not isinstance(node, nodes.AccessNode)
+            and not (isinstance(node, nodes.Tasklet) and block.in_degree(node) == 0)
+        ]
         if not all(is_parallel_nest(node) for node in work):
             return False
     return True
@@ -101,18 +100,15 @@ def node_boundary(ext: ExternalCall) -> Boundary:
 
 
 def kernel_runtime_sized(ext: ExternalCall) -> tuple[str, ...]:
-    """The temporaries kernel ``ext`` sizes while it runs (:func:`runtime_sized_scratch`). Only a kernel without a
-    NumPy oracle can have any, so one with an oracle costs nothing."""
+    """The temporaries that ``ext`` sizes at run time. Only a kernel without oracle has any."""
     if ext.numpy_source or ext.standalone_sdfg is None:
         return ()
     return runtime_sized_scratch(node_boundary(ext))
 
 
 def reference_sdfg_with_bare_abi(nsdfg: nodes.NestedSDFG) -> dace.SDFG:
-    """DaCe's :func:`reference_sdfg` renames a nest's boundary data to ``_in_``/``_out_`` connectors in the detached
-    copy. That rename also rewrites ``abi_order`` of any kernel the nest already holds, which DaCe requires to be bare
-    data and symbol names. Restore those, keeping the ABI Tactics emits fixed and spelled alike at every nesting depth.
-    """
+    """:func:`reference_sdfg` renames boundary data and rewrites ``abi_order`` of nested kernels. Restore the bare
+    names."""
     ref = reference_sdfg(nsdfg)
     for call in external_calls(ref):
         call.abi_order = [data_name(arg) for arg in call.abi_order]
@@ -131,13 +127,10 @@ def replace_nsdfg_with_external(boundary: Boundary, name: str) -> ExternalCall:
         standalone_sdfg=reference_sdfg_with_bare_abi(nsdfg),
         numpy_source=oracle.numpy_source,
     )
-    # DaCe's reference_sdfg cuts the parent, and with it the signs the program declares for the kernel's symbols
-    # and the ranges of the loops around it
+    # DaCe's reference_sdfg cuts off the parent, with the declared signs and enclosing loop ranges.
     inherit_symbol_predicates(ext.standalone_sdfg, nsdfg, state)
     inherit_loop_ranges(ext.standalone_sdfg, nsdfg, state)
-    # The ABI order is the oracle's bare names in signature order (inputs, further outputs, then symbols). Connector
-    # names and scratch never cross the call, so neither is an argument; normalizing keeps the order independent of
-    # how a nesting renamed the boundary.
+    # ABI order: the oracle's bare names in signature order. It is independent of how nesting renamed the boundary.
     own = OrderedSet(map(data_name, [*boundary.inputs, *boundary.outputs, *boundary.symbols]))
     ext.abi_order = list(OrderedSet(data_name(arg) for arg in oracle.args if data_name(arg) in own))
     state.add_node(ext)
@@ -168,24 +161,13 @@ def kernel_names(sdfg: dace.SDFG, count: int) -> list[str]:
 
 
 def row_kernel_names(sdfg: dace.SDFG, rows: Sequence[Row]) -> list[str]:
-    """One kernel name per row, after its label: a row keeps its label, so a move that adds or drops another kernel
-    leaves this one's name, and with it its build. Split pieces can share a label."""
+    """One kernel name per row after its label, so a move elsewhere keeps the name and the build."""
     taken = {ext.name for ext in external_calls(sdfg)}
     names: list[str] = []
     for obj, scope in rows:
         names.append(find_new_name(kernel_name(tree_label(obj)), taken))
         taken.add(names[-1])
     return names
-
-
-def lower_nests_to_external_call(sdfg: dace.SDFG) -> list[tuple[ExternalCall, Boundary]]:
-    """Stage 3 default: replace every parallel top-level map with an ``ExternalCall``."""
-    refs = parallel_top_level_maps(sdfg)
-    out: list[tuple[ExternalCall, Boundary]] = []
-    for (parent, entry), name in zip(refs, kernel_names(sdfg, len(refs))):
-        boundary = extract_map_nest(parent, entry, name=name)
-        out.append((replace_nsdfg_with_external(boundary, name), boundary))
-    return out
 
 
 #: Outlines a group into one nested SDFG under a kernel name.
@@ -208,8 +190,7 @@ def runs_between(state: SDFGState, members: OrderedSet[nodes.Node]) -> nodes.Nod
 
 
 def group_members(state: SDFGState, entries: Sequence[nodes.Node]) -> OrderedSet[nodes.Node]:
-    """The nodes of ``state`` a kernel of the maps (or calls) ``entries`` takes, in order: each one's own nodes, and
-    the access nodes one writes and another reads."""
+    """The nodes of ``state`` that a kernel of ``entries`` takes, in order, with the access nodes between them."""
     members: OrderedSet[nodes.Node] = OrderedSet([])
     for entry in entries:
         members.update(doall_nodes(state, entry))
@@ -222,7 +203,7 @@ def group_members(state: SDFGState, entries: Sequence[nodes.Node]) -> OrderedSet
 
 def map_group(sdfg: dace.SDFG, rows: Sequence[Row]) -> Extract | str:
     """Top-level maps of one state of ``sdfg``, with the access nodes one writes and another reads."""
-    state = rows[0][1]
+    state = rows[0].state
     if state is None or any(other is not state for row_obj, other in rows):
         return "the named maps are in different states; name the blocks that hold them instead."
     if state.sdfg is not sdfg:
@@ -239,8 +220,7 @@ def map_group(sdfg: dace.SDFG, rows: Sequence[Row]) -> Extract | str:
 
 
 def block_group(sdfg: dace.SDFG, blocks: Sequence[ControlFlowBlock]) -> Extract | str:
-    """A straight, single-entry run of blocks of one control-flow region of ``sdfg``, at any depth, in execution
-    order."""
+    """A straight single-entry run of blocks of one region, in execution order."""
     nested = [block.label for block in blocks if block.sdfg is not sdfg]
     if nested:
         return f"{', '.join(nested)} sits inside a nested SDFG; name blocks of the program."
@@ -275,6 +255,11 @@ def plan_scope(sdfg: dace.SDFG, rows: Sequence[Row]) -> Extract | str:
             Refusal.WRONG_ROW_KIND,
         )
     if all(isinstance(obj, nodes.MapEntry) or (state is not None and is_call(state, obj)) for obj, state in rows):
+        for obj, state in rows:
+            if isinstance(obj, nodes.MapEntry) and state is not None:
+                custom = custom_reduction(state, state.exit_node(obj))
+                if custom is not None:
+                    return Refused(custom, Refusal.WRONG_ROW_KIND)
         extract = map_group(sdfg, rows)
     elif all(isinstance(obj, ControlFlowBlock) for obj, scope in rows):
         if all(isinstance(obj, SDFGState) and obj.number_of_nodes() == 0 for obj, scope in rows):
@@ -287,8 +272,7 @@ def plan_scope(sdfg: dace.SDFG, rows: Sequence[Row]) -> Extract | str:
 
 
 def lower_group_to_external_call(sdfg: dace.SDFG, rows: Sequence[Row]) -> tuple[ExternalCall, Boundary] | str:
-    """One ``ExternalCall`` kernel over the regions ``rows`` name, or the reason nothing changed. The kernel written
-    in stage 5 fuses what no transformation could."""
+    """One ``ExternalCall`` kernel over the regions ``rows``, or why nothing changed."""
     extract = plan_scope(sdfg, rows)
     if isinstance(extract, str):
         return extract
@@ -317,17 +301,20 @@ def holds_kernel(block: ControlFlowBlock) -> bool:
 
 
 def default_units(sdfg: dace.SDFG | ControlFlowRegion) -> list[Row]:
-    """The default scopes, in program order: every top-level parallel map with its state, wherever it sits in the
-    control flow, and each loop holding no parallel map taken whole (state ``None``). Conditions and the loops around
-    a map stay in the program, on the host. A block holding a communication row or a built kernel is never taken
-    whole."""
+    """The default scopes in program order: every top-level parallel map, and each loop without one, whole. Blocks with
+    communication rows or kernels and maps with a reduction without identity stay outside."""
     units: list[Row] = []
     for block in in_order(sdfg):
         if isinstance(block, SDFGState):
-            units += [(entry, block) for entry in top_level_doalls(block) if is_parallel_nest(entry)]
+            units += [
+                Row(entry, block)
+                for entry in top_level_doalls(block)
+                if is_parallel_nest(entry)
+                and not (isinstance(entry, nodes.MapEntry) and custom_reduction(block, block.exit_node(entry)))
+            ]
         elif isinstance(block, LoopRegion) and not holds_parallel_map(block):
             if not comm_rows_in(block) and not holds_kernel(block):
-                units.append((block, None))
+                units.append(Row(block))
             else:
                 units += default_units(block)
         elif isinstance(block, ConditionalBlock):
@@ -350,8 +337,7 @@ def map_statements(state: SDFGState, entry: nodes.MapEntry) -> int:
 
 
 def best_cut(state: SDFGState, entry: nodes.MapEntry, least: int) -> Callable[[], object] | None:
-    """The legal cut between the map's body blocks that leaves both pieces ``least`` statements and passes the fewest
-    containers from one piece to the other (balance breaks ties), or ``None`` when there is none."""
+    """The legal cut that leaves both pieces ``least`` statements and passes the fewest containers, or ``None``."""
     body = map_body(state, entry)
     if body is None:
         return None
@@ -363,8 +349,8 @@ def best_cut(state: SDFGState, entry: nodes.MapEntry, least: int) -> Callable[[]
         before = sum(counts[: i + 1])
         if before < least or total - before < least:
             continue
-        rewrite = plan_subgraph_fission((entry, state), (cut, None))
-        if isinstance(rewrite, str):
+        rewrite = plan_subgraph_fission(Row(entry, state), Row(cut))
+        if isinstance(rewrite, Refused):
             continue
         written = {name for block in blocks[: i + 1] for name in block.read_and_write_sets()[1]}
         read = {name for block in blocks[i + 1 :] for name in block.read_and_write_sets()[0]}
@@ -375,11 +361,10 @@ def best_cut(state: SDFGState, entry: nodes.MapEntry, least: int) -> Callable[[]
 
 
 def split_large_maps(sdfg: dace.SDFG, max_statements: int) -> int:
-    """Split every default map scope above ``max_statements`` (at most :data:`MAX_CUTS` cuts each, every piece at
-    least :data:`MIN_PIECE` of the original). Returns how many cuts were made."""
+    """Split every default scope above ``max_statements``, at most :data:`MAX_CUTS` times each. Returns the number of
+    cuts."""
     made = 0
-    for entry, state in [row for row in default_units(sdfg) if isinstance(row[0], nodes.MapEntry)]:
-        assert state is not None, "a map row carries its state"
+    for entry, state in [row.doall() for row in default_units(sdfg) if isinstance(row.obj, nodes.MapEntry)]:
         least = math.ceil(MIN_PIECE * map_statements(state, entry))
         others = set(top_level_map_entries(state)) - {entry}
         for cut_index in range(MAX_CUTS):

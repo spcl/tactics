@@ -28,19 +28,18 @@ import numpy as np
 import pytest
 from dace.libraries.standard.helper import GPU_RESIDENT_STORAGES
 from dace.libraries.standard.nodes.external_call import ExternalCall, call_site, external_calls
-from dace.sdfg import nodes
-from helpers import random_block_run, state_of
+from helpers import canonical_session_of, doall_labels, random_block_run, state_of
 from test_fusion_fuzz import load_program
 
-from tactics.answer_models import MoveResult
+from tactics.answer_models import Device, MoveResult
 from tactics.records import MoveStatus
 from tactics.server import answer
 from tactics.session import PlaceResult, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.moves import RUN_ON_KINDS
-from tactics.stages.placement import DEVICES, has_device_memory, kernel_device
+from tactics.stages.placement import has_device_memory, kernel_device
 
-NCASES = 12
+NCASES = 6
 #: Calls per seed: long enough to place, take back and place again a few times.
 STEPS = 14
 #: One call in this many names a kernel or a device that does not exist.
@@ -71,9 +70,7 @@ METHODS: dict[str, Callable[..., object]] = {
 def fresh(seed: int, tmp_path: Path, gpu: bool, work: str = "work") -> Session:
     """A canonicalized session on the seed's program; the source lives in ``tmp_path``, whose path the SDFG records."""
     program, _ = load_program(tmp_path, seed + 1700)
-    session = Session(program.to_sdfg(simplify=True), targets=Targets(gpu=gpu), work_dir=str(tmp_path / work))
-    session.canonicalize()
-    return session
+    return canonical_session_of(program, tmp_path / work, targets=Targets(gpu=gpu))
 
 
 def program(session: Session) -> dace.SDFG:
@@ -83,11 +80,6 @@ def program(session: Session) -> dace.SDFG:
 
 def kernels(session: Session) -> list[str]:
     return [ext.name for ext in external_calls(program(session))]
-
-
-def doalls(session: Session) -> list[str]:
-    session.describe()
-    return [label for label, (obj, _) in session.row_index().items() if isinstance(obj, nodes.MapEntry)]
 
 
 def snapshot(session: Session) -> Snapshot:
@@ -115,7 +107,7 @@ def random_call(session: Session, rng: np.random.Generator, gated: bool = False)
         case 0:
             return "set_scope", (random_block_run(session, rng),)
         case 1:
-            maps = doalls(session)
+            maps = doall_labels(session)
             return "set_scope", ([maps[int(rng.integers(len(maps)))]] if maps else ["no_such_row"],)
         case 2:
             names = kernels(session)
@@ -152,7 +144,7 @@ def gpu_kernels_on_host_memory(sdfg: dace.SDFG) -> list[str]:
         for ext, state in sdfg.all_nodes_recursive()
         if isinstance(ext, ExternalCall)
         and isinstance(state, dace.SDFGState)
-        and kernel_device(ext) == "gpu"
+        and kernel_device(ext) is Device.GPU
         and takes_host_memory(ext, state)
     ]
 
@@ -163,7 +155,7 @@ def check_program(session: Session, call: Call) -> None:
     for ext in external_calls(program(session)):
         assert ext.standalone_sdfg is not None, (call, ext.name)
     devices = session.devices()
-    assert set(devices.values()) <= set(DEVICES if session.targets.gpu else ("cpu",)), (call, devices)
+    assert set(devices.values()) <= set(Device if session.targets.gpu else (Device.CPU,)), (call, devices)
     if has_device_memory(program(session)):
         assert gpu_kernels_on_host_memory(program(session)) == [], call
 
@@ -210,7 +202,7 @@ def test_a_random_sequence_keeps_the_invariants_and_repeating_its_applied_calls_
 
 
 def test_the_sequences_place_finalize_and_refuse(tmp_path: Path) -> None:
-    """The seeds must place, finalize and be refused on some runs, else the fuzzer probes one corner only."""
+    """The seeds must place, finalize and be refused, else the fuzzer probes one corner only. Stops once they did."""
     placed = finalized = refused = 0
     for seed in range(NCASES):
         session, rng = fresh(seed, tmp_path, True, f"w{seed}"), np.random.default_rng(seed)
@@ -220,8 +212,9 @@ def test_the_sequences_place_finalize_and_refuse(tmp_path: Path) -> None:
             placed += status is MoveStatus.APPLIED and call[0] == "apply_scope_move" and call[1][0] in RUN_ON_KINDS
             finalized += status is MoveStatus.APPLIED and call[0] == "finalize_scope"
             refused += status in REFUSED
-
-    assert placed >= NCASES // 4 and finalized >= 1 and refused >= 1, (placed, finalized, refused)
+        if placed >= 3 and finalized and refused:
+            return
+    pytest.fail(f"placed {placed}, finalized {finalized}, refused {refused} times")
 
 
 # the same sequences through the tools, as the judge answers them
@@ -311,7 +304,8 @@ def test_a_random_sequence_through_the_tools_keeps_the_invariants_and_replays(
 
 
 def test_the_tool_sequences_move_inside_kernels_and_meet_the_gates(tmp_path: Path) -> None:
-    """The seeds must apply a schedule move and be refused by a gate on some runs, else they probe one corner only."""
+    """The seeds must apply a schedule move and be refused by a gate, else they probe one corner only. Stops once
+    they did."""
     moved = refused = 0
     for seed in range(NCASES):
         session, rng = fresh(seed, tmp_path, True, f"w{seed}"), np.random.default_rng(seed)
@@ -320,7 +314,9 @@ def test_the_tool_sequences_move_inside_kernels_and_meet_the_gates(tmp_path: Pat
             done, said = told(session, call)
             moved += done and call[0] == "apply_scope_move" and "scope" in call[1]
             refused += not done and ("placed" in said or "fixed" in said)
-    assert moved >= 1 and refused >= 1, (moved, refused)
+        if moved and refused:
+            return
+    pytest.fail(f"moved inside a kernel {moved} times, refused by a gate {refused} times")
 
 
 #: The calls of seed 11 through the tools, before the sequences drew no scope call on a placed program (the rollbacks

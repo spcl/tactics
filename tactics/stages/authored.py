@@ -1,18 +1,18 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Authored moves: moves written from agents' transformation requests (``docs/design/transformation-requests.rst``)
-and kept in a catalogue folder that every session loads. Each is a DaCe pattern transformation. Tactics offers it
-wherever DaCe's pattern matcher finds it, applies it through ``apply_to`` (its ``can_be_applied`` checked first), and
-checks the result against the oracle like every move. They are tested and never proven.
+"""Authored moves: moves written from agents' transformation requests (``docs/design/transformation-requests.rst``).
 
-A catalogue entry is a folder ``<kind>/move.py`` defining:
+A catalogue folder holds them and every session loads it. Each move is a DaCe pattern transformation. Tactics offers it
+where DaCe's matcher finds it. ``apply_to`` checks ``can_be_applied`` first. The oracle checks the result, as for every
+move. Authored moves are tested and never proven.
+
+A catalogue entry is a folder ``<kind>/move.py`` that defines:
 
 - ``TRANSFORMATION``: the DaCe ``PatternTransformation`` subclass.
-- ``ROWS``: the names of its pattern nodes the move's rows bind to, in the order ``apply_move`` takes the labels.
+- ``ROWS``: the pattern nodes that the move's rows bind to, in the label order of ``apply_move``.
 - ``TEXT``: what the move does, in one or two sentences, as ``list_move_kinds`` shows it.
 """
 
-import importlib.util
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,17 +23,19 @@ from dace.sdfg.state import ControlFlowBlock, LoopRegion, SDFGState
 from dace.transformation import transformation as xf
 from dace.transformation.passes.pattern_matching import match_patterns
 
-from tactics.paths import REPO_ROOT
+from tactics.paths import REPO_ROOT, module_from_file
 from tactics.settings import TacticsSettings
+from tactics.stages.categories import MoveName
+from tactics.stages.moves import ROW_KEYWORDS
 
 #: The environment variable naming the catalogue folder. Unset, the repository's ``catalogue``.
 CATALOGUE_ENV = "TACTICS_CATALOGUE"
+DEFAULT_CATALOGUE = REPO_ROOT / "catalogue"
+#: The kinds ``Session.applied`` holds already. An entry of such a name would replace the built-in.
+TAKEN_KINDS = frozenset(MoveName)
 #: The row keyword of each pattern node type, as the tree and ``list_move_kinds`` name rows.
 ROW_KINDS: dict[type, str] = {
-    nodes.MapEntry: "doall",
-    LoopRegion: "for",
-    SDFGState: "state",
-    nodes.LibraryNode: "lib_<family>",
+    row: ROW_KEYWORDS[row] for row in (nodes.MapEntry, LoopRegion, SDFGState, nodes.LibraryNode)
 }
 
 
@@ -67,21 +69,20 @@ class CatalogueError(ValueError):
 
 
 def catalogue_dir() -> Path:
-    return TacticsSettings().catalogue or REPO_ROOT / "catalogue"
+    return TacticsSettings().catalogue or DEFAULT_CATALOGUE
 
 
 def load_move(folder: Path) -> AuthoredMove:
     """The authored move of ``folder`` (``<kind>/move.py``).
 
-    :raises CatalogueError: The file does not run or lacks a field, or a row is no pattern node."""
+    :raises CatalogueError: The folder has the name of a built-in kind, the file does not run or lacks a field, or a row
+        is no pattern node."""
+    if folder.name in TAKEN_KINDS:
+        raise CatalogueError(f"{folder.name}: a built-in move has this name; rename the folder")
     path = folder / "move.py"
     # a catalogue entry is a file, not a package module: loaded by path, as replay loads a solution
-    spec = importlib.util.spec_from_file_location(f"tactics_authored_{folder.name.replace('-', '_')}", path)
-    if spec is None or spec.loader is None:
-        raise CatalogueError(f"{folder.name}: no move.py")
-    module = importlib.util.module_from_spec(spec)
     try:
-        spec.loader.exec_module(module)
+        module = module_from_file(f"tactics_authored_{folder.name.replace('-', '_')}", path)
     except Exception as err:  # noqa: BLE001 -- any failure of an entry is its error, named
         raise CatalogueError(f"{folder.name}: move.py does not run: {type(err).__name__}: {err}") from err
     fields = vars(module)
@@ -100,17 +101,18 @@ def load_move(folder: Path) -> AuthoredMove:
 
 
 def load_catalogue(folder: Path) -> dict[str, AuthoredMove]:
-    """Every entry of ``folder`` by kind. An absent folder is an empty catalogue.
+    """Every entry of ``folder`` by kind. Only :data:`DEFAULT_CATALOGUE` may be absent, which gives an empty catalogue.
 
-    :raises CatalogueError: An entry does not load."""
+    :raises CatalogueError: ``folder`` is no folder, or an entry does not load."""
     if not folder.is_dir():
-        return {}
+        if folder == DEFAULT_CATALOGUE:
+            return {}
+        raise CatalogueError(f"the catalogue {folder} is not a folder ({CATALOGUE_ENV})")
     return {move.kind: move for move in map(load_move, sorted(p for p in folder.iterdir() if p.is_dir()))}
 
 
 def bound_node(match: xf.PatternTransformation, move: AuthoredMove, field: str) -> nodes.Node | ControlFlowBlock:
-    """The node or block of the program ``match`` binds the pattern node ``field`` to: the pattern node resolves its
-    match itself."""
+    """The node or block that ``match`` binds the pattern node ``field`` to."""
     return move.pattern_node(field).__get__(match, move.transformation)
 
 
@@ -119,8 +121,8 @@ def matches(sdfg: dace.SDFG, move: AuthoredMove) -> Iterator[tuple[nodes.Node | 
     for match in match_patterns(sdfg, move.transformation):
         rows = tuple(bound_node(match, move, field) for field in move.rows)
         owner = match_owner(sdfg, rows)
-        # match_patterns gates on can_be_applied already; the check against the owner the application runs on
-        # keeps what is offered to what apply_to (verify=True) accepts
+        # match_patterns gates on can_be_applied. The check on the owner that the application uses keeps only what
+        # apply_to (verify=True) accepts.
         if isinstance(owner, str):
             continue
         try:
@@ -146,8 +148,7 @@ def row_owner(sdfg: dace.SDFG, row: nodes.Node | ControlFlowBlock) -> dace.SDFG 
 
 
 def match_owner(sdfg: dace.SDFG, rows: Sequence[nodes.Node | ControlFlowBlock]) -> dace.SDFG | str:
-    """The one SDFG of ``sdfg`` holding every row of one match. A string names why there is none: no rows, a
-    row in no SDFG, or rows of different SDFGs (one match lives in one)."""
+    """The one SDFG of ``sdfg`` that holds every row of one match, or a string that says why there is none."""
     if not rows:
         return "the move binds no rows, so there is no program to apply it to."
     owners: list[dace.SDFG | None] = [row_owner(sdfg, row) for row in rows]
@@ -172,11 +173,3 @@ def apply_authored(sdfg: dace.SDFG, move: AuthoredMove, rows: Sequence[nodes.Nod
     except ValueError as err:
         return f"blocked by {move.transformation.__name__}: {err}"
     return None
-
-
-def sdfg_of(sdfg: dace.SDFG, node: nodes.Node | ControlFlowBlock) -> dace.SDFG:
-    """The (nested) SDFG of ``sdfg`` that holds ``node``."""
-    for nested in sdfg.all_sdfgs_recursive():
-        if any(n is node for state in nested.states() for n in state.nodes()):
-            return nested
-    raise LookupError(f"{node} is in no SDFG of {sdfg.name}")

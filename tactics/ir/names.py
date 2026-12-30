@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import dace
+import networkx as nx
+from dace import symbolic
 from dace.libraries.comm.nodes.node import CommNode
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.libraries.standard.nodes.copy.common import INPUT_CONNECTOR_NAME, OUTPUT_CONNECTOR_NAME
@@ -52,6 +54,12 @@ def in_order(graph: AbstractControlFlowRegion | SDFGState) -> list[Any]:
                 heapq.heappush(ready, rank[id(edge.dst)])
     seen = {id(n) for n in ordered}
     return ordered + [n for n in all_nodes if id(n) not in seen]
+
+
+def reaching(graph: AbstractControlFlowRegion | SDFGState, start: Any, forward: bool) -> OrderedSet[Any]:
+    """The nodes of ``graph`` that ``start`` reaches (``forward``) or that reach it, without it, in node order."""
+    found = nx.descendants(graph.nx, start) if forward else nx.ancestors(graph.nx, start)
+    return OrderedSet(n for n in graph.nodes() if n in found)
 
 
 # no top-level nested SDFG
@@ -128,6 +136,17 @@ def inline_top_level_nsdfgs(sdfg: dace.SDFG) -> int:
 
 
 # canonical labels
+
+
+def tree_label(obj: Any) -> str:
+    """The label a tree row prints for ``obj``."""
+    return str(obj.map.label if isinstance(obj, (nodes.MapEntry, nodes.MapExit)) else obj.label)
+
+
+def passes_through(name: str, value: object) -> bool:
+    """Whether a symbol mapping entry hands the nest the outer ``name`` unchanged. DaCe stores the value as an
+    expression or as a code string, and ``symstr`` of a string parenthesizes it."""
+    return bool(name == symbolic.symstr(symbolic.pystr_to_symbolic(value)))
 
 
 def counted(loop: LoopRegion) -> bool:
@@ -321,7 +340,7 @@ def unshadow_connectors(sdfg: dace.SDFG) -> None:
             node.sdfg.replace_dict(renames)
 
 
-def rename_connectors(state: SDFGState, node: nodes.NestedSDFG, renames: dict[str, str]) -> None:
+def rename_connectors(state: SDFGState, node: nodes.CodeNode, renames: dict[str, str]) -> None:
     """The connectors of ``node`` named in ``renames``, and the edges that end at them, under their new names."""
     for old, new in renames.items():
         if old in node.in_connectors:

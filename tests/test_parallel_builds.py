@@ -208,5 +208,5 @@ def test_a_kept_build_copies_only_bytes(tmp_path: Path, monkeypatch: pytest.Monk
 def test_a_persistent_run_changes_the_first_build_key(tmp_path: Path) -> None:
     session, names = scoped(tmp_path, "persistent")
     before = session.first_build_key(names[0])
-    session.persistent = frozenset({(names[0], "a_block")})
+    session.tune(names[0], persistent=frozenset({"a_block"}))
     assert session.first_build_key(names[0]) != before

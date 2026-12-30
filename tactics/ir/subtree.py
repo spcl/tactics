@@ -1,8 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Parts of the printed tree: one row's subtree, and what a change rewrote. A move answers with the subtree it
-rewrote instead of the whole program, since the agent holds the rest from the tree it last read
-(``docs/subtree-answers.rst``)."""
+"""Parts of the printed tree: the subtree of a row, and the part a change rewrote. A move answers with the rewritten
+subtree only, because the agent holds the rest (``docs/subtree-answers.rst``)."""
 
 import difflib
 from dataclasses import dataclass
@@ -94,8 +93,8 @@ def covers(found: dict[str, Span], label: str, changed: set[int], path: list[str
 
 
 def rewritten_root(old: str, new: str) -> str | None:
-    """The deepest row whose subtree holds every line the change from ``old`` to ``new`` touched, in both trees,
-    besides the lines of the rows around it. ``None`` when no row does (the change reaches the top level)."""
+    """The deepest row whose subtree holds every changed line, in both trees. The lines of its ancestors may change
+    too. ``None`` when the change reaches the top level."""
     before, after = old.splitlines(), new.splitlines()
     old_rows, new_rows = spans(before), spans(after)
     touched_old, touched_new = changed_lines(before, after)
@@ -110,8 +109,8 @@ def rewritten_root(old: str, new: str) -> str | None:
 
 
 def changed_view(old: str | None, new: str) -> str:
-    """What the agent needs to bring the tree ``old`` it holds up to ``new``: the rewritten subtree under the rows
-    around it, or the whole tree when the change reaches the top level (or the agent holds none)."""
+    """What turns the tree ``old`` of the agent into ``new``: the rewritten subtree with its ancestors. The whole tree
+    when the change reaches the top level or ``old`` is ``None``."""
     if old == new:
         return "The tree is unchanged."
     root = None if old is None else rewritten_root(old, new)

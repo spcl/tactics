@@ -1,30 +1,19 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
-# pyright: reportInvalidTypeForm=false
 """``get_performance`` never loses a measured program to a slower one: a correct program more than
 :data:`GUARD_MARGIN` slower than the fastest version measured is rolled back to that version."""
 
 from pathlib import Path
 
-import dace
+from helpers import canonical_session_of, doubled
 
 from tactics.answer_models import ProgramReport, Restored
 from tactics.session import GUARD_MARGIN, Session
-
-N = dace.symbol("N", dtype=dace.int64)
-
-
-@dace.program
-def doubled(a: dace.float64[N], b: dace.float64[N]) -> None:
-    for i in dace.map[0:N]:
-        b[i] = 2.0 * a[i] + 1.0
+from tactics.wire import Measure
 
 
 def session(tmp_path: Path) -> Session:
-    sut = Session(doubled.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": 64})
-    sut.canonicalize()
-    return sut
+    return canonical_session_of(doubled, tmp_path, {"N": 64})
 
 
 def measured(time_us: float, correct: bool | None = True) -> ProgramReport:
@@ -56,7 +45,7 @@ def test_a_faster_program_becomes_the_fastest_version_and_stays(tmp_path: Path) 
     after = sut.describe()
 
     assert sut.keep_fastest(measured(10.0)) is None
-    assert sut.describe() == after and sut.fastest is not None and sut.fastest[0] == 10.0
+    assert sut.describe() == after and sut.fastest[Measure.FULL].time_us == 10.0
 
 
 def test_a_tie_within_the_margin_or_a_wrong_result_changes_nothing(tmp_path: Path) -> None:

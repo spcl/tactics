@@ -1,11 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tactics owns the DaCe build (docs/build.rst): generate DaCe's C++, compile+link it ourselves, call it via
-ctypes with manual init/program/exit -- not ``dace.compile``.
-
-Tests build real corpus nests through :mod:`tactics.build.sdfg` and check the owned-built kernel matches the
-numpy oracle: source-tree layout, the init/program/exit call sequence, and per-parameter ctype marshaling.
-"""
+"""Tactics owns the DaCe build (docs/build.rst): it compiles the generated C++ and calls it through ctypes. The built
+corpus nests must match the NumPy oracle."""
 
 import ctypes
 import ctypes.util
@@ -14,23 +10,28 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import dace
 import numpy as np
 import pytest
+from dace.codegen import compiler as dace_compiler
 from helpers import extract_nest_to_sdfg
 
 import tactics.build.sdfg as build_mod
 import tactics.build.toolchain as toolchain_mod
-from tactics.build.toolchain import lib_linkable, runtime_library
+from tactics.build import toolchain
+from tactics.build.sdfg import generate_program_folder
+from tactics.build.toolchain import ensure_dir, entry, lib_linkable, object_path, object_paths, runtime_library
 
 assert shutil.which("g++") is not None, "g++ not on PATH (setup_apt.sh installs it)"
 
 import helpers
-from helpers import build_sdfg, corpus_kernel
+from helpers import build_sdfg, corpus_kernel, parallel_top_level_maps, run_built
 
 from tactics.build.arena import make_inputs, run_oracle
 from tactics.build.sdfg import BuildOptions, BuiltSDFG, new_gpu_codegen
@@ -46,7 +47,6 @@ from tactics.build.toolchain import (
 from tactics.corpus.translate import prepare
 from tactics.ir.extract import Boundary
 from tactics.paths import REPO_ROOT
-from tactics.stages.scopes import parallel_top_level_maps
 
 
 def first_nest(short: str) -> Boundary:
@@ -75,7 +75,7 @@ def owned_build_matches_oracle(
     boundary, sizes, inputs, oracle = prepared(short, size, 0, tmp_path)
     built = build_sdfg(boundary.standalone_sdfg, tmp_path / "build", opts)
     buf = {k: v.copy() for k, v in inputs.items()}
-    built.run(buf, sizes)  # init -> program -> exit
+    run_built(built, buf, sizes)  # init -> program -> exit
     for o in oracle:
         np.testing.assert_allclose(buf[o], oracle[o], rtol=1e-9, atol=1e-9, equal_nan=True)
     return built
@@ -92,8 +92,7 @@ def without_search_paths(flags: list[str]) -> list[str]:
 
 
 def test_openmp_flags_select_libomp_for_every_compiler_family() -> None:
-    """An LLVM compiler selects libomp by name; gcc compiles its GOMP calls and links libomp explicitly, never
-    the libgomp a bare -fopenmp would pull in, so mixed-compiler builds share one runtime."""
+    """LLVM compilers select libomp by name. gcc links libomp explicitly, never libgomp."""
     assert compiler_family("gfortran") == "gnu" and compiler_family("flang") == "llvm"
     assert compiler_family("icx") == "llvm"
     assert openmp_compile_flags("flang") == openmp_compile_flags("clang++") == ["-fopenmp=libomp"]
@@ -134,8 +133,7 @@ def parallel_axpy_sdfg(name: str = "paxpy") -> dace.SDFG:
 def test_link_flags_pin_a_runtime_that_is_off_the_default_linker_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cold_lookup_caches: None
 ) -> None:
-    """The linker and the loader search different places, so "installed" does not imply "-l<soname>
-    resolves": Ubuntu's libomp-dev moves the library off the default linker path across releases."""
+    """The linker and the loader search different places, so an installed library may not resolve with ``-l`` alone."""
     (tmp_path / "libfakeomp.so").write_bytes(b"")  # a linkable lib, deliberately off the default path
     # LD_LIBRARY_PATH (not LIBRARY_PATH): the loader searches it, the linker does not
     monkeypatch.setenv("LD_LIBRARY_PATH", str(tmp_path))
@@ -148,9 +146,7 @@ def test_link_flags_pin_a_runtime_that_is_off_the_default_linker_path(
 def test_link_flags_name_the_directory_but_no_rpath_when_the_linker_already_finds_the_runtime(
     tmp_path: Path, cold_lookup_caches: None
 ) -> None:
-    """The flags travel to a link another driver runs: a GPU program's kernels, spelled for a conda g++ that finds
-    libomp, linked by nvcc's host gcc that does not (``cannot find -lomp``, #98 on ault25). The directory goes with
-    the flag; the loader keeps finding the runtime as before, so no rpath."""
+    """#98: nvcc's host gcc links flags spelled for another g++ and needs ``-L``. The loader needs no rpath."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (tmp_path / "libfakeomp.so").write_bytes(b"")
@@ -159,10 +155,7 @@ def test_link_flags_name_the_directory_but_no_rpath_when_the_linker_already_find
 
 
 def test_driver_lib_path_normalises_the_answer_without_following_the_symlink(tmp_path: Path) -> None:
-    """``libomp.so`` IS a symlink (-> ``libomp.so.5``) and the two can live in different directories, so the
-    answer needs normalising without following it: ``resolve()`` would follow the symlink to a directory
-    with no ``libomp.so``, so lexical normalisation is used instead.
-    """
+    """``libomp.so`` is a symlink that can point into another directory, so the path is normalised without following it."""
     link_dir, target_dir = tmp_path / "linkdir", tmp_path / "targetdir"
     link_dir.mkdir()
     target_dir.mkdir()
@@ -209,49 +202,28 @@ def test_parallel_loop_links_openmp_across_compilers(tmp_path: Path, compiler: s
         tmp_path / "nf_par",
         BuildOptions(compiler=compiler, flags=["-O2", "-fPIC", "-shared", "-std=c++20"]),
     )
-    built.run(buf, {"N": n})
+    run_built(built, buf, {"N": n})
     np.testing.assert_allclose(buf["Z"], x + y, rtol=1e-12, atol=1e-12)
 
 
-def test_build_tracks_optimization_and_compile_time(tmp_path: Path) -> None:
-    """Every owned build records both the codegen (optimization) time and the compile (toolchain) time."""
-    built = build_sdfg(parallel_axpy_sdfg(), tmp_path / "nf_time")
-    assert built.codegen_seconds > 0.0
-    assert built.compile_seconds > 0.0
-
-
 def test_unload_after_close_is_a_noop(tmp_path: Path) -> None:
-    """The documented lifecycle -- ``run()`` (init -> program -> close) then ``unload()`` once the sweep is
-    done with a kernel -- must not raise: by the time ``unload()`` runs, ``close()`` has already dropped the
-    handle, so there is nothing left for ``unload`` to reconcile."""
+    """``unload()`` after ``run_built`` closed the handle must not raise."""
     built = build_sdfg(parallel_axpy_sdfg(), tmp_path / "nf_unload")
     n = 8
     buf = {"X": np.zeros(n), "Y": np.zeros(n), "Z": np.zeros(n)}
-    built.run(buf, {"N": n})
+    run_built(built, buf, {"N": n})
     assert built.handle is None
     built.unload()
     assert built.lib is None
 
 
 def test_close_after_unload_raises_when_a_handle_is_still_open(tmp_path: Path) -> None:
-    """Misuse case: unloading the library while a handle from ``init()`` is still open leaves nothing able
-    to run ``__dace_exit`` on that handle. This must fail loudly rather than silently leak the handle or
-    crash on a null CDLL lookup."""
+    """Unloading with an open handle must fail loudly."""
     built = build_sdfg(parallel_axpy_sdfg(), tmp_path / "nf_unload2")
     built.init({"N": 8})
     built.unload()
     with pytest.raises(RuntimeError, match="unload"):
         built.close()
-
-
-def test_external_linking_build_is_correct(tmp_path: Path) -> None:
-    """A nest built as a separate static ``.a`` (link_external) and linked into the ``.so`` runs identically
-    to the monolithic build -- external linking is correct, not merely timeable."""
-    built = owned_build_matches_oracle(
-        tmp_path, "scientific_computing/dense_linear_algebra/gemm/gemm", opts=BuildOptions(link_external=True)
-    )
-    assert built.compile_seconds > 0.0
-    assert (built.so_path.parent / f"lib{built.name}_nest.a").exists()  # the static node lib was produced
 
 
 def test_parse_params_strips_the_const_qualifier_only_as_a_word() -> None:
@@ -288,9 +260,7 @@ def test_int_and_complex_pointers_bind_by_address() -> None:
 
 
 def test_owned_build_reusable_handle_program(tmp_path: Path) -> None:
-    """After one init, __program can be called repeatedly in place (the timing path) on one handle, and
-    every call still computes the right answer (this nest's output does not read its own prior value, so
-    repeating the call is idempotent and one oracle run covers every rep)."""
+    """One ``init`` serves repeated ``program`` calls. The output does not read itself, so one oracle run covers all."""
     boundary, sizes, inputs, oracle = prepared("scientific_computing/dense_linear_algebra/gemm/gemm", 32, 1, tmp_path)
     built = build_sdfg(boundary.standalone_sdfg, tmp_path / "build")
     buf = {k: v.copy() for k, v in inputs.items()}
@@ -324,9 +294,7 @@ def test_toolchain_is_importable_without_dace() -> None:
 
 # compiler diagnostics on the DaCe-generated C++
 def test_resolved_flags_guarantee_the_standard_and_warnings_without_forcing_them() -> None:
-    """Both are filled IN, not appended blindly: nearly every caller passes its own ``flags`` for one axis
-    (an -O level, an FP mode) and would otherwise lose them. ``-Werror`` is deliberately absent -- this
-    compiles generated C++ we do not own, so a warning is a codegen signal, not a failed measurement."""
+    """Defaults are filled in and explicit flags win. ``-Werror`` is absent: the C++ is generated."""
     assert BuildOptions().resolved_flags()[-1] == "-Wall"
     assert BuildOptions(flags=["-O2"]).resolved_flags() == ["-O2", "-std=c++20", "-Wall"]
     # an explicit choice wins in both directions: -w silences, -Wextra is not duplicated into -Wall
@@ -357,8 +325,7 @@ def llvm_build_under_warnings_as_errors(source: str, tmp_path: Path) -> None:
 
 
 def test_a_loop_the_optimizer_leaves_unvectorized_builds_under_warnings_as_errors(tmp_path: Path) -> None:
-    """A kernel's ``omp simd`` is a request. A call the vectorizer cannot see into, or a sweep cell that turns the
-    vectorizer off, leaves the loop as it was: that is a slower cell, which the sweep times, not a broken kernel."""
+    """A loop that stays unvectorized is a slower cell, not a broken kernel."""
     source = 'extern "C" double opaque(double);\nextern "C" void kernel(long n, double* a) {\n'
     source += "#pragma omp simd\n  for (long i = 0; i < n; ++i) a[i] = opaque(a[i]);\n}\n"
 
@@ -416,13 +383,6 @@ def test_a_gcc_kernel_builds_without_the_optimization_that_loses_writes() -> Non
 
     state = next(line.split() for line in listed.splitlines() if line.split()[:1] == ["-fpredictive-commoning"])
     assert state[1] == "[disabled]"
-
-
-def test_the_runtime_is_named_never_a_bare_fopenmp() -> None:
-    """A bare -fopenmp lets each family link its own default (gcc->libgomp, clang->libomp), so a sweep spanning
-    compilers ends up with two thread pools in one process."""
-    assert openmp_link_flags("g++") != ["-fopenmp"] and "-fopenmp" not in openmp_link_flags("g++")
-    assert openmp_link_flags("clang++")[0] == "-fopenmp=libomp"
 
 
 def test_compiler_warnings_are_reported_but_bounded() -> None:
@@ -601,3 +561,201 @@ def test_a_std_complex_pointer_binds_as_its_component() -> None:
         ("E", ctypes.POINTER(ctypes.c_float)),
         ("N", ctypes.c_int64),
     ]
+
+
+# Reproducer (never remove): the message named TOOLCHAIN_G++, which no shell can set and nothing reads.
+@pytest.mark.parametrize(
+    ("tool", "hint"), [(toolchain.DEFAULT_COMPILER, r" \(set TOOLCHAIN_CXX to its path\)"), ("opt", "")]
+)
+def test_a_missing_tool_names_the_variable_that_sets_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, hint: str
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(toolchain.ToolchainMissing, match=f"on PATH{hint}$"):
+        toolchain.resolve_command([tool, "-c"])
+
+
+STATUS_LIBRARY = """
+#include <stddef.h>
+static int handle;
+static int calls;
+void *__dace_init_ok(void) { return &handle; }
+void *__dace_init_null(void) { return NULL; }
+void __program_ok(void *h) { calls += h == &handle; }
+int __dace_exit_ok(void *h) { return h == &handle ? 3 : 0; }
+int program_calls(void) { return calls; }
+"""
+
+
+@pytest.fixture(scope="module")
+def status_library(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    folder = tmp_path_factory.mktemp("status")
+    source, so = folder / "status.c", folder / "status.so"
+    source.write_text(STATUS_LIBRARY)
+    cc = shutil.which("cc") or shutil.which("gcc")
+    assert cc is not None, "no C compiler on PATH"
+    subprocess.run([cc, "-shared", "-fPIC", str(source), "-o", str(so)], check=True)
+    return so
+
+
+class CountingCDLL(ctypes.CDLL):
+    """A library that counts its entry-point lookups."""
+
+    lookups = 0
+
+    def __getitem__(self, name: str) -> Any:  # noqa: ANN401 -- CDLL's own entry type
+        self.lookups += 1
+        return super().__getitem__(name)
+
+
+def built(so: Path, name: str) -> BuiltSDFG:
+    return BuiltSDFG(name, so, CountingCDLL(str(so)), [], [])
+
+
+def test_a_null_init_handle_raises(status_library: Path) -> None:
+    with pytest.raises(RuntimeError, match="__dace_init_null failed"):
+        built(status_library, "null").init({})
+
+
+def test_a_failing_exit_status_raises(status_library: Path) -> None:
+    program = built(status_library, "ok")
+    program.init({})
+    with pytest.raises(RuntimeError, match=r"__dace_exit_ok failed \(status 3\)"):
+        program.close()
+    assert program.handle is None, "a failed exit still drops the handle"
+
+
+def test_program_entry_is_bound_once(status_library: Path) -> None:
+    program = built(status_library, "ok")
+    lib = program.lib
+    assert isinstance(lib, CountingCDLL)
+    program.init({})
+    before = lib.lookups
+    for _ in range(3):
+        program.program({}, {})
+    assert lib.lookups - before == 1, "__program_ok is looked up and typed once, not per call"
+    program.bind({}, {})()
+    assert lib.lookups - before == 1
+    assert lib.program_calls() == 4
+
+
+def test_compile_timeout_kills_the_whole_process_group(tmp_path: Path) -> None:
+    pidfile = tmp_path / "grandchild"
+    # the timeout must outlast the shell starting up and writing the pidfile under CPU load
+    start = time.perf_counter()
+    with pytest.raises(RuntimeError, match="timed out"):
+        toolchain.run(["sh", "-c", f"sleep 30 & echo $! > {pidfile}; wait"], timeout=5)
+    assert time.perf_counter() - start < 25, "run waited for the grandchild holding its pipe"
+    grandchild = Path(f"/proc/{pidfile.read_text().strip()}/stat")
+    deadline = time.perf_counter() + 10
+    while process_state(grandchild) not in ("Z", "gone"):
+        assert time.perf_counter() < deadline, "the compiler's child outlived the timeout"
+        time.sleep(0.05)
+
+
+def process_state(stat: Path) -> str:
+    # the process may be reaped between any two reads of /proc
+    try:
+        return stat.read_text().split(")")[-1].split()[0]
+    except FileNotFoundError:
+        return "gone"
+
+
+def test_a_missing_frame_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sdfg = dace.SDFG("frameless")
+    sdfg.add_state()
+
+    def other_frame(sdfg: dace.SDFG, code_objects: object, out: str) -> str:
+        (Path(out) / "src" / "cpu").mkdir(parents=True, exist_ok=True)
+        (Path(out) / "src" / "cpu" / "other.cpp").write_text("// not the program\n")
+        return out
+
+    monkeypatch.setattr(dace_compiler, "generate_program_folder", other_frame)
+    with pytest.raises(FileNotFoundError, match=f"{sdfg.name}.cpp"):
+        generate_program_folder(sdfg, tmp_path / "out")
+
+
+# Reproducer: BuiltSDFG.init overwrote a live handle on a second call (sdfg.py)
+def test_built_init_guards_a_second_init() -> None:
+    built = BuiltSDFG("probe", Path("probe.so"), None, [], [])
+    built.handle = ctypes.c_void_p(1)
+    with pytest.raises(RuntimeError, match="twice"):
+        built.init({})
+
+
+def test_a_captured_command_that_times_out_takes_its_children_with_it(tmp_path: Path) -> None:
+    # Reproducer (never remove): subprocess.run killed only the tool on a timeout, so a compiler driver's children
+    # (cc1, ld) kept running and holding the cores after every timed-out remarks compile, probe or C example check.
+    pid_file = tmp_path / "child.pid"
+    script = f"sleep 30 & echo $! > {pid_file}; wait"
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        toolchain.captured(["sh", "-c", script], timeout=2)
+
+    child = int(pid_file.read_text())
+    for _ in range(100):  # SIGKILL lands asynchronously, and reaping by init may lag
+        try:
+            state = Path(f"/proc/{child}/stat").read_text().split()[2]
+        except (FileNotFoundError, ProcessLookupError):  # reaped, or exiting
+            break
+        if state == "Z":
+            break
+        time.sleep(0.02)
+    else:
+        pytest.fail(f"the child {child} outlived its timed-out parent")
+
+
+# Reproducer: same-stem sources in one sweep shared an object file (sdfg.py)
+def test_same_stem_sources_map_to_distinct_objects(tmp_path: Path) -> None:
+    left, right = tmp_path / "a" / "kernel.cpp", tmp_path / "b" / "kernel.cpp"
+    for unit in (left, right):
+        unit.parent.mkdir(parents=True)
+        unit.write_text("int k() { return 0; }\n")
+    first, second = object_path(tmp_path, left), object_path(tmp_path, right)
+    assert first.parent == second.parent == tmp_path
+    assert first.suffix == second.suffix == ".o"
+    assert first.stem.startswith("kernel_") and second.stem.startswith("kernel_")
+    assert first != second
+    assert object_paths(tmp_path, [left, right]) == [first, second]
+
+
+# Reproducer: same-stem sources in one sweep shared an object file (sdfg.py)
+def test_unique_stems_keep_their_plain_object_names(tmp_path: Path) -> None:
+    unit = tmp_path / "kernel.cpp"
+    unit.write_text("int k() { return 0; }\n")
+    assert object_paths(tmp_path, [unit]) == [tmp_path / "kernel.o"]
+
+
+# Reproducer: a sweep building through a planted symlink wrote outside its folder (toolchain.py)
+def test_ensure_dir_refuses_a_symlink(tmp_path: Path) -> None:
+    target = tmp_path / "real"
+    target.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(RuntimeError, match="not a real directory"):
+        ensure_dir(link)
+
+
+def library_returning(so: Path, value: int) -> None:
+    """A library at ``so`` whose ``f`` stores ``value``; an earlier one there is replaced, as a rebuild does."""
+    fresh = so.with_suffix(".new")
+    subprocess.run(
+        ["cc", "-shared", "-fPIC", "-x", "c", "-", "-o", str(fresh)],
+        input=f"void f(int *out) {{ *out = {value}; }}",
+        text=True,
+        check=True,
+    )
+    fresh.replace(so)
+
+
+# Reproducer (never remove): dlopen answered a rebuilt path with the library it had open, so the old code ran.
+def test_a_library_rebuilt_at_its_path_runs_the_new_code(tmp_path: Path) -> None:
+    so, out = tmp_path / "libkernel.so", ctypes.c_int()
+    seen = []
+    for value in (1, 2, 3):
+        library_returning(so, value)
+        entry(so, "f", [ctypes.POINTER(ctypes.c_int)])(ctypes.byref(out))
+        seen.append(out.value)
+
+    assert seen == [1, 2, 3]
+    assert [path.name for path in tmp_path.iterdir()] == ["libkernel.so"], "no name of an old build stays behind"

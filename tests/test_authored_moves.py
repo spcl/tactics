@@ -10,12 +10,15 @@ from pathlib import Path
 import dace
 import numpy as np
 import pytest
+from dace.transformation.dataflow import MapExpansion
+from helpers import doall_count
 
+from tactics.answer_models import BatchStatus
 from tactics.records import MoveStatus, Refusal
 from tactics.run_settings import RunSettings
 from tactics.server import CALLS
 from tactics.session import CheckData, Session
-from tactics.stages.authored import CatalogueError, load_catalogue
+from tactics.stages.authored import AuthoredMove, CatalogueError, apply_authored, load_catalogue, matches
 from tactics.stages.performance import Reference
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -58,21 +61,17 @@ def session(tmp_path: Path, disabled: tuple[str, ...] = ()) -> Session:
     return sut
 
 
-def doalls(sut: Session) -> int:
-    return sum(isinstance(n, dace.nodes.MapEntry) for n, _ in sut.sdfg.all_nodes_recursive())
-
-
 def test_an_authored_move_is_offered_where_it_matches_applies_and_rolls_back(tmp_path: Path) -> None:
     sut = session(tmp_path)
-    tree, before = sut.describe(), doalls(sut)
+    tree, before = sut.describe(), doall_count(sut)
 
     (move,) = sut.list_moves("expand-doall")
     done = sut.apply_move("expand-doall", list(move.labels))
 
     assert done.status is MoveStatus.APPLIED
-    assert doalls(sut) == before + 1, "the two-dimensional doall became two nested doalls"
+    assert doall_count(sut) == before + 1, "the two-dimensional doall became two nested doalls"
     sut.apply_move("rollback", [])
-    assert sut.describe() == tree and doalls(sut) == before
+    assert sut.describe() == tree and doall_count(sut) == before
 
 
 def test_the_kinds_listing_names_an_authored_move_and_its_row(tmp_path: Path) -> None:
@@ -123,8 +122,10 @@ def test_user_move_applies_and_checks(tmp_path: Path) -> None:
 
     done = sut.apply_moves([{"kind": "expand-doall", "labels": list(move.labels)}], check=grid_check())
 
-    assert (done.status, done.reason, done.unchecked) == ("applied", "", ""), "applied and checked against the oracle"
-    assert doalls(sut) == doalls(session(tmp_path / "fresh")) + 1
+    assert (done.status, done.reason, done.unchecked) == (BatchStatus.APPLIED, "", ""), (
+        "applied and checked against the oracle"
+    )
+    assert doall_count(sut) == doall_count(session(tmp_path / "fresh")) + 1
 
 
 def test_broken_user_move_names_the_entry(tmp_path: Path) -> None:
@@ -150,3 +151,67 @@ def test_an_authored_move_inside_a_placed_kernel_changes_that_kernel(tmp_path: P
     assert done.status is MoveStatus.APPLIED, done
     body = sut.kernel(scope).standalone_sdfg
     assert sum(isinstance(n, dace.nodes.MapEntry) for n, _ in body.all_nodes_recursive()) == before + 1
+
+
+@pytest.mark.parametrize("taken", ["tile-doall", "define-scope", "unset-scope", "write-kernel"])
+def test_an_entry_named_like_a_built_in_move_does_not_load(tmp_path: Path, taken: str) -> None:
+    """Reproducer (never remove): the entry replaced the built-in, even one the run had switched off. One named
+    like a scope change made every such change count as the agent's own code."""
+    with pytest.raises(CatalogueError, match=f"{taken}: a built-in move has this name"):
+        load_catalogue(catalogue(tmp_path, {taken: EXPAND}))
+
+
+def test_a_catalogue_that_is_no_folder_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reproducer (never remove): a mistyped TACTICS_CATALOGUE dropped every authored move without a word."""
+    monkeypatch.setenv("TACTICS_CATALOGUE", str(tmp_path / "mistyped"))
+
+    with pytest.raises(CatalogueError, match="mistyped"):
+        Session(grid.to_sdfg(simplify=True), work_dir=str(tmp_path))
+
+
+@dace.program
+def doubled_grid(a: dace.float64[N, N], b: dace.float64[N, N]) -> None:
+    for i, j in dace.map[0:N, 0:N]:
+        b[i, j] = a[i, j] * 2.0
+
+
+def expand_move() -> AuthoredMove:
+    return AuthoredMove("expand-doall", MapExpansion, ("map_entry",), "a doall becomes one doall per dimension")
+
+
+# Reproducer: apply_authored indexed rows[0] with no guard (stages review, authored.py).
+def test_apply_authored_with_no_rows_is_refused() -> None:
+    sdfg = doubled_grid.to_sdfg(simplify=True)
+
+    assert apply_authored(sdfg, expand_move(), []) == "expand-doall takes 1 rows, not 0."
+
+
+# Reproducer: apply_authored resolved the owner from rows[0] only (stages review, authored.py).
+def test_apply_authored_across_two_sdfgs_is_refused() -> None:
+    sdfg = dace.SDFG("twoowners")
+    sdfg.add_array("A", [8], dace.float64)
+    sdfg.add_array("B", [8], dace.float64)
+    state = sdfg.add_state("s", is_start_block=True)
+    (top, _) = state.add_map("top", {"i": "0:8"})
+    inner = dace.SDFG("inner")
+    inner.add_array("T", [8], dace.float64, transient=True)
+    istate = inner.add_state("body", is_start_block=True)
+    (sub, _) = istate.add_map("sub", {"i": "0:8"})
+    state.add_nested_sdfg(inner, {"T"}, {"T"})
+    move = AuthoredMove("pair", MapExpansion, ("map_entry", "other"), "two rows")
+
+    refused = apply_authored(sdfg, move, [top, sub])
+
+    assert isinstance(refused, str) and "different SDFGs" in refused
+
+
+# Reproducer: matches never called can_be_applied despite its docstring (stages review, authored.py).
+def test_matches_skips_sites_can_be_applied_rejects(monkeypatch: pytest.MonkeyPatch) -> None:
+    sdfg = doubled_grid.to_sdfg(simplify=True)
+    move = expand_move()
+
+    assert list(matches(sdfg, move)), "the 2-D map is a site before the filter"
+
+    monkeypatch.setattr(MapExpansion, "can_be_applied_to", classmethod(lambda cls, *a, **k: False))
+
+    assert list(matches(sdfg, move)) == []

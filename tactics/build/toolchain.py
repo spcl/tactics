@@ -1,12 +1,13 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The compilers on PATH, the one OpenMP runtime every build links (LLVM libomp), the CUDA and HIP runtimes, and the C
-signature parsing that binds a kernel entry through ctypes. Imports no DaCe. Subprocess probes are cached."""
+"""Compilers on PATH, the OpenMP runtime (LLVM libomp), CUDA and HIP runtimes, and ctypes binding of kernel entries.
+This module imports no DaCe and caches its probes."""
 
 from __future__ import annotations
 
 import contextlib
 import ctypes
+import enum
 import functools
 import hashlib
 import logging
@@ -18,7 +19,7 @@ import subprocess
 import tempfile
 import threading
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -82,8 +83,7 @@ AS_NEEDED = "-Wl,--as-needed"
 
 CXX_STD = "c++20"
 
-#: GCC's predictive commoning loses writes of correct OpenMP loops in rare runs (GCC 12 to 16): it keeps elements the loop
-#: stores later in registers and writes them back behind the loop, another thread's among them.
+#: GCC's predictive commoning can lose writes of correct OpenMP loops.
 NO_LOST_WRITES_FLAG = "-fno-predictive-commoning"
 
 DEFAULT_FLAGS = ["-O3", "-march=native", f"-std={CXX_STD}", "-fPIC", "-shared"]
@@ -118,23 +118,43 @@ class ToolchainMissing(RuntimeError):
     """A build tool neither on PATH nor under its ``TOOLCHAIN_*`` override. The message names the override to set."""
 
 
-def tool_path(name: str, env_var: str) -> str:
-    """``name`` under ``env_var`` when set, else on PATH. :class:`ToolchainMissing` when neither names it."""
-    configured = os.environ.get(env_var)
-    if configured:
-        return configured
+#: The tools :class:`ToolchainSettings` names, and the variable that names another.
+OVERRIDES = {DEFAULT_COMPILER: "TOOLCHAIN_CXX", AR: "TOOLCHAIN_AR", READELF: "TOOLCHAIN_READELF"}
+
+
+def tool_path(name: str) -> str:
+    """``name`` on PATH.
+
+    :raises ToolchainMissing: PATH has none. The message names the variable that sets another, for a tool with one."""
     found = shutil.which(name)
     if found is None:
-        raise ToolchainMissing(f"no {name} on PATH (set {env_var} to its path)")
+        override = f" (set {OVERRIDES[name]} to its path)" if name in OVERRIDES else ""
+        raise ToolchainMissing(f"no {name} on PATH{override}")
     return found
 
 
+class Family(enum.StrEnum):
+    """A compiler family: which flags its compilers take. Intel's take LLVM's, but for the FP modes."""
+
+    GNU = "gnu"
+    LLVM = "llvm"
+    INTEL = "intel"
+
+
+class Backend(enum.StrEnum):
+    """A GPU backend."""
+
+    CUDA = "cuda"
+    HIP = "hip"
+
+
 @functools.lru_cache(maxsize=None, typed=True)
-def compiler_family(compiler: str) -> str:
+def compiler_family(compiler: str) -> Family:
     """``llvm`` (clang, flang, icx, icpx, ifx, and ROCm's clang-based hipcc, amdclang) or ``gnu`` (gcc, g++, gfortran,
     default)."""
     base = Path(compiler).name.lower()
-    return "llvm" if "clang" in base or "flang" in base or base.startswith(("icx", "icpx", "ifx", "hipcc")) else "gnu"
+    llvm = "clang" in base or "flang" in base or base.startswith(("icx", "icpx", "ifx", "hipcc"))
+    return Family.LLVM if llvm else Family.GNU
 
 
 def tool_stdout(cmd: list[str], timeout: float = PROBE_TIMEOUT_S) -> str | None:
@@ -208,15 +228,13 @@ def lib_linkable(soname: str, compiler: str = DEFAULT_COMPILER) -> bool:
     return runtime_library(soname, compiler) is not None
 
 
-#: Every rpath written as DT_RUNPATH: a DT_RPATH is searched before ``LD_LIBRARY_PATH``, so the build's OpenMP runtime
-#: would load beside the one the process runs on (two runtimes, the second pinned to one core).
+#: Write every rpath as DT_RUNPATH. A DT_RPATH beats ``LD_LIBRARY_PATH`` and can load a second OpenMP runtime.
 NEW_DTAGS = "-Wl,--enable-new-dtags"
 
 
 def library_flags(soname: str, compiler: str) -> list[str]:
-    """Link ``lib<soname>`` and find it again at load time: always ``-L``, since the flags travel to links another
-    driver runs (a kernel's runtime into the program nvcc's host compiler links). ``-rpath`` only when ``compiler``
-    does not find it unaided. ``-l:<file>`` when only a versioned shared object provides it."""
+    """Flags that link ``lib<soname>`` and find it at load time. ``-L`` is always given, because another driver may
+    link. ``-rpath`` only when ``compiler`` cannot find it."""
     found = runtime_library(soname, compiler)
     if found is None:
         return [f"-l{soname}"]
@@ -228,13 +246,13 @@ def library_flags(soname: str, compiler: str) -> list[str]:
 
 def openmp_compile_flags(compiler: str) -> list[str]:
     """Compile with OpenMP against libomp: an LLVM compiler selects it by name, gcc fixes it at link time."""
-    return ["-fopenmp=libomp"] if compiler_family(compiler) == "llvm" else ["-fopenmp"]
+    return ["-fopenmp=libomp"] if compiler_family(compiler) is Family.LLVM else ["-fopenmp"]
 
 
 def openmp_link_flags(compiler: str) -> list[str]:
     """Link libomp and no other runtime. A bare ``-fopenmp`` would pull in gcc's libgomp."""
     flags = library_flags(LIBOMP, compiler)
-    if compiler_family(compiler) == "llvm":
+    if compiler_family(compiler) is Family.LLVM:
         return ["-fopenmp=libomp", *[f for f in flags if not f.startswith("-l")]]
     return flags
 
@@ -396,9 +414,9 @@ class Toolchain:
     cxx: str
 
     @property
-    def fp_family(self) -> str:
+    def fp_family(self) -> Family:
         """Flag-matrix FP family: Intel is its own (defaults to -fp-model=fast) despite being clang-based."""
-        return "intel" if self.name == "intel" else compiler_family(self.cxx)
+        return Family.INTEL if self.name == "intel" else compiler_family(self.cxx)
 
 
 #: family name -> its C++ compiler.
@@ -411,45 +429,68 @@ def discover_toolchains() -> list[Toolchain]:
 
 
 @dataclass(frozen=True, slots=True)
-class CudaToolchain:
-    """One nvcc found on PATH, with its CUDA release and the directory its ``libcudart`` lives in."""
+class DeviceCompiler:
+    """The compiler of one GPU backend: the device runtime a kernel it built links, how ``--version`` names the release,
+    and the unit and flags of a probe library that links the runtime."""
 
-    nvcc: str
+    exe: str
+    library: str
     release: str
-    cudart_dir: str
+    probe_source: str
+    probe_flags: tuple[str, ...]
+
+
+DEVICE_COMPILERS: dict[Backend, DeviceCompiler] = {
+    # nvcc rejects -Wl, and forwards -Xlinker= instead
+    Backend.CUDA: DeviceCompiler(
+        "nvcc",
+        "cudart",
+        r"release (\d+\.\d+)",
+        "probe.cu",
+        ("-Xcompiler=-fPIC", f"-Xlinker={AS_NEEDED.removeprefix('-Wl,')}"),
+    ),
+    Backend.HIP: DeviceCompiler(
+        "hipcc", "amdhip64", r"HIP version: (\d+\.\d+)", "probe.cpp", ("-fPIC", AS_NEEDED, "-x", "c++")
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceToolchain:
+    """One device compiler found on PATH, with its release and the directory its device runtime lives in."""
+
+    backend: Backend
+    compiler: str
+    release: str
+    runtime_dir: str
 
     @property
     def name(self) -> str:
-        return f"nvcc-{self.release}"
+        return f"{DEVICE_COMPILERS[self.backend].exe}-{self.release}"
 
 
 def path_executables(exe: str) -> list[str]:
     """Every distinct ``exe`` on PATH, resolved through symlinks, in PATH order."""
-    found: dict[str, None] = {}  # an ordered set as a dict: this module must import without dace
+    found: OrderedSet[str] = OrderedSet([])
     for directory in os.environ.get("PATH", "").split(os.pathsep):
         candidate = Path(directory) / exe
         if candidate.is_file() and os.access(candidate, os.X_OK):
-            found[str(candidate.resolve())] = None
+            found.add(str(candidate.resolve()))
     return list(found)
 
 
 @functools.lru_cache(maxsize=None, typed=True)
-def nvcc_release(nvcc: str) -> str:
-    """``major.minor`` of the CUDA toolkit ``nvcc`` belongs to."""
-    done = sealed_probe([nvcc, "--version"])
+def device_release(backend: Backend, compiler: str) -> str:
+    """``major.minor`` of the CUDA toolkit or HIP release ``compiler`` belongs to."""
+    done = sealed_probe([compiler, "--version"])
     out = "" if done is None else done.stdout
-    match = re.search(r"release (\d+\.\d+)", out)
+    match = re.search(DEVICE_COMPILERS[backend].release, out)
     if match is None:
-        raise LookupError(f"{nvcc} --version names no CUDA release: {out[:ERROR_TAIL]!r}")
+        raise LookupError(f"{compiler} --version names no {backend.upper()} release: {out[:ERROR_TAIL]!r}")
     return match.group(1)
 
 
-def nvcc_linker_flag(flag: str) -> str:
-    """A ``-Wl,`` linker flag spelled for nvcc, which rejects ``-Wl,`` and forwards ``-Xlinker=`` instead."""
-    return "-Xlinker=" + flag.removeprefix("-Wl,")
-
-
-def linked_library_dir(compiler: str, flags: list[str], source_name: str, library: str) -> str:
+def linked_library_dir(compiler: str, flags: Sequence[str], source_name: str, library: str) -> str:
     """The first ``-L`` directory holding ``lib<library>.so`` on ``compiler``'s own verbose link of a probe library
     against ``-l<library>``: the file ``-l<library>`` resolves, so a directory with only a versioned soname is not
     it."""
@@ -471,89 +512,41 @@ def linked_library_dir(compiler: str, flags: list[str], source_name: str, librar
 
 
 @functools.lru_cache(maxsize=None, typed=True)
-def cudart_dir(nvcc: str) -> str:
-    """The directory ``nvcc`` links ``libcudart`` from, read off its own verbose link of a probe library."""
-    return linked_library_dir(nvcc, ["-Xcompiler=-fPIC", nvcc_linker_flag(AS_NEEDED)], "probe.cu", "cudart")
+def device_runtime_dir(backend: Backend, compiler: str) -> str:
+    """The directory ``compiler`` links its device runtime from, read off its own verbose link of a probe library."""
+    kind = DEVICE_COMPILERS[backend]
+    return linked_library_dir(compiler, kind.probe_flags, kind.probe_source, kind.library)
 
 
-def discover_toolchains_of[T](exe: str, make: Callable[[str], T]) -> list[T]:
-    """``make(path)`` of every ``exe`` on PATH. One whose release or runtime cannot be found is skipped, warned."""
-    found: list[T] = []
-    for path in path_executables(exe):
+def discover_device_toolchains(backend: Backend) -> list[DeviceToolchain]:
+    """Every working compiler of ``backend`` on PATH, one toolchain per distinct compiler. One whose release or runtime
+    cannot be found is skipped, warned."""
+    return list(device_toolchains_on(backend, os.environ.get("PATH", "")))
+
+
+# keyed on PATH, so a compiler that fails its probe is probed once per process, not once per kernel build
+@functools.lru_cache(maxsize=None, typed=True)
+def device_toolchains_on(backend: Backend, search_path: str) -> tuple[DeviceToolchain, ...]:
+    found: list[DeviceToolchain] = []
+    for path in path_executables(DEVICE_COMPILERS[backend].exe):
         try:
-            found.append(make(path))
+            release, directory = device_release(backend, path), device_runtime_dir(backend, path)
         except (LookupError, OSError, subprocess.SubprocessError) as e:
             warnings.warn(f"skipping {path}: {e}")
-    return found
+            continue
+        found.append(DeviceToolchain(backend, path, release, directory))
+    return tuple(found)
 
 
-def discover_cuda_toolchains() -> list[CudaToolchain]:
-    """Every working nvcc on PATH, one toolchain per distinct compiler."""
-    return list(cuda_toolchains_on(os.environ.get("PATH", "")))
-
-
-# keyed on PATH, so an nvcc that fails its probe is probed once per process, not once per kernel build
-@functools.lru_cache(maxsize=None, typed=True)
-def cuda_toolchains_on(search_path: str) -> tuple[CudaToolchain, ...]:
-    make = lambda nvcc: CudaToolchain(nvcc, nvcc_release(nvcc), cudart_dir(nvcc))  # noqa: E731
-    return tuple(discover_toolchains_of("nvcc", make))
-
-
-def cudart_link_flags(directory: str) -> list[str]:
-    """Link ``libcudart`` from ``directory`` and find it there again at load time."""
-    return [f"-L{directory}", "-lcudart", f"-Wl,-rpath,{directory}", NEW_DTAGS]
-
-
-@dataclass(frozen=True, slots=True)
-class HipToolchain:
-    """One hipcc found on PATH, with its HIP release and the directory its ``libamdhip64`` lives in."""
-
-    hipcc: str
-    release: str
-    runtime_dir: str
-
-    @property
-    def name(self) -> str:
-        return f"hipcc-{self.release}"
-
-
-@functools.lru_cache(maxsize=None, typed=True)
-def hipcc_release(hipcc: str) -> str:
-    """``major.minor`` of the HIP release ``hipcc`` belongs to."""
-    done = sealed_probe([hipcc, "--version"])
-    out = "" if done is None else done.stdout
-    match = re.search(r"HIP version: (\d+\.\d+)", out)
-    if match is None:
-        raise LookupError(f"{hipcc} --version names no HIP release: {out[:ERROR_TAIL]!r}")
-    return match.group(1)
-
-
-@functools.lru_cache(maxsize=None, typed=True)
-def hip_runtime_dir(hipcc: str) -> str:
-    """The directory ``hipcc`` links ``libamdhip64`` from, read off its own verbose link of a host-only probe."""
-    return linked_library_dir(hipcc, ["-fPIC", AS_NEEDED, "-x", "c++"], "probe.cpp", "amdhip64")
-
-
-def discover_hip_toolchains() -> list[HipToolchain]:
-    """Every working hipcc on PATH, one toolchain per distinct compiler."""
-    return list(hip_toolchains_on(os.environ.get("PATH", "")))
-
-
-# keyed on PATH, as cuda_toolchains_on
-@functools.lru_cache(maxsize=None, typed=True)
-def hip_toolchains_on(search_path: str) -> tuple[HipToolchain, ...]:
-    make = lambda hipcc: HipToolchain(hipcc, hipcc_release(hipcc), hip_runtime_dir(hipcc))  # noqa: E731
-    return tuple(discover_toolchains_of("hipcc", make))
-
-
-def hip_link_flags(directory: str) -> list[str]:
-    """Link ``libamdhip64`` from ``directory`` and find it there again at load time."""
-    return [f"-L{directory}", "-lamdhip64", f"-Wl,-rpath,{directory}", NEW_DTAGS]
+def device_link_flags(backend: Backend, compiler: str) -> list[str]:
+    """Link the device runtime ``compiler`` links, and find it there again at load time."""
+    directory = device_runtime_dir(backend, compiler)
+    return [f"-L{directory}", f"-l{DEVICE_COMPILERS[backend].library}", f"-Wl,-rpath,{directory}", NEW_DTAGS]
 
 
 def needed_libraries(shared: Path) -> list[str]:
     """The ``NEEDED`` sonames of a shared object, in ``readelf -d`` order."""
-    done = sealed_probe([tool_path(READELF, "TOOLCHAIN_READELF"), "-d", str(shared)])
+    done = sealed_probe([tool_path(READELF), "-d", str(shared)])
     if done is None or done.returncode != 0:
         detail = "" if done is None else (done.stdout + done.stderr)[-ERROR_TAIL:]
         raise LookupError(f"{READELF} -d {shared} failed: {detail!r}")
@@ -572,15 +565,15 @@ class WarningLedger:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.kinds: dict[str, dict[str, None]] = {}  # ordered sets, dace-free as above
+        self.kinds: dict[str, OrderedSet[str]] = {}
 
     def first_report(self, tool: str, kinds: str) -> bool:
         """Record ``kinds`` for ``tool``. Whether it is new and within :data:`WARN_BUDGET`."""
         with self.lock:
-            seen = self.kinds.setdefault(tool, {})
+            seen = self.kinds.setdefault(tool, OrderedSet([]))
             if kinds in seen or len(seen) >= WARN_BUDGET:
                 return False
-            seen[kinds] = None
+            seen.add(kinds)
             return True
 
     def clear(self) -> None:
@@ -661,7 +654,7 @@ def resolve_command(cmd: list[str]) -> list[str]:
         raise ToolchainMissing("no command to run")
     if os.path.dirname(cmd[0]):
         return cmd
-    return [tool_path(cmd[0], f"TOOLCHAIN_{cmd[0].upper()}"), *cmd[1:]]
+    return [tool_path(cmd[0]), *cmd[1:]]
 
 
 def run(cmd: list[str], timeout: float | None = COMPILE_TIMEOUT_S) -> None:
@@ -671,35 +664,27 @@ def run(cmd: list[str], timeout: float | None = COMPILE_TIMEOUT_S) -> None:
     from tactics.build.isolation import sealed_argv  # the package loads DaCe, and this module must not
 
     cmd = resolve_command(cmd)
-    # its own process group: a timeout or an interrupt kills the compiler's children (cc1plus, ld) too
-    with subprocess.Popen(
-        sealed_argv(cmd), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True
-    ) as p:
-        try:
-            unused_stdout, stderr = p.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            kill_group(p)
-            logger.debug("command timed out: %r", cmd)
-            raise RuntimeError(
-                f"command timed out after {timeout:.0f}s: {' '.join(cmd[:COMMAND_WORDS])} ... (the ceiling is NF_COMPILE_TIMEOUT)"
-            ) from None
-        except BaseException:
-            kill_group(p)
-            logger.debug("command interrupted: %r", cmd)
-            raise
-    if p.returncode != 0:
-        logger.debug("command failed: %r\n%s", cmd, stderr[-ERROR_TAIL:])
-        raise RuntimeError(f"command failed: {' '.join(cmd[:COMMAND_WORDS])} ...\n{stderr[-ERROR_TAIL:]}")
-    if stderr.strip():
-        warn_once(Path(cmd[0]).name, stderr)
+    try:
+        done = captured(sealed_argv(cmd), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        logger.debug("command timed out: %r", cmd)
+        raise RuntimeError(
+            f"command timed out after {timeout:.0f}s: {' '.join(cmd[:COMMAND_WORDS])} ... (the ceiling is NF_COMPILE_TIMEOUT)"
+        ) from None
+    except BaseException:
+        logger.debug("command interrupted: %r", cmd)
+        raise
+    if done.returncode != 0:
+        logger.debug("command failed: %r\n%s", cmd, done.stderr[-ERROR_TAIL:])
+        raise RuntimeError(f"command failed: {' '.join(cmd[:COMMAND_WORDS])} ...\n{done.stderr[-ERROR_TAIL:]}")
+    if done.stderr.strip():
+        warn_once(Path(cmd[0]).name, done.stderr)
 
 
 def captured(
     cmd: list[str], *, input_text: str | None = None, timeout: float | None
 ) -> subprocess.CompletedProcess[str]:
-    """``cmd``'s exit code and output, as :func:`subprocess.run` gives them, but in a process group of its own: a
-    timeout or an interrupt kills the tool's children too (a compiler driver's cc1, ld), where ``subprocess.run``
-    kills the driver only and leaves them running.
+    """:func:`subprocess.run` in an own process group, so a timeout also kills the children of a compiler driver.
 
     :raises subprocess.TimeoutExpired: ``cmd`` ran past ``timeout``."""
     stdin = subprocess.DEVNULL if input_text is None else subprocess.PIPE

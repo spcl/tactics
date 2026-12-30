@@ -5,17 +5,33 @@
 """Stage 7: the rule table that turns validation, times and compiler remarks into a few
 hints, most important first, and the report a session builds from real builds."""
 
+import subprocess
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Never
 
 import dace
 import numpy as np
 import pytest
 
+from tactics.answer_models import Device
+from tactics.build.flags import FpMode
 from tactics.session import Session
-from tactics.stages.feedback import Evidence, Origin, report, spills, vectorizer_reasons
-from tactics.stages.kernel import KernelVerdict, computed_symbols_reason, unchecked_verdict
+from tactics.stages import feedback
+from tactics.stages.feedback import (
+    Evidence,
+    Origin,
+    Rank,
+    failed_hint,
+    hints,
+    kernel_label,
+    report,
+    spills,
+    vectorizer_reasons,
+)
+from tactics.stages.kernel import KernelSource, KernelVerdict, computed_symbols_reason, unchecked_verdict
 from tactics.stages.performance import kernel_reports
+from tactics.stages.scopes import kernel_name
 
 N = dace.symbol("N", dtype=dace.int64)
 
@@ -44,7 +60,7 @@ remark: k.hip:4:1:     Occupancy [waves/SIMD]: 5 [-Rpass-analysis=kernel-resourc
 
 
 def verdict(time_us: float = 10.0, md_rel: float = 0.0, error: str = "") -> KernelVerdict:
-    return KernelVerdict("strict-ieee", md_rel, md_rel, md_rel == 0.0, time_us, error)
+    return KernelVerdict(FpMode.STRICT_IEEE, md_rel, md_rel == 0.0, time_us, error)
 
 
 def evidence(kernel: str = "extcall_0", remarks: str = "", **kw: Any) -> Evidence:
@@ -89,7 +105,7 @@ def test_a_kernel_with_most_of_the_time_is_named_hot_and_the_head_lists_every_ti
 
 def test_the_head_names_the_untimed_kernels_the_shares_leave_out() -> None:
     """spcl/tactics#136: shares are of the timed kernels' time, so the head says which kernels it leaves out."""
-    unchecked = Evidence("extcall_1", unchecked_verdict("strict-ieee", "its oracle did not finish"), "")
+    unchecked = Evidence("extcall_1", unchecked_verdict(FpMode.STRICT_IEEE, "its oracle did not finish"), "")
     text = report([evidence("extcall_0", time_us=80.0), unchecked])
 
     assert text.splitlines()[0] == (
@@ -135,9 +151,9 @@ def test_a_report_keeps_at_most_eight_hints_ranked_by_importance() -> None:
 
 def test_a_kernel_needing_a_value_the_program_computes_is_unchecked_not_wrong() -> None:
     """CloudSC's ``jmelt`` is read from an array the program fills, so no standalone run of its kernel exists."""
-    ev = Evidence("extcall_7", unchecked_verdict("strict-ieee", computed_symbols_reason(["jmelt"])), "")
+    ev = Evidence("extcall_7", unchecked_verdict(FpMode.STRICT_IEEE, computed_symbols_reason(["jmelt"])), "")
 
-    (kernel,) = kernel_reports([ev], {"extcall_7": "cpu"})
+    (kernel,) = kernel_reports([ev], {"extcall_7": Device.CPU})
 
     assert (kernel.correct, kernel.time_us) == (None, None) and "jmelt" in kernel.error
     assert "not checked alone" in report([ev]) and "wrong" not in report([ev]) and "failed" not in report([ev])
@@ -147,7 +163,7 @@ def test_a_kernel_needing_a_value_the_program_computes_is_unchecked_not_wrong() 
 def test_a_report_says_no_kernel_ran_correctly_only_when_one_failed() -> None:
     """Kernels that only cannot run alone are no failure (the whole program checks them): the head says so; one
     failed kernel among them still heads the report as a failure."""
-    unchecked = Evidence("extcall_1", unchecked_verdict("strict-ieee", "the kernel has no NumPy oracle"), "")
+    unchecked = Evidence("extcall_1", unchecked_verdict(FpMode.STRICT_IEEE, "the kernel has no NumPy oracle"), "")
     failed = evidence("extcall_2", error="build failed")
 
     assert report([unchecked]).splitlines()[0] == (
@@ -223,3 +239,47 @@ def test_a_failed_kernel_names_its_row_and_the_change_that_came_last() -> None:
         "KeyError: '_out_gemv'"
     ), first
     assert "failed:" in report([broken]).splitlines()[1], "without a row or a change the hint reads as before"
+
+
+def test_a_remark_compile_that_times_out_is_its_remark(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Reproducer (never remove): the remarks compile moved to toolchain.captured, and a test patching subprocess.run
+    # ran the real compiler on a missing k.cpp instead of timing out.
+    def hang(cmd: list[str], **kw: Any) -> Never:
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(feedback, "captured", hang)
+    with tempfile.TemporaryDirectory() as scratch:
+        unit = Path(scratch) / "k.cpp"
+        src = KernelSource("k", unit, [], None, Device.CPU)  # type: ignore[arg-type]
+        remarks = feedback.compiler_remarks(src, "g++", ["-O3"])
+
+    assert "timed out" in remarks and "k.cpp" in remarks
+
+
+# Reproducer: an empty report cried failure instead of saying there is nothing to time (feedback.py no_times_head)
+def test_empty_report_names_no_kernels() -> None:
+    assert report([]).startswith("no kernels to time")
+
+
+# Reproducer: kernel_label stripped one _<n> suffix only (stages review, feedback.py).
+def test_kernel_label_strips_every_split_suffix() -> None:
+    assert kernel_label("extcall_doall1_0_1", {"doall1": 0}) == "doall1"
+    assert kernel_label("extcall_doall1_0", {"doall1_0": 0, "doall1": 1}) == "doall1_0"
+    assert kernel_label("extcall_7", {}) is None
+
+
+# Reproducer: failure attribution was string surgery on the hint (stages review, feedback.py).
+def test_failed_hints_name_the_row_and_last_change() -> None:
+    origin = Origin("lib_blas0", "opaque library call (Gemv)", ("inline-library",))
+    verdict = KernelVerdict(FpMode.STRICT_IEEE, float("inf"), False, float("inf"), "KeyError: '_out_gemv'")
+    (ranked,) = hints(Evidence("extcall_lib_blas0", verdict, ""), 0.0, origin, "inline-library on lib_blas0")
+
+    assert ranked[0] == 0
+    assert ranked[1] == failed_hint("extcall_lib_blas0", "KeyError: '_out_gemv'", origin, "inline-library on lib_blas0")
+    assert ranked[1].startswith("extcall_lib_blas0 (cut from lib_blas0, opaque library call (Gemv)): failed after ")
+    assert len(Rank) == 7
+
+
+# Reproducer: the scopes prefix and the feedback prefix were two literals (stages review, scopes.py).
+def test_kernel_names_share_the_feedback_prefix() -> None:
+    assert kernel_name("doall0") == "extcall_doall0"

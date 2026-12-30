@@ -4,18 +4,18 @@
 # pyright: reportGeneralTypeIssues=false
 # DaCe annotations name symbols (dace.float64[N]): valid DaCe, not a type expression.
 # pyright: reportInvalidTypeForm=false
-"""Kernel optimization on five tiny kernels: the default kernel is a standalone CPF unit, its one C entry takes
-CPF's argument order with the types ``ExternalCall`` declares, ``lib<kernel>.a`` defines that entry, and every
-built kernel matches its NumPy oracle."""
+"""Kernel optimization on tiny kernels: a standalone CPF unit with one C entry, ``lib<kernel>.a`` and a match with the
+NumPy oracle."""
 
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import dace
 import numpy as np
@@ -29,41 +29,54 @@ from dace.libraries.sort.nodes.scatter_conflict_check import (
     ScatterConflictCheck,
 )
 from dace.libraries.standard.nodes.external_call import ExternalCall
-from helpers import extern_declaration_and_call
+from helpers import compile_linked_program, extern_declaration_and_call, lower_nests_to_external_call, validate_kernel
 from hpcagent_bench.harness.timer_audit import refused_imports
 
 import tactics.build.sdfg as build_sdfg
 import tactics.stages.kernel as kernel_stage
+from tactics.answer_models import Device
 from tactics.build import toolchain
-from tactics.build.arena import make_inputs
-from tactics.build.isolation import Result, run_isolated, run_spawned
-from tactics.build.sdfg import compile_linked_program
+from tactics.build.arena import DeviceCall, DeviceResult, make_inputs
+from tactics.build.flags import FpMode
+from tactics.build.grading import Expected
+from tactics.build.isolation import Failure, Result, run_isolated, run_spawned
 from tactics.build.toolchain import COMPILE_TIMEOUT_S, SymbolValue, needed_libraries, raw_signature, split_params
-from tactics.corpus.translate import prepare
+from tactics.corpus.translate import Prepared, prepare
 from tactics.ir.extract import Boundary
 from tactics.paths import REPO_ROOT
 from tactics.stages.canonicalize import Targets, canonicalize, fuse_and_finish
+from tactics.stages.expand import gpu_backend
 from tactics.stages.kernel import (
+    CPU_FORM,
     GPU_FORMS,
+    KILLED_REASON,
+    KernelForm,
+    KernelNumbers,
     KernelSource,
     KernelVerdict,
     Probe,
     Workload,
+    bounded_probe,
+    build_cpu_library,
+    build_cuda_library,
+    build_hip_library,
     build_kernel_library,
     checked_probe,
+    cpu_runtime_libraries,
+    cuda_runtime_libraries,
     full_probe,
     gpu_schedule,
+    hip_runtime_libraries,
     kernel_runtime_libraries,
     kernel_text,
     measure_kernel,
+    measure_on_gpu,
     schedule_kernel,
     split_kernel_text,
     unspecified_outputs,
     use_kernel_library,
-    validate_kernel,
 )
 from tactics.stages.placement import default_devices, device_copies, insert_copies
-from tactics.stages.scopes import lower_nests_to_external_call
 from tactics.stages.variants import device_variants
 
 N = dace.symbol("N")
@@ -194,9 +207,7 @@ def test_the_default_kernel_is_a_standalone_cpf_unit(tmp_path: Path, program: Da
 
 
 def test_the_cpu_kernel_renders_the_unspecialized_form_so_a_scatter_sums_with_atomics(tmp_path: Path) -> None:
-    """Tactics renders a kernel without DaCe's CPU specialization: the moves are its only rewrites. A scatter
-    reduction stays the canonical form's WCR, which CPF renders as one atomic update per iteration of one parallel
-    loop; the specialized form range-privatizes ``h`` per thread, with barriers between its phases."""
+    """Tactics skips DaCe's CPU specialization, so a scatter stays one parallel loop with atomic updates."""
     _, ext, boundary = lowered_kernel(scattered)
 
     text = schedule_kernel(ext, boundary, tmp_path).unit.read_text()
@@ -224,9 +235,8 @@ def test_the_gpu_schedule_puts_every_argument_array_on_the_device_and_copies_not
 def test_a_gpu_kernel_is_a_host_and_a_device_unit_whose_entry_matches_the_external_call_prototype(
     tmp_path: Path, program: DaceProgram
 ) -> None:
-    """After stage 4 places the kernel on the GPU, stage 5 renders the GPU language with the same entry the parent
-    calls: the host unit holds the entry, the device unit the kernels and the launchers the entry calls."""
-    api = get_gpu_backend()
+    """The GPU kernel has the entry the parent calls: the host unit holds it, the device unit the kernels and launchers."""
+    api = gpu_backend()
     suffix = GPU_FORMS[api].suffix
     sdfg, ext, boundary = gpu_lowered_kernel(program)
     src = schedule_kernel(ext, boundary, tmp_path)
@@ -263,9 +273,8 @@ def test_a_length_one_device_array_input_is_a_device_pointer_in_the_prototype(tm
 
 
 def test_the_unit_defines_one_entry_in_cpf_order_not_manifest_order(tmp_path: Path) -> None:
-    """The entry takes CPF's order (arrays by name, then scalars by name). For ``vadd`` the output ``a``
-    sorts before the inputs, so the manifest's role order differs -- binding by it would swap same-typed
-    pointers silently."""
+    """CPF orders arrays by name, then scalars. ``vadd``'s output ``a`` comes first, so binding by manifest order would
+    swap pointers."""
     _, ext, boundary = lowered_kernel(vadd)
 
     src = schedule_kernel(ext, boundary, tmp_path)
@@ -280,9 +289,7 @@ def test_the_unit_defines_one_entry_in_cpf_order_not_manifest_order(tmp_path: Pa
 def test_the_entry_declares_each_parameter_as_the_external_call_prototype_does(
     tmp_path: Path, program: DaceProgram
 ) -> None:
-    """C linkage matches on the name alone, so a prototype/definition type mismatch links cleanly and
-    corrupts the call: an ``int`` symbol must arrive as the ``int64_t`` the parent declares, an array as a
-    pointer, and the read-only scalar ``alpha`` by value."""
+    """C linkage matches names only, so a type mismatch links and corrupts the call."""
     sdfg, ext, boundary = lowered_kernel(program)
     src = schedule_kernel(ext, boundary, tmp_path)
     use_kernel_library(ext, tmp_path / "unused.a", src, [])
@@ -310,8 +317,7 @@ def test_a_read_only_scalar_input_crosses_the_boundary_by_value(tmp_path: Path) 
 
 @pytest.mark.e2e
 def test_the_program_hands_a_length_one_host_array_to_the_kernel_as_a_pointer_to_its_element(tmp_path: Path) -> None:
-    """``alpha`` is a length-1 array in host memory: the prototype takes it by pointer, as the entry does, the call
-    passes the address of the parent's copy of its element, and the program's output matches NumPy."""
+    """A length-1 host array passes by pointer: the call takes the address of the parent's copy."""
     sdfg, ext, boundary = lowered_kernel(scaled_by_cell)
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
     archive = build_kernel_library(src, "g++", None, tmp_path / "lib")
@@ -389,7 +395,7 @@ def test_an_oracle_that_raises_on_seeded_inputs_leaves_the_kernel_unchecked(monk
 
 def verdict_of_unchecked(probe: Probe) -> KernelVerdict:
     """:func:`measure_kernel` on a probe that names why it is unchecked: it never builds or runs the kernel."""
-    return measure_kernel(Path("never-built.a"), cast("KernelSource", None), probe, reps=1, fp_mode="strict-ieee")
+    return measure_kernel(Path("never-built.a"), cast("KernelSource", None), probe, reps=1, fp_mode=FpMode.STRICT_IEEE)
 
 
 #: The kernels without a reduction: the strict rung evaluates them in the oracle's order.
@@ -406,15 +412,13 @@ def test_the_built_kernel_matches_its_numpy_oracle_bit_for_bit(
     verdict = strict_verdict(tmp_path, program, sizes)
 
     assert verdict.error == "", verdict.error
-    assert verdict.ok and verdict.maxdiff == 0.0, verdict
+    assert verdict.ok and verdict.md_rel == 0.0, verdict
     assert verdict.time_us > 0.0
 
 
 @pytest.mark.e2e
 def test_a_reduction_kernel_matches_its_oracle_within_the_dtype_floor(tmp_path: Path) -> None:
-    """A row sum is an OpenMP simd reduction, which may reassociate the sum even at the strict rung (floating-point
-    reordering is allowed on reductions): it matches the sequential oracle within one ULP of its dtype, not bit for
-    bit."""
+    """An OpenMP simd reduction may reassociate, so the row sum matches within one ULP."""
     verdict = strict_verdict(tmp_path, stencil_row_sum, {"M": 13, "N": 67})
 
     assert verdict.error == "", verdict.error
@@ -437,14 +441,14 @@ def test_a_built_gpu_kernel_matches_its_numpy_oracle_bit_for_bit(
     built by nvcc or hipcc at the strict rung."""
     _, ext, boundary = gpu_lowered_kernel(program, on_device)
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
-    strict = next(v for v in device_variants("gpu") if v.fp_mode == "strict-ieee")
+    strict = next(v for v in device_variants(Device.GPU) if v.fp_mode == "strict-ieee")
     archive = build_kernel_library(src, strict.compiler, list(strict.flags), tmp_path / "lib")
     prep = prepare(boundary, ext.name)
 
     verdict = validate_kernel(archive, src, prep, {"N": 1037}, reps=3)
 
     assert verdict.error == "", verdict.error
-    assert verdict.ok and verdict.maxdiff == 0.0, verdict
+    assert verdict.ok and verdict.md_rel == 0.0, verdict
     assert verdict.time_us > 0.0
 
 
@@ -464,7 +468,7 @@ def test_a_cpu_kernel_library_links_libomp_as_its_only_openmp_runtime(tmp_path: 
 def test_a_gpu_kernel_library_links_its_device_runtime_and_no_foreign_openmp_runtime(tmp_path: Path) -> None:
     _, ext, boundary = gpu_lowered_kernel(vadd)
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
-    strict = next(v for v in device_variants("gpu") if v.fp_mode == "strict-ieee")
+    strict = next(v for v in device_variants(Device.GPU) if v.fp_mode == "strict-ieee")
 
     archive = build_kernel_library(src, strict.compiler, list(strict.flags), tmp_path / "lib")
 
@@ -480,7 +484,7 @@ def test_a_gpu_kernel_library_links_its_device_runtime_and_no_foreign_openmp_run
 def test_a_gpu_kernel_library_imports_nothing_the_judges_timer_audit_refuses(tmp_path: Path) -> None:
     _, ext, boundary = gpu_lowered_kernel(vadd)
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
-    strict = next(v for v in device_variants("gpu") if v.fp_mode == "strict-ieee")
+    strict = next(v for v in device_variants(Device.GPU) if v.fp_mode == "strict-ieee")
 
     archive = build_kernel_library(src, strict.compiler, list(strict.flags), tmp_path / "lib")
 
@@ -499,7 +503,7 @@ def run_scaled_by_cell_on_device(folder: str) -> ScaledRun:
     tmp_path = Path(folder)
     sdfg, ext, boundary = gpu_lowered_kernel(scaled_by_cell, on_device=("alpha",))
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
-    strict = next(v for v in device_variants("gpu") if v.fp_mode == "strict-ieee")
+    strict = next(v for v in device_variants(Device.GPU) if v.fp_mode == "strict-ieee")
     archive = build_kernel_library(src, strict.compiler, list(strict.flags), tmp_path / "lib")
     use_kernel_library(ext, archive, src, kernel_runtime_libraries(src, strict.compiler))
     sdfg.expand_library_nodes()
@@ -512,9 +516,8 @@ def run_scaled_by_cell_on_device(folder: str) -> ScaledRun:
 
 @pytest.mark.gpu
 def test_the_program_hands_a_length_one_device_array_to_the_gpu_kernel_as_a_device_pointer(tmp_path: Path) -> None:
-    """The program calls the linked GPU kernel with ``alpha`` still in device memory. A host address in that
-    slot reads garbage or faults, so the program's output is compared with NumPy, in a spawned interpreter: a CUDA
-    context made by an earlier test of this process does not survive a fork."""
+    """A host address for ``alpha`` would read garbage, so the output is compared with NumPy. It runs spawned: a CUDA
+    context does not survive a fork."""
     result = run_spawned(run_scaled_by_cell_on_device, str(tmp_path), ScaledRun)
 
     assert isinstance(result, ScaledRun), result
@@ -564,7 +567,7 @@ def test_the_gpu_kernel_link_passes_as_needed_before_its_device_runtime(
 ) -> None:
     _, ext, boundary = gpu_lowered_kernel(vadd)
     src = schedule_kernel(ext, boundary, tmp_path / "gen")
-    strict = next(v for v in device_variants("gpu") if v.fp_mode == "strict-ieee")
+    strict = next(v for v in device_variants(Device.GPU) if v.fp_mode == "strict-ieee")
     commands = recorded_links(monkeypatch)
 
     archive = build_kernel_library(src, strict.compiler, list(strict.flags), tmp_path / "lib")
@@ -588,13 +591,15 @@ from hpcagent_bench.harness.timer_audit import refused_imports
 from helpers import extern_declaration_and_call
 
 from dace.codegen.common import get_gpu_backend
-from tactics.build.toolchain import discover_cuda_toolchains, discover_hip_toolchains
+from tactics.build.toolchain import Backend, discover_device_toolchains
 from tactics.corpus.translate import prepare
-from tactics.stages.kernel import build_kernel_library, schedule_kernel, validate_kernel
+from tactics.answer_models import Device
+from tactics.stages.kernel import (build_kernel_library, schedule_kernel)
+from helpers import validate_kernel
 from tactics.stages.canonicalize import Targets, canonicalize
 from tactics.stages.placement import default_devices, insert_copies
 from tactics.stages.canonicalize import fuse_and_finish
-from tactics.stages.scopes import lower_nests_to_external_call
+from helpers import lower_nests_to_external_call
 from tactics.stages.variants import device_variants
 
 N = dace.symbol("N")
@@ -609,28 +614,27 @@ def vadd(b: dace.float64[N], c: dace.float64[N], a: dace.float64[N]):
 if __name__ == "__main__":
     out = Path(sys.argv[1])
     if get_gpu_backend() == "hip":
-        runtime = ctypes.CDLL(os.path.join(discover_hip_toolchains()[0].runtime_dir, "libamdhip64.so"))
+        runtime = ctypes.CDLL(os.path.join(discover_device_toolchains(Backend.HIP)[0].runtime_dir, "libamdhip64.so"))
         status = runtime.hipFree(ctypes.c_void_p(0))
     else:
-        runtime = ctypes.CDLL(os.path.join(discover_cuda_toolchains()[0].cudart_dir, "libcudart.so"))
+        runtime = ctypes.CDLL(os.path.join(discover_device_toolchains(Backend.CUDA)[0].runtime_dir, "libcudart.so"))
         status = runtime.cudaFree(ctypes.c_void_p(0))
     sdfg = vadd.to_sdfg(simplify=True)
     canonicalize(sdfg, Targets(gpu=True))
     fuse_and_finish(sdfg, Targets(gpu=True))
     ((ext, boundary),) = lower_nests_to_external_call(sdfg)
     insert_copies(sdfg, default_devices(sdfg, Targets(gpu=True)))
-    strict = next(v for v in device_variants("gpu") if v.fp_mode == "strict-ieee")
+    strict = next(v for v in device_variants(Device.GPU) if v.fp_mode == "strict-ieee")
     src = schedule_kernel(ext, boundary, out / "gen")
     archive = build_kernel_library(src, strict.compiler, list(strict.flags), out / "lib")
     verdict = validate_kernel(archive, src, prepare(boundary, ext.name), {"N": 1037}, reps=2)
-    print(json.dumps({"init_status": status, "error": verdict.error, "ok": verdict.ok, "maxdiff": verdict.maxdiff}))
+    print(json.dumps({"init_status": status, "error": verdict.error, "ok": verdict.ok, "md_rel": verdict.md_rel}))
 """
 
 
 @pytest.mark.gpu
 def test_a_gpu_kernel_measures_correctly_after_its_process_created_a_device_context(tmp_path: Path) -> None:
-    """A device context does not survive fork, so the measurement must not run in a child forked from a process
-    that already used the GPU. A fresh interpreter keeps this test's context out of the rest of the suite."""
+    """A device context does not survive a fork, so the measurement must not fork from a process that used the GPU."""
     script = tmp_path / "device_initialized_parent.py"
     script.write_text(DEVICE_INITIALIZED_PARENT)
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(REPO_ROOT), *sys.path])}
@@ -641,7 +645,7 @@ def test_a_gpu_kernel_measures_correctly_after_its_process_created_a_device_cont
 
     assert run.returncode == 0, run.stderr[-3000:]
     report = json.loads(run.stdout.strip().splitlines()[-1])
-    assert report == {"init_status": 0, "error": "", "ok": True, "maxdiff": 0.0}
+    assert report == {"init_status": 0, "error": "", "ok": True, "md_rel": 0.0}
 
 
 def test_a_cpu_kernel_is_one_unit(tmp_path: Path) -> None:
@@ -670,12 +674,12 @@ def test_the_cuda_archive_compiles_every_unit_into_one_library(tmp_path: Path, m
     commands: list[list[str]] = []
     linked: list[list[Path]] = []
     monkeypatch.setattr(build_sdfg, "run", commands.append)
-    monkeypatch.setattr(build_sdfg, "cudart_dir", lambda nvcc: tmp_path)
-    monkeypatch.setattr(build_sdfg, "cudart_link_flags", lambda directory: [])
+    monkeypatch.setattr(build_sdfg, "device_link_flags", lambda backend, compiler: [])
     monkeypatch.setattr(build_sdfg, "archive_and_link", lambda objs, *rest: linked.append(list(objs)))
     units = [tmp_path / "k.cu", tmp_path / "k_device.cu"]
 
-    build_sdfg.build_cuda_archive(units, tmp_path / "out" / "libk.a", tmp_path / "out" / "libk.so", "nvcc", ["-O2"], [])
+    archive, shared = tmp_path / "out" / "libk.a", tmp_path / "out" / "libk.so"
+    build_sdfg.build_device_archive(units, archive, shared, "nvcc", ["-O2"], [], toolchain.Backend.CUDA)
 
     assert [cmd[cmd.index("-c") + 1] for cmd in commands] == [str(u) for u in units]
     assert linked == [[tmp_path / "out" / "k.o", tmp_path / "out" / "k_device.o"]]
@@ -722,3 +726,259 @@ def test_a_scatter_checks_tag_scratch_is_not_graded(nested: bool) -> None:
     oracle = {"flag": np.zeros(1, dtype=np.int64), "owner": np.zeros(4, dtype=np.int64)}
     probe = checked_probe(boundary, workload, workload, oracle)
     assert list(probe.expected.outputs) == ["flag"]
+
+
+def make_source(tmp_path: Path) -> KernelSource:
+    """A CPU kernel source whose boundary names one array; the tests stub out every build and call."""
+    unit = tmp_path / "k.cpp"
+    unit.write_text("void k(double *a) { (void)a; }\n")
+    boundary = Boundary(
+        inputs=["a"],
+        outputs=["a"],
+        symbols=[],
+        nsdfg_node=None,
+        state=None,
+        standalone_sdfg=dace.SDFG("cleanup_probe"),
+    )
+    return KernelSource(name="k", unit=unit, abi_order=["a"], boundary=boundary, device=Device.CPU)
+
+
+def make_probe() -> Probe:
+    """A probe checked at smaller sizes than its timed sizes, with an empty oracle the stubbed measures ignore."""
+    return Probe(timed=Workload(inputs={}, sizes={}), checked=Workload(inputs={}, sizes={}), oracle={})
+
+
+def stub_form(
+    measure: Callable[
+        [Path, KernelSource, dict[str, np.ndarray], Expected | None, Mapping[str, SymbolValue], int],
+        KernelNumbers | Failure,
+    ],
+) -> KernelForm:
+    """A kernel form that only measures, with ``measure``."""
+    return KernelForm(
+        language="c",
+        suffix=".c",
+        schedule=lambda boundary: boundary.standalone_sdfg,
+        build=lambda units, compiler, flags, archive, link, includes: None,
+        measure=measure,
+        runtime=lambda compiler: [],
+    )
+
+
+# Reproducer: a timeout in the timed phase discarded a successful checked comparison (kernel.py measure_kernel)
+def test_timed_failure_keeps_checked_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[Expected | None] = []
+
+    def fake_measure(
+        shared: Path,
+        src: KernelSource,
+        inputs: dict[str, np.ndarray],
+        expected: Expected | None,
+        sizes: Mapping[str, SymbolValue],
+        reps: int,
+    ) -> KernelNumbers | Failure:
+        seen.append(expected)
+        if len(seen) == 1:
+            return KernelNumbers(md_rel=0.125, within=True, time_us=5.0)
+        return Failure(error="timeout after 900s (runaway kernel)")
+
+    monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: stub_form(fake_measure))
+    verdict = measure_kernel(tmp_path / "libk.a", make_source(tmp_path), make_probe(), 1, FpMode.STRICT_IEEE)
+    assert verdict.error == "timeout after 900s (runaway kernel)"
+    assert verdict.md_rel == 0.125
+    assert verdict.within
+    assert verdict.time_us == float("inf")
+
+
+# Reproducer: a SIGKILL in the timed phase lost the checked verdict's md_rel/within (kernel.py measure_kernel)
+def test_timed_kill_keeps_checked_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[Expected | None] = []
+
+    def fake_measure(
+        shared: Path,
+        src: KernelSource,
+        inputs: dict[str, np.ndarray],
+        expected: Expected | None,
+        sizes: Mapping[str, SymbolValue],
+        reps: int,
+    ) -> KernelNumbers | Failure:
+        seen.append(expected)
+        if len(seen) == 1:
+            return KernelNumbers(md_rel=0.125, within=True, time_us=5.0)
+        return Failure(error="crashed (signal 9)", signal=signal.SIGKILL)
+
+    monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: stub_form(fake_measure))
+    verdict = measure_kernel(tmp_path / "libk.a", make_source(tmp_path), make_probe(), 1, FpMode.STRICT_IEEE)
+    assert verdict.unchecked == KILLED_REASON
+    assert not verdict.error
+    assert verdict.md_rel == 0.125
+    assert verdict.within
+
+
+# Reproducer: measure_on_gpu downloaded every output even with nothing to grade (kernel.py measure_on_gpu)
+def test_gpu_timing_without_comparison_downloads_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(kernel_stage, "raw_signature", lambda text, symbol: "void k(void)")
+    captured: list[DeviceCall] = []
+
+    def fake_spawned(
+        target: object, payload: DeviceCall, result: object, timeout: float | None = None, gpu: bool = False
+    ) -> DeviceResult | Failure:
+        captured.append(payload)
+        return DeviceResult(time_us=1.0)
+
+    monkeypatch.setattr(kernel_stage, "run_spawned", fake_spawned)
+    result = measure_on_gpu(tmp_path / "libk.so", make_source(tmp_path), {"a": np.zeros(4)}, None, {}, 1)
+    assert isinstance(result, KernelNumbers)
+    assert result.time_us == 1.0
+    assert captured[0].output_names == []
+
+
+def test_gpu_comparison_still_downloads_outputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(kernel_stage, "raw_signature", lambda text, symbol: "void k(void)")
+    captured: list[DeviceCall] = []
+
+    def fake_spawned(
+        target: object, payload: DeviceCall, result: object, timeout: float | None = None, gpu: bool = False
+    ) -> DeviceResult | Failure:
+        captured.append(payload)
+        np.save(payload.output_files["a"], np.zeros(4), allow_pickle=False)
+        return DeviceResult(time_us=1.0)
+
+    monkeypatch.setattr(kernel_stage, "run_spawned", fake_spawned)
+    expected = Expected(outputs={"a": np.zeros(4)}, lengths={})
+    result = measure_on_gpu(tmp_path / "libk.so", make_source(tmp_path), {"a": np.zeros(4)}, expected, {}, 1)
+    assert isinstance(result, KernelNumbers)
+    assert captured[0].output_names == ["a"]
+
+
+# Reproducer: one kernel form per backend for builds and runtimes (stages review, kernel.py).
+def test_each_backend_builds_and_links_through_its_one_form() -> None:
+    forms = {"cpu": CPU_FORM, **{backend.value: form for backend, form in GPU_FORMS.items()}}
+    assert {name: (form.build, form.runtime) for name, form in forms.items()} == {
+        "cpu": (build_cpu_library, cpu_runtime_libraries),
+        "cuda": (build_cuda_library, cuda_runtime_libraries),
+        "hip": (build_hip_library, hip_runtime_libraries),
+    }
+
+
+def oracle_boundary() -> Boundary:
+    sdfg = dace.SDFG("nosyms")
+    sdfg.add_array("a", [4], dace.float64)
+    sdfg.add_array("o", [4], dace.float64)
+    return Boundary(inputs=["a"], outputs=["o"], symbols=["n"], nsdfg_node=None, state=None, standalone_sdfg=sdfg)
+
+
+def oracle_prep(source: str) -> Prepared:
+    return Prepared(name="k", numpy_source=source, args=("a", "o"))
+
+
+def counting_oracle(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[dict[str, int]]:
+    calls: list[dict[str, int]] = []
+
+    def oracle(
+        prep: object, boundary: Boundary, inputs: dict[str, np.ndarray], sizes: Any, timeout: float
+    ) -> tuple[dict[str, np.ndarray], float]:
+        calls.append(dict(sizes))
+        return ({"o": np.zeros(4)}, seconds)
+
+    monkeypatch.setattr(kernel_stage, "bounded_oracle", oracle)
+    monkeypatch.setattr(kernel_stage, "make_inputs", lambda boundary, sizes, seed=0, bench=(): {})
+    return calls
+
+
+# Reproducer: the oracle regex missed while(True): (stages review, kernel.py).
+def test_bounded_probe_sees_a_while_loop_without_a_space(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = counting_oracle(monkeypatch, 1.0)
+    source = "def k(a, o):\n    while(True):\n        break\n    o[:] = a"
+
+    probe = bounded_probe(oracle_prep(source), oracle_boundary(), {"n": 100}, {"n": 4}, full=True)
+
+    assert len(calls) == 1, "a loop scales from the first run; the full size is not tried"
+    assert probe.checked.sizes == {"n": 4}
+
+
+# Reproducer: an empty symbol intersection scaled by a prod of nothing (stages review, kernel.py).
+def test_bounded_probe_skips_the_full_size_oracle_without_a_scaling_symbol(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = counting_oracle(monkeypatch, 0.001)
+    boundary = oracle_boundary()
+    boundary = Boundary(
+        inputs=boundary.inputs,
+        outputs=boundary.outputs,
+        symbols=[],
+        nsdfg_node=None,
+        state=None,
+        standalone_sdfg=boundary.standalone_sdfg,
+    )
+    source = "def k(a, o):\n    for i in range(64):\n        o[i] = a[i]"
+
+    probe = bounded_probe(oracle_prep(source), boundary, {"n": 64}, {"n": 4}, full=True)
+
+    assert len(calls) == 1, "with no shared symbol the scale is meaningless; the full size is not tried"
+    assert probe.checked.sizes == {"n": 4}
+
+
+# Reproducer (never remove): an oracle out of time at the check sizes repaid its whole budget on every retry
+# (tactics/stages/kernel.py bounded_probe, spcl/tactics#136).
+def test_a_check_size_oracle_failure_is_not_repaid(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, int]] = []
+
+    def oracle(prep: object, boundary: Boundary, inputs: dict[str, np.ndarray], sizes: Any, timeout: float) -> Failure:
+        calls.append(dict(sizes))
+        return Failure(error="oracle timed out")
+
+    monkeypatch.setattr(kernel_stage, "bounded_oracle", oracle)
+    monkeypatch.setattr(kernel_stage, "make_inputs", lambda boundary, sizes, seed=0, bench=(): {})
+    prep, boundary = oracle_prep("def k(a, o):\n    o[:] = a"), oracle_boundary()
+
+    first = bounded_probe(prep, boundary, {"n": 100}, {"n": 4}, full=True)
+    second = bounded_probe(prep, boundary, {"n": 100}, {"n": 4}, full=False, known_failure=first.unchecked)
+
+    assert len(calls) == 1, "the retry spends no oracle budget on an oracle that already failed at check sizes"
+    assert first.unchecked and second.unchecked == first.unchecked and second.oracle == {}
+    verdict = measure_kernel(Path("never-built.a"), cast("KernelSource", None), second, 1, FpMode.STRICT_IEEE)
+    assert verdict.unchecked == first.unchecked and not verdict.ok, "the kernel stays unchecked, never correct"
+
+
+def counting_form(calls: list[dict[str, int]]) -> KernelForm:
+    def measure(
+        shared: Path,
+        src: KernelSource,
+        inputs: dict[str, np.ndarray],
+        expected: Expected | None,
+        sizes: Any,
+        reps: int,
+    ) -> KernelNumbers | Failure:
+        calls.append(dict(sizes))
+        if expected is None:
+            return Failure(error="timed blew up")
+        return KernelNumbers(md_rel=0.0, within=True, time_us=1.0)
+
+    return KernelForm(
+        language="c",
+        suffix=".c",
+        schedule=lambda boundary: boundary.standalone_sdfg,
+        build=lambda *args: None,
+        measure=measure,
+        runtime=lambda compiler: [],
+    )
+
+
+def kernel_probe_source() -> tuple[KernelSource, Probe]:
+    sdfg = dace.SDFG("k")
+    boundary = Boundary(inputs=[], outputs=[], symbols=[], nsdfg_node=None, state=None, standalone_sdfg=sdfg)
+    src = KernelSource(name="k", unit=Path("k.cpp"), abi_order=[], boundary=boundary, device=Device.CPU)
+    workload = Workload(inputs={}, sizes={"n": 4})
+    return src, Probe(timed=workload, checked=workload, oracle={})
+
+
+# Reproducer: the timed probe was skipped by identity, not by sizes (stages review, kernel.py).
+def test_measure_kernel_skips_the_timed_run_at_the_checked_sizes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[dict[str, int]] = []
+    monkeypatch.setattr(kernel_stage, "kernel_form", lambda device: counting_form(calls))
+    src, same = kernel_probe_source()
+
+    verdict = measure_kernel(tmp_path / "libk.a", src, same, 1, FpMode.STRICT_IEEE)
+
+    assert verdict.ok and len(calls) == 1

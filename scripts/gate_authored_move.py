@@ -17,11 +17,12 @@ import tempfile
 from typing import Literal
 
 import pydantic
+from hpcagent_bench.plugin_api import ReferenceUnavailable
 
-from tactics.build.grading import DEFAULT_DATATYPE
-from tactics.corpus.bench import iter_dace_kernels
+from tactics.bench_data import Setup
+from tactics.corpus.bench import CORPUS_DATATYPE, iter_dace_kernels
 from tactics.paths import REPO_ROOT
-from tactics.server import Setup, start
+from tactics.server import start
 from tactics.stages.authored import CATALOGUE_ENV, load_move
 from tactics.stages.gate import GateReport, example_failures, site_failures
 from tactics.stages.requests import Example
@@ -45,8 +46,8 @@ class GateOutcome(pydantic.BaseModel):
     review: Literal["pending"] = "pending"
 
 
-#: The tests the suite step runs: the unit marker set of CI (``pyproject.toml``).
-SUITE_MARKERS = "not integration and not judge and not e2e and not cloudsc and not gpu and not vendor and not mpi"
+#: The tests the suite step runs: the marker expression of CI's unit job (``.github/workflows/ci.yml``).
+SUITE_MARKERS = "not integration and not judge and not bench_episodes and not cloudsc and not gpu and not vendor"
 #: Seconds a suite test may take before pytest-timeout stops it, as CI's unit job.
 SUITE_TIMEOUT = 900
 #: A catalogue kind is a folder name: lowercase, digits and hyphens only.
@@ -100,11 +101,12 @@ def main() -> None:
         try:
             report = GateReport(kind, example_failures(move, examples, work))
             for kernel in args.kernels or [k.short_name for k in iter_dace_kernels()]:
-                session, inputs, reference = start(
-                    Setup(kernel=kernel, preset=args.preset, datatype=DEFAULT_DATATYPE, gpu=False)
-                )
-                if reference is None:
-                    report.site_failures.append(f"{kernel}: the bench has no reference to check against")
+                try:
+                    session, inputs, reference = start(
+                        Setup(kernel=kernel, preset=args.preset, datatype=CORPUS_DATATYPE, gpu=False)
+                    )
+                except ReferenceUnavailable as err:
+                    report.site_failures.append(str(err))
                     continue
                 sites, failures = site_failures(session, kind, inputs, reference)
                 report.sites += sites

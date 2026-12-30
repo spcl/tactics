@@ -70,9 +70,9 @@ A move changes how the program runs and keeps what it computes. Each kind says w
 - **Narrowing index arrays**: `compress-indices` takes `containers`, read-only integer index arrays, and one `dtype`
   (`uint8`, `uint16`, `int8` or `int16`). A range check on the program's first call (the untimed warmup) picks a body
   reading them narrowed when every value fits, else the original body, and nothing aborts. The check runs again only
-  when an array's extent changes: an array of the same extent that holds new values later is not checked. Float and
-  other non-integer arrays are refused. `compress-indices-assumed` checks nothing and keeps one body, so a value that
-  does not fit wraps: it needs a `because` saying why none does.
+  when an array's extent changes, so the move assumes that the arrays hold the same values on every call: it needs a
+  `because` saying why they do. Float and other non-integer arrays are refused. `compress-indices-assumed` checks
+  nothing and keeps one body, so a value that does not fit wraps: it needs a `because` saying why none does.
 
 ## How to work
 

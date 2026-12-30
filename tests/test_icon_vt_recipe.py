@@ -7,24 +7,32 @@ array: it lifts temporaries and sets their lifetime with the storage moves inste
 
 from __future__ import annotations
 
+import copy
 from itertools import combinations, product
 
 import dace
 import networkx as nx
 import numpy as np
 import pytest
+from dace.sdfg.propagation import propagate_memlets_sdfg
 from dace.sdfg.state import ConditionalBlock, ControlFlowBlock, ControlFlowRegion, SDFGState
+from dace.transformation.interstate.sdfg_nesting import InlineSDFG
+from dace.transformation.passes.config_propagation import specialize_variant
+from dace.transformation.passes.finalize.finalize import finalize_for_target, offload_to_gpu
 from test_storage_moves import transient_in_a_doall_body
 
-from tactics import IconTarget, IconVtConfig, Session, apply_icon_vt_recipe, optimize_icon_vt_sdfg
+from tactics import IconVtConfig, Session, apply_icon_vt_recipe
+from tactics.answer_models import Device
+from tactics.bench_data import Setup, bench_draw
 from tactics.corpus.bench import corpus_kernel, preset_sizes
 from tactics.recipes.icon_vt import ICON_VT_FIXED_CONFIG, run_perfect_nests, run_storage_moves
-from tactics.server import Setup, bench_draw, started_session
-from tactics.session import Codegen
+from tactics.records import MoveStatus
+from tactics.server import started_session
+from tactics.session import Codegen, PlaceResult
+from tactics.stages.categories import MoveName
 from tactics.stages.compress_indices import compress_index_arrays
-from tactics.stages.moves import COMPRESS_INDICES, PROPAGATE_CONFIG, config_names
+from tactics.stages.moves import config_names
 from tactics.stages.placement import device_copies, edge_copies, library_copies
-from tactics.stages.storage import LIFT_TRANSIENT, SET_LIFETIME
 from tactics.wire import Stage
 
 N = dace.symbol("N")
@@ -54,34 +62,10 @@ def icon_vt_mini(
                 out[k, e] = tmp[k, e]
 
 
-def test_optimize_icon_vt_sdfg_runs_config_prop_and_tiling_end_to_end_and_casts_no_array() -> None:
-    sdfg = icon_vt_mini.to_sdfg(simplify=True)
-    dtypes_before = {name: desc.dtype for name, desc in sdfg.arrays.items() if not desc.transient}
-    cfg = IconVtConfig(target=IconTarget.CPU, config_values={"lvn_only": 0}, tile_sizes=(16,))
-
-    optimized, report = optimize_icon_vt_sdfg(sdfg, cfg)
-
-    assert {"config-prop", "parallelize-and-fuse", "tile"} <= set(report.applied())
-    kept = {name: desc.dtype for name, desc in optimized.arrays.items() if name in dtypes_before}
-    assert kept == {name: dtypes_before[name] for name in kept} and "edge_idx" in kept
-    assert not [name for name in optimized.arrays if name not in sdfg.arrays and not optimized.arrays[name].transient]
-    nlev, nproma = 8, 64
-    rng = np.random.default_rng(0)
-    vn = rng.standard_normal((nlev, nproma))
-    vt = rng.standard_normal((nlev, nproma))
-    edge_idx = rng.integers(0, nproma, size=nproma, dtype=np.int32)
-    out = np.zeros((nlev, nproma), dtype=np.float64)
-
-    compiled = optimized.compile()
-    compiled(vn=vn, vt=vt, edge_idx=edge_idx, out=out, lvn_only=np.int32(0), NLEV=nlev, NPROMA=nproma)
-    expected = vn[:, edge_idx] * 0.5 + vt
-    np.testing.assert_allclose(out, expected)
-
-
 def test_apply_icon_vt_recipe_drives_session_moves_and_compresses_no_index() -> None:
     sdfg = icon_vt_mini.to_sdfg(simplify=True)
     session = Session(sdfg, sizes={"NLEV": 8, "NPROMA": 64})
-    cfg = IconVtConfig(target=IconTarget.CPU, config_values={"lvn_only": 0}, tile_sizes=(16,))
+    cfg = IconVtConfig(target=Device.CPU, config_values={"lvn_only": 0}, tile_sizes=(16,))
 
     report = apply_icon_vt_recipe(session, cfg)
 
@@ -90,8 +74,18 @@ def test_apply_icon_vt_recipe_drives_session_moves_and_compresses_no_index() -> 
     assert "lift-transients" in [step.name for step in report.steps]
     assert "compress-indices" not in [step.name for step in report.steps]
     assert any(move.kind == "propagate-config" for move in session.applied)
-    assert not [move for move in session.applied if move.kind == COMPRESS_INDICES]
+    assert not [move for move in session.applied if move.kind == MoveName.COMPRESS_INDICES]
     assert session.kernels()
+
+
+# Reproducer (never remove): the recipe reported a refused placement as "skipped" and returned normally.
+def test_the_recipe_raises_when_the_session_refuses_the_placement(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = Session(icon_vt_mini.to_sdfg(simplify=True), sizes={"NLEV": 8, "NPROMA": 64})
+    refused = PlaceResult(status=MoveStatus.ILLEGAL, reason="no such device")
+    monkeypatch.setattr(Session, "place", lambda self: refused)
+
+    with pytest.raises(RuntimeError, match="placement did not apply: no such device"):
+        apply_icon_vt_recipe(session, IconVtConfig(target=Device.CPU))
 
 
 def test_the_recipe_lifts_a_body_temporary_and_keeps_it_across_calls_with_the_storage_moves() -> None:
@@ -100,7 +94,7 @@ def test_the_recipe_lifts_a_body_temporary_and_keeps_it_across_calls_with_the_st
     steps = run_storage_moves(session, persistent=True)
 
     assert [(step.name, step.status) for step in steps] == [("lift-transients", "applied"), ("set-lifetime", "applied")]
-    assert [move.kind for move in session.applied] == [LIFT_TRANSIENT, SET_LIFETIME]
+    assert [move.kind for move in session.applied] == [MoveName.LIFT_TRANSIENT, MoveName.SET_LIFETIME]
     assert session.sdfg.arrays["tmp"].lifetime == dace.AllocationLifetime.Persistent
 
 
@@ -157,25 +151,27 @@ def test_the_recipe_lifts_all_twelve_body_temporaries_of_the_bench_vt_kernel() -
     session = Session(kernel.to_sdfg(), sizes=preset_sizes(kernel, "S"))
     names = config_names(session.sdfg)
     config = {name: [value] for name, value in {"istep": 1, "lvn_only": 0, "ldeepatmo": 0}.items() if name in names}
-    session.apply_move(PROPAGATE_CONFIG, (), config_values=config)
+    session.apply_move(MoveName.PROPAGATE_CONFIG, (), config_values=config)
     session.run_defaults(Stage.MOVES)
-    listed = session.list_moves(LIFT_TRANSIENT)
+    listed = session.list_moves(MoveName.LIFT_TRANSIENT)
 
     run_storage_moves(session, persistent=False)
 
     assert len(listed) == 12
-    assert len([move for move in session.applied if move.kind == LIFT_TRANSIENT]) == 12
-    assert session.list_moves(LIFT_TRANSIENT) == []
+    assert len([move for move in session.applied if move.kind == MoveName.LIFT_TRANSIENT]) == 12
+    assert session.list_moves(MoveName.LIFT_TRANSIENT) == []
     session.sdfg.validate()
 
 
 # Reproducer (never remove): prepend_convert_state passed region.sdfg=None after deepcopy on GPU-offloaded SDFGs (ault job 937207).
-def test_optimize_icon_vt_sdfg_gpu_target_attaches_sdfg_before_convert_state() -> None:
-    sdfg = icon_vt_mini.to_sdfg(simplify=True)
-    cfg = IconVtConfig(target=IconTarget.GPU, config_values={"lvn_only": 0})
-    optimized, report = optimize_icon_vt_sdfg(sdfg, cfg)
-    assert {"config-prop", "gpu-offload"} <= set(report.applied())
-    # the recipe casts no array: the compress-indices move on the offloaded copy is what reached prepend_convert_state
+def test_an_index_of_an_offloaded_copy_is_compressed() -> None:
+    optimized = copy.deepcopy(icon_vt_mini.to_sdfg(simplify=True))
+    specialize_variant(optimized, {"lvn_only": 0})
+    propagate_memlets_sdfg(optimized)
+    optimized.apply_transformations_repeated(InlineSDFG)
+    optimized.simplify(skip=["ArrayElimination"])
+    offload_to_gpu(optimized)
+    finalize_for_target(optimized, "gpu", validate=True)
     name = next(name for name in optimized.arrays if name.endswith("edge_idx"))
 
     count = compress_index_arrays(optimized, (name,), dace.uint16)
@@ -183,6 +179,15 @@ def test_optimize_icon_vt_sdfg_gpu_target_attaches_sdfg_before_convert_state() -
     assert count == 1
     assert any(name.endswith("edge_idx_uint16") for name in optimized.arrays)
     optimized.validate()
+
+
+@pytest.fixture(scope="module")
+def bench_vt() -> Session:
+    """The bench's ICON VT as an episode for the GPU starts on it, started once: the start takes minutes. A test works
+    on a ``trial()`` of it, and the tests share an xdist group so that one worker runs them all."""
+    return started_session(
+        Setup(kernel="icon_velocity_tendencies", preset="S", datatype="float64", gpu=True), codegen=Codegen.FIRST
+    )
 
 
 def exclusive(one: SDFGState, other: SDFGState) -> bool:
@@ -226,15 +231,16 @@ def round_trips(copies: list[tuple[str, str]], storage: dict[str, dace.data.Data
 
 @pytest.mark.integration
 @pytest.mark.timeout(1800)
-def test_the_bench_vt_kernel_runs_on_the_gpu_and_sends_only_a_one_element_array_back_mid_program() -> None:
+@pytest.mark.xdist_group("bench_vt")
+def test_the_bench_vt_kernel_runs_on_the_gpu_and_sends_only_a_one_element_array_back_mid_program(
+    bench_vt: Session,
+) -> None:
     # Owner ruling (2026-12-16): ICON VT runs fully on the GPU, as its OpenACC version does; only a length-1 array is
     # copied back to the host. Static: every kernel is rendered for the GPU, nothing is compiled or run.
-    session = started_session(
-        Setup(kernel="icon_velocity_tendencies", preset="S", datatype="float64", gpu=True), codegen=Codegen.FIRST
-    )
+    session = bench_vt.trial()
     names = config_names(session.sdfg)
     fixed = {**ICON_VT_FIXED_CONFIG, "istep": 1, "lvn_only": 0}
-    session.apply_move(PROPAGATE_CONFIG, (), config_values={n: [v] for n, v in fixed.items() if n in names})
+    session.apply_move(MoveName.PROPAGATE_CONFIG, (), config_values={n: [v] for n, v in fixed.items() if n in names})
     session.run_defaults(Stage.MOVES)
     session.default_scopes()
     session.finalize_scope()
@@ -255,10 +261,9 @@ def test_the_bench_vt_kernel_runs_on_the_gpu_and_sends_only_a_one_element_array_
 # thread per level, each running 94752 cells: 1332 ms at preset L against 0.7 ms at S.
 @pytest.mark.integration
 @pytest.mark.timeout(1800)
-def test_the_recipe_leaves_no_kernel_of_the_bench_vt_that_loops_over_the_cells_in_one_thread() -> None:
-    session = started_session(
-        Setup(kernel="icon_velocity_tendencies", preset="S", datatype="float64", gpu=True), codegen=Codegen.FIRST
-    )
+@pytest.mark.xdist_group("bench_vt")
+def test_the_recipe_leaves_no_kernel_of_the_bench_vt_that_loops_over_the_cells_in_one_thread(bench_vt: Session) -> None:
+    session = bench_vt.trial()
 
     run_perfect_nests(session)
 
@@ -305,17 +310,16 @@ def fills_not_before_their_reduction(sdfg: dace.SDFG) -> list[str]:
 
 # Reproducer (never remove): hoist-invariant-guard pruned an output nothing wrote, and with it the only path from the
 # fill of levelmask to the OR into it. The fill ran last, so the extra diffusion of clipped levels never ran. The bench
-# sets lextra_diffu to 0, which switches that diffusion off, so the values did not show it.
+# had lextra_diffu at 0 in every configuration, which switches that diffusion off, so the values did not show it.
 @pytest.mark.integration
 @pytest.mark.timeout(1800)
-def test_the_recipe_keeps_every_fill_of_the_bench_vt_before_the_reduction_into_it() -> None:
-    session = started_session(
-        Setup(kernel="icon_velocity_tendencies", preset="S", datatype="float64", gpu=True), codegen=Codegen.FIRST
-    )
+@pytest.mark.xdist_group("bench_vt")
+def test_the_recipe_keeps_every_fill_of_the_bench_vt_before_the_reduction_into_it(bench_vt: Session) -> None:
+    session = bench_vt.trial()
     assert fills_not_before_their_reduction(session.sdfg) == []
 
     apply_icon_vt_recipe(
-        session, IconVtConfig(target=IconTarget.GPU, config_values={**ICON_VT_FIXED_CONFIG, "istep": 1, "lvn_only": 0})
+        session, IconVtConfig(target=Device.GPU, config_values={**ICON_VT_FIXED_CONFIG, "istep": 1, "lvn_only": 0})
     )
 
     assert any(e.data.wcr is not None for state in session.sdfg.states() for e in state.edges())

@@ -1,8 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The records of the answers an agent reads. The session builds them and the plugin's ``answers.py`` parses them back
-from the judge's JSON. The agent image has no Tactics and no DaCe, so this module and :mod:`.records` import only
-pydantic and the standard library, and the plugin folder holds a link to each."""
+"""The records of the answers an agent reads. The session builds them and the plugin's ``judge_answers.py`` parses them
+back from the judge's JSON."""
 
 import enum
 import warnings
@@ -10,25 +9,14 @@ from typing import Any, Literal
 
 import pydantic
 
-from .records import (
-    MoveOutcome,
-    MoveStatus,
-    Name,
-    Record,
-    Refusal,
-    RefusalOutcome,
-    UnclassedRefusal,
-    refusal_of,
-    spelled,
-)
+from tactics.records import MoveStatus, Name, Record, Refusal, UnclassedRefusal, refusal_of
 
 
 class Device(Name):
-    """The kind of hardware a move acts on. A session without a GPU target lists no ``gpu`` move."""
+    """Where a kernel runs."""
 
     CPU = "cpu"
     GPU = "gpu"
-    BOTH = "both"
 
 
 class Reach(Name):
@@ -40,8 +28,7 @@ class Reach(Name):
 
 
 class Legality(Name):
-    """Who answers for a move's validity: Tactics' legality check (DaCe's ``can_be_applied``, a dependence analysis or
-    a refusal rule) for every input, or a fact about the inputs the agent states and Tactics cannot check."""
+    """Who vouches for a move: a Tactics check for every input, or a fact about the inputs that the agent states."""
 
     CHECKED = "checked"
     ASSUMED = "assumed"
@@ -62,14 +49,15 @@ DEFAULT_ISA = "auto"
 
 
 class MoveKind(Record):
-    """One move kind as the agent is told it: the tree rows it takes in order, its arguments, its category, device,
-    reach, legality and inverse, the DaCe transformation it runs and what it does."""
+    """One move kind as the agent reads it: rows, arguments, category, device, reach, legality, inverse, transformation
+    and effect."""
 
     kind: str
     rows: tuple[str, ...]
     runs: str
     does: str
-    device: Device
+    #: A session without a GPU target lists no ``gpu`` move.
+    device: Device | Literal["both"]
     reach: Reach
     args: tuple[str, ...] = ()
     category: str | None = None
@@ -77,8 +65,8 @@ class MoveKind(Record):
     inverse: str | None = None
 
     def line(self) -> str:
-        """``kind(rows) args [category] device=<cpu|gpu> reach=<program|kernel> checked|assumed inverse=<kind>:
-        does``; a part the kind has none of is left out, and so is a device or reach of ``both``."""
+        """``kind(rows) args [category] device=... reach=... checked|assumed inverse=...: does``. Empty parts and
+        ``both`` are left out."""
         parts = [f"{self.kind}({','.join(self.rows)})", *self.args]
         if self.category:
             parts.append(f"[{self.category}]")
@@ -103,8 +91,8 @@ class Move(Record):
     lanes: tuple[int, ...] = ()
     #: For ``stage-loads-shared`` and ``set-schedule-gpu``, the thread block.
     block: tuple[int, ...] = ()
-    #: For ``set-library-implementation``, the implementation it sets, and the one the call has now. For
-    #: ``set-schedule-cpu``, ``current`` is the doall's schedule now (``dynamic,16 threads=8``).
+    #: For ``set-library-implementation``, the implementation it sets and the current one. For ``set-schedule-cpu``,
+    #: ``current`` is the schedule now.
     implementation: str | None = None
     current: str | None = None
     #: For ``unroll-for`` and ``unroll-doall``, the cap it was checked at. The agent may pass its own.
@@ -119,8 +107,8 @@ class Move(Record):
     value: int | float | None = None
     #: For ``early-exit``, the test the loop breaks on. Listed without one, the agent passes it.
     condition: str | None = None
-    #: For ``exit-on-convergence``, how far an element may still move (``None``: not at all), and how many iterations
-    #: pass per comparison. ``containers`` names what it watches, empty for everything the loop carries.
+    #: For ``exit-on-convergence``, the allowed change (``None``: none) and the iterations per comparison.
+    #: ``containers`` empty means every carried array.
     tolerance: float | None = None
     every: int = 1
     #: For ``relayout``, the operation it applies. Listed with :func:`~tactics.stages.layout.transposes`.
@@ -136,8 +124,7 @@ class Move(Record):
     schedule: str | None = None
     chunk: int | None = None
     threads: int | None = None
-    #: For ``sink-invariant-code``, the temporary whose statements sink. For ``change-precision``, the array. For
-    #: ``lift-transient``, ``privatize-transient`` and ``set-lifetime``, the temporary.
+    #: The temporary or array the move acts on, for example the one whose statements sink.
     container: str | None = None
     #: For ``set-fp-mode``, the floating-point mode every kernel is built in.
     fp_mode: str | None = None
@@ -156,20 +143,22 @@ class Move(Record):
 class MoveResult(Record):
     """What a labeled call did. ``reason`` names what ran once ``applied``, else why nothing changed."""
 
-    status: MoveOutcome
+    status: MoveStatus
     kind: str
     labels: tuple[str, ...]
     reason: str
     #: The kernel whose body the move rewrote. ``None`` for the program.
     scope: str | None = None
     #: Why nothing changed, as a class (:class:`~tactics.records.Refusal`). ``None`` once ``applied``.
-    refusal: RefusalOutcome | None = None
+    refusal: Refusal | None = None
     #: Whether the move was applied with ``force``, past a check that refused it.
     forced: bool = False
     #: Who answers for an applied move: ``checked`` or ``assumed``, never ``either``. ``None`` once refused.
     legality: Legality | None = None
     #: What the agent should know about an applied move. ``None`` without anything to say.
     warning: str | None = None
+    #: The move as it was called, on :attr:`Session.applied <tactics.session.Session.applied>` alone: no answer has it.
+    move: Move | None = pydantic.Field(default=None, exclude=True, repr=False)
     #: After an applied move, the subtree it rewrote (or the whole tree when the change reaches the top level).
     tree: str = ""
 
@@ -177,11 +166,7 @@ class MoveResult(Record):
     @classmethod
     def classed(cls, data: Any) -> Any:
         """A refused result takes the class its reason carries, unless one is given."""
-        if (
-            not isinstance(data, dict)
-            or data.get("status") in (MoveStatus.APPLIED, spelled(MoveStatus.APPLIED))
-            or data.get("refusal") is not None
-        ):
+        if not isinstance(data, dict) or data.get("status") == MoveStatus.APPLIED or data.get("refusal") is not None:
             return data
         refusal = refusal_of(data.get("reason", ""))
         if refusal is Refusal.OTHER:
@@ -190,7 +175,7 @@ class MoveResult(Record):
 
 
 class TunedValueStatus(enum.StrEnum):
-    """What a tried size of :meth:`~tactics.session.Session.tune_move` came to, as words of the answer."""
+    """What a tried size of :func:`~tactics.tune.tune_move` came to, as words of the answer."""
 
     NOW = "now"
     MEASURED = "measured"
@@ -204,9 +189,8 @@ class TunedValueStatus(enum.StrEnum):
 
 
 class TunedValue(Record):
-    """One value :meth:`~tactics.session.Session.tune_move` tried: the program's time with the move at it, or why it did
-    not apply. ``sizes`` are the move's sizes argument (tile sizes, lanes or a block). Empty: the program as it
-    stands."""
+    """One value that :func:`~tactics.tune.tune_move` tried: the time, or why it failed. Empty ``sizes``: the program as
+    it stands."""
 
     sizes: tuple[int, ...] = ()
     status: TunedValueStatus
@@ -216,7 +200,7 @@ class TunedValue(Record):
 
 
 class TuneResult(Record):
-    """What :meth:`~tactics.session.Session.tune_move` measured. The value marked ``kept`` is applied. With none, the
+    """What :func:`~tactics.tune.tune_move` measured. The value marked ``kept`` is applied. With none, the
     program is as it was before the call."""
 
     kind: str
@@ -226,35 +210,52 @@ class TuneResult(Record):
     tree: str = ""
 
 
-class BatchResult(Record):
-    """What ``apply_moves`` did: every move ``applied``, checked as ``verify`` asked, or ``refused``, the program as
-    before the batch. A refusal names the move (``failed_at``, from 0), the substep that failed (``apply``: the move
-    was refused. ``check``: the program it left computes wrong, or does not build or run, at the small check sizes) and
-    why. A contract refusal (``ValueError``, ``InvalidSDFGError``) and a failed build or run (``RuntimeError``) of a
-    move or check are refused. Any other exception rolls the batch back and propagates to the caller.
-    ``unchecked`` says why no numerical check ran (verify none or no reference)."""
+class BatchStatus(Name):
+    """What a batch of moves did: all of them applied, or none."""
 
-    status: Literal["applied", "refused"]
+    APPLIED = "applied"
+    REFUSED = "refused"
+
+
+class BatchSubstep(Name):
+    """The step of a batch that failed: applying a move, or checking the program it left."""
+
+    APPLY = "apply"
+    CHECK = "check"
+
+
+class BatchResult(Record):
+    """The result of ``apply_moves``: all ``applied``, or ``refused`` with the program unchanged. A refusal names
+    ``failed_at`` (from 0), the substep (``apply`` or ``check``) and why. ``ValueError``, ``InvalidSDFGError`` and
+    ``RuntimeError`` refuse the batch. Other exceptions roll it back and propagate. ``unchecked`` says why no check ran.
+    """
+
+    status: BatchStatus
     results: tuple[MoveResult, ...] = ()
     failed_at: int | None = None
-    substep: Literal["apply", "check"] | None = None
+    substep: BatchSubstep | None = None
     reason: str = ""
     unchecked: str = ""
-    #: Why the batch changed nothing, as the refused move's class (:class:`~tactics.records.Refusal`). ``None`` once
-    #: ``applied``, and for a program found wrong by the check, which no class names.
-    refusal: RefusalOutcome | None = None
+    #: The refusal class of the refused move. ``None`` once ``applied`` or for a wrong program.
+    refusal: Refusal | None = None
     #: Whether a move of the batch was applied with ``force``, past a check that refused it.
     forced: bool = False
     #: After an applied batch, the subtree it rewrote (or the whole tree), as :attr:`MoveResult.tree`.
     tree: str = ""
 
 
-class PhaseStep(Record):
-    """What a phase tool did: ``moved`` into ``phase``, or ``refused`` with the reason and the phase unchanged. ``ran``
-    names the defaults of the phases passed on the way (each with what it reported). ``undone``, the phases taken
-    back."""
+class StepStatus(Name):
+    """Whether a phase tool moved the agent to another phase."""
 
-    status: Literal["moved", "refused"]
+    MOVED = "moved"
+    REFUSED = "refused"
+
+
+class PhaseStep(Record):
+    """The result of a phase tool: ``moved`` into ``phase``, or ``refused`` with the reason. ``ran`` names the defaults
+    run on the way, ``undone`` the phases taken back."""
+
+    status: StepStatus
     phase: str
     reason: str = ""
     ran: tuple[str, ...] = ()
@@ -264,8 +265,8 @@ class PhaseStep(Record):
 
 
 class Restored(Record):
-    """What ``performance`` did about a program slower than the fastest version it measured: ``rolled_back``
-    changes taken back to reach that version (0: out of reach of :data:`UNDO_DEPTH` rollbacks, nothing changed)."""
+    """The rollback of a program slower than the fastest one: the number of changes taken back. 0: out of reach of
+    :data:`UNDO_DEPTH`."""
 
     fastest_us: float
     now_us: float
@@ -273,11 +274,8 @@ class Restored(Record):
 
 
 class ProgramReport(Record):
-    """The whole program at the session's sizes: its time, and whether its outputs match the reference (``None``
-    without one. ``mismatched`` names the outputs that differ). ``error`` set when it did not build or run.
-    ``unchecked`` says why ``correct`` is ``None``: a time with it set is of a program nothing was compared against.
-    ``reference`` is where the reference outputs came from (empty when there was none). ``mismatch_detail`` is the
-    bench's account of each mismatched output (the error it measured), when the reference carries the bench's rule."""
+    """The whole program at session sizes: time and whether the outputs match (``None``: not checked, see
+    ``unchecked``). ``mismatched`` names wrong outputs, ``error`` a failed build or run."""
 
     time_us: float | None = None
     correct: bool | None = None
@@ -285,6 +283,8 @@ class ProgramReport(Record):
     error: str = ""
     unchecked: str = ""
     mismatch_detail: str = ""
+    #: The seconds the run had, when it ran past them. No answer has it.
+    timeout_s: float | None = pydantic.Field(default=None, exclude=True, repr=False)
 
 
 class TransferReport(Record):
@@ -297,8 +297,7 @@ class TransferReport(Record):
 
 
 class OffloadReport(Record):
-    #: Kernel -> ``cpu`` or ``gpu``.
-    devices: dict[str, str]
+    devices: dict[str, Device]
     #: ``None`` when the dependency analysis refuses the program.
     transfers: list[TransferReport] | None
     #: ``None`` when a transfer has no byte count: a total that counted it as 0 would under-report the traffic.
@@ -309,7 +308,7 @@ class KernelReport(Record):
     """One kernel against its oracle. ``correct`` is ``None`` when it cannot run alone (``error`` says why)."""
 
     name: str
-    device: str
+    device: Device
     correct: bool | None
     time_us: float | None
     share: float | None

@@ -8,6 +8,7 @@ import dace
 import pytest
 from helpers import chain, only_move, two_kernels
 
+from tactics.build.flags import FpMode
 from tactics.records import MoveStatus
 from tactics.server import answer, applied
 from tactics.session import Session
@@ -97,7 +98,7 @@ def test_a_measurement_at_other_sizes_times_every_kernel_again(tmp_path: Path) -
     session, first, _ = two_kernels(tmp_path, gpu=False)
     session.sizes = {"N": 128}
     session.default_builds([first])
-    session.builds[first].verdict = KernelVerdict(fp_mode="strict", maxdiff=0.0, md_rel=0.0, within=True, time_us=1.0)
+    session.builds[first].verdict = KernelVerdict(fp_mode=FpMode.STRICT_IEEE, md_rel=0.0, within=True, time_us=1.0)
 
     assert session.trial(sizes={"N": 64}).builds[first].verdict is None
     assert session.trial().builds[first].verdict == session.builds[first].verdict

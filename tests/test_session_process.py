@@ -26,10 +26,11 @@ from hpcagent_bench import plugins
 from hpcagent_bench.harness.judge_scheduler import DeviceSlot
 
 from tactics import server
+from tactics.bench_data import Setup
 from tactics.build import isolation
 from tactics.build.isolation import Result
 from tactics.paths import REPO_ROOT
-from tactics.server import STOP_SIGNAL, Reply, SessionProcess, Setup
+from tactics.server import STOP_SIGNAL, Reply, SessionProcess
 from tactics.session import Stopped, Stopper
 
 SETUP = Setup(kernel="none", preset="S", datatype="float64", gpu=False)

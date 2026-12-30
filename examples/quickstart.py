@@ -1,11 +1,9 @@
 # Copyright 2021 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Walk an HPCAgent-Bench kernel through the seven Tactics stages, one Session call each, and save what each
-stage made. Every stage runs its deterministic default; an agent drives the same stages through the HPCAgent-Bench
-plugin (``plugin/tactics``).
+"""Walk an HPCAgent-Bench kernel through the seven Tactics stages and save what each stage made.
 
-``fuse_diamond`` fuses into a single kernel. ``jacobi_1d`` keeps two maps in its time loop, one reading the other's
-neighbours, so it shows two kernels and the dependency carried between them."""
+Every stage runs its default. An agent drives the same stages through the plugin (``plugin/tactics``).
+``fuse_diamond`` fuses into one kernel. ``jacobi_1d`` shows two kernels and the dependency between them."""
 
 import argparse
 import shutil

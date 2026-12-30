@@ -1,7 +1,7 @@
 # Copyright 2021-2026 ETH Zurich and the Tactics authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The move table: the categories, and per move kind its device, reach, backend and legality. A run switches
-moves off by category or by kind, and the replay attribution sums a run's speedup by category."""
+"""The move table: the categories, and the device, reach, backend and legality of each move kind. A run switches moves
+off by category or kind. The replay sums speedup by category."""
 
 from collections import Counter
 from collections.abc import Iterable
@@ -10,6 +10,7 @@ from typing import Self
 import pydantic
 
 from tactics.answer_models import Device, Legality, Reach
+from tactics.build.toolchain import Backend
 from tactics.records import Name, Record
 
 
@@ -91,20 +92,18 @@ class MoveName(Name):
     ASSIGN_STREAM = "assign-stream"
     INSERT_SYNC = "insert-sync"
     REMOVE_SYNC = "remove-sync"
-
-
-class Backend(Name):
-    """A GPU backend."""
-
-    CUDA = "cuda"
-    HIP = "hip"
+    #: What the scope and kernel tools record, no rows of the table either.
+    DEFINE_SCOPE = "define-scope"
+    UNSET_SCOPE = "unset-scope"
+    WRITE_KERNEL = "write-kernel"
 
 
 class MoveTraits(Record):
     """Where one move kind acts and who answers for it."""
 
     kind: MoveName
-    device: Device = Device.BOTH
+    #: The device it is for. ``None``: either.
+    device: Device | None = None
     reach: Reach = Reach.BOTH
     #: The GPU backend that alone has the hardware. ``None``: every backend.
     backend: Backend | None = None
@@ -143,8 +142,7 @@ class MoveTable(Record):
         return self
 
 
-#: The one table of moves, by category.
-#: Kinds still to come: specialize-array, which waits for the bench's constant_inputs.
+#: The one table of moves, by category. specialize-array still needs the bench's constant_inputs.
 CATEGORIES: tuple[MoveCategory, ...] = MoveTable(
     categories=(
         MoveCategory(
@@ -156,7 +154,7 @@ CATEGORIES: tuple[MoveCategory, ...] = MoveTable(
                 MoveTraits(kind=MoveName.HOIST_INVARIANT_GUARD),
                 MoveTraits(kind=MoveName.SINK_INVARIANT_GUARD),
                 MoveTraits(kind=MoveName.DROP_IMPLIED_GUARD),
-                # both dispatch at run time between the rewritten body and the program as it was (compress-indices too)
+                # both dispatch at run time between the rewritten body and the program as it was
                 MoveTraits(kind=MoveName.PROPAGATE_CONFIG, reach=Reach.PROGRAM),
                 # one value and no body for any other: valid only if the argument has that value on every call
                 MoveTraits(kind=MoveName.SPECIALIZE_SYMBOL, reach=Reach.PROGRAM, legality=Legality.ASSUMED),
@@ -172,9 +170,8 @@ CATEGORIES: tuple[MoveCategory, ...] = MoveTable(
             name=Category.NUMERICS,
             changes="Bytes per value and rounding",
             moves=(
-                # the results change within rounding and nothing checks them when the move applies (only a later oracle
-                # check at the check sizes does): staying within the task's tolerance is a fact about the inputs the
-                # agent states
+                # The results change within rounding and no check runs at apply time. The agent states that the task's
+                # tolerance allows it.
                 MoveTraits(kind=MoveName.SET_FP_MODE, reach=Reach.KERNEL, legality=Legality.ASSUMED),
                 MoveTraits(kind=MoveName.CHANGE_PRECISION, reach=Reach.PROGRAM, legality=Legality.ASSUMED),
             ),
@@ -188,7 +185,8 @@ CATEGORIES: tuple[MoveCategory, ...] = MoveTable(
                 MoveTraits(kind=MoveName.LIFT_TRANSIENT),
                 MoveTraits(kind=MoveName.PRIVATIZE_TRANSIENT),
                 MoveTraits(kind=MoveName.SET_LIFETIME),
-                MoveTraits(kind=MoveName.COMPRESS_INDICES, reach=Reach.PROGRAM),
+                # the first call checks the values: that later calls bring the same ones is a fact the agent states
+                MoveTraits(kind=MoveName.COMPRESS_INDICES, reach=Reach.PROGRAM, legality=Legality.ASSUMED),
                 # no check and no other body: that every index fits the narrow type is a fact the agent states
                 MoveTraits(kind=MoveName.COMPRESS_INDICES_ASSUMED, reach=Reach.PROGRAM, legality=Legality.ASSUMED),
             ),
@@ -271,9 +269,8 @@ MOVES: dict[str, MoveTraits] = {
 }
 _CATEGORY_OF: dict[str, Category] = {move.kind: category.name for category in CATEGORIES for move in category.moves}
 
-#: Move kind -> the kind that takes it back on the rows it made. Symmetric, and a kind may be its own inverse. Left
-#: out, as no exact inverse: fusion and fission (a fission splits by groups, not where a fusion joined), and
-#: hoist-invariant-code and sink-invariant-code (a hoist moves every invariant statement, a sink one temporary's).
+#: Move kind -> the kind that takes it back on the rows it made. It is symmetric. Fusion and fission have no exact
+#: inverse, nor do hoist-invariant-code and sink-invariant-code.
 INVERSE: dict[str, MoveName] = {
     MoveName.TILE_DOALL: MoveName.UNTILE_DOALL,
     MoveName.UNTILE_DOALL: MoveName.TILE_DOALL,
@@ -322,8 +319,7 @@ def partition_known(names: Iterable[str], valid: Iterable[str]) -> tuple[frozens
 
 
 def switched_off(kind: str, disabled: frozenset[str]) -> str | None:
-    """The name in ``disabled`` that switches the built-in ``kind`` off, its own or its category's, or ``None`` when
-    the kind may run."""
+    """The name in ``disabled`` that switches ``kind`` off, its own or its category's, or ``None``."""
     if MOVES[MoveName(kind)].always_on:
         return None
     return next((name for name in (kind, category_of(kind)) if name in disabled), None)

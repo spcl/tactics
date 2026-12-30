@@ -17,14 +17,17 @@ from dace.libraries.standard.nodes.external_call import ExternalCall, external_c
 from dace.sdfg import nodes
 from dace.sdfg.graph import SubgraphView
 from dace.transformation.helpers import nest_state_subgraph
+from helpers import one_kernel_session, scaled_sum
 from hpcagent_bench import flags as bench_flags
 
 from tactics import session as session_module
 from tactics.build import flags
+from tactics.build.toolchain import Backend
 from tactics.records import KernelStatus
 from tactics.session import Codegen, Session
 from tactics.stages.canonicalize import Targets
 from tactics.stages.finalize import BenchTarget
+from tactics.stages.performance import Reference
 from tactics.stages.scopes import kernel_arguments, node_boundary
 
 N = dace.symbol("N", dtype=dace.int64)
@@ -32,22 +35,9 @@ N = dace.symbol("N", dtype=dace.int64)
 pytestmark = pytest.mark.e2e
 
 
-@dace.program
-def scaled_sum(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
-    for i in dace.map[0:N]:
-        c[i] = 2.0 * a[i] + b[i]
-
-
 def boundary_order(kernel: ExternalCall) -> list[str]:
     inputs, outputs, symbols = kernel_arguments(kernel)
     return [*inputs, *outputs, *symbols]
-
-
-def one_kernel_session(tmp_path: Path, n: int = 256) -> tuple[Session, str]:
-    session = Session(scaled_sum.to_sdfg(simplify=True), work_dir=str(tmp_path), sizes={"N": n})
-    kernels = session.default_scopes()
-    assert len(kernels) == 1
-    return session, kernels[0].name
 
 
 def assert_program_computes(sdfg: dace.SDFG) -> None:
@@ -295,10 +285,10 @@ def test_a_gpu_sweep_reports_its_device_compiler_configuration_without_a_cost_mo
     assert config is not None, "a sweep with a winner has its config"
     # Reproducer (never remove): both arches sat in one dict, so a CUDA node ran rocminfo for the HIP one (0.3.0, ault25)
     if get_gpu_backend() == "cuda":
-        compiler, fp_modes, arch = "nvcc-", flags.CUDA_FP, "-arch=native"
+        compiler, fp_modes, arch = "nvcc-", flags.DEVICE_FP[Backend.CUDA], "-arch=native"
     else:
-        compiler, fp_modes, arch = "hipcc-", flags.HIP_FP, f"--offload-arch={bench_flags.detect_gfx()}"
-    assert config.compiler.startswith(compiler) and config.cost_model == flags.NO_COST_MODEL
+        compiler, fp_modes, arch = "hipcc-", flags.DEVICE_FP[Backend.HIP], f"--offload-arch={bench_flags.detect_gfx()}"
+    assert config.compiler.startswith(compiler) and config.cost_model == flags.CostModel.NONE
     assert config.fp_mode in fp_modes and arch in config.flags
     ext = session.kernel(name)
     assert ext.implementation == "ExternCall" and ext.lib_path.endswith(".a")
@@ -393,3 +383,54 @@ def test_finalize_on_a_gpu_target_keeps_a_written_kernel_placement_leaves_on_the
     (sdfg,) = assembled
     (ext,) = external_calls(sdfg)
     assert ext.lib_path == str(session.builds[kernel.name].archive), "the trial links the written kernel"
+
+
+SIZE = 64
+
+
+def scaled_sum_data() -> tuple[dict[str, np.ndarray], np.ndarray]:
+    rng = np.random.default_rng(0)
+    a, b = rng.random(SIZE), rng.random(SIZE)
+    return {"a": a, "b": b, "c": np.zeros(SIZE)}, 2.0 * a + b
+
+
+@pytest.mark.e2e
+def test_measuring_a_cpu_program_keeps_the_kernel_build_it_was_given(tmp_path: Path) -> None:
+    """A CPU program is not placed to be measured: placing would drop the written or tuned build for the default."""
+    session, name = one_kernel_session(tmp_path, SIZE)
+    session.optimize_kernel(name)
+    trial = session.trial()
+    given = trial.builds[name]
+    inputs, expected = scaled_sum_data()
+
+    report = trial.measure(inputs, Reference({"c": expected}, 0.0, 0.0), 1)
+
+    assert trial.builds[name] is given, "the measured kernel is the build the session holds"
+    assert trial.unplaced is None and report.structured.correct is True
+
+
+@pytest.mark.e2e
+def test_each_sweep_winner_is_kept_in_a_folder_of_its_own(tmp_path: Path) -> None:
+    """Sweeping one source again keeps the count of winners; the folder named by it overwrote a linked winner."""
+    session, name = one_kernel_session(tmp_path, SIZE)
+
+    winners = []
+    for _ in range(3):
+        assert session.sweep(name, reps=1, compilers=["gcc"]).winner is not None
+        winners.append(session.builds[name])
+
+    assert len({build.archive.parent for build in winners}) == len(winners)
+    assert all(build.archive.is_file() for build in winners)
+
+
+@pytest.mark.e2e
+def test_performance_measures_again_for_other_arguments(tmp_path: Path) -> None:
+    session, _ = one_kernel_session(tmp_path, SIZE)
+    inputs, expected = scaled_sum_data()
+    right, wrong = Reference({"c": expected}, 0.0, 0.0), Reference({"c": expected + 1.0}, 0.0, 0.0)
+
+    first = session.performance(inputs, right, reps=1, codegen=Codegen.FIRST)
+    second = session.performance(inputs, wrong, reps=1, codegen=Codegen.FIRST)
+
+    assert first.structured.correct is True and second.structured.correct is False
+    assert session.performance(inputs, wrong, reps=1, codegen=Codegen.FIRST) is second, "the same arguments reuse it"
