@@ -82,7 +82,7 @@ def test_apply_icon_vt_recipe_drives_session_moves_and_compresses_no_index() -> 
 def test_the_recipe_raises_when_the_session_refuses_the_placement(monkeypatch: pytest.MonkeyPatch) -> None:
     session = Session(icon_vt_mini.to_sdfg(simplify=True), sizes={"NLEV": 8, "NPROMA": 64})
     refused = PlaceResult(status=MoveStatus.ILLEGAL, reason="no such device")
-    monkeypatch.setattr(session, "place", lambda: refused)
+    monkeypatch.setattr(Session, "place", lambda self: refused)
 
     with pytest.raises(RuntimeError, match="placement did not apply: no such device"):
         apply_icon_vt_recipe(session, IconVtConfig(target=Device.CPU))

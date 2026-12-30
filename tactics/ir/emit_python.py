@@ -354,8 +354,7 @@ def binding_lines(binds: dict[str, str]) -> list[str]:
 
 def inlined_lines(scope: Scope, node: nodes.NestedSDFG) -> list[str]:
     """A nested SDFG inlined: its symbols bound, then its body. An early return ends a one-trip loop. The body writes
-    the outer arrays itself, so a write-conflict resolution on an edge leaving the nest has no effect, as in the
-    compiled program."""
+    the outer arrays itself. ``lower`` moved the write-conflict resolutions of the edges leaving the nest into it."""
     inner_sdfg = node.sdfg
     outer_names = scope.active | set(scope.sdfg.arrays) | set(scope.sdfg.symbols)
     binds = nest_bindings(scope, node, outer_names)

@@ -84,6 +84,8 @@ def test_random_scopes_group_blocks_on_most_seeds(tmp_path: Path) -> None:
 
 
 @pytest.mark.gpu
+# DaCe picks the block of a kernel that is not built yet, and says so
+@pytest.mark.filterwarnings("ignore:No .gpu_block_size. property specified:UserWarning:dace")
 @pytest.mark.parametrize("seed", range(NCASES))
 def test_a_random_scope_placed_on_random_devices_computes_what_the_program_computes(seed: int, tmp_path: Path) -> None:
     case = Case(seed, tmp_path, gpu=True)

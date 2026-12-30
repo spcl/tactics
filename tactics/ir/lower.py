@@ -16,6 +16,7 @@ import dace
 import sympy
 from dace import data as dt
 from dace import dtypes, subsets
+from dace.codegen.exceptions import CodegenError
 from dace.properties import CodeBlock
 from dace.sdfg import nodes
 from dace.sdfg.replace import replace_dict
@@ -23,6 +24,7 @@ from dace.sdfg.state import LoopRegion, ReturnBlock, SDFGState
 from dace.sdfg.utils import get_view_edge, inline_sdfgs, map_view_to_array
 from dace.transformation.interstate.expand_nested_sdfg_inputs import ExpandNestedSDFGInputs
 from dace.transformation.passes.analysis import loop_analysis
+from dace.transformation.passes.canonicalize.normalization.normalize_wcr import resolve_nested_output_wcr
 from dace.transformation.passes.inline_tasklet_connectors import InlineTaskletConnectors
 from dace.transformation.passes.remove_views import RemoveViews
 from dace.utils import find_new_name
@@ -269,6 +271,11 @@ def lower(sdfg: dace.SDFG, expand: bool = True) -> None:
     with no spelling."""
     if expand:
         expand_unspelled(sdfg)
+    # as DaCe's code generation does, and before the inlining, which drops a resolution that only the nest's edge has
+    try:
+        resolve_nested_output_wcr(sdfg)
+    except CodegenError as err:
+        raise UnsupportedNest(str(err)) from err
     if placed(sdfg, nodes.LibraryNode) and not placed(sdfg, nodes.NestedSDFG):
         for nested in list(sdfg.all_sdfgs_recursive()):
             RemoveViews().apply_pass(nested, {})  # a call reads the window itself, not a transient view of it

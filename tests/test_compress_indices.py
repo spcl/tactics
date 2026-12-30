@@ -332,6 +332,8 @@ def test_an_array_that_lives_on_the_device_is_no_candidate() -> None:
 
 
 @pytest.mark.gpu
+# DaCe picks the block of a kernel that is not built yet, and says so
+@pytest.mark.filterwarnings("ignore:No .gpu_block_size. property specified:UserWarning:dace")
 def test_the_narrowed_body_runs_on_the_gpu_and_the_range_check_picks_the_body(tmp_path: Path) -> None:
     with dace_gpu_backend("cuda"):
         sut = kernels_session(tmp_path, gpu=True)

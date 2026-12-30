@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 import sympy
 from dace import subsets
+from dace.codegen.exceptions import CodegenError
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.blas import MatMul
 from dace.libraries.blas.nodes.dot import Dot
@@ -896,13 +897,13 @@ PRODUCT = "lambda p, q: p * q"
 MINIMUM = "lambda p, q: min(p, q)"
 
 
-def nest_leaving_by(wcr: str, inner: dace.SDFG, source: str, target: str) -> dace.SDFG:
+def nest_leaving_by(wcr: str, inner: dace.SDFG, source: str, target: str, elements: dace.symbol | int = N) -> dace.SDFG:
     """Every ``i`` of a sequential map runs ``inner``, its ``x`` bound to ``source`` and its ``y`` to ``acc``, which the
-    edge leaving the nest writes at ``target`` through ``wcr``."""
+    edge leaving the nest writes at ``target`` through ``wcr``. ``acc`` has ``elements`` elements."""
     outer = dace.SDFG(f"{inner.name}_outer")
     outer.add_symbol("N", dace.int64)
     outer.add_array("a", [N], dace.float64)
-    outer.add_array("acc", [N], dace.float64)
+    outer.add_array("acc", [elements], dace.float64)
     state = outer.add_state()
     entry, exit_ = state.add_map("each", {"i": "0:N"}, schedule=dace.ScheduleType.Sequential)
     node = state.add_nested_sdfg(inner, {"x"}, {"y"}, {"N": "N", "i": "i"})
@@ -927,16 +928,49 @@ def element_body(name: str, target: str) -> dace.SDFG:
 
 @pytest.mark.parametrize("wcr", [SUM, PRODUCT, MINIMUM], ids=["sum", "product", "minimum"])
 @pytest.mark.parametrize("target", ["i", "0"])
-@pytest.mark.parametrize("source", ["a", "acc"])
-def test_a_resolution_on_the_edge_leaving_a_nest_that_writes_plainly_does_nothing_as_compiled(
-    wcr: str, target: str, source: str
+def test_a_resolution_on_the_edge_leaving_a_nest_that_updates_its_target_does_nothing_as_compiled(
+    wcr: str, target: str
 ) -> None:
     """Reproducer (never remove): the oracle combined the nest's value with what the target held, and started the
     target at the identity before a body that reads it. The compiled nest writes the target itself."""
     kind = {SUM: "sum", PRODUCT: "product", MINIMUM: "minimum"}[wcr]
-    sdfg = nest_leaving_by(wcr, element_body(f"element_{kind}_{target}_{source}", target), source, target)
+    sdfg = nest_leaving_by(wcr, element_body(f"element_{kind}_{target}", target), "acc", target)
 
     assert_as_compiled(sdfg, {"a": np.arange(1.0, 5.0), "acc": np.arange(10.0, 14.0)}, {"N": 4})
+
+
+def assert_refused_as_compiled(sdfg: dace.SDFG) -> None:
+    """Neither the emitter nor DaCe's code generation takes ``sdfg``, whose resolution no write has."""
+    with pytest.raises(UnsupportedNest, match="write-conflict resolution of edge .* is lost"):
+        sdfg_to_python(sdfg, "k")
+    with pytest.raises(CodegenError, match="write-conflict resolution of edge .* is lost"):
+        sdfg.compile()
+
+
+# Reproducer (never remove): dace-extended 1.2.1 refuses these programs, and the emitter still wrote the overwriting nest.
+@pytest.mark.parametrize("wcr", [SUM, PRODUCT, MINIMUM], ids=["sum", "product", "minimum"])
+@pytest.mark.parametrize("target", ["i", "0"])
+def test_a_nest_that_overwrites_what_its_edge_should_accumulate_is_refused_as_compiled(wcr: str, target: str) -> None:
+    kind = {SUM: "sum", PRODUCT: "product", MINIMUM: "minimum"}[wcr]
+    assert_refused_as_compiled(nest_leaving_by(wcr, element_body(f"lost_{kind}_{target}", target), "a", target))
+
+
+# Reproducer (never remove): DaCe folds the value this nest computes into the target, and the emitter overwrote it.
+def test_a_nest_that_computes_all_of_its_target_accumulates_through_its_edge_as_compiled() -> None:
+    inner = dace.SDFG("whole_target")
+    for symbol in ("N", "i"):
+        inner.add_symbol(symbol, dace.int64)
+    inner.add_array("x", [N], dace.float64)
+    inner.add_array("y", [1], dace.float64)
+    first = assign_state(inner, None, "o = v", {"v": "x[i]"}, "y[0]")
+    assign_state(inner, first, "o = 2 * v", {"v": "y[0]"}, "y[0]")
+    a, acc = np.arange(1.0, 5.0), np.array([10.0])
+    sdfg = nest_leaving_by(SUM, inner, "a", "0", elements=1)
+
+    emitted, _ = emit_and_run(copy.deepcopy(sdfg), {"a": a.copy(), "acc": acc.copy()}, {"N": 4})
+
+    np.testing.assert_array_equal(emitted["acc"], acc + 2 * a.sum())
+    assert_as_compiled(sdfg, {"a": a, "acc": acc}, {"N": 4})
 
 
 def range_body() -> dace.SDFG:
@@ -957,10 +991,8 @@ def range_body() -> dace.SDFG:
     return inner
 
 
-def test_a_nest_that_writes_a_row_through_a_resolution_leaves_the_row_the_compiled_nest_writes() -> None:
-    a, acc = np.random.default_rng(9).random(5), np.random.default_rng(10).random(5)
-
-    assert_as_compiled(nest_leaving_by(SUM, range_body(), "a", "0:N"), {"a": a, "acc": acc}, {"N": 5})
+def test_a_nest_that_overwrites_a_row_its_edge_should_accumulate_is_refused_as_compiled() -> None:
+    assert_refused_as_compiled(nest_leaving_by(SUM, range_body(), "a", "0:N"))
 
 
 # Reproducer: emitter refused the pure Dot's WCR under a map (#80, gramschmidt)

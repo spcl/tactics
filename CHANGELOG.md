@@ -93,6 +93,8 @@
 ### Fixed
 
 - **`set_scope`, `place`, `default_scopes`**: a refused or empty call leaves the program as it was.
+- **Python view and oracle**: a nested program that accumulates only through its outgoing edge accumulates here too, as
+  in dace-extended 1.2.1. What DaCe refuses to compile is refused.
 - **Extraction**: an assignment whose type is unknown is refused by name. It was declared `int64`, which truncates a float.
 - **ICON recipe**: a refused configuration or placement raises an error. The report called both "skipped".
 - **`change-precision` to `float16`**: statements read a half as a `float32`. Their literals were rounded to a half, and a
