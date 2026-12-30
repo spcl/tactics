@@ -194,6 +194,8 @@ filterwarnings = [
     "ignore:(?s).*MoveIfIntoLoop. refusing to distribute guard:UserWarning:dace\\.",
     # a copy into or out of a reshaping view whose sizes DaCe cannot prove equal stays: the redundant-copy match refuses it aloud
     "ignore:(?s)validate_subsets failed. (Source|Destination) subset is missing:UserWarning:dace\\.",
+    # canonicalization stops fusing a large program after a fixed number of rounds, and says so since dace-extended 1.2.1
+    "ignore:maximal_fusion. round limit \\d+ reached, still changing:UserWarning:dace\\.",
     # Tactics relays a compiler's own warnings (generated code, a missing device for -arch=native) to the user
     "ignore:[\\w+.-]+ warnings \\[:UserWarning:tactics\\.build\\.toolchain",
 ]
