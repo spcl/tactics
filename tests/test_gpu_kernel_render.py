@@ -115,7 +115,7 @@ def test_a_reduction_states_the_thread_block_of_every_kernel_it_launches() -> No
 # of icon_velocity_tendencies (375 ms of preset L).
 def test_a_reduction_into_few_results_reduces_each_on_all_threads() -> None:
     sut = level_maxima()
-    sut.set_symbol_scale("K", dace.symbolic.Scale.SMALL)
+    sut.add_premise("K", dace.PremiseKind.SMALL)
 
     with dace_gpu_backend("cuda"):
         with_default_blocks(sut)
