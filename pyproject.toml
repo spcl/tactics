@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dace-tactics"
-version = "0.3.0"
+version = "0.3.1"
 description = "Reproducible transformation-based agents and a harness for DaCe: tactics applied as legal moves, replayed as recipes."
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -47,7 +47,7 @@ tactics-mcp = "tactics.mcp_server:main"
 [project.optional-dependencies]
 # Every install of Tactics takes DaCe extended (import dace), through this extra or through `bench`, which includes it.
 # spcl's PyPI `dace` installs the same package and lacks its passes, so there is no extra for it.
-dace-extended = ["dace-extended>=1.2.1", "dace-relayout[dace-extended]>=0.8.0"]
+dace-extended = ["dace-extended>=1.2.1.post1", "dace-relayout[dace-extended]>=0.8.0"]
 # FP-Arena does the casts: Tactics hands relayout's `apply_requests` a cast callback built on it.
 fparena = ["fp-arena[dace-extended]>=0.8.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
