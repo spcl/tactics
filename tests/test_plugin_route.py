@@ -428,9 +428,9 @@ def test_an_id_json_rpc_does_not_allow_is_answered_with_a_null_id(
 ) -> None:
     from hpcagent_bench.plugin_api import Judge
     from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
-    from hpcagent_bench_plugins.tactics.routes.tactics import outcome
+    from hpcagent_bench_plugins.tactics.routes import tactics as route
 
-    done = mcp_answer(cast("Judge", None), rpc_request("ping", None, message_id), outcome)
+    done = mcp_answer(cast("Judge", None), rpc_request("ping", None, message_id), route.outcome)
 
     assert done is not None
     answer: dict[str, Any] = done[1].to_json()
@@ -462,9 +462,9 @@ def test_every_answer_names_the_json_rpc_version_and_its_request(
 ) -> None:
     from hpcagent_bench.plugin_api import Judge
     from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
-    from hpcagent_bench_plugins.tactics.routes.tactics import outcome
+    from hpcagent_bench_plugins.tactics.routes import tactics as route
 
-    done = mcp_answer(cast("Judge", None), rpc_request(method, None), outcome)
+    done = mcp_answer(cast("Judge", None), rpc_request(method, None), route.outcome)
 
     assert done is not None
     answer: dict[str, Any] = done[1].to_json()
