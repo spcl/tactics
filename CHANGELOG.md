@@ -3,6 +3,11 @@
 
 # Changelog
 
+## Unreleased
+
+- The bench extra needs hpcagent-bench and hpcagent-agent 1.2.2 or newer.
+- The judge's MCP endpoint refuses a malformed packet setting by name on every method.
+
 ## 0.3.1 (2026-12-31)
 
 ### Fixed

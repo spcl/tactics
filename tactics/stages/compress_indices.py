@@ -4,8 +4,8 @@
 
 ``compress-indices`` keeps two bodies, the original and a clone that reads narrowed arrays. A range check on the first
 call picks the body. The choice persists. The check runs again only when an extent changes. The move assumes that
-the arrays hold the same values on every call, since a check per call would cost what the narrowing gains. ``compress-indices-assumed`` has only the narrowed body
-and no check."""
+the arrays hold the same values on every call, since a check per call would cost what the narrowing gains.
+``compress-indices-assumed`` has only the narrowed body and no check."""
 
 from __future__ import annotations
 
@@ -238,29 +238,16 @@ def prepend_convert_state(
     convert_state = SDFGState(new_label(sdfg, f"_convert_to_{target_dtype.to_string()}"), sdfg=sdfg)
     region.add_node(convert_state, is_start_block=True)
     for name, sibling in siblings.items():
-        desc = sdfg.arrays[name]
-        in_node = convert_state.add_read(name)
-        out_node = convert_state.add_write(sibling)
-        axis_vars = [f"_cvt_d{i}" for i in range(len(desc.shape))]
-        me, mx = convert_state.add_map(
+        index = [f"_cvt_d{axis}" for axis in range(len(sdfg.arrays[name].shape))]
+        element = ",".join(index)
+        convert_state.add_mapped_tasklet(
             f"_convert_{name}",
-            {v: f"0:{s}" for v, s in zip(axis_vars, desc.shape, strict=True)},
+            {i: f"0:{extent}" for i, extent in zip(index, sdfg.arrays[name].shape, strict=True)},
+            {"_in": memlet.Memlet(f"{name}[{element}]")},
+            f"_out = dace.{target_dtype.to_string()}(_in)",
+            {"_out": memlet.Memlet(f"{sibling}[{element}]")},
+            external_edges=True,
         )
-        me.add_in_connector("IN_src")
-        me.add_out_connector("OUT_src")
-        mx.add_in_connector("IN_dst")
-        mx.add_out_connector("OUT_dst")
-        tasklet = convert_state.add_tasklet(
-            f"_cvt_{name}",
-            inputs={"_in": desc.dtype},
-            outputs={"_out": target_dtype},
-            code=f"_out = dace.{target_dtype.to_string()}(_in)",
-        )
-        point = ", ".join(axis_vars)
-        convert_state.add_edge(in_node, None, me, "IN_src", memlet.Memlet.from_array(name, desc))
-        convert_state.add_edge(me, "OUT_src", tasklet, "_in", memlet.Memlet(f"{name}[{point}]"))
-        convert_state.add_edge(tasklet, "_out", mx, "IN_dst", memlet.Memlet(f"{sibling}[{point}]"))
-        convert_state.add_edge(mx, "OUT_dst", out_node, None, memlet.Memlet.from_array(sibling, sdfg.arrays[sibling]))
     if prior_start is not None and prior_start is not convert_state:
         region.add_edge(convert_state, prior_start, dace.InterstateEdge())
 
@@ -293,33 +280,20 @@ def first_call_check(
     init_t = init_state.add_tasklet("_init_ok", {}, {"_out": dtypes.int32}, "_out = 1")
     init_state.add_edge(init_t, "_out", zeroed(init_state.add_write(ok_name)), None, memlet.Memlet(f"{ok_name}[0]"))
     check_state = region.add_state_after(init_state, label=new_label(sdfg, "_compress_range_check"))
-    wcr = "lambda a, b: min(a, b)"
     lo, hi = bounds_of_dtype(target_dtype)
     for name in targets:
         desc = sdfg.arrays[name]
         # C compares an unsigned value with a negative bound as unsigned, which no value passes
         least = max(lo, int(np.iinfo(desc.dtype.type).min))
-        axis_vars = [f"_chk_d{i}" for i in range(len(desc.shape))]
-        me, mx = check_state.add_map(
+        index = [f"_chk_d{axis}" for axis in range(len(desc.shape))]
+        check_state.add_mapped_tasklet(
             f"_check_{name}",
-            {v: f"0:{s}" for v, s in zip(axis_vars, desc.shape, strict=True)},
-        )
-        me.add_in_connector("IN_src")
-        me.add_out_connector("OUT_src")
-        mx.add_in_connector("IN_ok")
-        mx.add_out_connector("OUT_ok")
-        tasklet = check_state.add_tasklet(
-            f"_chk_{name}",
-            inputs={"_v": desc.dtype},
-            outputs={"_ok": dtypes.int32},
-            code=f"_ok = 1 if (_v >= {least} and _v <= {hi}) else 0",
-        )
-        point = ", ".join(axis_vars)
-        check_state.add_edge(check_state.add_read(name), None, me, "IN_src", memlet.Memlet.from_array(name, desc))
-        check_state.add_edge(me, "OUT_src", tasklet, "_v", memlet.Memlet(f"{name}[{point}]"))
-        check_state.add_edge(tasklet, "_ok", mx, "IN_ok", memlet.Memlet(f"{ok_name}[0]", wcr=wcr))
-        check_state.add_edge(
-            mx, "OUT_ok", zeroed(check_state.add_write(ok_name)), None, memlet.Memlet(f"{ok_name}[0]", wcr=wcr)
+            {i: f"0:{extent}" for i, extent in zip(index, desc.shape, strict=True)},
+            {"_v": memlet.Memlet(f"{name}[{','.join(index)}]")},
+            f"_ok = 1 if (_v >= {least} and _v <= {hi}) else 0",
+            {"_ok": memlet.Memlet(f"{ok_name}[0]", wcr="lambda a, b: min(a, b)")},
+            external_edges=True,
+            output_nodes={ok_name: zeroed(check_state.add_write(ok_name))},
         )
     store_state = region.add_state_after(check_state, label=new_label(sdfg, "_compress_store_extents"))
     for index, name in enumerate(targets):
