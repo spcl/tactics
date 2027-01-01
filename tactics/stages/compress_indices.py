@@ -285,11 +285,11 @@ def first_call_check(
         desc = sdfg.arrays[name]
         # C compares an unsigned value with a negative bound as unsigned, which no value passes
         least = max(lo, int(np.iinfo(desc.dtype.type).min))
-        index = [f"_chk_d{axis}" for axis in range(len(desc.shape))]
+        axes = [f"_chk_d{axis}" for axis in range(len(desc.shape))]
         check_state.add_mapped_tasklet(
             f"_check_{name}",
-            {i: f"0:{extent}" for i, extent in zip(index, desc.shape, strict=True)},
-            {"_v": memlet.Memlet(f"{name}[{','.join(index)}]")},
+            {i: f"0:{extent}" for i, extent in zip(axes, desc.shape, strict=True)},
+            {"_v": memlet.Memlet(f"{name}[{','.join(axes)}]")},
             f"_ok = 1 if (_v >= {least} and _v <= {hi}) else 0",
             {"_ok": memlet.Memlet(f"{ok_name}[0]", wcr="lambda a, b: min(a, b)")},
             external_edges=True,
