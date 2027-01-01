@@ -53,7 +53,7 @@ fparena = ["fp-arena[dace-extended]>=0.8.0"]
 # The bench hosts tactics as a plugin (plugin/tactics) and loads it; tactics imports hpcagent_bench only inside the
 # functions that grade, finalize or emit the corpus, so a plain install never pulls the bench. tactics_bench imports
 # hpcagent_agent, the bench's agent package (the bench pins its exact version).
-bench = ["hpcagent-bench[dace-extended]>=1.2.1", "hpcagent-agent>=1.2.1"]
+bench = ["hpcagent-bench[dace-extended]>=1.2.2", "hpcagent-agent>=1.2.2"]
 
 [dependency-groups]
 dev = [

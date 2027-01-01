@@ -392,3 +392,80 @@ def test_missing_params_still_default_to_empty(tactics_plugin: tuple[Plugin, ...
     called = mcp_answer(judge, rpc_request("tools/call", {"name": "list_moves"}), capture)
     assert called is not None
     assert seen == {"name": "list_moves", "body": {}, "episode": "episode-cleanup", "terminal": False}
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"tool_texts": "gpu/tools.yaml"},
+        {"phase_guides": ["gpu", "structured"]},
+        {"requests_at": [3]},
+        {"packet_tools": "request_transformation"},
+    ],
+)
+def test_a_malformed_packet_setting_is_refused_by_name(
+    tactics_plugin: tuple[Plugin, ...], meta: dict[str, object]
+) -> None:
+    from hpcagent_bench.plugin_api import Judge
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import Outcome, mcp_answer
+
+    def unreachable(judge: Judge, name: str, body: Mapping[str, object], episode_id: str, terminal: bool) -> Outcome:
+        raise AssertionError("a malformed setting must never reach the tool")
+
+    params: dict[str, object] = {"name": "list_moves", "_meta": meta}
+    done = mcp_answer(cast("Judge", None), rpc_request("tools/call", params), unreachable)
+
+    assert done is not None
+    answer: dict[str, Any] = done[1].to_json()
+    assert answer["id"] == MESSAGE_ID
+    assert answer["error"]["code"] == INVALID_PARAMS
+    assert next(iter(meta)) in answer["error"]["message"]
+
+
+@pytest.mark.parametrize("message_id", [True, 1.5, ["a"]])
+def test_an_id_json_rpc_does_not_allow_is_answered_with_a_null_id(
+    tactics_plugin: tuple[Plugin, ...], message_id: object
+) -> None:
+    from hpcagent_bench.plugin_api import Judge
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
+    from hpcagent_bench_plugins.tactics.routes import tactics as route
+
+    done = mcp_answer(cast("Judge", None), rpc_request("ping", None, message_id), route.outcome)
+
+    assert done is not None
+    answer: dict[str, Any] = done[1].to_json()
+    assert answer.get("id") is None
+    assert answer["error"]["code"] == INVALID_PARAMS
+
+
+def test_a_call_passes_the_identity_fields_of_its_meta_and_nothing_else(tactics_plugin: tuple[Plugin, ...]) -> None:
+    from hpcagent_bench.plugin_api import Judge
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import Outcome, mcp_answer
+    from hpcagent_bench_plugins.tactics.routes import tactics as route
+
+    seen: list[tuple[Mapping[str, object], bool]] = []
+
+    def capture(judge: Judge, name: str, body: Mapping[str, object], episode_id: str, terminal: bool) -> Outcome:
+        seen.append((body, terminal))
+        return HTTPStatus.OK, route.ToolAnswer(tool=name, result=[])
+
+    meta = {"kernel": "k0", "rank": 2, "requests_at": ["schedule"], "progressToken": 7, "terminal": True}
+    params: dict[str, object] = {"name": "list_moves", "arguments": {"kernel": "other"}, "_meta": meta}
+    mcp_answer(cast("Judge", None), rpc_request("tools/call", params), capture)
+
+    assert seen == [({"kernel": "k0", "rank": 2, "requests_at": ["schedule"]}, True)]
+
+
+@pytest.mark.parametrize("method", ["ping", "tools/list", "no/such/method"])
+def test_every_answer_names_the_json_rpc_version_and_its_request(
+    tactics_plugin: tuple[Plugin, ...], method: str
+) -> None:
+    from hpcagent_bench.plugin_api import Judge
+    from hpcagent_bench_plugins.tactics.mcp_endpoint import mcp_answer
+    from hpcagent_bench_plugins.tactics.routes import tactics as route
+
+    done = mcp_answer(cast("Judge", None), rpc_request(method, None), route.outcome)
+
+    assert done is not None
+    answer: dict[str, Any] = done[1].to_json()
+    assert (answer["jsonrpc"], answer["id"]) == ("2.0", MESSAGE_ID)

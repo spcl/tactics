@@ -7,8 +7,9 @@ import json
 from collections.abc import Callable, Mapping
 from http import HTTPStatus
 from importlib.metadata import version
-from typing import Any
+from typing import Annotated, Any
 
+import pydantic
 from hpcagent_bench.plugin_api import Judge, JudgeAnswer, RouteRequest
 from hpcagent_bench_plugins.tactics.judge_answers import PLUGIN_ROOT, agent_answer
 
@@ -30,8 +31,51 @@ Outcome = tuple[int, JudgeAnswer] | None
 ToolCall = Callable[[Judge, str, Mapping[str, object], str, bool], Outcome]
 
 
+#: A packet setting, sent as a list of at most one name.
+PacketSetting = Annotated[list[str], pydantic.Field(max_length=1)]
+
+
+class RpcRequest(pydantic.BaseModel):
+    """The envelope of one JSON-RPC message. A notification sends no ``id``."""
+
+    id: pydantic.StrictInt | pydantic.StrictStr | None = None
+    method: str = ""
+
+
+class Meta(pydantic.BaseModel):
+    """The ``_meta`` of a call: the packet's settings. The extra fields carry the caller's identity."""
+
+    model_config = pydantic.ConfigDict(extra="allow")
+
+    tool_texts: PacketSetting = []
+    phase_guides: PacketSetting = []
+    requests_at: PacketSetting = []
+    packet_tools: list[str] = []
+    #: The packet's meta map never sends it, so the agent's calls queue behind a grading submit and submit's own
+    #: ``?terminal=1`` posts do not.
+    terminal: bool = False
+
+    def asks_for_requests(self) -> bool:
+        """Whether the step into the kernels phase asks for missed moves. The packet must offer
+        ``request_transformation`` and set no ``requests_at``."""
+        return "request_transformation" in self.packet_tools and not any(self.requests_at)
+
+    def identity(self) -> dict[str, object]:
+        """The fields the client sent that the session takes beside a tool's arguments."""
+        return {key: value for key, value in self.model_dump(exclude_unset=True).items() if key in IDENTITY}
+
+
+class RpcParams(pydantic.BaseModel):
+    """The ``params`` of every method the endpoint serves."""
+
+    protocol: str = pydantic.Field(PROTOCOL, alias="protocolVersion")
+    name: str = ""
+    arguments: dict[str, object] = {}
+    meta: Meta = pydantic.Field(default_factory=Meta, alias="_meta")
+
+
 class RpcAnswer(JudgeAnswer):
-    """One JSON-RPC answer. A notification gets an empty one."""
+    """One JSON-RPC answer. A notification gets an empty one. ``to_json`` drops a default, so pass ``jsonrpc``."""
 
     jsonrpc: str = JSONRPC_VERSION
     id: int | str | None = None
@@ -56,44 +100,20 @@ def call_result(name: str, done: tuple[int, JudgeAnswer], guides: str, asks: boo
     }
 
 
-def invalid_params(message_id: int | str | None, message: str) -> Outcome:
-    """A JSON-RPC ``-32602`` answer: the request's params are not what the method takes."""
-    error: dict[str, Any] = {"code": INVALID_PARAMS, "message": message}
-    return HTTPStatus.OK, RpcAnswer(jsonrpc=JSONRPC_VERSION, id=message_id, error=error)
-
-
 def refused(body: Mapping[str, object], answer_id: int | str | None, message: str) -> Outcome:
     """A JSON-RPC ``-32602`` answer to ``body``, or ``None`` for a notification, which takes no answer."""
-    return None if "id" not in body else invalid_params(answer_id, message)
+    if "id" not in body:
+        return None
+    error: dict[str, Any] = {"code": INVALID_PARAMS, "message": message}
+    return HTTPStatus.OK, RpcAnswer(jsonrpc=JSONRPC_VERSION, id=answer_id, error=error)
 
 
-def packet_setting(meta: Mapping[str, object], key: str) -> str:
-    """The one value of the packet setting ``key`` in a call's ``_meta`` (sent as a list of names), or ``""``.
-
-    :raises ValueError: It is not a list of at most one string."""
-    sent = meta.get(key, [])
-    if not isinstance(sent, list) or len(sent) > 1 or not all(isinstance(value, str) for value in sent):
-        raise ValueError(f"_meta.{key} must be a list of at most one path, got {sent!r}")
-    return str(sent[0]) if sent else ""
-
-
-def asks_for_requests(meta: Mapping[str, object]) -> bool:
-    """Whether the step into the kernels phase asks for missed moves. The packet must offer
-    ``request_transformation`` and set no ``requests_at``.
-
-    :raises ValueError: ``packet_tools`` is not a list, or ``requests_at`` not a list of at most one name."""
-    tools = meta.get("packet_tools", [])
-    if not isinstance(tools, list):
-        raise ValueError(f"_meta.packet_tools must be a list of tool names, got {tools!r}")
-    return "request_transformation" in tools and not packet_setting(meta, "requests_at")
-
-
-def listed_tools(meta: Mapping[str, object]) -> list[dict[str, Any]]:
+def listed_tools(meta: Meta) -> list[dict[str, Any]]:
     """The tools with the texts of the asking packet (``_meta.tool_texts``), so packets can share one judge.
 
     :raises ValueError: The path leaves the plugin folder. The agent side sends it, so no judge file may be read.
     :raises FileNotFoundError: The file does not exist."""
-    texts = packet_setting(meta, "tool_texts")
+    texts = "".join(meta.tool_texts)
     path = (PLUGIN_ROOT / texts).resolve()
     if not path.is_relative_to(PLUGIN_ROOT):
         raise ValueError(f"the packet's {TOOL_TEXTS_ENV} {texts} is not below the plugin's folder")
@@ -103,58 +123,37 @@ def listed_tools(meta: Mapping[str, object]) -> list[dict[str, Any]]:
 def mcp_answer(judge: Judge, request: RouteRequest, call: ToolCall) -> Outcome:
     """The answer to the JSON-RPC message in ``request.body``; tool calls go through ``call``, the route's own."""
     body = request.body
-    method, message_id = body.get("method"), body.get("id")
-    if (
-        "id" in body
-        and message_id is not None
-        and (isinstance(message_id, bool) or not isinstance(message_id, (int, str)))
-    ):
-        return invalid_params(None, "id must be a string, a number or null")
-    answer_id: int | str | None = (
-        message_id if isinstance(message_id, (int, str)) and not isinstance(message_id, bool) else None
-    )
-    raw_params = body.get("params")
-    if "params" in body and not isinstance(raw_params, dict):
-        return refused(body, answer_id, "params must be an object")
-    params: Mapping[str, object] = raw_params if isinstance(raw_params, dict) else {}
-    raw_meta = params.get("_meta")
-    if "_meta" in params and not isinstance(raw_meta, dict):
-        return refused(body, answer_id, "_meta must be an object")
-    meta: Mapping[str, object] = raw_meta if isinstance(raw_meta, dict) else {}
-    if method == "initialize":
+    try:
+        message = RpcRequest.model_validate(body)
+    except pydantic.ValidationError as err:
+        return refused(body, None, str(err))
+    try:
+        params = RpcParams.model_validate(body.get("params", {}))
+    except pydantic.ValidationError as err:
+        return refused(body, message.id, str(err))
+    if message.method == "initialize":
         result: dict[str, Any] = {
-            "protocolVersion": params.get("protocolVersion") or PROTOCOL,
+            "protocolVersion": params.protocol,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "tactics", "version": version("dace-tactics")},
         }
-    elif method == "ping":
+    elif message.method == "ping":
         result = {}
-    elif method == "tools/list":
+    elif message.method == "tools/list":
         try:
-            result = {"tools": listed_tools(meta)}
+            result = {"tools": listed_tools(params.meta)}
         except (ValueError, FileNotFoundError) as err:
-            return refused(body, answer_id, str(err))
-    elif method == "tools/call":
-        name = str(params.get("name") or "")
-        raw_arguments = params.get("arguments")
-        if "arguments" in params and not isinstance(raw_arguments, dict):
-            return refused(body, answer_id, "arguments must be an object")
-        arguments: Mapping[str, object] = raw_arguments if isinstance(raw_arguments, dict) else {}
-        try:
-            guides, asks = packet_setting(meta, "phase_guides"), asks_for_requests(meta)
-        except ValueError as err:
-            return refused(body, answer_id, str(err))
-        identity = {key: value for key, value in meta.items() if key in IDENTITY}
-        # ``terminal`` only when the client sends it in ``_meta``: the packet's meta map does not, so the agent's
-        # calls queue behind a grading submit and submit's own ``?terminal=1`` posts do not.
-        done = call(judge, name, {**arguments, **identity}, request.episode_id, bool(meta.get("terminal")))
+            return refused(body, message.id, str(err))
+    elif message.method == "tools/call":
+        meta = params.meta
+        done = call(judge, params.name, {**params.arguments, **meta.identity()}, request.episode_id, meta.terminal)
         if done is None:
             return None
-        result = call_result(name, done, guides, asks)
-    elif message_id is None:
+        result = call_result(params.name, done, "".join(meta.phase_guides), meta.asks_for_requests())
+    elif message.id is None:
         # a notification (``notifications/initialized``): accepted, nothing to answer
         return HTTPStatus.ACCEPTED, RpcAnswer()
     else:
-        error = {"code": NO_METHOD, "message": f"the tactics endpoint serves no {method!r}"}
-        return HTTPStatus.OK, RpcAnswer(jsonrpc=JSONRPC_VERSION, id=answer_id, error=error)
-    return HTTPStatus.OK, RpcAnswer(jsonrpc=JSONRPC_VERSION, id=answer_id, result=result)
+        error = {"code": NO_METHOD, "message": f"the tactics endpoint serves no {message.method!r}"}
+        return HTTPStatus.OK, RpcAnswer(jsonrpc=JSONRPC_VERSION, id=message.id, error=error)
+    return HTTPStatus.OK, RpcAnswer(jsonrpc=JSONRPC_VERSION, id=message.id, result=result)
